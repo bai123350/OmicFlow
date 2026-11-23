@@ -1,0 +1,361 @@
+//! A read-only operations agent. Providers propose plans; the Rust executor
+//! binds hosts, evaluates current observations and produces the evidence.
+mod planner;
+#[cfg(test)]
+mod tests;
+
+use crate::monitor::{Availability, HostStatus};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+type Fleet = BTreeMap<String, HostStatus>;
+const HISTORY: usize = 16;
+const DISPLAY_HOSTS: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    ListHosts,
+    InspectHost,
+    RankHosts,
+    Help,
+    Clarify,
+    #[default]
+    Unsupported,
+    Discuss,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    Cpu,
+    MemoryAvailable,
+    Load,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    Min,
+    Max,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub action: Action,
+    pub host: Option<String>,
+    pub metric: Option<Metric>,
+    pub order: Option<Order>,
+    pub message: Option<String>,
+}
+
+impl Plan {
+    fn new(action: Action) -> Self {
+        Self {
+            action,
+            host: None,
+            metric: None,
+            order: None,
+            message: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Evidence {
+    pub host: String,
+    pub last_success_ms: Option<u64>,
+    pub status: String,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTurn {
+    #[serde(default)]
+    pub action: Action,
+    pub user: String,
+    pub answer: String,
+    pub mode: String,
+    pub evidence: Vec<Evidence>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Conversation {
+    turns: Vec<ChatTurn>,
+    focus: Option<String>,
+    metric: Option<Metric>,
+}
+
+pub fn validate_question(question: &str) -> Result<&str, String> {
+    let q = question.trim();
+    if q.is_empty() || q.len() > 4096 {
+        Err("请输入问题，单条最多 4096 字节。".into())
+    } else {
+        Ok(q)
+    }
+}
+
+fn status_name(s: &HostStatus) -> &'static str {
+    match s.status {
+        Availability::Pending => "等待采样",
+        Availability::Ok => "采样成功",
+        Availability::Degraded => "采样异常",
+        Availability::Unreachable => "连续采样失败",
+    }
+}
+
+fn evidence(host: &str, s: &HostStatus) -> Evidence {
+    Evidence {
+        host: host.into(),
+        last_success_ms: s.last_success_ms,
+        status: status_name(s).into(),
+        stale: s.stale,
+    }
+}
+
+impl Metric {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU 使用率",
+            Self::MemoryAvailable => "可用内存",
+            Self::Load => "1 分钟负载",
+        }
+    }
+
+    fn value(self, s: &HostStatus) -> Option<f64> {
+        if s.stale || s.status != Availability::Ok || s.last_success_ms.is_none() {
+            return None;
+        }
+        let sample = s.resources.as_ref()?;
+        match self {
+            Self::Cpu => sample.cpu_percent,
+            Self::Load => sample.load_one,
+            Self::MemoryAvailable => sample.memory_available_bytes.map(|v| v as f64),
+        }
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    }
+
+    fn format(self, value: f64) -> String {
+        match self {
+            Self::Cpu => format!("{value:.1}%"),
+            Self::MemoryAvailable => format!("{:.2} GiB", value / (1024_f64.powi(3))),
+            Self::Load => format!("{value:.2}"),
+        }
+    }
+
+    fn reading(self, state: &HostStatus) -> String {
+        self.value(state)
+            .map(|value| self.format(value))
+            .unwrap_or_else(|| "缺少有效样本".into())
+    }
+}
+
+impl Conversation {
+    pub fn history(&self) -> &[ChatTurn] {
+        &self.turns
+    }
+    pub fn focus(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
+    /// Planning needs the allowlisted host names and conversational bindings.
+    /// Recent general discussion is truncated. Raw tool results and SSH logs
+    /// are excluded from provider context.
+    pub fn model_context(&self, sources: &Fleet) -> Value {
+        let dialogue: Vec<_> = self
+            .turns
+            .iter()
+            .rev()
+            .take(6)
+            .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
+            .take(3)
+            .map(|t| {
+                json!({"question":t.user.chars().take(160).collect::<String>(),
+                "reply":t.answer.chars().take(400).collect::<String>()})
+            })
+            .collect();
+        json!({
+            "hosts": sources.keys().take(24).collect::<Vec<_>>(),
+            "host_count": sources.len(),
+            "focus": self.focus().filter(|h| sources.contains_key(*h)),
+            "last_metric": self.metric,
+            "recent_dialogue":dialogue.into_iter().rev().collect::<Vec<_>>(),
+            "past_turns": self.turns.len().min(HISTORY)
+        })
+    }
+
+    /// Execute only against the fresh fleet supplied by the application for this
+    /// turn. Rebind the requested target even if a provider guesses another.
+    pub fn apply(
+        &mut self,
+        plan: Plan,
+        question: &str,
+        sources: &Fleet,
+        mode: &str,
+    ) -> Result<ChatTurn, String> {
+        let q = validate_question(question)?;
+        let local = self.local_plan(q, sources);
+        let plan = match local.action {
+            Action::Discuss
+                if matches!(
+                    plan.action,
+                    Action::Discuss | Action::Unsupported | Action::Clarify | Action::Help
+                ) =>
+            {
+                plan
+            }
+            Action::Clarify | Action::Discuss
+                if matches!(
+                    plan.action,
+                    Action::InspectHost | Action::ListHosts | Action::RankHosts
+                ) && !planner::unknown_name(q, sources) =>
+            {
+                plan
+            }
+            _ => local,
+        };
+        let named = planner::mentions(q, sources);
+        let mut facts = Vec::new();
+        let answer = match plan.action {
+            Action::Help => "可以问「有哪些服务器」「某台主机的 CPU 和内存如何」「哪台可用内存最多」。追问「它的负载呢」会沿用本次对话的主机。".into(),
+            Action::Unsupported => "当前对话支持读取主机监测数据。该请求包含暂不支持的操作，本轮未执行命令。".into(),
+            Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(message) => {
+                    let text: String = message.chars().take(1400).collect();
+                    format!("一般说明（本轮未读取主机数据）\n{text}")
+                }
+                None => "本地模式可以查询已登记服务器的状态、CPU、可用内存和负载。通用讨论可使用配置的模型服务。".into(),
+            },
+            Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),
+            _ if sources.is_empty() => "当前没有已添加的监测主机。添加服务器并取得样本后，就可以查询状态和资源。".into(),
+            Action::ListHosts => {
+                let hosts = if named.is_empty() { sources.keys().collect() } else { named };
+                let count = hosts.len();
+                let mut lines = vec![format!("共 {count} 台主机：")];
+                for host in hosts.into_iter().take(DISPLAY_HOSTS) {
+                    let state = &sources[host];
+                    let age = if state.stale { "（旧样本）" } else { "" };
+                    let mut line = format!("{host} · {}{age}", status_name(state));
+                    if let Some(metric) = plan.metric {
+                        line.push_str(&format!(" · {}：{}", metric.label(), metric.reading(state)));
+                    }
+                    lines.push(line);
+                    facts.push(evidence(host, state));
+                }
+                if count > DISPLAY_HOSTS {
+                    lines.push(format!("已显示前 {DISPLAY_HOSTS} 台，可指定主机名继续查询。"));
+                }
+                if let Some(metric) = plan.metric {
+                    self.metric = Some(metric);
+                }
+                lines.join("\n")
+            }
+            Action::InspectHost => self.inspect(&plan, &named, sources, &mut facts),
+            Action::RankHosts => self.rank(&plan, named, sources, &mut facts),
+        };
+        let turn = ChatTurn {
+            action: plan.action,
+            user: q.to_owned(),
+            answer,
+            mode: mode.chars().take(32).collect(),
+            evidence: facts,
+        };
+        self.turns.push(turn.clone());
+        self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
+        Ok(turn)
+    }
+
+    fn inspect(
+        &mut self,
+        plan: &Plan,
+        named: &[&String],
+        sources: &Fleet,
+        facts: &mut Vec<Evidence>,
+    ) -> String {
+        let target = match named {
+            [host] => Some(host.as_str()),
+            [] => self
+                .focus()
+                .filter(|host| sources.contains_key(*host))
+                .or_else(|| (sources.len() == 1).then(|| sources.keys().next().unwrap().as_str())),
+            _ => None,
+        };
+        let Some(host) =
+            target.filter(|host| plan.host.as_deref().is_none_or(|name| name == *host))
+        else {
+            return "目标与本轮已绑定的主机不匹配，请提供完整主机名。".into();
+        };
+
+        let state = &sources[host];
+        let age = if state.stale {
+            "（样本已过期）"
+        } else {
+            ""
+        };
+        let mut lines = vec![format!("{host} · {}{age}", status_name(state))];
+        let metrics = match plan.metric.as_ref() {
+            Some(metric) => std::slice::from_ref(metric),
+            None => &[Metric::Cpu, Metric::MemoryAvailable, Metric::Load],
+        };
+        for &metric in metrics {
+            lines.push(format!("{}：{}", metric.label(), metric.reading(state)));
+        }
+        facts.push(evidence(host, state));
+        self.focus = Some(host.to_owned());
+        self.metric = plan.metric;
+        lines.join("\n")
+    }
+
+    fn rank<'a>(
+        &mut self,
+        plan: &Plan,
+        named: Vec<&'a String>,
+        sources: &'a Fleet,
+        facts: &mut Vec<Evidence>,
+    ) -> String {
+        let (Some(metric), Some(order)) = (plan.metric, plan.order) else {
+            return "请指定比较指标和方向，例如「哪台可用内存最多」。".into();
+        };
+        let hosts = if named.is_empty() {
+            sources.keys().collect()
+        } else {
+            named
+        };
+        let total = hosts.len();
+        let mut candidates: Vec<_> = hosts
+            .into_iter()
+            .filter_map(|host| metric.value(&sources[host]).map(|value| (host, value)))
+            .collect();
+        candidates.sort_by(|(a, va), (b, vb)| {
+            let by_metric = match order {
+                Order::Min => va.total_cmp(vb),
+                Order::Max => vb.total_cmp(va),
+            };
+            by_metric.then_with(|| a.cmp(b))
+        });
+        self.metric = Some(metric);
+        self.focus = candidates.first().map(|(host, _)| (*host).clone());
+        if candidates.is_empty() {
+            return format!("已检查 {total} 台主机，缺少新鲜且可比较的采样数据，暂时无法排行。");
+        }
+
+        let direction = if order == Order::Min {
+            "从低到高"
+        } else {
+            "从高到低"
+        };
+        let mut lines = vec![format!(
+            "按{}{direction}排列（有有效样本 {} / {total} 台）：",
+            metric.label(),
+            candidates.len()
+        )];
+        for (host, value) in candidates.into_iter().take(DISPLAY_HOSTS) {
+            lines.push(format!("{host} · {}", metric.format(value)));
+            facts.push(evidence(host, &sources[host]));
+        }
+        lines.join("\n")
+    }
+}

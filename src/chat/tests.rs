@@ -1,0 +1,224 @@
+use super::*;
+use crate::resources::Resources;
+
+fn host(cpu: f64, mem_gib: u64, stale: bool) -> HostStatus {
+    HostStatus {
+        status: Availability::Ok,
+        stale,
+        last_success_ms: Some(5_678_901),
+        consecutive_failures: 0,
+        error: Some("private SSH data".into()),
+        resources: Some(Resources {
+            cpu_percent: Some(cpu),
+            memory_available_bytes: Some(mem_gib * 1024u64.pow(3)),
+            ..Default::default()
+        }),
+    }
+}
+
+fn fleet() -> Fleet {
+    Fleet::from([
+        ("lab".into(), host(70.0, 12, false)),
+        ("lab-gpu".into(), host(12.0, 7, false)),
+        ("offline".into(), host(1.0, 100, true)),
+    ])
+}
+
+fn ask(chat: &mut Conversation, q: &str, hosts: &Fleet) -> ChatTurn {
+    chat.apply(chat.local_plan(q, hosts), q, hosts, "local")
+        .unwrap()
+}
+
+#[test]
+fn binds_the_named_host_and_follows_up_using_new_observations() {
+    let mut chat = Conversation::default();
+    let mut hosts = fleet();
+    let result = ask(&mut chat, "lab-gpu 的 CPU 呢？", &hosts);
+    assert_eq!(result.evidence.len(), 1);
+    assert_eq!(result.evidence[0].host, "lab-gpu");
+    assert!(result.answer.contains("12.0%"));
+    hosts.insert("lab-gpu".into(), host(27.0, 8, false));
+    assert!(ask(&mut chat, "它的 CPU 呢？", &hosts)
+        .answer
+        .contains("27.0%"));
+    assert_eq!(ask(&mut chat, "lab 呢？", &hosts).evidence[0].host, "lab");
+    assert!(ask(&mut chat, "未登记的 lab-33 呢？", &hosts)
+        .evidence
+        .is_empty());
+    hosts.remove("lab");
+    assert!(ask(&mut chat, "它的负载如何？", &hosts).evidence.is_empty());
+}
+
+#[test]
+fn ranking_excludes_stale_and_missing_data_and_remembers_the_winner() {
+    let mut chat = Conversation::default();
+    let mut hosts = fleet();
+    let ranked = ask(&mut chat, "哪台服务器最空闲？", &hosts);
+    assert_eq!(ranked.evidence.len(), 2);
+    assert_eq!(ranked.evidence[0].host, "lab-gpu");
+    assert!(ranked.answer.contains("2 / 3"));
+    assert!(ask(&mut chat, "它的内存呢？", &hosts)
+        .answer
+        .contains("7.00 GiB"));
+    assert_eq!(
+        ask(&mut chat, "可用内存最多的是哪台？", &hosts).evidence[0].host,
+        "lab"
+    );
+    for state in hosts.values_mut() {
+        state.stale = true;
+    }
+    let no_data = ask(&mut chat, "哪台可用内存最多？", &hosts);
+    assert!(no_data.evidence.is_empty());
+    assert!(!no_data.answer.contains("100.00"));
+    let historical = ask(&mut chat, "offline 的 CPU", &hosts);
+    assert!(historical.evidence[0].stale);
+    assert!(!historical.answer.contains("1.0%"));
+}
+
+#[test]
+fn provider_text_cannot_replace_evidence_or_turn_a_write_into_a_query() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    let mut forged = Plan::new(Action::Discuss);
+    forged.message = Some("已重启，CPU 123%".into());
+    let answer = chat
+        .apply(forged.clone(), "lab 的 CPU", &hosts, "model")
+        .unwrap();
+    assert!(answer.answer.contains("70.0%"));
+    assert!(!answer.answer.contains("123%"));
+    let reject = chat
+        .apply(forged, "查看 lab 的 CPU 然后重启", &hosts, "model")
+        .unwrap();
+    assert_eq!(reject.action, Action::Unsupported);
+    assert!(reject.evidence.is_empty());
+    assert!(serde_json::from_str::<Plan>(r#"{"action":"shell","message":"x"}"#).is_err());
+    assert!(serde_json::from_str::<Plan>(r#"{"action":"help","exec":"x"}"#).is_err());
+}
+
+#[test]
+fn model_context_is_bounded_and_leaves_tool_contents_on_the_device() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    for _ in 0..20 {
+        ask(&mut chat, "lab 的 CPU", &hosts);
+    }
+    let mut prose = Plan::new(Action::Discuss);
+    prose.message = Some("用于解释的文字".repeat(250));
+    chat.apply(prose, "解释一下负载的原理", &hosts, "model")
+        .unwrap();
+    let context = chat.model_context(&hosts);
+    assert_eq!(chat.history().len(), 16);
+    assert_eq!(context["recent_dialogue"].as_array().unwrap().len(), 1);
+    assert!(
+        context["recent_dialogue"][0]["reply"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            <= 400
+    );
+    let wire = context.to_string();
+    for private in ["private SSH data", "70.0%", "5678901"] {
+        assert!(!wire.contains(private));
+    }
+    assert!(validate_question("   ").is_err());
+    assert!(chat
+        .apply(Plan::new(Action::Help), &"测".repeat(2000), &hosts, "local")
+        .is_err());
+    assert_eq!(chat.history().len(), 16);
+    let restored: Conversation =
+        serde_json::from_str(&serde_json::to_string(&chat).unwrap()).unwrap();
+    assert_eq!(restored.focus(), Some("lab"));
+}
+
+#[test]
+fn distinguishes_live_readings_from_general_technical_discussion() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    ask(&mut chat, "lab 的状态", &hosts);
+    let mut proposal = Plan::new(Action::Discuss);
+    proposal.message = Some("示例文字".into());
+    let live = chat
+        .apply(
+            proposal.clone(),
+            "它的 CPU 现在是什么状态？",
+            &hosts,
+            "model",
+        )
+        .unwrap();
+    assert_eq!(live.action, Action::InspectHost);
+    assert!(live.answer.contains("70.0%"));
+    assert!(!live.answer.contains("示例文字"));
+    let docs = chat
+        .apply(proposal, "什么是 CPU 使用率？", &hosts, "model")
+        .unwrap();
+    assert_eq!(docs.action, Action::Discuss);
+    assert!(docs.evidence.is_empty());
+    assert!(docs.answer.contains("示例文字"));
+    assert!(ask(&mut chat, "当前 127.0.0.3 的 CPU", &hosts)
+        .evidence
+        .is_empty());
+}
+
+#[test]
+fn an_explicit_unknown_target_never_reuses_the_previous_or_only_host() {
+    let only_lab = Fleet::from([("lab".into(), host(70.0, 12, false))]);
+    for hosts in [&only_lab, &fleet()] {
+        let mut chat = Conversation::default();
+        assert_eq!(ask(&mut chat, "CPU on lab?", hosts).evidence[0].host, "lab");
+        for q in [
+            "CPU on alpha?",
+            "memory for server alpha?",
+            "load of alpha?",
+        ] {
+            let turn = ask(&mut chat, q, hosts);
+            assert_eq!(turn.action, Action::Clarify, "{q}");
+            assert!(turn.evidence.is_empty(), "{q}");
+        }
+        assert_eq!(
+            ask(&mut chat, "CPU on this host?", hosts).evidence[0].host,
+            "lab"
+        );
+    }
+}
+
+#[test]
+fn defining_a_term_on_a_named_host_does_not_query_or_modify_it() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    for q in [
+        "lab 上的 CPU 使用率是什么意思？",
+        "lab 上的释放内存是什么意思？",
+    ] {
+        let turn = ask(&mut chat, q, &hosts);
+        assert_eq!(turn.action, Action::Discuss, "{q}");
+        assert!(turn.evidence.is_empty());
+    }
+    let live = ask(&mut chat, "lab 当前的 CPU 状态是什么？", &hosts);
+    assert_eq!(live.action, Action::InspectHost);
+    assert_eq!(live.evidence[0].host, "lab");
+    for q in [
+        "请在 lab 上释放内存",
+        "解释一下 CPU 原理，然后在 lab 上释放内存",
+    ] {
+        assert_eq!(ask(&mut chat, q, &hosts).action, Action::Unsupported, "{q}");
+    }
+}
+
+#[test]
+fn fleet_and_named_host_queries_include_the_requested_metric() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    let memory = ask(&mut chat, "所有服务器的可用内存是多少", &hosts);
+    assert_eq!(memory.action, Action::ListHosts);
+    assert_eq!(memory.evidence.len(), 3);
+    assert!(memory.answer.contains("12.00 GiB"));
+    assert!(memory.answer.contains("7.00 GiB"));
+    assert!(!memory.answer.contains("100.00 GiB"));
+    let cpu = ask(&mut chat, "lab 和 lab-gpu 的 CPU", &hosts);
+    assert_eq!(cpu.action, Action::ListHosts);
+    assert_eq!(cpu.evidence.len(), 2);
+    assert!(cpu.answer.contains("70.0%"));
+    assert!(cpu.answer.contains("12.0%"));
+    assert!(!cpu.answer.contains("offline"));
+}

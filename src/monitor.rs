@@ -2,7 +2,7 @@
 //! observations; rendering or hiding that view does not drive the probes.
 use crate::resources::{Counters, Resources};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -171,6 +171,22 @@ impl FleetMonitor {
             .expect("host observations poisoned")
             .snapshot();
         Some(result)
+    }
+
+    /// Take one fresh view per enrolled host for a read-only agent turn.
+    pub fn all_snapshots(&self) -> BTreeMap<String, HostStatus> {
+        let registry = self.registry.lock().expect("monitor registry poisoned");
+        registry
+            .hosts
+            .iter()
+            .map(|(host, sampler)| {
+                let state = sampler
+                    .observations
+                    .lock()
+                    .expect("host observations poisoned");
+                (host.clone(), state.snapshot())
+            })
+            .collect()
     }
 
     pub fn unsubscribe(&self, id: u64) {
