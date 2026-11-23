@@ -1,3 +1,4 @@
+use kagent_core::resources::{parse_counters, Counters, LINUX_PROC_PROBE};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::process::Stdio;
@@ -14,7 +15,7 @@ pub struct Terminal {
     screen: String,
 }
 
-fn ssh_args(host: &str, helper: &str) -> Result<Vec<String>, String> {
+pub(super) fn validate_host(host: &str) -> Result<(), String> {
     if host.is_empty()
         || host.len() > 255
         || host.starts_with('-')
@@ -24,12 +25,20 @@ fn ssh_args(host: &str, helper: &str) -> Result<Vec<String>, String> {
     {
         return Err("请输入 SSH 别名、主机名或 user@host".into());
     }
+    Ok(())
+}
+
+fn terminal_command(helper: &str) -> Result<String, String> {
     if helper.is_empty() || helper.len() > 4096 || helper.chars().any(char::is_control) {
         return Err("远端程序路径无效".into());
     }
     // OpenSSH passes the remote command through the login shell.
     let path = helper.replace('\'', "'\\''");
-    let remote = format!("python3 -B -- '{path}' terminals");
+    Ok(format!("python3 -B -- '{path}' terminals"))
+}
+
+fn ssh_args(host: &str, command: &str) -> Result<Vec<String>, String> {
+    validate_host(host)?;
     Ok([
         "-T",
         "-o",
@@ -44,7 +53,7 @@ fn ssh_args(host: &str, helper: &str) -> Result<Vec<String>, String> {
         "ConnectTimeout=5",
         "--",
         host,
-        &remote,
+        command,
     ]
     .into_iter()
     .map(str::to_owned)
@@ -60,15 +69,15 @@ async fn collect(stream: impl AsyncRead + Unpin, limit: usize) -> io::Result<Vec
     if bytes.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "SSH 输出超过终端快照上限",
+            "SSH 输出超过采集上限",
         ));
     }
     Ok(bytes)
 }
 
-pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
+async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("ssh");
-    cmd.args(ssh_args(host, helper)?)
+    cmd.args(ssh_args(host, command)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -81,7 +90,7 @@ pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         tokio::try_join!(
             ssh.wait(),
-            collect(stdout, 8 * 1024 * 1024),
+            collect(stdout, limit),
             collect(stderr, 64 * 1024)
         )
     })
@@ -95,6 +104,16 @@ pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
             detail.trim().chars().take(800).collect::<String>()
         ));
     }
+    Ok(data)
+}
+
+pub async fn read_counters(host: &str) -> Result<Counters, String> {
+    let data = read_ssh(host, LINUX_PROC_PROBE, 16 * 1024).await?;
+    parse_counters(std::str::from_utf8(&data).map_err(|_| "Linux 探针返回了无效文本")?)
+}
+
+pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
+    let data = read_ssh(host, &terminal_command(helper)?, 8 * 1024 * 1024).await?;
     serde_json::from_slice(&data)
         .map_err(|_| "远端返回的终端列表格式无效，请检查辅助程序版本".into())
 }
@@ -105,7 +124,11 @@ mod tests {
 
     #[test]
     fn host_is_one_destination_and_helper_is_a_literal_remote_path() {
-        let args = ssh_args("alice@server-a", "/srv/team's jobs/helper.py").unwrap();
+        let args = ssh_args(
+            "alice@server-a",
+            &terminal_command("/srv/team's jobs/helper.py").unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             &args[args.len() - 3..],
             [
