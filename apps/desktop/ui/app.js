@@ -1,6 +1,7 @@
 "use strict";
 
 const refreshDelay = 2000;
+const resourceReadDelay = 2000;
 const settingsKey = "kagent.terminals.hosts.v1";
 const defaultHelper = "remote/kagent_tmux.py";
 const panels = new Map();
@@ -15,9 +16,14 @@ function text(element, value) {
 }
 
 function updateLayout() {
-  const n = panels.size;
-  document.querySelector("#empty").hidden = n > 0;
-  text(document.querySelector("#count"), n ? `正在查看 ${n} 台服务器` : "尚未添加服务器");
+  const health = Array.from(panels.values(), p => p.root.dataset.health);
+  document.querySelector("#empty").hidden = panels.size > 0;
+  text(document.querySelector("#total"), String(panels.size));
+  text(document.querySelector("#healthy"), String(health.filter(state => state === "ok").length));
+  const count = health.filter(state => state === "error" || state === "stale").length;
+  const attention = document.querySelector("#attention");
+  text(attention, String(count));
+  attention.toggleAttribute("data-active", count > 0);
 }
 
 function saveHosts() {
@@ -26,6 +32,69 @@ function saveHosts() {
     localStorage.setItem(settingsKey, JSON.stringify(hosts));
   } catch {
     // Panels remain usable when browser storage is disabled or full.
+  }
+}
+
+function gib(bytes) {
+  if (!Number.isFinite(bytes)) return "—";
+  const value = bytes / 2 ** 30;
+  return value > 0 && value < 0.1 ? "<0.1" : value.toFixed(1);
+}
+
+function renderResources(panel, sample) {
+  const r = sample.resources;
+  const cpuKnown = Number.isFinite(r?.cpu_percent);
+  text(panel.cpu, cpuKnown ? r.cpu_percent.toFixed(1) : "—");
+  panel.cpuMeter.hidden = !cpuKnown;
+  if (cpuKnown) panel.cpuMeter.value = r.cpu_percent;
+  text(panel.mem, gib(r?.memory_available_bytes));
+  text(panel.memTotal, `总量 ${gib(r?.memory_total_bytes)} GiB`);
+  text(panel.load, Number.isFinite(r?.load_one) ? r.load_one.toFixed(2) : "—");
+  const last = Number.isFinite(sample.last_success_ms) ? new Date(sample.last_success_ms) : null;
+  text(panel.lastSuccess, last ? formatTime.format(last) : "—");
+  panel.lastSuccess.title = last ? last.toLocaleString("zh-CN") : "暂无成功样本";
+  const failed = sample.status === "degraded" || sample.status === "unreachable";
+  const normal = sample.status === "ok" && last !== null;
+  const health = failed ? "error" : sample.stale ? "stale" : normal ? "ok" : "pending";
+  let state = {ok: "采样正常", stale: "样本陈旧", pending: "待采样", error: "采样异常"}[health];
+  if (failed) {
+    state = sample.status === "unreachable" ? "采集通道不可达" : "采样异常";
+    if (sample.stale && last) state += " · 样本陈旧";
+  }
+  panel.root.dataset.health = health;
+  text(panel.resourceState, state);
+  panel.resourceError.hidden = !sample.error;
+  const failures = sample.consecutive_failures;
+  const prefix = failures > 0 ? `连续 ${failures} 次失败 · ` : "";
+  text(panel.resourceError, sample.error ? prefix + sample.error : "");
+  updateLayout();
+}
+
+function release(id) {
+  if (id != null) window.__TAURI__.core.invoke("unwatch_resources", {id}).catch(console.error);
+}
+
+async function readResources(panel) {
+  const active = () => panels.get(panel.host) === panel;
+  try {
+    if (panel.watchId == null) {
+      const id = await window.__TAURI__.core.invoke("watch_resources", {host: panel.host});
+      if (!active()) { release(id); return; }
+      panel.watchId = id;
+    }
+    const sample = await window.__TAURI__.core.invoke("resource_snapshot", {id: panel.watchId});
+    if (!active()) return;
+    if (sample == null) panel.watchId = null; // Backend registry was reset; subscribe on the next read.
+    renderResources(panel, sample ?? {status: "pending"});
+  } catch (error) {
+    if (!active()) return;
+    panel.root.dataset.health = "error";
+    text(panel.resourceState, "读取巡查状态失败");
+    text(panel.resourceError, String(error));
+    panel.resourceError.hidden = false;
+    updateLayout();
+  } finally {
+    if (active()) panel.resourceTimer = setTimeout(() => readResources(panel), resourceReadDelay);
   }
 }
 
@@ -88,7 +157,7 @@ async function refresh(panel) {
     renderJobs(panel, jobs);
     panel.root.dataset.state = jobs.length ? "live" : "idle";
     panel.failure.hidden = true;
-    text(panel.time, `采集 ${formatTime.format(new Date())}`);
+    text(panel.time, `终端快照 ${formatTime.format(new Date())}`);
   } catch (error) {
     if (panels.get(panel.host) !== panel) return;
     panel.root.dataset.state = "error";
@@ -112,6 +181,10 @@ function addHost(host, helper) {
   const find = selector => root.querySelector(selector);
   const panel = {
     host, helper, root, timer: null, busy: false, jobs: [], shownId: null,
+    watchId: null, resourceTimer: null,
+    cpu: find(".cpu"), cpuMeter: find(".cpu-meter"), mem: find(".mem"),
+    memTotal: find(".mem-total"), load: find(".load"), lastSuccess: find(".resource-stamp time"),
+    resourceError: find(".resource-error"), resourceState: find(".resource-state"),
     screen: find(".screen"), state: find(".state"), failure: find(".failure"),
     time: find(".sample-time"), picker: find(".jobs"), select: find("select"),
     info: find(".command"), directory: find(".directory"), command: find("code"),
@@ -128,7 +201,9 @@ function addHost(host, helper) {
   };
   find(".remove").onclick = () => {
     clearTimeout(panel.timer);
+    clearTimeout(panel.resourceTimer);
     panels.delete(host);
+    release(panel.watchId);
     root.remove();
     saveHosts();
     updateLayout();
@@ -137,6 +212,7 @@ function addHost(host, helper) {
   grid.append(root);
   updateLayout();
   refresh(panel);
+  readResources(panel);
 }
 
 function addDialog() {
@@ -175,3 +251,12 @@ try {
   // A malformed stored configuration leaves the add-host form available.
 }
 updateLayout();
+window.addEventListener("pagehide", event => {
+  if (event.persisted) return;
+  for (const panel of panels.values()) {
+    clearTimeout(panel.resourceTimer);
+    clearTimeout(panel.timer);
+    release(panel.watchId);
+  }
+  panels.clear();
+});

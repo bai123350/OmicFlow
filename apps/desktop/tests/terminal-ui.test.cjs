@@ -10,9 +10,17 @@ const {test} = require("node:test");
 function mockTransport() {
   localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([{host: "node-a"}, {host: "node-b"}]));
   window.requests = [];
+  window.resourceCalls = [];
+  window.released = [];
   window.__TAURI__ = {core: {invoke(name, args) {
-    if (name !== "terminal_snapshot") throw Error(name);
-    return new Promise((resolve, reject) => window.requests.push({...args, resolve, reject}));
+    if (name === "unwatch_resources") { window.released.push(args.id); return Promise.resolve(); }
+    if (name === "terminal_snapshot") {
+      return new Promise((resolve, reject) => window.requests.push({...args, resolve, reject}));
+    }
+    if (name === "watch_resources" || name === "resource_snapshot") {
+      return new Promise((resolve, reject) => window.resourceCalls.push({name, ...args, resolve, reject}));
+    }
+    throw Error(name);
   }}};
 }
 
@@ -25,10 +33,30 @@ async function exercise() {
     return window.requests.splice(index, 1)[0];
   };
   const job = (id, screen) => ({operation_id: id, session: "kagent-" + id, workdir: "/work", command: "echo ok", screen});
+  const takeResource = (name, key) => {
+    const index = window.resourceCalls.findIndex(q => q.name === name && (q.host ?? q.id) === key);
+    check(index >= 0, "No " + name + " request for " + key);
+    return window.resourceCalls.splice(index, 1)[0];
+  };
+  const sample = {
+    status: "ok", last_success_ms: Date.now(), stale: false, consecutive_failures: 0, error: null,
+    resources: {cpu_percent: 0, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: 3.5 * 2 ** 30, load_one: null},
+  };
   try {
     const a = panel("node-a");
     const b = panel("node-b");
     const oldRequest = next("node-a");
+    const originalWatchA = takeResource("watch_resources", "node-a");
+    takeResource("watch_resources", "node-b").resolve(7);
+    await Promise.resolve();
+    takeResource("resource_snapshot", 7).resolve(sample);
+    await Promise.resolve();
+    check(b.querySelector(".cpu").textContent === "0.0" && !b.querySelector("progress").hidden,
+      "zero CPU should be valid even while SSH terminal request is pending");
+    check(b.querySelector(".mem").textContent === "3.5" && b.querySelector(".load").textContent === "—",
+      "convert memory bytes to GiB and preserve missing field");
+    check(document.querySelector("#healthy").textContent === "1" && a.querySelector(".cpu").textContent === "—",
+      "summary and pending host");
     const boxA = a.getBoundingClientRect();
     const boxB = b.getBoundingClientRect();
     check(boxA.top === boxB.top && boxA.right <= boxB.left, "hosts should be visible side by side");
@@ -56,8 +84,33 @@ async function exercise() {
     oldRequest.resolve([job("old", "stale generation")]);
     await Promise.resolve();
     check(panel("node-a").querySelector(".screen").textContent === "latest generation", "removed host response corrupted new panel");
+    originalWatchA.resolve(1);
+    await Promise.resolve();
+    check(window.released.includes(1), "release the late subscription from removed panel");
+    takeResource("watch_resources", "node-a").resolve(2);
+    await Promise.resolve();
+    const oldSample = takeResource("resource_snapshot", 2);
+    panel("node-a").querySelector(".remove").click();
+    oldSample.resolve(sample);
+    await Promise.resolve();
+    check(window.released.includes(2) && document.querySelector("#healthy").textContent === "1", "release and discard stale snapshot");
+    document.querySelector("#add").click();
+    document.querySelector("#host").value = "node-a";
+    document.querySelector("#connect-form").requestSubmit();
     const saved = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1"));
     check(saved.length === 2 && saved.some(s => s.host === "node-a"), "persist host settings");
+    const until = Date.now() + 5000;
+    while (!window.resourceCalls.some(q => q.name === "resource_snapshot" && q.id === 7) && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    takeResource("resource_snapshot", 7).resolve({...sample, status: "unreachable", stale: true,
+      consecutive_failures: 3, error: "channel timeout"});
+    await Promise.resolve();
+    check(b.querySelector(".resource-state").textContent.includes("陈旧") &&
+      b.querySelector(".resource-error").textContent.includes("3") &&
+      b.querySelector(".mem").textContent === "3.5" &&
+      document.querySelector("#attention").textContent === "1" &&
+      document.querySelector("#healthy").textContent === "0", "failed samples retain and label last valid values");
     await fetch("/report", {method: "POST", body: "ok"});
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
