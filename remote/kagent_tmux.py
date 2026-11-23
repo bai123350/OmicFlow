@@ -1,0 +1,145 @@
+"""Linux-side tmux transport for a previously authorized foreground job."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+def state_root():
+    root = Path(os.environ.get("KAGENT_STATE_DIR", "~/.local/state/kagent/jobs"))
+    root = root.expanduser().absolute()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = root.stat()
+    if root.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("job state directory must be private and owned by the current user")
+    return root
+
+
+def check_id(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
+        raise ValueError("invalid operation ID")
+    return value
+
+
+def sync_directory(path):
+    directory_fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def write_json(path, data):
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("x", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    sync_directory(path.parent)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def worker(job_dir):
+    request = read_json(job_dir / "request.json")
+    # Even a second invocation of the internal entry point cannot start the job twice.
+    (job_dir / "worker.claim").touch(mode=0o600, exist_ok=False)
+    with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err:
+        try:
+            completed = subprocess.run(
+                request["argv"], cwd=request["workdir"], stdin=subprocess.DEVNULL,
+                stdout=out, stderr=err, check=False,
+            )
+            status = completed.returncode
+        except OSError as exc:
+            err.write(f"Cannot start job: {exc}\n".encode("utf-8", errors="replace"))
+            status = 127 if isinstance(exc, FileNotFoundError) else 126
+        for stream in (out, err):
+            stream.flush()
+            os.fsync(stream.fileno())
+        stdout_size = os.fstat(out.fileno()).st_size
+        stderr_size = os.fstat(err.fileno()).st_size
+    write_json(job_dir / "receipt.json", {
+        "operation_id": request["operation_id"],
+        "request_hash": request["request_hash"],
+        "exit_code": status if status >= 0 else 128 - status,
+        "stdout_size": stdout_size,
+        "stderr_size": stderr_size,
+    })
+    # The pane's sole command returns here. With the private tmux server's
+    # default remain-on-exit=off, tmux removes this pane and its session.
+
+
+def start(operation_id, workdir, argv):
+    directory = Path(workdir)
+    if not directory.is_absolute():
+        raise ValueError("workdir must be an absolute path on the remote host")
+    request = {"operation_id": operation_id, "workdir": str(directory.resolve()), "argv": argv}
+    digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode("utf-8")).hexdigest()
+    request["request_hash"] = digest
+    root = state_root()
+    job_dir = root / operation_id
+    session = "kagent-" + operation_id
+    # Keep duplicate starts from observing the gap between mkdir and request publication.
+    # This lock is held for tmux startup only, never for the lifetime of the command.
+    with (root / ".start.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if job_dir.exists():
+            recorded = job_dir / "request.json"
+            if not recorded.exists():
+                raise ValueError("operation was claimed but its request is missing; reconcile it")
+            if read_json(recorded)["request_hash"] != digest:
+                raise ValueError("operation ID already belongs to a different request")
+            return {"operation_id": operation_id, "session": session, "reused": True}
+
+        if not directory.is_dir():
+            raise ValueError("remote workdir does not exist or is not a directory")
+        tmux = shutil.which("tmux")
+        if tmux is None:
+            raise ValueError("this job requires tmux on the remote host")
+        job_dir.mkdir(mode=0o700)
+        sync_directory(root)
+        write_json(job_dir / "request.json", request)
+        for name in ("stdout.log", "stderr.log"):
+            (job_dir / name).touch(mode=0o600, exist_ok=False)
+        subprocess.run(
+            [tmux, "-L", "kagent", "-f", "/dev/null", "new-session", "-d",
+             "-s", session, sys.executable, str(Path(__file__).resolve()), "_worker", str(job_dir)],
+            check=True, stdin=subprocess.DEVNULL,
+        )
+        write_json(job_dir / "launched.json", {"operation_id": operation_id, "session": session})
+    return {"operation_id": operation_id, "session": session, "reused": False}
+
+
+def main(args):
+    os.umask(0o077)
+    if len(args) >= 4 and args[0] == "start":
+        print(json.dumps(start(check_id(args[1]), args[2], args[3:])), flush=True)
+    elif len(args) in (2, 4) and args[0] == "follow":
+        from kagent_follow import follow
+        job_dir = state_root() / check_id(args[1])
+        if not job_dir.is_dir():
+            raise ValueError("no job record for this operation ID")
+        out_offset, err_offset = map(int, args[2:]) if len(args) == 4 else (0, 0)
+        follow(job_dir, out_offset, err_offset)
+    elif len(args) == 2 and args[0] == "_worker":
+        worker(Path(args[1]))
+    else:
+        raise ValueError("usage: start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"kagent-tmux: {error}", file=sys.stderr)
+        sys.exit(1)

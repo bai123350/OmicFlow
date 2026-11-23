@@ -1,0 +1,121 @@
+"""Stream one tmux job's append-only logs as resumable JSON lines."""
+
+import base64
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+
+def _emit(event):
+    print(json.dumps(event, separators=(",", ":")), flush=True)
+
+
+def _receipt(job_dir):
+    try:
+        with (job_dir / "receipt.json").open(encoding="utf-8") as receipt:
+            data = json.load(receipt)
+    except FileNotFoundError:
+        return None
+    if not isinstance(data, dict) or type(data.get("exit_code")) is not int:
+        raise ValueError("invalid job receipt: expected an integer exit_code")
+    for key in ("stdout_size", "stderr_size"):
+        if type(data.get(key)) is not int or data[key] < 0:
+            raise ValueError(f"invalid job receipt: expected a non-negative {key}")
+    with (job_dir / "request.json").open(encoding="utf-8") as request_file:
+        request = json.load(request_file)
+    if (not isinstance(request, dict)
+            or data.get("operation_id") != job_dir.name
+            or request.get("operation_id") != job_dir.name
+            or not request.get("request_hash")
+            or data.get("request_hash") != request["request_hash"]):
+        raise ValueError("job receipt does not match the recorded request")
+    return data
+
+
+def _session_available(job_dir):
+    try:
+        probe = subprocess.run(
+            ["tmux", "-L", "kagent", "has-session", "-t", "=kagent-" + job_dir.name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
+def follow(job_dir, out_offset=0, err_offset=0):
+    """Flush each available chunk and its byte range, then the final status."""
+    job_dir = Path(job_dir)
+    if not job_dir.is_dir():
+        raise FileNotFoundError(f"unknown job directory: {job_dir}")
+    offsets = {"stdout": out_offset, "stderr": err_offset}
+    if any(type(value) is not int or value < 0 for value in offsets.values()):
+        raise ValueError("log offsets must be non-negative integers")
+
+    launch_deadline = time.monotonic() + 10
+    next_probe = 0
+    streams = {}
+    receipt = None
+    with ExitStack() as files:
+        while True:
+            # Observing the receipt before reading ensures both logs have been
+            # drained past their last write before a finished event is emitted.
+            if receipt is None:
+                receipt = _receipt(job_dir)
+            emitted = False
+            for name, offset in offsets.items():
+                if name not in streams:
+                    try:
+                        stream = (job_dir / (name + ".log")).open("rb", buffering=0)
+                    except FileNotFoundError:
+                        if receipt is not None:
+                            raise ValueError(f"finished job has no {name} log")
+                        continue
+                    streams[name] = files.enter_context(stream)
+                    stream.seek(offset)
+                stream = streams[name]
+                size = os.fstat(stream.fileno()).st_size
+                if receipt is not None and size != receipt[name + "_size"]:
+                    raise ValueError(f"{name} log size does not match the job receipt")
+                if offset > size:
+                    raise ValueError(f"{name} cursor exceeds the log size")
+                chunk = stream.read(32 * 1024)
+                if chunk:
+                    next_offset = offset + len(chunk)
+                    _emit({
+                        "type": "output",
+                        "stream": name,
+                        "offset": offset,
+                        "next_offset": next_offset,
+                        "data": base64.b64encode(chunk).decode("ascii"),
+                    })
+                    offsets[name] = next_offset
+                    emitted = True
+            if emitted:
+                continue
+
+            cursors = {"stdout_offset": offsets["stdout"], "stderr_offset": offsets["stderr"]}
+            if receipt is not None:
+                if any(offset != receipt[name + "_size"] for name, offset in offsets.items()):
+                    raise ValueError("logs ended before the recorded sizes")
+                _emit({"type": "finished", "exit_code": receipt["exit_code"], **cursors})
+                return
+            now = time.monotonic()
+            if now >= next_probe:
+                next_probe = now + 2
+                launched = (job_dir / "launched.json").exists()
+                if (launched or now >= launch_deadline) and not _session_available(job_dir):
+                    # The worker may have published its receipt during the probe.
+                    receipt = _receipt(job_dir)
+                    if receipt is not None:
+                        continue
+                    reason = "session_unavailable" if launched else "launch_unconfirmed"
+                    _emit({"type": "unknown", "reason": reason, **cursors})
+                    return
+            time.sleep(0.1)
