@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kagent · 服务器终端</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="appbar">
+    <span class="wordmark"><span class="brand-icon" aria-hidden="true">›_</span>Kagent</span>
+    <span class="appbar-divider"></span>
+    <span>运维工作台</span>
+  </header>
+  <main>
+    <header class="toolbar">
+      <div>
+        <h1>服务器终端</h1>
+        <p id="count">尚未添加服务器</p>
+      </div>
+      <button class="primary" id="add" type="button"><span aria-hidden="true">＋</span> 添加服务器</button>
+    </header>
+    <section id="panels" aria-label="服务器命令行"></section>
+    <section id="empty">
+      <span class="empty-icon" aria-hidden="true">›_</span>
+      <h2>连接第一台服务器</h2>
+      <p>通过 SSH 连接后，每台服务器的 tmux 命令行将在这里并排显示。</p>
+      <button id="empty-add" type="button">添加服务器</button>
+    </section>
+  </main>
+  <dialog id="connection" aria-labelledby="dialog-title">
+    <form id="connect-form">
+      <h2 id="dialog-title">添加服务器</h2>
+      <label for="host">SSH 主机</label>
+      <input id="host" name="host" required autofocus autocomplete="off" spellcheck="false" placeholder="如 gpu-01 或 user@server">
+      <label for="helper">远端辅助程序路径</label>
+      <input id="helper" name="helper" required spellcheck="false" value="remote/kagent_tmux.py">
+      <p class="hint">填写绝对路径或相对 SSH 登录目录的路径。</p>
+      <p id="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="cancel">取消</button>
+        <button type="submit" class="primary">连接</button>
+      </div>
+    </form>
+  </dialog>
+  <template id="panel-template">
+    <article class="host-panel">
+      <header class="panel-header">
+        <div class="identity">
+          <span class="status-dot" aria-hidden="true"></span>
+          <h2 class="host-name"></h2>
+        </div>
+        <div class="tools">
+          <button class="refresh" type="button">刷新</button>
+          <button class="remove" type="button" title="移除此面板，远端作业继续运行">移除</button>
+        </div>
+      </header>
+      <div class="status-row"><span class="state"></span><span class="sample-time"></span></div>
+      <p class="failure" hidden></p>
+      <div class="jobs" hidden><label>作业 <select></select></label></div>
+      <div class="command" hidden>
+        <span class="directory"></span>
+        <div class="command-line"><span aria-hidden="true">$</span> <code></code></div>
+      </div>
+      <pre class="screen" tabindex="0" aria-label="终端输出"></pre>
+    </article>
+  </template>
+</body>
+</html>

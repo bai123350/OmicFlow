@@ -62,6 +62,11 @@ class TmuxJobTest(unittest.TestCase):
         self.assertTrue(result.stdout, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    def terminals(self, env):
+        result = subprocess.run([sys.executable, str(HELPER), "terminals"], env=env,
+                                capture_output=True, timeout=TIMEOUT, check=True)
+        return json.loads(result.stdout)
+
     def assert_transcript(self, events, stdout, stderr, code, start=(0, 0)):
         streams = {"stdout": bytearray(), "stderr": bytearray()}
         offsets = dict(zip(streams, start))
@@ -167,6 +172,76 @@ os.write(1, b'\\x00\\xff' + sys.argv[1].encode())
         self.assert_transcript(self.follow(), b"\x00\xff" + text.encode(), b"", 0)
         self.assertEqual((self.work / "written here").read_bytes(), text.encode())
         self.assertFalse((self.work / "unexpected").exists())
+        self.assert_job_closed()
+
+    def test_terminals_show_each_hosts_own_live_command_and_streams(self):
+        # Reuse the operation ID across two isolated host state/socket directories.
+        # Output comes from a file, so printing the command alone cannot pass.
+        host_b = self.work.parent / "host-b"
+        host_b.mkdir()
+        sockets_b = host_b / "sockets"
+        sockets_b.mkdir(mode=0o700)
+        env_b = dict(self.env, TMUX_TMPDIR=str(sockets_b), KAGENT_STATE_DIR=str(host_b / "state"))
+        self.addCleanup(subprocess.run, ["tmux", "-L", "kagent", "kill-session",
+                                        "-t", "=" + self.session], env=env_b, capture_output=True)
+        hosts = [(self.env, self.work, "cobalt-sample"), (env_b, host_b, "amber-sample")]
+        script = """
+from pathlib import Path
+import os, time
+value = Path('sample.txt').read_bytes()
+os.write(1, b'out-' + value + b'\\n')
+os.write(2, b'err-' + value + b'\\n')
+limit = time.monotonic() + 30
+while not Path('finish').exists() and time.monotonic() < limit:
+    time.sleep(0.05)
+"""
+        for env, work, value in hosts:
+            # Host A also has a live unrelated tmux session.
+            self.assertEqual(self.terminals(env), [])
+            (work / "visible_job.py").write_text(script, encoding="utf-8")
+            (work / "sample.txt").write_text(value, encoding="ascii")
+            subprocess.run(self.command("start", work, sys.executable, "visible_job.py"),
+                           env=env, capture_output=True, timeout=TIMEOUT, check=True)
+
+        for env, work, value in hosts:
+            with self.subTest(host=value):
+                output, diagnostic = "out-" + value, "err-" + value
+                deadline = time.monotonic() + TIMEOUT
+                while True:
+                    rows = self.terminals(env)
+                    if (len(rows) == 1 and output in rows[0]["screen"]
+                            and diagnostic in rows[0]["screen"]):
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail(f"missing live terminal output for {value}: {rows}")
+                    time.sleep(0.05)
+                row = rows[0]
+                self.assertEqual((row["operation_id"], row["session"]), (self.op, self.session))
+                self.assertEqual(row["workdir"], str(work))
+                self.assertIn("visible_job.py", row["command"])
+                # Also inspect tmux itself while the job is blocked, so a
+                # synthesized dashboard screen cannot hide an empty pane.
+                pane = subprocess.run(["tmux", "-L", "kagent", "capture-pane", "-p", "-J",
+                                       "-S", "-", "-t", "=" + self.session + ":"],
+                                      env=env, capture_output=True, text=True,
+                                      timeout=TIMEOUT, check=True).stdout
+                for screen in (pane, row["screen"]):
+                    self.assertIn("visible_job.py", screen)
+                    self.assertIn(output, screen)
+                    self.assertIn(diagnostic, screen)
+                    for _, _, other in hosts:
+                        if other != value:
+                            self.assertNotIn(other, screen)
+                (work / "finish").touch()
+                result = subprocess.run(self.command("follow"), env=env,
+                                        capture_output=True, timeout=TIMEOUT, check=True)
+                self.assert_transcript([json.loads(line) for line in result.stdout.splitlines()],
+                                       (output + "\n").encode(), (diagnostic + "\n").encode(), 0)
+                deadline = time.monotonic() + TIMEOUT
+                while self.terminals(env):
+                    if time.monotonic() >= deadline:
+                        self.fail(f"finished job still visible on {value}")
+                    time.sleep(0.05)
         self.assert_job_closed()
 
     def test_missing_terminal_receipt_stays_unknown(self):

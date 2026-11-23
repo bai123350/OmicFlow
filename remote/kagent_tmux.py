@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from kagent_terminal import PaneDisplay, command_line, no_server, tmux_query
+
 
 def state_root():
     root = Path(os.environ.get("KAGENT_STATE_DIR", "~/.local/state/kagent/jobs"))
@@ -53,7 +55,7 @@ def worker(job_dir):
     request = read_json(job_dir / "request.json")
     # Even a second invocation of the internal entry point cannot start the job twice.
     (job_dir / "worker.claim").touch(mode=0o600, exist_ok=False)
-    with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err:
+    with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err, PaneDisplay(job_dir, request):
         try:
             completed = subprocess.run(
                 request["argv"], cwd=request["workdir"], stdin=subprocess.DEVNULL,
@@ -111,19 +113,59 @@ def start(operation_id, workdir, argv):
         write_json(job_dir / "request.json", request)
         for name in ("stdout.log", "stderr.log"):
             (job_dir / name).touch(mode=0o600, exist_ok=False)
-        subprocess.run(
+        launched = subprocess.run(
             [tmux, "-L", "kagent", "-f", "/dev/null", "new-session", "-d",
-             "-s", session, sys.executable, str(Path(__file__).resolve()), "_worker", str(job_dir)],
-            check=True, stdin=subprocess.DEVNULL,
+             "-P", "-F", "#{pane_id}", "-s", session,
+             sys.executable, str(Path(__file__).resolve()), "_worker", str(job_dir)],
+            check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
         )
-        write_json(job_dir / "launched.json", {"operation_id": operation_id, "session": session})
+        write_json(job_dir / "launched.json", {
+            "operation_id": operation_id, "session": session, "pane_id": launched.stdout.strip(),
+        })
     return {"operation_id": operation_id, "session": session, "reused": False}
+
+
+def terminals():
+    root = state_root()
+    panes = tmux_query("list-panes", "-a", "-F", "#{session_name}:#{pane_id}")
+    if panes.returncode:
+        if no_server(panes):
+            return []
+        raise ValueError(panes.stderr.decode(errors="replace").strip())
+    result = []
+    for line in panes.stdout.decode(errors="replace").splitlines():
+        match = re.fullmatch(r"(kagent-([A-Za-z0-9][A-Za-z0-9_-]{0,63})):(%[0-9]+)", line)
+        if not match:
+            continue
+        session, operation, pane_id = match.groups()
+        job_dir = root / operation
+        if (job_dir / "receipt.json").exists():
+            continue
+        try:
+            request = read_json(job_dir / "request.json")
+            launch = read_json(job_dir / "launched.json")
+        except FileNotFoundError:
+            continue
+        if (request["operation_id"] != operation or launch["session"] != session
+                or launch.get("pane_id", pane_id) != pane_id):
+            continue
+        capture = tmux_query("capture-pane", "-p", "-J", "-S", "-80", "-t", pane_id)
+        if capture.returncode:
+            if no_server(capture) or b"can't find pane" in capture.stderr:
+                continue  # A short job may exit between listing and capture.
+            raise ValueError(capture.stderr.decode(errors="replace").strip())
+        screen = capture.stdout.rstrip().decode("utf-8", errors="replace")[-16384:]
+        result.append({"operation_id": operation, "session": session, "workdir": request["workdir"],
+                       "command": command_line(request["argv"]), "screen": screen})
+    return sorted(result, key=lambda job: job["operation_id"])
 
 
 def main(args):
     os.umask(0o077)
     if len(args) >= 4 and args[0] == "start":
         print(json.dumps(start(check_id(args[1]), args[2], args[3:])), flush=True)
+    elif args == ["terminals"]:
+        print(json.dumps(terminals()), flush=True)
     elif len(args) in (2, 4) and args[0] == "follow":
         from kagent_follow import follow
         job_dir = state_root() / check_id(args[1])
@@ -134,12 +176,12 @@ def main(args):
     elif len(args) == 2 and args[0] == "_worker":
         worker(Path(args[1]))
     else:
-        raise ValueError("usage: start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
+        raise ValueError("usage: terminals | start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"kagent-tmux: {error}", file=sys.stderr)
         sys.exit(1)

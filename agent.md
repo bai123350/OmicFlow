@@ -32,7 +32,10 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 - 在每台服务器上，Kagent 开启的用户终端和作业命令都在专属 tmux 会话中运行。绑定使用服务器 ID、执行账号和操作 ID。SSH 负责传输、启动 tmux 和读取状态。缺少 tmux 时将该节点标记为无法执行终端作业。
 - 断开查看或 SSH 掉线时让作业继续运行。正常结束或失败后，先保存原始退出码和剩余输出，再让作业窗格退出，关闭该操作自己的会话；其他任务和用户会话继续运行。意外失去会话且无终态回执时显示“待核对”。
 - Agent 在作业运行期间接收 stdout、stderr、新的字节偏移和关键错误提示。stderr、警告或含 error 的文字触发即时关注，终态以回执和产物验收为准。重连从已确认偏移续读。作业自身缓冲的输出从其实际写出时开始跟踪。
-- 第一项可单独验证的能力是非交互前台作业。在已配置的 Linux 账号上，远端辅助程序以 `python3 remote/kagent_tmux.py start OP /absolute/workdir PROGRAM [ARG ...]` 启动作业，以 `follow OP [STDOUT_OFFSET STDERR_OFFSET]` 跟踪同一操作。Rust 入口 `job_output::follow_output` 将跟踪通道转成逐块事件。交互式终端、SSH 客户端及桌面订阅在后续独立增量中接入。
+- 在已配置的 Linux 账号上，远端辅助程序以 `python3 remote/kagent_tmux.py start OP /absolute/workdir PROGRAM [ARG ...]` 启动非交互前台作业，以 `follow OP [STDOUT_OFFSET STDERR_OFFSET]` 跟踪同一操作。Rust 入口 `job_output::follow_output` 将跟踪通道转成逐块事件。
+- Windows 桌面在一个窗口内为每台服务器保留独立的只读终端栏，同时显示运行中的命令、目录和 tmux 屏幕。每栏在上次读取结束约两秒后刷新；可切换同机作业，空闲或失联时标出状态并保留已看到的末屏。移除面板只停止观察。短于刷新间隔的作业可能不出现在列表中，完整输出仍通过作业回执和 `follow` 查看。
+
+**运行桌面终端。** 在项目根目录运行 `cargo run --locked -p kagent-desktop`。连接使用 Windows OpenSSH，先在同一账号下确认目标主机指纹并配置可非交互登录的 SSH 密钥或代理。非默认端口、跳板机等可写在 OpenSSH 配置的主机别名中。将本版本 `remote/` 下的三个 Python 文件放在服务器同一目录，作业和查看器使用同一远端账号及状态目录。在窗口中选择“添加服务器”，输入别名或 `user@host`，填写远端 `kagent_tmux.py` 的绝对路径或相对登录目录的路径。继续添加服务器即可并排查看。
 
 ## 多模型接入
 
@@ -146,3 +149,5 @@ trait JobBackend {
 每个增量只交付一个能单独演示的行为。改动调度、远端执行、输出跟踪或恢复逻辑时，复跑已有核心回归，并针对本次变化加入可重复的故障场景。tmux 作业至少验证运行中输出、失败退出码、断线续读和会话隔离；记录真实环境与尚未联调的边界。
 
 本阶段的固定回归入口为 `cargo test --locked` 和 Linux 上的 `python3 tests/test_tmux_job.py -v`。有 Linux tmux 环境时，加跑 `cargo test --locked --test live_protocol -- --ignored`。在 Windows 上为该测试设置 `KAGENT_TEST_WSL_DISTRO` 为测试用 Ubuntu 发行版名。端到端用例要求 Rust 收到运行中的错误事件并确认，Linux 作业才按预期退出。
+
+桌面端调整后运行 `cargo test --locked -p kagent-desktop` 和 `node --test apps/desktop/tests/terminal-ui.test.cjs`，分别验证 SSH 命令构造与同窗多栏交互。后者在安装 Edge 的 Windows 上使用隔离的浏览器实例。
