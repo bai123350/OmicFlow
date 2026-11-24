@@ -1,0 +1,8 @@
+//! Application-level agent contract shared by the desktop and future clients.
+pub mod execution;
+pub mod memory;
+pub mod node;
+pub mod research;
+mod runtime;
+pub mod workflow;
+pub use runtime::{respond, AgentServices};

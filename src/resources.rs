@@ -1,4 +1,4 @@
-//! Linux host resource samples. CPU is an interval measurement across two samples.
+//! Host resource samples. CPU is an interval measurement across two samples.
 
 use serde::Serialize;
 
@@ -25,6 +25,7 @@ pub struct Resources {
 
 #[derive(Clone, Debug, Default)]
 pub struct Counters {
+    local_windows: bool,
     boot_id: Option<String>,
     boot_time: Option<u64>,
     cpu: Option<CpuTicks>,
@@ -118,10 +119,52 @@ pub fn parse_counters(raw: &str) -> Result<Counters, String> {
 }
 
 impl Counters {
+    /// GetSystemTimes counts idle time as part of kernel time. Normalize its
+    /// three counters before reusing the interval calculation for the dashboard.
+    /// Local samples live only in this process and cannot span a Windows reboot.
+    pub fn from_windows(
+        idle_kernel_user: Option<[u64; 3]>,
+        logical_cpus: Option<u32>,
+        physical_memory_bytes: Option<(u64, u64)>,
+    ) -> Result<Self, String> {
+        let cpu = idle_kernel_user.and_then(|[idle, kernel, user]| {
+            Some(CpuTicks([
+                user,
+                0,
+                kernel.checked_sub(idle)?,
+                idle,
+                0,
+                0,
+                0,
+                0,
+            ]))
+        });
+        let memory = physical_memory_bytes.filter(|(total, _)| *total > 0);
+        if cpu.is_none() && memory.is_none() {
+            return Err("未读取到有效的 Windows 本机资源数据".into());
+        }
+        Ok(Self {
+            local_windows: true,
+            cpu,
+            readings: Resources {
+                logical_cpus: logical_cpus.filter(|n| *n > 0),
+                memory_total_bytes: memory.map(|(total, _)| total),
+                memory_available_bytes: memory
+                    .filter(|(total, avail)| avail <= total)
+                    .map(|(_, avail)| avail),
+                ..Resources::default()
+            },
+            ..Self::default()
+        })
+    }
+
     pub fn resources(&self, previous: Option<&Self>) -> Resources {
         let mut result = self.readings.clone();
         result.cpu_percent = previous.and_then(|prev| {
             let same_boot = match (&self.boot_id, &prev.boot_id) {
+                _ if self.local_windows || prev.local_windows => {
+                    self.local_windows && prev.local_windows
+                }
                 (Some(now), Some(before)) => now == before,
                 _ => self.boot_time.is_some() && self.boot_time == prev.boot_time,
             };
@@ -137,6 +180,35 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_intervals_exclude_idle_from_kernel_and_never_invent_a_load_average() {
+        let prev = Counters::from_windows(Some([100, 120, 50]), Some(4), None).unwrap();
+        let now = Counters::from_windows(Some([110, 145, 65]), Some(4), Some((8000, 500))).unwrap();
+        assert_eq!(now.resources(None).cpu_percent, None);
+        let data = now.resources(Some(&prev));
+        assert_eq!(data.cpu_percent, Some(75.0));
+        assert_eq!(
+            (
+                data.logical_cpus,
+                data.memory_total_bytes,
+                data.memory_available_bytes,
+                data.load_one
+            ),
+            (Some(4), Some(8000), Some(500), None)
+        );
+        assert_eq!(now.resources(Some(&now)).cpu_percent, None);
+        let linux = parse_counters("cpu 1 2 3 4\nlogical_cpus 4\nboot_id local").unwrap();
+        assert_eq!(now.resources(Some(&linux)).cpu_percent, None);
+        assert!(Counters::from_windows(Some([100, 80, 50]), Some(4), None).is_err());
+        let mem_only = Counters::from_windows(None, Some(4), Some((800, 801)))
+            .unwrap()
+            .resources(Some(&now));
+        assert_eq!(
+            (mem_only.cpu_percent, mem_only.memory_available_bytes),
+            (None, None)
+        );
+    }
 
     #[test]
     fn proc_fields_and_interval_cpu_ignore_double_counted_guests() {

@@ -1,4 +1,5 @@
 //! Route explicitly requested, predefined jobs to monitored Linux SSH hosts.
+use crate::agent::node::{can_run_remote_jobs, LOCAL_WINDOWS};
 use crate::monitor::{Availability, HostStatus};
 use crate::resources::Resources;
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,7 @@ pub struct Assignment {
 const REQUEST_HELP: &str = "请说明任务和远端绝对工作目录。例如「在 /srv/project 执行目录巡检」「在 gpu-01 的 /data 执行磁盘用量检查」或「在所有服务器的 /data 执行目录巡检」。含中文、空格或特殊字符的路径请用引号括起。";
 
 impl JobKind {
-    fn from_instruction(text: &str) -> Option<Self> {
+    pub(crate) fn from_instruction(text: &str) -> Option<Self> {
         let text = text.trim();
         let operation = ["执行", "运行", "进行", "做", "查看", "检查", "列出"]
             .iter()
@@ -130,7 +131,7 @@ pub fn parse_request(question: &str) -> Result<Option<JobRequest>, String> {
     }))
 }
 
-fn split_workdir(text: &str) -> Option<(&str, &str, &str)> {
+pub(crate) fn split_workdir(text: &str) -> Option<(&str, &str, &str)> {
     let (before, rest) = text.split_at(text.find('/')?);
     for (open, close) in [('"', '"'), ('\'', '\''), ('“', '”'), ('`', '`')] {
         if let Some(before) = before.strip_suffix(open) {
@@ -176,12 +177,13 @@ fn parse_target(text: &str) -> Option<Target> {
                     .or_else(|| token.strip_prefix("服务器"))
                     .unwrap_or(token)
                     .trim();
-                if name.len() > 255
-                    || !name.bytes().any(|b| b.is_ascii_alphanumeric())
-                    || name.starts_with('-')
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-@:[]".contains(&b))
+                if name != LOCAL_WINDOWS
+                    && (name.len() > 255
+                        || !name.bytes().any(|b| b.is_ascii_alphanumeric())
+                        || name.starts_with('-')
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-@:[]".contains(&b)))
                 {
                     return None;
                 }
@@ -235,7 +237,7 @@ impl Candidate<'_> {
     }
 }
 
-/// The caller supplies enrolled remote Linux nodes, sampled now, and reserves
+/// The caller supplies the enrolled fleet, sampled now, and reserves
 /// the selected node before dispatch. In auto mode later entries can be tried
 /// when the preferred node fails a read-only directory/capability preflight.
 pub fn candidates(
@@ -249,13 +251,16 @@ pub fn candidates(
         Target::Hosts(names) if !names.is_empty() => names,
         Target::Hosts(_) | Target::Focused => return Err("请指明要分配任务的服务器。".into()),
     };
+    if requested.iter().any(|name| !can_run_remote_jobs(name)) {
+        return Err("本机仅支持资源监测与资料调研，请选择 Linux 服务器执行远端作业。".into());
+    }
     if let Some(name) = requested.iter().find(|name| !sources.contains_key(*name)) {
         return Err(format!("尚未登记服务器 {name}，任务未分配。"));
     }
     let mut unavailable = Vec::new();
     let mut eligible = Vec::new();
     for (name, state) in sources {
-        if !requested.is_empty() && !requested.contains(name) {
+        if !can_run_remote_jobs(name) || !requested.is_empty() && !requested.contains(name) {
             continue;
         }
         let sample = state.resources.as_ref().filter(|_| {

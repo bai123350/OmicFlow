@@ -1,0 +1,109 @@
+use super::{
+    memory,
+    workflow::{parse_workflow, WorkflowPlan},
+};
+use crate::{
+    chat::{validate_question, Action, ChatTurn, Conversation, Plan},
+    monitor::HostStatus,
+};
+use serde_json::Value;
+use std::{collections::BTreeMap, future::Future};
+
+/// Application ports. Only an explicit, locally parsed workflow reaches dispatch.
+/// Model adapters return a conversation plan and have no execution capability.
+pub trait AgentServices: Sync {
+    fn snapshots(&self) -> BTreeMap<String, HostStatus>;
+    fn load(&self) -> impl Future<Output = Result<(i64, Conversation), String>> + Send;
+    fn save(
+        &self,
+        revision: i64,
+        conversation: Conversation,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn memory(
+        &self,
+        question: &str,
+    ) -> impl Future<Output = Result<Option<ChatTurn>, String>> + Send;
+    fn local_research(
+        &self,
+        question: &str,
+    ) -> impl Future<Output = Result<Option<ChatTurn>, String>> + Send;
+    fn receipt_query(
+        &self,
+        question: &str,
+    ) -> impl Future<Output = Result<Option<ChatTurn>, String>> + Send;
+    fn dispatch(
+        &self,
+        id: &str,
+        question: &str,
+        plan: Result<WorkflowPlan, String>,
+    ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
+    fn propose(
+        &self,
+        question: &str,
+        context: Value,
+    ) -> impl Future<Output = Result<Option<Plan>, String>> + Send;
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// Shared entry point for a user turn. The revision is acquired before requesting
+/// model context so a concurrent clear or memory change invalidates the response.
+pub async fn respond(
+    services: &impl AgentServices,
+    question: &str,
+    request_id: Option<&str>,
+) -> Result<ChatTurn, String> {
+    let question = validate_question(question)?;
+    if let Some(turn) = services.memory(question).await? {
+        return Ok(turn);
+    }
+    if !memory::is_scoped_discussion(question) {
+        if let Some(turn) = services.receipt_query(question).await? {
+            return Ok(turn);
+        }
+        if let Some(turn) = services.local_research(question).await? {
+            return Ok(turn);
+        }
+        let task = match parse_workflow(question) {
+            Ok(None) => None,
+            Ok(Some(plan)) => Some(Ok(plan)),
+            Err(reason) => Some(Err(reason)),
+        };
+        if let Some(plan) = task {
+            let id = request_id
+                .filter(|id| valid_id(id))
+                .ok_or("任务需要有效的请求编号，请刷新对话后重新发送。")?;
+            return services.dispatch(id, question, plan).await;
+        }
+    }
+    let (revision, mut conversation) = services.load().await?;
+    let mut sources = services.snapshots();
+    let mut plan = conversation.local_plan(question, &sources);
+    let mut mode = "local";
+    let local_monitor_missing = question.contains(super::node::LOCAL_WINDOWS)
+        && !sources.contains_key(super::node::LOCAL_WINDOWS);
+    if plan.action == Action::Discuss || (plan.action == Action::Clarify && !local_monitor_missing)
+    {
+        if let Some(proposal) = services
+            .propose(question, conversation.model_context(&sources))
+            .await?
+        {
+            // New samples or a disconnected host must be visible after inference.
+            sources = services.snapshots();
+            plan = proposal;
+            mode = "model";
+        }
+    }
+    let turn = conversation.apply(plan, question, &sources, mode)?;
+    services.save(revision, conversation).await?;
+    Ok(turn)
+}

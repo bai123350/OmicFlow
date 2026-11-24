@@ -1,17 +1,21 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod agent_memory;
+mod agent_service;
 mod chat_model;
 mod chat_store;
 mod diagnosis;
 mod dispatcher;
 mod evidence_store;
 mod job_store;
+mod local_research;
 mod snapshot;
+mod windows_monitor;
 
 use chat_store::ChatStore;
 use dispatcher::Dispatcher;
-use kagent_core::chat::{validate_question, Action, ChatTurn};
-use kagent_core::dispatch::parse_request;
+use kagent_core::agent::respond;
+use kagent_core::chat::ChatTurn;
 use kagent_core::monitor::{FleetMonitor, HostStatus};
 use tauri::{Manager, State};
 
@@ -45,6 +49,18 @@ async fn watch_resources(
     });
     paths.insert(id, (host, helper));
     Ok(id)
+}
+
+#[tauri::command]
+async fn watch_local_resources(fleet: State<'_, FleetMonitor>) -> Result<u64, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("本机资源监测目前支持 Windows。".into());
+    }
+    Ok(
+        fleet.subscribe(kagent_core::agent::node::LOCAL_WINDOWS.into(), |_| {
+            windows_monitor::read_counters()
+        }),
+    )
 }
 
 #[tauri::command]
@@ -90,49 +106,12 @@ async fn chat_send(
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
 ) -> Result<ChatTurn, String> {
-    let question = validate_question(&question)?;
-    if diagnosis::is_diagnosis(question) {
-        return diagnosis::diagnose(question, &store).await;
-    }
-    if dispatcher::asks_job_report(question) {
-        return dispatcher::report(question, &store).await;
-    }
-    let task = parse_request(question);
-    if !matches!(task, Ok(None)) {
-        let id = request_id
-            .as_deref()
-            .filter(|id| {
-                id.len() == 36
-                    && id.bytes().enumerate().all(|(i, b)| {
-                        if matches!(i, 8 | 13 | 18 | 23) {
-                            b == b'-'
-                        } else {
-                            b.is_ascii_hexdigit()
-                        }
-                    })
-            })
-            .ok_or("任务需要有效的请求编号，请刷新对话后重新发送。")?;
-        return routes
-            .submit(task.map(Option::unwrap), id, question, &store, &fleet)
-            .await;
-    }
-    let (revision, mut conversation) = store.load().await?;
-    let sources = fleet.all_snapshots();
-    let local = conversation.local_plan(question, &sources);
-    let (plan, mode, sources) = match local.action {
-        Action::Discuss | Action::Clarify => {
-            let context = conversation.model_context(&sources);
-            match chat_model::propose(question, context).await? {
-                // A host can disappear or its sample expire during inference.
-                Some(plan) => (plan, "model", fleet.all_snapshots()),
-                None => (local, "local", sources),
-            }
-        }
-        _ => (local, "local", sources),
+    let agent = agent_service::DesktopAgent {
+        store: &store,
+        fleet: &fleet,
+        routes: &routes,
     };
-    let turn = conversation.apply(plan, question, &sources, mode)?;
-    store.save(revision, conversation).await?;
-    Ok(turn)
+    respond(&agent, &question, request_id.as_deref()).await
 }
 
 fn main() {
@@ -168,6 +147,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             terminal_snapshot,
             watch_resources,
+            watch_local_resources,
             resource_snapshot,
             unwatch_resources,
             chat_history,

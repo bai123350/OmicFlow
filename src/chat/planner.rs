@@ -1,4 +1,5 @@
 use super::{Action, Conversation, Fleet, Metric, Order, Plan};
+use crate::agent::node::LOCAL_WINDOWS;
 
 fn includes(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
@@ -16,6 +17,11 @@ fn host_tokens(text: &str) -> impl Iterator<Item = &str> {
 
 pub(super) fn mentions<'a>(text: &str, sources: &'a Fleet) -> Vec<&'a String> {
     let mut names = Vec::new();
+    if text.contains(LOCAL_WINDOWS) {
+        if let Some((key, _)) = sources.get_key_value(LOCAL_WINDOWS) {
+            names.push(key);
+        }
+    }
     for token in host_tokens(text) {
         if let Some((key, _)) = sources.get_key_value(token) {
             if !names.contains(&key) {
@@ -27,6 +33,9 @@ pub(super) fn mentions<'a>(text: &str, sources: &'a Fleet) -> Vec<&'a String> {
 }
 
 pub(super) fn unknown_name(text: &str, sources: &Fleet) -> bool {
+    if text.contains(LOCAL_WINDOWS) && !sources.contains_key(LOCAL_WINDOWS) {
+        return true;
+    }
     let mut expects_target = false;
     host_tokens(text).any(|token| {
         let t = token.to_ascii_lowercase();
@@ -88,6 +97,9 @@ pub(super) fn unknown_name(text: &str, sources: &Fleet) -> bool {
 
 impl Conversation {
     pub fn local_plan(&self, question: &str, sources: &Fleet) -> Plan {
+        if crate::agent::memory::is_scoped_discussion(question) {
+            return Plan::new(Action::Discuss);
+        }
         // Host aliases may contain words such as "gpu" or "load". Only use the
         // surrounding request for intent classification.
         let hosts = mentions(question, sources);

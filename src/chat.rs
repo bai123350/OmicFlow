@@ -26,6 +26,8 @@ pub enum Action {
     Discuss,
     Dispatch,
     JobReport,
+    Research,
+    Memory,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -91,6 +93,9 @@ pub struct Conversation {
     turns: Vec<ChatTurn>,
     focus: Option<String>,
     metric: Option<Metric>,
+    // Keep the most recent local receipt or remote request ID addressable after
+    // general dialogue rolls out of the model's history window.
+    latest_task: Option<ChatTurn>,
 }
 
 pub fn validate_question(question: &str) -> Result<&str, String> {
@@ -185,6 +190,12 @@ impl Conversation {
     }
 
     fn remember(&mut self, turn: ChatTurn) -> ChatTurn {
+        if turn.request_id.is_some() || turn.action == Action::Research {
+            self.latest_task = Some(turn.clone());
+        } else if self.latest_task.is_none() {
+            // Older saved sessions only have a bounded turns array.
+            self.latest_task = self.latest_task().cloned();
+        }
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
         turn
@@ -209,9 +220,30 @@ impl Conversation {
     }
 
     pub fn record_job_report(&mut self, question: &str, answer: String) -> ChatTurn {
+        self.local_turn(Action::JobReport, question, answer)
+    }
+
+    pub fn latest_task(&self) -> Option<&ChatTurn> {
+        self.latest_task.as_ref().or_else(|| {
+            self.turns
+                .iter()
+                .rev()
+                .find(|t| t.request_id.is_some() || t.action == Action::Research)
+        })
+    }
+
+    pub fn record_research(&mut self, question: &str, answer: String) -> ChatTurn {
+        self.local_turn(Action::Research, question, answer)
+    }
+
+    pub fn record_memory(&mut self, question: &str, answer: String) -> ChatTurn {
+        self.local_turn(Action::Memory, question, answer)
+    }
+
+    fn local_turn(&mut self, action: Action, question: &str, answer: String) -> ChatTurn {
         self.remember(ChatTurn {
             request_id: None,
-            action: Action::JobReport,
+            action,
             user: question.to_owned(),
             answer,
             mode: "local".into(),
@@ -229,6 +261,11 @@ impl Conversation {
             .rev()
             .take(6)
             .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
+            .filter(|t| {
+                // Older databases may contain preference commands as ordinary dialogue.
+                matches!(crate::agent::memory::parse_command(&t.user), Ok(None))
+                    && !crate::agent::memory::is_scoped_discussion(&t.user)
+            })
             .take(3)
             .map(|t| {
                 json!({"question":t.user.chars().take(160).collect::<String>(),
@@ -258,6 +295,12 @@ impl Conversation {
         let local = self.local_plan(q, sources);
         let plan = match local.action {
             Action::Discuss
+                if crate::agent::memory::is_scoped_discussion(q)
+                    && plan.action != Action::Discuss =>
+            {
+                local
+            }
+            Action::Discuss
                 if matches!(
                     plan.action,
                     Action::Discuss | Action::Unsupported | Action::Clarify | Action::Help
@@ -278,8 +321,8 @@ impl Conversation {
         let named = planner::mentions(q, sources);
         let mut facts = Vec::new();
         let answer = match plan.action {
-            Action::Help => "可以问「哪台可用内存最多」，再追问「它的负载呢」。也可以说「在 /srv/project 执行目录巡检」，由 Agent 分配服务器。".into(),
-            Action::Unsupported | Action::Dispatch | Action::JobReport => "支持主机资源查询、目录巡检和磁盘用量检查。该请求包含暂不支持的操作，本轮未执行命令。".into(),
+            Action::Help => r#"可以问「哪台可用内存最多」，或发「在 /srv/project 先执行目录巡检，再检查磁盘用量」，然后问「任务状态」。本机支持「在本机的 "C:\papers" 整理文献目录」。"#.into(),
+            Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research => "当前可以查询资源、整理本机文献目录，或在远端执行目录巡检与磁盘用量检查。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {
                     let text: String = message.chars().take(1400).collect();
@@ -287,6 +330,7 @@ impl Conversation {
                 }
                 None => "本地模式可以查询已登记服务器的状态、CPU、可用内存和负载。通用讨论可使用配置的模型服务。".into(),
             },
+            Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "请先点击「监测本机」，取得样本后即可查询这台 Windows 电脑的 CPU 和内存。".into(),
             Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),
             _ if sources.is_empty() => "当前没有已添加的监测主机。添加服务器并取得样本后，就可以查询状态和资源。".into(),
             Action::ListHosts => {

@@ -1,3 +1,7 @@
+use kagent_core::agent::execution::{
+    DispatchError, JobBackend, JobObservation, OperationRef, PersistedIntent, Progress, QueryError,
+    Receipt,
+};
 use kagent_core::dispatch::JobKind;
 use kagent_core::evidence::OutputPage;
 use kagent_core::resources::{parse_counters, Counters, LINUX_PROC_PROBE};
@@ -175,46 +179,52 @@ fn valid_binding(binding: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[derive(Debug)]
-pub enum StartError {
-    Rejected(String),
-    Unknown(String),
-}
+pub struct SshTmux;
 
-pub async fn start_job(
-    host: &str,
-    helper: &str,
-    workdir: &str,
-    kind: JobKind,
-    operation: &str,
-    expected: &str,
-) -> Result<(), StartError> {
-    if !valid_binding(expected) {
-        return Err(StartError::Rejected(
-            "缺少有效的远端目录身份，请重新预检".into(),
-        ));
+impl JobBackend for SshTmux {
+    async fn dispatch(&self, intent: &PersistedIntent<'_>) -> Result<Receipt, DispatchError> {
+        let operation = intent.operation;
+        validate_host(operation.host).map_err(DispatchError::Rejected)?;
+        if !valid_binding(intent.fingerprint) {
+            return Err(DispatchError::Rejected(
+                "缺少有效的远端目录身份，请重新预检".into(),
+            ));
+        }
+        let command = helper_command(
+            operation.helper,
+            "dispatch",
+            &[
+                operation.id,
+                kind_arg(intent.kind),
+                intent.workdir,
+                intent.fingerprint,
+            ],
+        )
+        .map_err(DispatchError::Rejected)?;
+        let response = read_ssh(operation.host, &command, 8192)
+            .await
+            .map_err(DispatchError::Unknown)?;
+        parse_launch(&response, operation.id)
     }
-    let command = helper_command(
-        helper,
-        "dispatch",
-        &[operation, kind_arg(kind), workdir, expected],
-    )
-    .map_err(StartError::Rejected)?;
-    let response = read_ssh(host, &command, 8192)
-        .await
-        .map_err(StartError::Unknown)?;
-    parse_launch(&response, operation)
+
+    async fn observe(&self, operation: &OperationRef<'_>) -> Result<JobObservation, QueryError> {
+        let command = helper_command(operation.helper, "status", &[operation.id])
+            .map_err(QueryError::Unavailable)?;
+        let bytes = read_ssh(operation.host, &command, 32 * 1024)
+            .await
+            .map_err(QueryError::Unavailable)?;
+        parse_observation(&bytes, operation.id)
+    }
 }
 
-fn parse_launch(response: &[u8], operation: &str) -> Result<(), StartError> {
+fn parse_launch(response: &[u8], operation: &str) -> Result<Receipt, DispatchError> {
     #[derive(Deserialize)]
     #[serde(tag = "result", rename_all = "lowercase", deny_unknown_fields)]
     enum Launch {
         Accepted {
             operation_id: String,
             session: String,
-            #[serde(rename = "reused")]
-            _reused: bool,
+            reused: bool,
         },
         Rejected {
             operation_id: String,
@@ -225,51 +235,39 @@ fn parse_launch(response: &[u8], operation: &str) -> Result<(), StartError> {
         Ok(Launch::Accepted {
             operation_id,
             session,
-            ..
-        }) if operation_id == operation && session == format!("kagent-{operation}") => Ok(()),
+            reused,
+        }) => Ok(Receipt {
+            operation_id,
+            session,
+            reused,
+        }),
         Ok(Launch::Rejected {
             operation_id,
             reason,
-        }) if operation_id == operation && !reason.is_empty() => Err(StartError::Rejected(reason)),
-        _ => Err(StartError::Unknown("无法核实远端启动回执".into())),
+        }) if operation_id == operation && !reason.trim().is_empty() => {
+            Err(DispatchError::Rejected(reason))
+        }
+        _ => Err(DispatchError::Unknown("无法核实远端启动回执".into())),
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct JobObservation {
-    pub phase: String,
-    pub exit_code: Option<i32>,
-    pub output: String,
-}
-
-fn parse_observation(bytes: &[u8], operation: &str) -> Result<JobObservation, String> {
+fn parse_observation(bytes: &[u8], operation: &str) -> Result<JobObservation, QueryError> {
     #[derive(Deserialize)]
     struct Record {
         operation_id: String,
-        #[serde(flatten)]
-        observed: JobObservation,
+        phase: String,
+        exit_code: Option<i32>,
+        output: String,
     }
 
-    let record: Record = serde_json::from_slice(bytes).map_err(|_| "远端作业状态格式无效")?;
-    let observed = record.observed;
-    let consistent = matches!(
-        (observed.phase.as_str(), observed.exit_code),
-        ("running" | "unknown", None) | ("succeeded", Some(0)) | ("failed", Some(1..=255))
-    );
-    if record.operation_id != operation || !consistent {
-        return Err("远端状态与操作或退出码不一致".into());
+    let record: Record = serde_json::from_slice(bytes).map_err(|_| QueryError::InvalidReceipt)?;
+    if record.operation_id != operation {
+        return Err(QueryError::InvalidReceipt);
     }
-    Ok(observed)
-}
-
-pub async fn job_status(
-    host: &str,
-    helper: &str,
-    operation: &str,
-) -> Result<JobObservation, String> {
-    let command = helper_command(helper, "status", &[operation])?;
-    let bytes = read_ssh(host, &command, 32 * 1024).await?;
-    parse_observation(&bytes, operation)
+    Ok(JobObservation {
+        progress: Progress::from_wire(&record.phase, record.exit_code)?,
+        output: record.output,
+    })
 }
 
 fn parse_event_page(
@@ -360,7 +358,13 @@ mod tests {
         let ok = br#"{"operation_id":"job-1","phase":"failed","output":"oops","exit_code":4}"#;
         let mismatch =
             br#"{"operation_id":"job-1","phase":"succeeded","output":"no","exit_code":7}"#;
-        assert_eq!(parse_observation(ok, "job-1").unwrap().exit_code, Some(4));
+        assert_eq!(
+            parse_observation(ok, "job-1")
+                .unwrap()
+                .progress
+                .state_and_exit(),
+            ("failed", Some(4))
+        );
         assert!(parse_observation(ok, "job-2").is_err());
         assert!(parse_observation(mismatch, "job-1").is_err());
     }
@@ -370,21 +374,21 @@ mod tests {
         let rejected = br#"{"result":"rejected","operation_id":"x","reason":"directory changed"}"#;
         assert!(matches!(
             parse_launch(rejected, "x"),
-            Err(StartError::Rejected(_))
+            Err(DispatchError::Rejected(_))
         ));
         assert!(matches!(
             parse_launch(rejected, "y"),
-            Err(StartError::Unknown(_))
+            Err(DispatchError::Unknown(_))
         ));
         let ambiguous =
             br#"{"result":"rejected","operation_id":"x","session":"kagent-x","reason":"busy"}"#;
         assert!(matches!(
             parse_launch(ambiguous, "x"),
-            Err(StartError::Unknown(_))
+            Err(DispatchError::Unknown(_))
         ));
         assert!(matches!(
             parse_launch(b"{", "x"),
-            Err(StartError::Unknown(_))
+            Err(DispatchError::Unknown(_))
         ));
     }
 }

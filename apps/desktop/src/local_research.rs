@@ -1,0 +1,289 @@
+use crate::chat_store::ChatStore;
+use kagent_core::{
+    agent::research::{parse, LocalResearch},
+    chat::ChatTurn,
+};
+use std::{collections::BTreeMap, fs, path::Path};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDriveTypeW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+};
+
+const ENTRY_LIMIT: usize = 512;
+const DISPLAY_LIMIT: usize = 20;
+const BOUNDARY: &str = r#"本机支持整理已有论文和书目文件的目录。请输入「在本机的 "C:\papers" 整理文献目录」。计算任务需要分配给远端服务器。"#;
+
+fn plain_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+        {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+#[cfg(windows)]
+fn hold_local_directories(path: &Path) -> Result<Vec<fs::File>, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err("需要带盘符的本机绝对路径。".into());
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        return Err("本机资料需要位于本地磁盘。".into());
+    };
+    let root = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
+    // SAFETY: a null-terminated drive root, borrowed only during GetDriveTypeW.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    // Removable, fixed, optical and RAM disks are local.
+    if !matches!(kind, 2 | 3 | 5 | 6) {
+        return Err("请选择可访问的本地磁盘。".into());
+    }
+    let mut ancestors: Vec<_> = path.ancestors().filter(|p| p.has_root()).collect();
+    ancestors.reverse();
+    let mut handles = Vec::new();
+    for dir in ancestors {
+        // Hold each ancestor without write/delete sharing so it cannot be
+        // replaced with a junction between validation and enumeration.
+        let handle = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .map_err(|e| format!("无法访问本机目录：{e}"))?;
+        let metadata = handle
+            .metadata()
+            .map_err(|e| format!("无法检查本机目录：{e}"))?;
+        if !metadata.is_dir()
+            || metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)
+                != 0
+        {
+            return Err("请选择普通目录，路径不能经过链接或重解析点。".into());
+        }
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+fn catalog(directory: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    let _held = hold_local_directories(directory)?;
+    #[cfg(not(windows))]
+    for dir in directory.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        if !fs::symlink_metadata(dir)
+            .map_err(|e| format!("无法访问本机目录：{e}"))?
+            .is_dir()
+        {
+            return Err("请选择普通目录，路径不能经过链接。".into());
+        }
+    }
+    let items = fs::read_dir(directory).map_err(|e| format!("无法打开本机目录：{e}"))?;
+    let mut checked = 0;
+    let mut truncated = false;
+    let mut inaccessible = 0;
+    let mut counts = BTreeMap::new();
+    let mut filenames = Vec::new();
+    for entry in items {
+        if checked == ENTRY_LIMIT {
+            truncated = true;
+            break;
+        }
+        checked += 1;
+        let Ok(entry) = entry else {
+            inaccessible += 1;
+            continue;
+        };
+        let file = entry.file_name();
+        let path = Path::new(&file);
+        let Some(extension) = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        if !matches!(extension.as_str(), "pdf" | "bib" | "ris" | "enw" | "nbib") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            inaccessible += 1;
+            continue;
+        };
+        if plain_file(&metadata) {
+            let Some(name) = file.to_str() else {
+                inaccessible += 1;
+                continue;
+            };
+            *counts.entry(extension).or_insert(0usize) += 1;
+            filenames.push(name.to_owned());
+        }
+    }
+    filenames.sort();
+    let mut lines = vec![
+        format!("本机文献资料目录　{}", directory.display()),
+        format!(
+            "已检查 {checked} 个直接子项，识别 {} 份资料。",
+            filenames.len()
+        ),
+    ];
+    if !counts.is_empty() {
+        lines.push(
+            counts
+                .into_iter()
+                .map(|(ext, count)| format!(".{ext} × {count}"))
+                .collect::<Vec<_>>()
+                .join("、"),
+        );
+        lines.push(format!(
+            "相对于上述目录的文件名（显示 {} 份）",
+            filenames.len().min(DISPLAY_LIMIT)
+        ));
+        for name in filenames.iter().take(DISPLAY_LIMIT) {
+            lines.push(format!("  {name:?}"));
+        }
+    }
+    if truncated {
+        lines.push(format!(
+            "已达到 {ENTRY_LIMIT} 项枚举上限，其余子项尚未统计。"
+        ));
+    }
+    if inaccessible > 0 {
+        lines.push(format!("{inaccessible} 个子项无法读取元数据或名称。"));
+    }
+    lines.push("来源为本机目录条目，仅记录文件名与类型；未读取论文正文或核对引用。".into());
+    Ok(lines.join("\n"))
+}
+
+pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn>, String> {
+    let Some(action) = parse(question) else {
+        return Ok(None);
+    };
+    let (revision, mut conversation) = store.load().await?;
+    let answer = match action {
+        LocalResearch::ExplainBoundary => BOUNDARY.into(),
+        LocalResearch::Catalog(directory) => {
+            #[cfg(windows)]
+            {
+                tauri::async_runtime::spawn_blocking(move || catalog(Path::new(&directory)))
+                    .await
+                    .map_err(|_| "本机资料目录读取中断".to_string())?
+                    .unwrap_or_else(|reason| reason)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = directory;
+                "本机资料目录工具需要 Windows 桌面。".into()
+            }
+        }
+    };
+    let turn = conversation.record_research(question, answer);
+    store.save(revision, conversation).await?;
+    Ok(Some(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_only_regular_direct_files_without_reading_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(root.join("甲 study.PDF"), "秘密正文 DOI=hidden").unwrap();
+        fs::write(root.join("a.ris"), "秘密书目").unwrap();
+        fs::write(root.join("skip.pdf.exe"), "").unwrap();
+        fs::create_dir(root.join("nested.bib")).unwrap();
+        fs::write(root.join("nested.bib").join("hidden.pdf"), "").unwrap();
+        let text = catalog(root).unwrap();
+        assert!(text.contains("识别 2 份资料"));
+        assert!(
+            text.contains("甲 study.PDF")
+                && text.contains("a.ris")
+                && text.contains(&root.display().to_string())
+        );
+        assert!(!text.contains("skip.pdf") && !text.contains("hidden") && !text.contains("秘密"));
+    }
+
+    #[test]
+    fn limits_enumeration_and_display_and_reports_partial_totals() {
+        let directory = tempfile::tempdir().unwrap();
+        for i in 0..ENTRY_LIMIT + 2 {
+            fs::write(directory.path().join(format!("paper-{i}.bib")), "").unwrap();
+        }
+        let output = catalog(directory.path()).unwrap();
+        assert!(output.contains(&format!("识别 {ENTRY_LIMIT} 份")));
+        assert!(output.contains("尚未统计"));
+        assert_eq!(
+            output.lines().filter(|s| s.starts_with("  ")).count(),
+            DISPLAY_LIMIT
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn direct_receipt_survives_reopen_but_does_not_become_model_history() {
+        let data = tempfile::tempdir().unwrap();
+        let papers = tempfile::tempdir().unwrap();
+        fs::write(papers.path().join("project-source.ris"), "private abstract").unwrap();
+        let store = ChatStore::new(data.path().into());
+        let q = format!("在本机的 \"{}\" 整理文献目录", papers.path().display());
+        let receipt = handle(&q, &store).await.unwrap().unwrap();
+        assert!(
+            receipt.answer.contains("project-source.ris")
+                && !receipt.answer.contains("private abstract")
+        );
+        assert!(receipt.request_id.is_none());
+        let history = ChatStore::new(data.path().into()).load().await.unwrap().1;
+        assert_eq!(history.history().len(), 1);
+        assert!(!history
+            .model_context(&Default::default())
+            .to_string()
+            .contains("project-source"));
+        let rejected = handle("在本机执行训练", &store).await.unwrap().unwrap();
+        assert!(rejected.answer.contains("计算任务需要分配给远端服务器"));
+        assert!(store.jobs(false).await.unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires permission to create a Windows junction in the temporary directory"]
+    fn rejects_windows_junctions_even_when_they_are_an_ancestor_of_the_request() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path();
+        fs::create_dir_all(root.join("target").join("subdir")).unwrap();
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J", "link", "target"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let result = catalog(&root.join("link").join("subdir"));
+        fs::remove_dir(root.join("link")).unwrap();
+        assert!(result.unwrap_err().contains("重解析点"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_linked_files_and_rejects_linked_directories() {
+        use std::os::unix::fs::symlink;
+        let directory = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::write(external.path().join("private.pdf"), "").unwrap();
+        symlink(
+            external.path().join("private.pdf"),
+            directory.path().join("linked.pdf"),
+        )
+        .unwrap();
+        symlink(external.path(), directory.path().join("external")).unwrap();
+        assert!(catalog(directory.path()).unwrap().contains("识别 0 份"));
+        assert!(catalog(&directory.path().join("external")).is_err());
+    }
+}

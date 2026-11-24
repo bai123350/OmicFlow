@@ -47,7 +47,7 @@ impl ChatStore {
                 .map_err(db_error)?;
             let (state, code, reason) = job.ok_or("作业不存在，或其记录已清空。")?;
             // A pre-dispatch rejection has no remote logs to observe.
-            if state == "failed" && code.is_none() {
+            if state == "blocked" || (state == "failed" && code.is_none()) {
                 return Ok(JobEvidence {
                     status: "unavailable".into(),
                     detail: format!("作业未启动。{reason}"),

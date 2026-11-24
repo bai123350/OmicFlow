@@ -24,7 +24,10 @@
       <div>
         <h1>服务器控制台</h1>
       </div>
-      <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
+      <div class="host-actions">
+        <button id="add-local" type="button" aria-controls="panels">监测本机</button>
+        <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
+      </div>
     </header>
     <section id="connection" aria-labelledby="connection-title" hidden>
       <form id="connect-form">
@@ -45,7 +48,7 @@
         </div>
       </form>
     </section>
-    <section id="panels" aria-label="服务器命令行"></section>
+    <section id="panels" aria-label="主机监测与服务器命令行"></section>
     <section id="empty">
       <div class="empty-copy">
         <h2>连接第一台服务器</h2>
@@ -111,20 +114,28 @@
           <div><dt>可用内存</dt><dd><strong class="mem">—</strong><small>GiB</small></dd>
             <span class="mem-total">总量 —</span>
           </div>
-          <div><dt>1 分钟负载</dt><dd><strong class="load">—</strong></dd></div>
+          <div><dt class="load-label">1 分钟负载</dt><dd><strong class="load">—</strong></dd></div>
         </dl>
         <div class="resource-stamp">最近成功 <time>—</time></div>
+        <div class="resource-stamp resource-gap" hidden></div>
         <p class="resource-error" hidden></p>
       </section>
-      <div class="status-row"><span class="section-label">tmux 终端</span><span class="state"></span></div>
-      <p class="failure" hidden></p>
-      <div class="jobs" hidden><label>作业 <select></select></label></div>
-      <div class="command" hidden>
-        <span class="directory"></span>
-        <div class="command-line"><span aria-hidden="true">$</span> <code></code></div>
+      <section class="local-research" aria-label="本机调研" hidden>
+        <h3>整理文献清单</h3>
+        <p>在对话框中指定资料目录，Agent 会列出其中已有的论文和书目文件。计算任务使用远端服务器。</p>
+        <code>在本机的 "C:\papers" 整理文献目录</code>
+      </section>
+      <div class="terminal-pane">
+        <div class="status-row"><span class="section-label">tmux 终端</span><span class="state"></span></div>
+        <p class="failure" hidden></p>
+        <div class="jobs" hidden><label>作业 <select></select></label></div>
+        <div class="command" hidden>
+          <span class="directory"></span>
+          <div class="command-line"><span aria-hidden="true">$</span> <code></code></div>
+        </div>
+        <pre class="screen" tabindex="0" aria-label="终端输出"></pre>
+        <footer class="sample-time">等待终端快照</footer>
       </div>
-      <pre class="screen" tabindex="0" aria-label="终端输出"></pre>
-      <footer class="sample-time">等待终端快照</footer>
     </article>
   </template>
 </body>

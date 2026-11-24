@@ -30,6 +30,53 @@ fn ask(chat: &mut Conversation, q: &str, hosts: &Fleet) -> ChatTurn {
 }
 
 #[test]
+fn last_task_survives_legacy_history_rotation_and_new_research_replaces_it() {
+    let mut chat = Conversation::default();
+    chat.record_assignment("task-id", "巡检", "已接受".into(), &[], &Fleet::new());
+    let mut legacy = serde_json::to_value(chat).unwrap();
+    legacy.as_object_mut().unwrap().remove("latest_task");
+    let mut restored: Conversation = serde_json::from_value(legacy).unwrap();
+    for _ in 0..HISTORY + 1 {
+        ask(&mut restored, "有哪些服务器", &Fleet::new());
+    }
+    assert!(restored
+        .history()
+        .iter()
+        .all(|turn| turn.request_id.is_none()));
+    assert_eq!(
+        restored.latest_task().unwrap().request_id.as_deref(),
+        Some("task-id")
+    );
+    restored.record_research("整理文献目录", "资料清单".into());
+    for _ in 0..HISTORY + 1 {
+        ask(&mut restored, "有哪些服务器", &Fleet::new());
+    }
+    assert_eq!(restored.latest_task().unwrap().answer, "资料清单");
+    assert!(!restored
+        .model_context(&Fleet::new())
+        .to_string()
+        .contains("资料清单"));
+}
+
+#[test]
+fn local_windows_queries_use_the_local_sample_even_after_a_remote_query() {
+    let mut hosts = fleet();
+    let mut chat = Conversation::default();
+    let remote = hosts.keys().next().unwrap().clone();
+    ask(&mut chat, &format!("{remote} 的 CPU 呢"), &hosts);
+    let absent = ask(&mut chat, "本机的 CPU 呢", &hosts);
+    assert_eq!(absent.action, Action::Clarify);
+    assert!(absent.evidence.is_empty());
+    hosts.insert(
+        crate::agent::node::LOCAL_WINDOWS.into(),
+        host(15.0, 7, false),
+    );
+    let local = ask(&mut chat, "本机的 CPU 呢", &hosts);
+    assert_eq!(local.action, Action::InspectHost);
+    assert_eq!(local.evidence[0].host, crate::agent::node::LOCAL_WINDOWS);
+}
+
+#[test]
 fn binds_the_named_host_and_follows_up_using_new_observations() {
     let mut chat = Conversation::default();
     let mut hosts = fleet();

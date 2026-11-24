@@ -60,9 +60,9 @@ fn scope(question: &str) -> Option<Scope<'_>> {
                 .or_else(|| name.strip_prefix("服务器"))
                 .unwrap_or(name)
                 .trim_start();
-            snapshot::validate_host(host)
-                .ok()
-                .map(|_| Scope::Host(host))
+            (host == kagent_core::agent::node::LOCAL_WINDOWS
+                || snapshot::validate_host(host).is_ok())
+            .then_some(Scope::Host(host))
         }
     }
 }
@@ -90,7 +90,9 @@ fn targets<'a>(
             if let Some(Scope::Host(name)) = self::scope(&last.user) {
                 return Some(name);
             }
-            (jobs.len() == 1).then(|| jobs[0].host.as_str())
+            jobs.iter()
+                .all(|j| j.host == jobs[0].host)
+                .then(|| jobs[0].host.as_str())
         }),
     };
     let Some(name) = name else {
@@ -104,16 +106,21 @@ fn targets<'a>(
             "请指定要诊断的主机。上一批任务的主机包括 {names}。"
         ));
     };
-    let job = jobs.iter().find(|j| j.host == name).ok_or_else(|| {
-        format!("上一批任务没有分配给 {name}。可以从对应任务回执展开“关键输出证据”。")
-    })?;
-    Ok(vec![job])
+    let selected: Vec<_> = jobs.iter().filter(|j| j.host == name).collect();
+    if selected.is_empty() {
+        return Err(format!(
+            "上一批任务没有分配给 {name}。可以从对应任务回执展开“关键输出证据”。"
+        ));
+    }
+    Ok(selected)
 }
 
 fn summarize(job: &Job, evidence: &JobEvidence) -> String {
     let state = match job.state.as_str() {
         "succeeded" => "已完成",
         "failed" => "失败",
+        "waiting" => "等待前置步骤",
+        "blocked" => "前置步骤失败，未启动",
         "queued" => "已排队",
         "starting" => "正在启动",
         "running" => "运行中",
@@ -130,7 +137,10 @@ fn summarize(job: &Job, evidence: &JobEvidence) -> String {
             job.kind.label(),
             job.workdir
         ),
-        format!("作业 {}", job.operation),
+        format!(
+            "步骤 {}/{} · 作业 {}",
+            job.step_index, job.step_count, job.operation
+        ),
     ];
     if !job.detail.is_empty() {
         lines.push(format!("回执说明：{}", job.detail));
@@ -203,28 +213,40 @@ fn summarize(job: &Job, evidence: &JobEvidence) -> String {
 pub async fn diagnose(question: &str, store: &ChatStore) -> Result<ChatTurn, String> {
     let scope = scope(question).ok_or("请说明要诊断的任务或主机。")?;
     let (revision, mut conversation) = store.load().await?;
-    let latest = conversation
-        .history()
-        .iter()
-        .rev()
-        .find_map(|turn| turn.request_id.as_deref());
-    let answer = if let Some(id) = latest {
+    let latest = conversation.latest_task();
+    let answer = if let Some(local) = latest.filter(|turn| turn.action == Action::Research) {
+        let host = match scope {
+            Scope::Host(name) => Some(name),
+            Scope::Focus => conversation.dispatch_focus(),
+            Scope::Batch => None,
+        };
+        match host {
+            Some(name) if name != kagent_core::agent::node::LOCAL_WINDOWS => {
+                format!("上一项任务由本机处理，{name} 没有参与。可从该主机的作业回执查看证据。")
+            }
+            _ => format!("上一项任务由本机处理。\n{}", local.answer),
+        }
+    } else if let Some(id) = latest.and_then(|turn| turn.request_id.as_deref()) {
         let jobs = store.jobs_for_request(id.to_owned()).await?;
-        match targets(scope, &conversation, &jobs) {
-            Err(reason) => reason,
-            Ok(selected) => {
-                let mut sections = Vec::new();
-                for job in selected.iter().take(8) {
-                    let evidence = store.job_evidence(job.operation.clone()).await?;
-                    sections.push(summarize(job, &evidence));
+        if jobs.is_empty() && store.contract(id.to_owned()).await?.is_some() {
+            "发现已持久化的任务合同，缺少对应作业记录，执行结果待核对。".into()
+        } else {
+            match targets(scope, &conversation, &jobs) {
+                Err(reason) => reason,
+                Ok(selected) => {
+                    let mut sections = Vec::new();
+                    for job in selected.iter().take(8) {
+                        let evidence = store.job_evidence(job.operation.clone()).await?;
+                        sections.push(summarize(job, &evidence));
+                    }
+                    if selected.len() > 8 {
+                        sections.push(format!(
+                            "本批共 {} 项作业。其余作业可在各自的任务回执中展开证据。",
+                            selected.len()
+                        ));
+                    }
+                    sections.join("\n\n")
                 }
-                if selected.len() > 8 {
-                    sections.push(format!(
-                        "本批共 {} 台。其余主机可在各自的任务回执中展开证据。",
-                        selected.len()
-                    ));
-                }
-                sections.join("\n\n")
             }
         }
     } else {
@@ -273,7 +295,7 @@ mod tests {
                 chat,
                 turn,
                 "/project".into(),
-                JobKind::Directory,
+                vec![JobKind::Directory],
                 bindings.into(),
             )
             .await

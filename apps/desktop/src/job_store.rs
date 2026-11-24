@@ -18,6 +18,8 @@ pub struct Job {
     pub fingerprint: String,
     pub operation: String,
     pub request_id: String,
+    pub step_index: usize,
+    pub step_count: usize,
     pub host: String,
     #[serde(skip)]
     pub helper: String,
@@ -69,7 +71,9 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
         fingerprint: row.get("fingerprint")?,
         operation: row.get("operation")?,
-        request_id: row.get("request_id")?,
+        request_id: row.get("task_id")?,
+        step_index: row.get("step_index")?,
+        step_count: row.get("step_count")?,
         host: row.get("host")?,
         helper: row.get("helper")?,
         workdir: row.get("workdir")?,
@@ -101,7 +105,7 @@ impl ChatStore {
     pub async fn jobs_for_request(&self, id: String) -> Result<Vec<Job>, String> {
         self.run(move |conn| {
             let mut stmt = conn
-                .prepare("SELECT *,0 AS finding_count FROM jobs WHERE request_id=?1 ORDER BY host")
+                .prepare("SELECT *,0 AS finding_count FROM agent_jobs WHERE task_id=?1 ORDER BY step_index,host")
                 .map_err(db_error)?;
             let jobs = stmt
                 .query_map([id], read_job)
@@ -109,6 +113,25 @@ impl ChatStore {
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db_error)?;
             Ok(jobs)
+        })
+        .await
+    }
+    pub async fn contract(&self, id: String) -> Result<Option<(usize, Vec<String>)>, String> {
+        self.run(move |conn| {
+            let row: Option<(usize, String)> = conn
+                .query_row(
+                    "SELECT step_count, hosts FROM workflow_contracts WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_error)?;
+            row.map(|(n, hosts)| {
+                serde_json::from_str(&hosts)
+                    .map(|h| (n, h))
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()
         })
         .await
     }
@@ -128,7 +151,7 @@ impl ChatStore {
         conversation: Conversation,
         turn: ChatTurn,
         workdir: String,
-        kind: JobKind,
+        steps: Vec<JobKind>,
         bindings: Vec<Binding>,
     ) -> Result<ChatTurn, String> {
         self.run(move |mut conn| {
@@ -143,11 +166,23 @@ impl ChatStore {
             }
             tx.execute("INSERT INTO job_requests(id,turn) VALUES (?1,?2)",
                 params![id,serde_json::to_string(&turn).map_err(|e| e.to_string())?]).map_err(db_error)?;
-            let kind = serde_json::to_string(&kind).map_err(|e| e.to_string())?;
-            for b in bindings {
-                tx.execute("INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,reason,fingerprint)
-                    VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4,?5,?6,?7)",
-                    params![id,b.host,b.helper,workdir,kind,b.reason,b.fingerprint]).map_err(db_error)?;
+            if !bindings.is_empty() {
+                let hosts = bindings.iter().map(|b| &b.host).collect::<Vec<_>>();
+                tx.execute("INSERT INTO workflow_contracts(id,hosts,step_count) VALUES (?1,?2,?3)",
+                    params![id,serde_json::to_string(&hosts).map_err(|e| e.to_string())?,steps.len()]).map_err(db_error)?;
+                for (index, step) in steps.iter().enumerate() {
+                    let ordinal = index + 1;
+                    let batch = if index == 0 { id.to_owned() } else { format!("{id}/{ordinal}") };
+                    let state = if index == 0 { "queued" } else { "waiting" };
+                    let kind = serde_json::to_string(step).map_err(|e| e.to_string())?;
+                    tx.execute("INSERT INTO workflow_steps(request_id,ordinal,batch_id) VALUES (?1,?2,?3)",
+                        params![id,ordinal,batch]).map_err(db_error)?;
+                    for b in &bindings {
+                        tx.execute("INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,reason,fingerprint,state)
+                            VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4,?5,?6,?7,?8)",
+                            params![batch,b.host,b.helper,workdir,kind,b.reason,b.fingerprint,state]).map_err(db_error)?;
+                    }
+                }
             }
             tx.commit().map_err(db_error)?;
             Ok(turn)
@@ -156,7 +191,7 @@ impl ChatStore {
 
     pub async fn active_counts(&self) -> Result<BTreeMap<String, usize>, String> {
         self.run(|conn| {
-            let mut stmt = conn.prepare("SELECT host,count(*) FROM jobs WHERE state NOT IN ('failed','succeeded') GROUP BY host").map_err(db_error)?;
+            let mut stmt = conn.prepare("SELECT host,count(DISTINCT task_id) FROM agent_jobs WHERE state IN ('waiting','queued','starting','running','unknown') GROUP BY host").map_err(db_error)?;
             let counts = stmt.query_map([], |r| Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?
                 .collect::<rusqlite::Result<_>>().map_err(db_error)?;
             Ok(counts)
@@ -164,16 +199,23 @@ impl ChatStore {
     }
 
     pub async fn jobs(&self, due_only: bool) -> Result<Vec<Job>, String> {
-        self.run(move |conn| {
+        self.run(move |mut conn| {
+            if due_only {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+                tx.execute_batch(include_str!("reconcile_workflows.sql")).map_err(db_error)?;
+                tx.commit().map_err(db_error)?;
+            }
             let sql = if due_only {
-                "SELECT *,0 AS finding_count FROM jobs WHERE state NOT IN ('failed','succeeded') AND next_poll <= unixepoch()
-                 ORDER BY next_poll,rowid LIMIT 32"
+                "SELECT *,0 AS finding_count FROM agent_jobs WHERE state IN ('queued','starting','running','unknown') AND next_poll <= unixepoch()
+                 ORDER BY next_poll,seq LIMIT 32"
             } else {
-                "SELECT jobs.*, (SELECT count(*) FROM job_findings f WHERE f.operation=jobs.operation)
-                    + coalesce((SELECT dropped FROM job_log_progress p WHERE p.operation=jobs.operation),0)
-                    AS finding_count FROM jobs WHERE state NOT IN ('failed','succeeded') OR rowid IN
-                 (SELECT rowid FROM jobs WHERE state IN ('failed','succeeded') ORDER BY rowid DESC LIMIT 48)
-                 ORDER BY rowid DESC"
+                "WITH visible AS (SELECT task_id,max(seq) AS newest FROM agent_jobs GROUP BY task_id
+                     HAVING max(state NOT IN ('failed','succeeded','blocked')) OR max(seq) IN
+                        (SELECT rowid FROM jobs ORDER BY rowid DESC LIMIT 48))
+                 SELECT j.*, (SELECT count(*) FROM job_findings f WHERE f.operation=j.operation)
+                    + coalesce((SELECT dropped FROM job_log_progress p WHERE p.operation=j.operation),0)
+                    AS finding_count FROM visible JOIN agent_jobs j USING(task_id)
+                 ORDER BY newest DESC,step_index,host"
             };
             let mut stmt = conn.prepare(sql).map_err(db_error)?;
             let jobs = stmt.query_map([],read_job).map_err(db_error)?.collect::<rusqlite::Result<_>>().map_err(db_error)?;
@@ -208,7 +250,7 @@ impl ChatStore {
             conn.execute(
                 "UPDATE jobs SET state=?1,detail=?2,output=COALESCE(?3,output),exit_code=?4,
                 version=version+1,next_poll=unixepoch()+?5 WHERE operation=?6 AND version=?7
-                AND state NOT IN ('queued','failed','succeeded')",
+                AND state IN ('starting','running','unknown')",
                 params![
                     state,
                     detail,
@@ -226,6 +268,8 @@ impl ChatStore {
     }
 }
 
+#[cfg(test)]
+mod workflow_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +295,7 @@ mod tests {
                 convo.clone(),
                 turn.clone(),
                 "/work".into(),
-                JobKind::Directory,
+                vec![JobKind::Directory],
                 bindings,
             )
         };
@@ -293,7 +337,12 @@ mod tests {
             .await
             .is_err());
         restored.clear().await.unwrap();
-        assert_eq!(store.jobs(false).await.unwrap().len(), 1);
+        let surviving = store.jobs(false).await.unwrap();
+        assert_eq!(surviving.len(), 2);
+        assert_eq!(
+            surviving.iter().filter(|j| j.state == "succeeded").count(),
+            1
+        );
         assert!(save(vec![bind("a")]).await.is_err());
         assert!(store.load().await.unwrap().1.history().is_empty());
     }

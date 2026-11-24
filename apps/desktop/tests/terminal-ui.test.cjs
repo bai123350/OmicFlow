@@ -8,7 +8,13 @@ const {spawn} = require("node:child_process");
 const {test} = require("node:test");
 
 function mockTransport() {
-  localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([{host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}]));
+  localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
+    {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}, {kind: "local", host: "本机"},
+  ]));
+  window.previousSample = Date.now() - 90_000;
+  for (const host of ["node-b", "本机"]) {
+    localStorage.setItem("kagent.monitor.times.v1:" + host, JSON.stringify({last: window.previousSample, gap: null}));
+  }
   window.requests = [];
   window.resourceCalls = [];
   window.released = [];
@@ -32,7 +38,7 @@ function mockTransport() {
     if (name === "terminal_snapshot") {
       return new Promise((resolve, reject) => window.requests.push({...args, resolve, reject}));
     }
-    if (name === "watch_resources" || name === "resource_snapshot") {
+    if (name === "watch_local_resources" || name === "watch_resources" || name === "resource_snapshot") {
       return new Promise((resolve, reject) => window.resourceCalls.push({name, ...args, resolve, reject}));
     }
     throw Error(name);
@@ -60,6 +66,61 @@ async function exercise() {
   try {
     const a = panel("node-a");
     const b = panel("node-b");
+    const restoredLocal = panel("本机");
+    const enableLocal = document.querySelector("#add-local");
+    check(restoredLocal && enableLocal.disabled && restoredLocal.querySelector(".terminal-pane").hidden,
+      "restore an opted-in Windows resource panel alongside legacy SSH hosts");
+    for (const restored of [restoredLocal, b]) {
+      check(restored.querySelector(".resource-gap").textContent.includes("等待新样本") &&
+        restored.querySelector(".resource-stamp time").textContent !== "—" &&
+        !restored.querySelector(".resource-state").textContent.includes("不可达"),
+        "display last observation and the open monitoring gap before the collector replies");
+    }
+    const pendingLocalWatch = takeResource("watch_local_resources");
+    restoredLocal.querySelector(".remove").click();
+    pendingLocalWatch.resolve(30);
+    await Promise.resolve();
+    check(!enableLocal.disabled && window.released.includes(30), "clean up an unmounted local subscription");
+    check(localStorage.getItem("kagent.monitor.times.v1:本机") === null, "remove the local monitoring timestamps");
+    enableLocal.click();
+    const local = panel("本机");
+    check(local.querySelector(".resource-gap").hidden, "re-adding a removed host starts a fresh timeline");
+    check(local && document.querySelector("#chat-question").getBoundingClientRect().bottom <= innerHeight,
+      "local and remote panels leave the chat composer in view");
+    const savedLocal = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).find(h => h.kind === "local");
+    check(savedLocal?.host === "本机" && !savedLocal.helper, "local data has an explicit kind and no SSH helper");
+    takeResource("watch_local_resources").resolve(31);
+    await Promise.resolve();
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "kagent.monitor.times.v1:本机") throw new Error("quota");
+      return setItem.call(this, key, value);
+    };
+    takeResource("resource_snapshot", 31).resolve({...sample, resources:{...sample.resources, logical_cpus:8}});
+    await Promise.resolve();
+    Storage.prototype.setItem = setItem;
+    check(local.querySelector(".cpu").textContent === "0.0" && local.querySelector(".load").textContent === "8" &&
+      local.querySelector(".mem").textContent === "3.5" && local.querySelector(".local-research").innerText.includes("整理文献目录"),
+      "report Windows local resource values and the research command");
+    check(!window.requests.some(q=>q.host === "本机") && !window.resourceCalls.some(q=>q.name === "watch_resources" && q.host === "本机"),
+      "local monitoring never uses the SSH transport");
+    const realNow = Date.now;
+    try {
+      const localModel = panels.get("本机");
+      Date.now = () => sample.last_success_ms + 45000;
+      renderSampleTimes(localModel, sample.last_success_ms);
+      check(local.querySelector(".resource-gap").hidden, "45-second-old samples are still within the sampling window");
+      Date.now = () => sample.last_success_ms + 45001;
+      renderSampleTimes(localModel, sample.last_success_ms);
+      check(local.querySelector(".resource-gap").textContent.includes("等待新样本") && local.dataset.health === "ok",
+        "an expired observation opens a gap without claiming a server outage");
+      renderSampleTimes(localModel, Date.now());
+      const gap = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:本机")).gap;
+      check(gap.from === sample.last_success_ms && gap.to === Date.now(), "a new Windows sample closes the expired interval");
+    } finally { Date.now = realNow; }
+    local.querySelector(".remove").click();
+    check(window.released.includes(31) && !JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(h=>h.kind==="local"),
+      "stop sampling and persist opting out");
     const oldRequest = next("node-a");
     const originalWatchA = takeResource("watch_resources", "node-a");
     check(originalWatchA.helper === "/opt/kagent/probe.py", "register the host-specific helper for task dispatch");
@@ -67,6 +128,10 @@ async function exercise() {
     await Promise.resolve();
     takeResource("resource_snapshot", 7).resolve(sample);
     await Promise.resolve();
+    const restoredRecord = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:node-b"));
+    check(restoredRecord.gap.from === window.previousSample && restoredRecord.gap.to === sample.last_success_ms &&
+      b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
+      "the first new remote sample closes and persists the gap across restart");
     check(b.querySelector(".cpu").textContent === "0.0" && !b.querySelector("progress").hidden,
       "zero CPU should be valid even while SSH terminal request is pending");
     check(b.querySelector(".mem").textContent === "3.5" && b.querySelector(".load").textContent === "—",
@@ -131,10 +196,22 @@ async function exercise() {
       consecutive_failures: 3, error: "channel timeout"});
     await Promise.resolve();
     check(b.querySelector(".resource-state").textContent.includes("陈旧") &&
+      b.querySelector(".resource-gap").textContent.includes("等待新样本") &&
       b.querySelector(".resource-error").textContent.includes("3") &&
       b.querySelector(".mem").textContent === "3.5" &&
       document.querySelector("#attention").textContent === "1" &&
       document.querySelector("#healthy").textContent === "0", "failed samples retain and label last valid values");
+    const resumedAt = Date.now() + 5000;
+    while (!window.resourceCalls.some(q => q.name === "resource_snapshot" && q.id === 7) && Date.now() < resumedAt) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    const recovered = Date.now();
+    takeResource("resource_snapshot", 7).resolve({...sample, last_success_ms:recovered});
+    await Promise.resolve();
+    const latestGap = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:node-b")).gap;
+    check(latestGap.from === sample.last_success_ms && latestGap.to === recovered &&
+      b.dataset.health === "ok" && b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
+      "resume normal health and remember the last interruption without reusing the old gap");
     await exerciseChat();
     await fetch("/report", {method: "POST", body: "ok"});
   } catch (err) {
@@ -211,9 +288,11 @@ async function exerciseChat() {
     reason:"空闲资源满足条件", detail:"正在跟踪作业", output:"[stderr] <em>permission denied</em>", exit_code:null, request_id:dispatch.requestId};
   const peer = {...task, operation:"op-02", host:"node-b", output:"", finding_count:136};
   check(window.jobChecks.length === 1, "polls never overlap a slow backend response");
-  window.jobChecks.shift().resolve([task, peer]);
+  const followup = {...task, operation:"op-03", kind:"磁盘用量检查", step_index:2, step_count:2, state:"waiting", output:""};
+  window.jobChecks.shift().resolve([task, peer, followup]);
   await settle();
   const jobs = sel("#chat-jobs");
+  check(jobs.textContent.includes("第 2/2 步") && jobs.textContent.includes("等待前置步骤"), "display ordered waiting steps");
   check(jobs && jobs.offsetHeight > 0 && jobs.textContent.includes("node-a") && jobs.textContent.includes("/srv/project") &&
     jobs.textContent.includes("permission denied") && jobs.textContent.includes("空闲资源满足条件") &&
     jobs.querySelector(".receipt-warning:not([hidden])") && !jobs.querySelector("em") &&
@@ -237,8 +316,9 @@ async function exerciseChat() {
   const deadline = Date.now() + 6000;
   while (!window.jobChecks.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
   check(window.jobChecks.length === 1, "poll again after completion");
-  window.jobChecks.shift().resolve([{...task, state:"failed", exit_code:7}, peer]);
+  window.jobChecks.shift().resolve([{...task, state:"failed", exit_code:7}, peer, {...followup, state:"blocked"}]);
   await settle();
+  check(jobs.textContent.includes("前置失败，未启动"), "report a blocked successor without an exit code");
   check(window.evidenceChecks.length === 1 && window.evidenceChecks[0].operation === "op-01",
     "job completion still polls open incomplete evidence");
   window.evidenceChecks.shift().resolve({status:"complete", detail:"", dropped:0, findings:[]});
@@ -254,8 +334,8 @@ async function exerciseChat() {
   sel("#chat-do-clear").click();
   await settle();
   check(window.clearCount === 1 && !window.turns.length && !log.querySelector(".chat-turn") &&
-    log.offsetHeight > 0 && jobs.textContent.includes("op-02") && !jobs.textContent.includes("op-01"),
-    "clearing preserves the visible conversation area and ongoing assignments");
+    log.offsetHeight > 0 && jobs.textContent.includes("op-02") && jobs.textContent.includes("op-01"),
+    "clearing preserves the conversation area and every receipt needed by the active request");
 }
 
 async function runConsoleRegression(windowSize) {

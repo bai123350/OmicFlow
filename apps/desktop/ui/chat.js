@@ -41,8 +41,8 @@
     return node;
   }
 
-  const states = {queued:"已排队", starting:"正在启动", running:"运行中", unknown:"待核对", succeeded:"已完成", failed:"失败"};
-  const finished = job => job.state === "succeeded" || job.state === "failed";
+  const states = {waiting:"等待前置步骤", blocked:"前置失败，未启动", queued:"已排队", starting:"正在启动", running:"运行中", unknown:"待核对", succeeded:"已完成", failed:"失败"};
+  const finished = job => ["succeeded", "failed", "blocked"].includes(job.state);
   const evidenceReads = new WeakSet();
   const evidenceStates = {pending:"等待采集", tracking:"采集中", complete:"采集完成", unavailable:"暂时无法读取"};
   const findingKinds = {error:"错误文字", warning:"警告文字", diagnostic:"标准错误输出"};
@@ -115,7 +115,8 @@
         const stateLabel = states[job.state] || job.state;
         text(host, job.host);
         text(state, job.exit_code == null ? stateLabel : `${stateLabel} · 退出码 ${job.exit_code}`);
-        text(location, `${job.kind} · ${job.workdir}`);
+        const step = job.step_count > 1 ? `第 ${job.step_index}/${job.step_count} 步 · ` : "";
+        text(location, `${step}${job.kind} · ${job.workdir}`);
         const explanation = [job.reason, job.detail].filter(Boolean).join(" · ");
         text(detail, explanation);
         detail.hidden = !explanation;
@@ -245,7 +246,8 @@
       cleared++;
       draftRequest = undefined;
       historyFailed = false;
-      receipts = receipts.filter(job => !finished(job));
+      const activePlans = new Set(receipts.filter(job => !finished(job)).map(job => job.request_id || job.operation));
+      receipts = receipts.filter(job => activePlans.has(job.request_id || job.operation));
       turnsByRequest.clear();
       log.replaceChildren(empty);
       empty.hidden = false;

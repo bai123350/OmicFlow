@@ -26,12 +26,16 @@ impl ChatStore {
             let schema: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .map_err(|e| format!("无法读取数据库版本：{e}"))?;
-            if schema == 0 {
+            if schema < 2 {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
-                tx.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS conversation (
+                let locked_schema: i64 = tx
+                    .pragma_query_value(None, "user_version", |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                if locked_schema == 0 {
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS conversation (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     revision INTEGER NOT NULL, body TEXT NOT NULL
                 );
@@ -47,14 +51,23 @@ impl ChatStore {
                     next_poll INTEGER NOT NULL DEFAULT 0, UNIQUE(request_id,host)
                 );
                 CREATE INDEX IF NOT EXISTS jobs_poll ON jobs(state,next_poll);",
-                )
-                .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
-                tx.execute_batch(include_str!("evidence.sql"))
-                    .map_err(|e| format!("无法初始化日志索引：{e}"))?;
-                tx.pragma_update(None, "user_version", 1)
-                    .map_err(|e| e.to_string())?;
+                    )
+                    .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
+                    tx.execute_batch(include_str!("evidence.sql"))
+                        .map_err(|e| format!("无法初始化日志索引：{e}"))?;
+                }
+                if matches!(locked_schema, 0 | 1) {
+                    tx.execute_batch(include_str!("workflow.sql"))
+                        .map_err(|e| e.to_string())?;
+                    tx.execute_batch(include_str!("agent_memory.sql"))
+                        .map_err(|e| e.to_string())?;
+                    tx.pragma_update(None, "user_version", 2)
+                        .map_err(|e| e.to_string())?;
+                } else if locked_schema != 2 {
+                    return Err(format!("不支持的数据库版本 {locked_schema}"));
+                }
                 tx.commit().map_err(|e| e.to_string())?;
-            } else if schema != 1 {
+            } else if schema != 2 {
                 return Err(format!("对话数据库版本 {schema} 需要更新版 Kagent"));
             }
             work(conn)
@@ -102,7 +115,14 @@ impl ChatStore {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             tx.execute_batch(
                 "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1;
-                DELETE FROM jobs WHERE state IN ('succeeded','failed');
+                DELETE FROM jobs WHERE operation IN (
+                    SELECT operation FROM agent_jobs WHERE task_id IN (
+                        SELECT task_id FROM agent_jobs GROUP BY task_id
+                        HAVING max(state NOT IN ('succeeded','failed','blocked'))=0
+                    )
+                );
+                DELETE FROM workflow_steps WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE request_id=batch_id);
+                DELETE FROM workflow_contracts WHERE NOT EXISTS (SELECT 1 FROM workflow_steps WHERE request_id=workflow_contracts.id);
                 UPDATE job_requests SET turn = NULL WHERE turn IS NOT NULL;",
             )
             .map_err(|e| format!("清空对话失败：{e}"))?;
