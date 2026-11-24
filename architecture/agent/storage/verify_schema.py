@@ -1,4 +1,4 @@
-"""Verify the proposed v4 design using disposable in-memory and file-backed databases."""
+"""Verify the proposed v6 design using disposable in-memory and file-backed databases."""
 
 import hashlib
 import re
@@ -16,11 +16,11 @@ DDL = (DESIGN / "schema.sql").read_text(encoding="utf-8")
 BATCH = re.compile(r'tx\.execute_batch\(\s*(?:"([^"]+)"|include_str!\("([^"]+)"\))\s*,?\s*\)')
 
 
-def apply_v3_batches(db, rust):
+def apply_desktop_batches(db, rust):
     # Read the actual SQL used by ChatStore, including its logfile triggers and views.
     batches = BATCH.findall(rust)
     if not batches:
-        raise AssertionError("ChatStore SQL changed; review the v3 fixture")
+        raise AssertionError("ChatStore SQL changed; review the desktop fixture")
     for literal, include in batches:
         db.executescript(literal or (STORAGE / include).read_text(encoding="utf-8"))
 
@@ -43,20 +43,20 @@ def migrate(db, ddl=DDL):
     db.execute("BEGIN IMMEDIATE")
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 3:
+        if version == 5:
             apply_in_transaction(db, ddl)
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("foreign key check failed")
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("integrity check failed")
-            db.execute("PRAGMA user_version = 4")
-        elif version != 4:
-            raise ValueError(f"expected a v3 or v4 design fixture, got v{version}")
+            db.execute("PRAGMA user_version = 6")
+        elif version != 6:
+            raise ValueError(f"expected a v5 or v6 design fixture, got v{version}")
         db.commit()
     except Exception:
         db.rollback()
         raise
-    return version == 3
+    return version == 5
 
 
 class ResearchSchemaTest(unittest.TestCase):
@@ -64,10 +64,10 @@ class ResearchSchemaTest(unittest.TestCase):
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA foreign_keys = ON")
-        schema, version_marker, _ = CHAT_RS.partition('tx.pragma_update(None, "user_version", 3)')
-        self.assertTrue(version_marker, "Review v3 setup against ChatStore migrations")
-        apply_v3_batches(self.db, schema)
-        self.db.execute("PRAGMA user_version = 3")
+        schema, version_marker, _ = CHAT_RS.partition('tx.pragma_update(None, "user_version", 5)')
+        self.assertTrue(version_marker, "Review v5 setup against ChatStore migrations")
+        apply_desktop_batches(self.db, schema)
+        self.db.execute("PRAGMA user_version = 5")
 
     def old_job(self, operation, request):
         self.db.execute("INSERT INTO job_requests(id,turn) VALUES (?, '{}')", (request,))
@@ -99,17 +99,17 @@ class ResearchSchemaTest(unittest.TestCase):
         self.old_job("old-op", "old-request")
         with self.assertRaises(sqlite3.OperationalError):
             migrate(self.db, DDL + "\nSELECT * FROM deliberately_missing_table;")
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (3,))
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertFalse(self.db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='research_runs'").fetchone())
         self.assertTrue(migrate(self.db))
         self.assertFalse(migrate(self.db))
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (6,))
         self.assertEqual(self.db.execute(
             "SELECT task_id,state,exit_code FROM agent_jobs WHERE operation='old-op'"
         ).fetchone(), ("old-request", "succeeded", 0))
         clear = CHAT_RS.split("pub async fn clear(", 1)[1].split("#[cfg(test)]", 1)[0]
-        apply_v3_batches(self.db, clear)
+        apply_desktop_batches(self.db, clear)
         self.assertEqual(self.db.execute("SELECT count(*) FROM jobs").fetchone(), (0,))
         self.assertEqual(self.db.execute("SELECT count(*) FROM job_log_progress").fetchone(), (0,))
         self.assertEqual(self.db.execute("SELECT turn FROM job_requests").fetchone(), (None,))
@@ -286,9 +286,12 @@ class ResearchSchemaTest(unittest.TestCase):
 
     def test_file_upgrade_backup_and_reopen(self):
         self.old_job("durable-op", "request")
+        memory = ("node-a", "/lab", "dataset", "reference-v1", 3, 123)
+        self.db.execute("INSERT INTO agent_memories(host,workdir,name,value,version,updated_at_unix)"
+                        " VALUES (?,?,?,?,?,?)", memory)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "conversation.sqlite3"
-            backup_path = Path(directory) / "before-v4.sqlite3"
+            backup_path = Path(directory) / "before-v6.sqlite3"
             with closing(sqlite3.connect(path, isolation_level=None)) as db:
                 self.db.backup(db)
                 with closing(sqlite3.connect(backup_path)) as backup:
@@ -299,18 +302,30 @@ class ResearchSchemaTest(unittest.TestCase):
                 db.execute("PRAGMA foreign_keys=ON")
                 self.assertTrue(migrate(db))
                 db.execute("INSERT INTO research_runs(id,request_key,goal) VALUES ('r','q','reopen')")
-            for file, version in ((path, 4), (backup_path, 3)):
+            for file, version in ((path, 6), (backup_path, 5)):
                 with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as reader:
                     self.assertEqual(reader.execute("PRAGMA user_version").fetchone(), (version,))
                     self.assertEqual(reader.execute("SELECT operation FROM jobs").fetchone(), ("durable-op",))
-                    if version == 4:
+                    self.assertEqual(reader.execute(
+                        "SELECT host,workdir,name,value,version,updated_at_unix FROM agent_memories"
+                    ).fetchall(), [memory])
+                    if version == 6:
                         self.assertEqual(reader.execute("SELECT goal FROM research_runs").fetchone(), ("reopen",))
                     else:
                         self.assertIsNone(reader.execute(
                             "SELECT 1 FROM sqlite_schema WHERE name='research_runs'").fetchone())
                     self.assertEqual(reader.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
-    def test_v4_clear_preserves_whole_referenced_workflow(self):
+    def test_rejects_experimental_v4_before_adding_research_tables(self):
+        self.db.execute("PRAGMA user_version = 4")
+        with self.assertRaisesRegex(ValueError, "got v4"):
+            migrate(self.db)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertIsNone(self.db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='research_runs'"
+        ).fetchone())
+
+    def test_v6_clear_preserves_whole_referenced_workflow(self):
         migrate(self.db)
         self.add_run("research")
         for task in ("linked", "expired"):
@@ -336,6 +351,8 @@ class ResearchSchemaTest(unittest.TestCase):
                            VALUES ('research','file','m','metrics','remote','metrics.csv')""")
         self.db.execute("UPDATE conversation SET body=? WHERE id=1", ('{"turns":[]}',))
         self.db.execute("INSERT INTO project_preferences VALUES ('a','/lab','Preserve DOI',1,123)")
+        self.db.execute("""INSERT INTO agent_memories(host,workdir,name,value,version,updated_at_unix)
+                           VALUES ('a','/lab','baseline','run-42',1,123)""")
         self.db.execute("INSERT INTO chat_model_preference VALUES (1,?)", ('{"provider":"local"}',))
 
         # Exercise the proposed DELETE in precisely the existing clear transaction.
@@ -363,6 +380,9 @@ class ResearchSchemaTest(unittest.TestCase):
                              ["expired", "linked", "running-request"])
             self.assertEqual(self.db.execute("SELECT revision,body FROM conversation").fetchone(), (revision, "{}"))
             self.assertEqual(column("SELECT value FROM project_preferences"), ["Preserve DOI"])
+            self.assertEqual(self.db.execute(
+                "SELECT host,workdir,name,value,version,updated_at_unix FROM agent_memories"
+            ).fetchall(), [("a", "/lab", "baseline", "run-42", 1, 123)])
             self.assertEqual(column("SELECT selection FROM chat_model_preference"), ['{"provider":"local"}'])
             self.assertEqual(self.db.execute("""SELECT j.host,j.operation FROM research_artifacts f
                 JOIN research_actions a ON (a.run_id,a.id)=(f.run_id,f.source_action_id)

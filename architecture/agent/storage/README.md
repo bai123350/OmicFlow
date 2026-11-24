@@ -2,7 +2,7 @@
 
 从报告里的“准确率 84%”反查，应能看到用了哪个字段、文件来自哪台服务器和哪个目录、由哪一次 tmux 作业取得。从某份输入数据正查，也应能找出哪些比较和报告受它影响。这两条查询决定了表之间的关系。
 
-桌面目前使用一个 v3 `conversation.sqlite3`。候选 v4 沿用现有 **9 张表**，新增 **15 张科研表**。其中两张沿用 Local Deep Research 的论文与检索记录关系，一张采用 MLflow 的实验参数结构。候选建表 SQL 已在临时库验证，桌面端仍按 v3 读写。[现有表逐项说明](current.md) · [候选建表 SQL](schema.sql) · [迁移与文件管理](lifecycle.md)
+桌面 v5 使用一个 `conversation.sqlite3`，**10 张表**中包括独立的项目记忆表 `agent_memories`。候选 v6 在此基础上新增 **15 张科研表**，合计 25 张。其中两张沿用 Local Deep Research 的论文与检索记录关系，一张采用 MLflow 的实验参数结构。候选科研表在临时库中验证。[现有表逐项说明](current.md) · [候选建表 SQL](schema.sql) · [迁移与文件管理](lifecycle.md)
 
 ## 借鉴了哪些科研项目
 
@@ -65,7 +65,7 @@ erDiagram
 
 **本机检索论文。** 写入者规范化源标识，在同一事务查找匹配的论文、登记本次取得的产物并关联两者。若多个标识指向不同书目记录，保留本次来源，待核对后再建立关联。阅读报告从当前任务获准使用的产物和证据进入书目库。同一 DOI 在其他项目出现过，并不赋予读取那些项目中摘录或 PDF 的权限。
 
-**模型、Skill、MCP 与记忆。** 模型选项保留在 `chat_model_preference`，实际消费记入 `research_model_calls`。未知用量为空。首期捆绑 Skill 的名称、版本和摘要写入对应动作的工具版本及上下文清单。MCP 工具使用稳定的“服务标识、工具名、版本”并记录已筛选参数和证据来源。项目偏好继续由 `project_preferences(host, workdir)` 管理。偏好撤回后按当前有效版本重建上下文，旧清单只留版本引用。SSH 身份和供应商密钥由配置层管理。[上下文](../context/README.md) · [记忆](../memory/README.md)
+**模型、Skill、MCP 与记忆。** 模型选项保留在 `chat_model_preference`，实际消费记入 `research_model_calls`。未知用量为空。首期捆绑 Skill 的名称、版本和摘要写入对应动作的工具版本及上下文清单。MCP 工具使用稳定的“服务标识、工具名、版本”并记录已筛选参数和证据来源。项目偏好由 `project_preferences(host, workdir)` 管理，多条具名记忆由 `agent_memories(host, workdir, name)` 管理。当前模型请求按作用域读取有效记录，候选持久清单只登记其键与版本。SSH 身份和供应商密钥由配置层管理。[上下文](../context/README.md) · [记忆](../memory/README.md)
 
 **跨实验复用基线。** 在新运行中显式导入获准使用的既有产物，为它分配当前运行的 ID 和导入动作。复合外键 `(origin_run_id, origin_artifact_id)` 保留原始出处，原记录被引用期间受删除保护。托管快照可共用相同摘要。远端数据需经新动作核对绑定与内容版本，再登记本次取得的文件。后续步骤只使用本次运行的产物 ID，因此能区分有意引入的基线和串入其他任务的证据。
 

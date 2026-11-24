@@ -133,6 +133,16 @@ async fn explicit_preferences_route_locally_even_when_their_text_mentions_operat
         .await
         .unwrap();
     assert!(!forgotten.answer.contains(value));
+    let named = format!("记住 node-a 的 /papers 的记忆「报告模板」：{value}");
+    assert_eq!(
+        respond(&agent, &named, None).await.unwrap().action,
+        Action::Memory
+    );
+    let memory = respond(&agent, "查看 node-a 的 /papers 的记忆「报告模板」", None)
+        .await
+        .unwrap();
+    assert_eq!(memory.action, Action::Memory);
+    assert!(memory.answer.contains(value));
     assert!(store.jobs(false).await.unwrap().is_empty());
 }
 

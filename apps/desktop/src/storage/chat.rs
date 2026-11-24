@@ -26,7 +26,7 @@ impl ChatStore {
             let schema: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .map_err(|e| format!("无法读取数据库版本：{e}"))?;
-            if schema < 3 {
+            if matches!(schema, 0..=3) {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
@@ -69,13 +69,20 @@ impl ChatStore {
                     )",
                     )
                     .map_err(|e| format!("无法初始化模型选择：{e}"))?;
-                    tx.pragma_update(None, "user_version", 3)
+                }
+                if matches!(locked_schema, 0..=3) {
+                    tx.execute_batch(include_str!("sql/named_memories.sql"))
+                        .map_err(|e| format!("无法初始化项目记忆：{e}"))?;
+                    // Version 4 identifies the earlier experimental research schema.
+                    tx.pragma_update(None, "user_version", 5)
                         .map_err(|e| e.to_string())?;
-                } else if locked_schema != 3 {
+                } else if locked_schema != 5 {
                     return Err(format!("不支持的数据库版本 {locked_schema}"));
                 }
                 tx.commit().map_err(|e| e.to_string())?;
-            } else if schema != 3 {
+            } else if schema == 4 {
+                return Err("此数据库使用实验性科研表结构 v4，请选择桌面应用数据目录。".into());
+            } else if schema != 5 {
                 return Err(format!("对话数据库版本 {schema} 需要更新版 Kagent"));
             }
             work(conn)
@@ -145,6 +152,55 @@ impl ChatStore {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn v3_adds_empty_named_memory_storage_and_preserves_existing_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        store.load().await.unwrap();
+        let db = Connection::open(dir.path().join("conversation.sqlite3")).unwrap();
+        db.execute_batch(
+            "DROP TABLE agent_memories;
+            UPDATE conversation SET revision=12 WHERE id=1;
+            INSERT INTO project_preferences VALUES ('node-a','/lab','保留 DOI',10,123);
+            PRAGMA user_version=3;",
+        )
+        .unwrap();
+        let (first, second) = tokio::join!(store.load(), store.load());
+        assert_eq!(first.unwrap().0, 12);
+        assert_eq!(second.unwrap().0, 12);
+        let stored: (i64, String, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM agent_memories),value,version,updated_at_unix
+             FROM project_preferences WHERE host='node-a' AND workdir='/lab'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (0, "保留 DOI".into(), 10, 123));
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn experimental_research_database_is_never_opened_as_a_desktop_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("conversation.sqlite3")).unwrap();
+        db.pragma_update(None, "user_version", 4).unwrap();
+        let store = ChatStore::new(dir.path().into());
+        assert!(store.clear().await.unwrap_err().contains("v4"));
+        let table_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_count, 0);
+    }
 
     #[tokio::test]
     async fn old_database_opens_with_a_durable_job_ledger() {

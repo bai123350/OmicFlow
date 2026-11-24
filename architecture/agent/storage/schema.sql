@@ -1,4 +1,4 @@
--- Proposed v3 -> v4 additive SQLite migration, exercised only in the design harness.
+-- Proposed v5 -> v6 additive SQLite migration, exercised only in the design harness.
 -- Caller enables foreign_keys before BEGIN IMMEDIATE, checks user_version under
 -- the write lock and advances it only after every statement and check succeeds.
 

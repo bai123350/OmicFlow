@@ -290,6 +290,7 @@ impl Conversation {
             .filter(|t| {
                 // Older databases may contain explicit tool commands as ordinary dialogue.
                 matches!(crate::agent::memory::parse_command(&t.user), Ok(None))
+                    && matches!(crate::agent::memory::parse_named_command(&t.user), Ok(None))
                     && !crate::agent::memory::is_scoped_discussion(&t.user)
                     && crate::agent::research::parse(&t.user).is_none()
             })

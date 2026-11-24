@@ -1,10 +1,10 @@
-# 已发布的数据结构（SQLite v3）
+# 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。在内存 SQLite 中执行当前建库语句并查询 `sqlite_schema`，得到 **9 张表、1 个视图、3 个显式索引和 2 个触发器，声明的外键数为零**。计数排除了 SQLite 为主键和唯一约束建立的内部索引。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。新库包含 **10 张表、1 个视图、4 个显式索引和 2 个触发器**。计数排除了 SQLite 为主键和唯一约束建立的内部索引。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
 
 ## 表与读写责任
 
-以下主键和唯一约束以新建的 v3 数据库为准。
+以下主键和唯一约束以新建的 v5 数据库为准。
 
 | 表 | 键与主要字段 | 写入、读取与生命周期 |
 |---|---|---|
@@ -17,6 +17,7 @@
 | `job_findings` | `id INTEGER PRIMARY KEY`，`UNIQUE(operation, stream, start_offset)`，另有 `end_offset`、`kind`、`excerpt` | 对话诊断和任务回执读取关键行。每操作保留最前 32 条、最后 32 条和中间至多 64 条，裁减数量累计在 `job_log_progress.dropped`。 |
 | `project_preferences` | `PRIMARY KEY(host, workdir) WITHOUT ROWID`，`value` 为 1–1024 个 UTF-8 字节，`version`、`updated_at_unix` | 显式记忆指令新增、覆盖或撤回项目偏好。在同一事务中写入对话与递增版本，模型讨论按精确主机和绝对目录读取。 |
 | `chat_model_preference` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`selection` 为 JSON | 桌面模型选择器读写已选供应商与模型。尚未手动选择时可无记录。清空对话后继续沿用。 |
+| `agent_memories` | 主键 `(host, workdir, name)`，正文 `value`、版本 `version`、时间 `updated_at_unix` | 每条记录是用户为项目命名的一条记忆。按名称更新和撤回。`agent_memories_recent` 支持按项目取最近更新的条目供讨论使用。[建表 SQL](../../../apps/desktop/src/storage/sql/named_memories.sql) |
 
 对话数据、作业、日志和偏好分别有独立的读写入口。[会话结构](../../../crates/kagent-core/src/chat.rs) · [作业账本](../../../apps/desktop/src/storage/jobs.rs) · [日志读写](../../../apps/desktop/src/storage/evidence.rs) · [项目记忆](../../../apps/desktop/src/agent/memory.rs) · [模型选择](../../../apps/desktop/src/models/picker.rs)
 
@@ -28,6 +29,6 @@
 
 ## 升级和文件边界
 
-升级采用 `BEGIN IMMEDIATE` 并在获得写锁后再次读取版本。v0 创建或复用基础对话、作业表和日志索引，v0/v1 补工作流与项目偏好，v0/v1/v2 补模型选择，随后在同一事务将版本更新为 3。遇到高于 3 的数据库，当前桌面端会报告需更新。旧库采用 `CREATE TABLE IF NOT EXISTS`，原有同名表保留原定义，例如早期 `conversation` 可能缺少新库的单行检查。迁移应保留原请求编号、操作编号及会话版本，并对真实历史结构做回放。[兼容迁移](../../../apps/desktop/src/storage/chat.rs) · [v1 作业回归](../../../apps/desktop/src/storage/jobs/workflow_tests.rs) · [v2 模型回归](../../../apps/desktop/src/models/picker.rs)
+升级采用 `BEGIN IMMEDIATE` 并在获得写锁后再次读取版本。v0 初始化对话、作业和日志，v0/v1 补工作流与项目偏好，v0–v2 补模型选择。v0–v3 在同一事务内新建独立的空记忆表、建立索引并升为 v5。项目偏好继续按原主键读取。v4 已用于早期科研设计验证，桌面识别到该版本会停止打开该文件。高于 v5 的版本同样拒绝写入。[兼容迁移与 v3 回归](../../../apps/desktop/src/storage/chat.rs) · [v1 作业回归](../../../apps/desktop/src/storage/jobs/workflow_tests.rs) · [v2 模型回归](../../../apps/desktop/src/models/picker.rs)
 
 主机配置和采样时间由桌面 WebView 的 `localStorage` 保存。远端辅助程序在 `KAGENT_STATE_DIR` 或默认 `~/.local/state/kagent/jobs` 下按操作编号分目录，保存 `request.json`、`launched.json`、`receipt.json` 及 `stdout.log`、`stderr.log`。当前书目检索结果写入会话 JSON，数据库尚无可逐条关联的论文、实验产物、报告引用或跨步骤研究事件表。新设计可据此逐项确定哪些内容进入结构化表、哪些继续通过受控文件引用读取。[主机配置](../../../apps/desktop/ui/features/fleet/fleet.js) · [远端作业文件](../../../remote/kagent_tmux.py) · [本机文献流程](../../../apps/desktop/src/research/local.rs)
