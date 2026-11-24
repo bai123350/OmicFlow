@@ -95,6 +95,92 @@ class TmuxJobTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.tmux("has-session", "-t", "=" + self.control).returncode, 0)
 
+    def catalog(self, *args, check=True):
+        return subprocess.run([sys.executable, "-B", str(HELPER), *map(str, args)],
+                              env=self.env, capture_output=True, text=True, timeout=TIMEOUT, check=check)
+
+    def test_preflight_and_catalog_dispatch_are_bound_to_directory_and_kind(self):
+        bindings = {}
+        for kind in ("directory", "disk"):
+            checked = json.loads(self.catalog("preflight", kind, self.work).stdout)
+            self.assertTrue(checked["ready"])
+            self.assertRegex(checked["binding"], r"^[0-9a-f]{64}$")
+            bindings[kind] = checked["binding"]
+        for kind, path in [("unknown", self.work), ("directory", "."),
+                           ("directory", self.work / "missing")]:
+            self.assertNotEqual(self.catalog("preflight", kind, path, check=False).returncode, 0)
+        self.assertFalse((Path(self.env["KAGENT_STATE_DIR"]) / self.op).exists())
+        (self.work / "only-on-this-host").touch()
+        for kind in ("directory", "disk"):
+            operation = self.op + "-" + kind
+            launch = json.loads(self.catalog("dispatch", operation, kind, self.work, bindings[kind]).stdout)
+            self.assertEqual(launch["operation_id"], operation)
+            self.catalog("follow", operation)
+            finished = json.loads(self.catalog("status", operation).stdout)
+            self.assertEqual((finished["operation_id"], finished["phase"], finished["exit_code"]),
+                             (operation, "succeeded", 0))
+            self.assertIn("only-on-this-host" if kind == "directory" else "%", finished["output"])
+            self.assertTrue(json.loads(self.catalog("dispatch", operation, kind, self.work, bindings[kind]).stdout)["reused"])
+            self.assertNotEqual(self.catalog("dispatch", operation, kind, self.work.parent,
+                                             bindings[kind], check=False).returncode, 0)
+
+    def test_changed_binding_rejects_unclaimed_operation_and_worker_pins_directory(self):
+        link = self.work.parent / "project"
+        link.symlink_to(self.work)
+        bound = json.loads(self.catalog("preflight", "directory", link).stdout)["binding"]
+        target = self.work.parent / "different"
+        target.mkdir()
+        (target / "must-not-be-listed").touch()
+        link.unlink()
+        link.symlink_to(target)
+        reply = json.loads(self.catalog("dispatch", self.op, "directory", link, bound).stdout)
+        self.assertEqual((reply["result"], reply["operation_id"]), ("rejected", self.op))
+        job = Path(self.env["KAGENT_STATE_DIR"]) / self.op
+        self.assertFalse(job.exists())
+        # Model an accepted task whose directory changes just before its worker runs.
+        job.mkdir()
+        request = {"workdir": str(self.work), "requested_workdir": str(link), "binding": bound,
+                   "operation_id": self.op, "request_hash": "fixture", "argv": ["ls", "-la", "."]}
+        (job / "request.json").write_text(json.dumps(request))
+        self.catalog("_worker", job)
+        observed = json.loads(self.catalog("status", self.op).stdout)
+        self.assertEqual(observed["phase"], "failed")
+        self.assertNotIn("must-not-be-listed", observed["output"])
+
+    def test_status_observes_live_errors_bounded_tails_and_requires_a_receipt(self):
+        code = """
+from pathlib import Path
+import os, time
+os.write(1, b'old-prefix' + b'x' * 64000 + b'new-suffix')
+os.write(2, b'live-error' + bytes([27]) + b'[31m')
+limit = time.monotonic() + 10
+while not Path('continue').exists() and time.monotonic() < limit: time.sleep(0.02)
+raise SystemExit(7)
+"""
+        def status():
+            return json.loads(self.catalog("status", self.op).stdout)
+        self.assertEqual(status()["phase"], "unknown")
+        self.start(sys.executable, "-c", code)
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            current = status()
+            if current["phase"] == "running" and "live-error" in current["output"]:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.assertIsNone(current["exit_code"])
+        self.assertNotIn(chr(27), current["output"])
+        self.assertNotIn("old-prefix", current["output"])
+        self.assertIn("new-suffix", current["output"])
+        self.assertLess(len(current["output"]), 10000)
+        (self.work / "continue").touch()
+        self.follow()
+        self.assert_job_closed()
+        self.assertEqual((status()["phase"], status()["exit_code"]), ("failed", 7))
+        receipt = Path(self.env["KAGENT_STATE_DIR"]) / self.op / "receipt.json"
+        receipt.rename(receipt.with_suffix(".unavailable"))
+        self.assertEqual((status()["phase"], status()["exit_code"]), ("unknown", None))
+
     def test_live_errors_disconnect_resume_and_nonzero_exit(self):
         program = """
 import os, time
@@ -279,6 +365,9 @@ while not Path('finish').exists() and time.monotonic() < limit:
                 self.assertTrue(result.stderr)
                 events = [json.loads(line)["type"] for line in result.stdout.splitlines()]
                 self.assertNotIn("finished", events)
+                snapshot = self.catalog("status", self.op, check=False)
+                self.assertNotEqual(snapshot.returncode, 0)
+                self.assertFalse(snapshot.stdout)
 
 
 if __name__ == "__main__":

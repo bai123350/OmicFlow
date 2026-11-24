@@ -1,3 +1,4 @@
+use kagent_core::dispatch::JobKind;
 use kagent_core::resources::{parse_counters, Counters, LINUX_PROC_PROBE};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -28,13 +29,26 @@ pub(super) fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn terminal_command(helper: &str) -> Result<String, String> {
+pub(super) fn validate_helper(helper: &str) -> Result<(), String> {
     if helper.is_empty() || helper.len() > 4096 || helper.chars().any(char::is_control) {
         return Err("远端程序路径无效".into());
     }
-    // OpenSSH passes the remote command through the login shell.
-    let path = helper.replace('\'', "'\\''");
-    Ok(format!("python3 -B -- '{path}' terminals"))
+    Ok(())
+}
+
+fn helper_command(helper: &str, action: &'static str, args: &[&str]) -> Result<String, String> {
+    validate_helper(helper)?;
+    // OpenSSH passes a single command through the remote login shell.
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut command = format!("python3 -B -- {} {action}", quote(helper));
+    for value in args {
+        if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+            return Err("远端作业参数无效".into());
+        }
+        command.push(' ');
+        command.push_str(&quote(value));
+    }
+    Ok(command)
 }
 
 fn ssh_args(host: &str, command: &str) -> Result<Vec<String>, String> {
@@ -113,9 +127,148 @@ pub async fn read_counters(host: &str) -> Result<Counters, String> {
 }
 
 pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
-    let data = read_ssh(host, &terminal_command(helper)?, 8 * 1024 * 1024).await?;
+    let data = read_ssh(
+        host,
+        &helper_command(helper, "terminals", &[])?,
+        8 * 1024 * 1024,
+    )
+    .await?;
     serde_json::from_slice(&data)
         .map_err(|_| "远端返回的终端列表格式无效，请检查辅助程序版本".into())
+}
+
+fn kind_arg(kind: JobKind) -> &'static str {
+    match kind {
+        JobKind::Directory => "directory",
+        JobKind::Disk => "disk",
+    }
+}
+
+pub async fn preflight(
+    host: &str,
+    helper: &str,
+    workdir: &str,
+    kind: JobKind,
+) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Check {
+        ready: bool,
+        binding: String,
+    }
+
+    let command = helper_command(helper, "preflight", &[kind_arg(kind), workdir])?;
+    let response = read_ssh(host, &command, 1024).await?;
+    match serde_json::from_slice(&response) {
+        Ok(Check {
+            ready: true,
+            binding,
+        }) if valid_binding(&binding) => Ok(binding),
+        _ => Err("远端未确认工作目录与作业依赖就绪".into()),
+    }
+}
+
+fn valid_binding(binding: &str) -> bool {
+    binding.len() == 64
+        && binding
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    Rejected(String),
+    Unknown(String),
+}
+
+pub async fn start_job(
+    host: &str,
+    helper: &str,
+    workdir: &str,
+    kind: JobKind,
+    operation: &str,
+    expected: &str,
+) -> Result<(), StartError> {
+    if !valid_binding(expected) {
+        return Err(StartError::Rejected(
+            "缺少有效的远端目录身份，请重新预检".into(),
+        ));
+    }
+    let command = helper_command(
+        helper,
+        "dispatch",
+        &[operation, kind_arg(kind), workdir, expected],
+    )
+    .map_err(StartError::Rejected)?;
+    let response = read_ssh(host, &command, 8192)
+        .await
+        .map_err(StartError::Unknown)?;
+    parse_launch(&response, operation)
+}
+
+fn parse_launch(response: &[u8], operation: &str) -> Result<(), StartError> {
+    #[derive(Deserialize)]
+    #[serde(tag = "result", rename_all = "lowercase", deny_unknown_fields)]
+    enum Launch {
+        Accepted {
+            operation_id: String,
+            session: String,
+            #[serde(rename = "reused")]
+            _reused: bool,
+        },
+        Rejected {
+            operation_id: String,
+            reason: String,
+        },
+    }
+    match serde_json::from_slice(response) {
+        Ok(Launch::Accepted {
+            operation_id,
+            session,
+            ..
+        }) if operation_id == operation && session == format!("kagent-{operation}") => Ok(()),
+        Ok(Launch::Rejected {
+            operation_id,
+            reason,
+        }) if operation_id == operation && !reason.is_empty() => Err(StartError::Rejected(reason)),
+        _ => Err(StartError::Unknown("无法核实远端启动回执".into())),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JobObservation {
+    pub phase: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+}
+
+fn parse_observation(bytes: &[u8], operation: &str) -> Result<JobObservation, String> {
+    #[derive(Deserialize)]
+    struct Record {
+        operation_id: String,
+        #[serde(flatten)]
+        observed: JobObservation,
+    }
+
+    let record: Record = serde_json::from_slice(bytes).map_err(|_| "远端作业状态格式无效")?;
+    let observed = record.observed;
+    let consistent = matches!(
+        (observed.phase.as_str(), observed.exit_code),
+        ("running" | "unknown", None) | ("succeeded", Some(0)) | ("failed", Some(1..=255))
+    );
+    if record.operation_id != operation || !consistent {
+        return Err("远端状态与操作或退出码不一致".into());
+    }
+    Ok(observed)
+}
+
+pub async fn job_status(
+    host: &str,
+    helper: &str,
+    operation: &str,
+) -> Result<JobObservation, String> {
+    let command = helper_command(helper, "status", &[operation])?;
+    let bytes = read_ssh(host, &command, 32 * 1024).await?;
+    parse_observation(&bytes, operation)
 }
 
 #[cfg(test)]
@@ -126,7 +279,7 @@ mod tests {
     fn host_is_one_destination_and_helper_is_a_literal_remote_path() {
         let args = ssh_args(
             "alice@server-a",
-            &terminal_command("/srv/team's jobs/helper.py").unwrap(),
+            &helper_command("/srv/team's jobs/helper.py", "terminals", &[]).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -140,5 +293,51 @@ mod tests {
         for host in ["", "-oProxyCommand=x", "host with space", "a;b"] {
             assert!(ssh_args(host, "helper.py").is_err());
         }
+    }
+
+    #[test]
+    fn dispatch_uses_literal_arguments_and_observations_belong_to_the_requested_job() {
+        let command = helper_command(
+            "remote/helper.py",
+            "dispatch",
+            &["job-1", "directory", "/lab/a'b; cd"],
+        )
+        .unwrap();
+        assert_eq!(
+            command,
+            "python3 -B -- 'remote/helper.py' dispatch 'job-1' 'directory' '/lab/a'\\''b; cd'"
+        );
+        assert!(
+            helper_command("remote/helper.py", "preflight", &["directory", "/lab/a\nb"]).is_err()
+        );
+        let ok = br#"{"operation_id":"job-1","phase":"failed","output":"oops","exit_code":4}"#;
+        let mismatch =
+            br#"{"operation_id":"job-1","phase":"succeeded","output":"no","exit_code":7}"#;
+        assert_eq!(parse_observation(ok, "job-1").unwrap().exit_code, Some(4));
+        assert!(parse_observation(ok, "job-2").is_err());
+        assert!(parse_observation(mismatch, "job-1").is_err());
+    }
+
+    #[test]
+    fn incomplete_or_conflicting_launch_replies_are_unknown() {
+        let rejected = br#"{"result":"rejected","operation_id":"x","reason":"directory changed"}"#;
+        assert!(matches!(
+            parse_launch(rejected, "x"),
+            Err(StartError::Rejected(_))
+        ));
+        assert!(matches!(
+            parse_launch(rejected, "y"),
+            Err(StartError::Unknown(_))
+        ));
+        let ambiguous =
+            br#"{"result":"rejected","operation_id":"x","session":"kagent-x","reason":"busy"}"#;
+        assert!(matches!(
+            parse_launch(ambiguous, "x"),
+            Err(StartError::Unknown(_))
+        ));
+        assert!(matches!(
+            parse_launch(b"{", "x"),
+            Err(StartError::Unknown(_))
+        ));
     }
 }

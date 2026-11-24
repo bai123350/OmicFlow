@@ -2,6 +2,7 @@ use kagent_core::chat::Conversation;
 use rusqlite::{params, Connection};
 use std::{fs, path::PathBuf, time::Duration};
 
+#[derive(Clone)]
 pub struct ChatStore {
     directory: PathBuf,
 }
@@ -11,7 +12,7 @@ impl ChatStore {
         Self { directory }
     }
 
-    async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce(Connection) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
@@ -27,7 +28,18 @@ impl ChatStore {
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     revision INTEGER NOT NULL, body TEXT NOT NULL
                 );
-                INSERT OR IGNORE INTO conversation (id, revision, body) VALUES (1, 0, '{}');",
+                INSERT OR IGNORE INTO conversation (id, revision, body) VALUES (1, 0, '{}');
+                CREATE TABLE IF NOT EXISTS job_requests (id TEXT PRIMARY KEY, turn TEXT);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    operation TEXT PRIMARY KEY, request_id TEXT NOT NULL, host TEXT NOT NULL,
+                    helper TEXT NOT NULL, workdir TEXT NOT NULL, kind TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+                    detail TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
+                    exit_code INTEGER, version INTEGER NOT NULL DEFAULT 0,
+                    next_poll INTEGER NOT NULL DEFAULT 0, UNIQUE(request_id,host)
+                );
+                CREATE INDEX IF NOT EXISTS jobs_poll ON jobs(state,next_poll);",
             )
             .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
             work(conn)
@@ -71,12 +83,15 @@ impl ChatStore {
     }
 
     pub async fn clear(&self) -> Result<(), String> {
-        self.run(|conn| {
-            conn.execute(
-                "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1",
-                [],
+        self.run(|mut conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute_batch(
+                "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1;
+                DELETE FROM jobs WHERE state IN ('succeeded','failed');
+                UPDATE job_requests SET turn = NULL WHERE turn IS NOT NULL;",
             )
             .map_err(|e| format!("清空对话失败：{e}"))?;
+            tx.commit().map_err(|e| e.to_string())?;
             Ok(())
         })
         .await
@@ -87,6 +102,20 @@ impl ChatStore {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn old_database_opens_with_a_durable_job_ledger() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Connection::open(tmp.path().join("conversation.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE conversation (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
+            INSERT INTO conversation VALUES(1, 12, '{}');").unwrap();
+        let store = ChatStore::new(tmp.path().to_owned());
+        assert_eq!(store.load().await.unwrap().0, 12);
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
 
     #[tokio::test]
     async fn reopen_restores_turn_and_conflicts_cannot_overwrite_newer_history() {

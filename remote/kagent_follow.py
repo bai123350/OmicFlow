@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from kagent_terminal import printable
 
 
 def _emit(event):
@@ -47,6 +48,43 @@ def _session_available(job_dir):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return probe.returncode == 0
+
+
+def status(job_dir):
+    """Fetch a bounded display tail. Only a validated receipt can close a job."""
+    result = {"operation_id": job_dir.name, "phase": "unknown", "exit_code": None, "output": ""}
+    if not (job_dir / "request.json").exists():
+        return result
+    receipt = _receipt(job_dir)
+    if receipt is None:
+        if (job_dir / "launched.json").exists() and _session_available(job_dir):
+            result["phase"] = "running"
+        else:
+            # The worker publishes the receipt just before the tmux pane exits.
+            receipt = _receipt(job_dir)
+    parts = []
+    for name in ("stderr", "stdout"):
+        try:
+            stream = (job_dir / (name + ".log")).open("rb")
+        except FileNotFoundError:
+            if receipt is not None:
+                raise ValueError(f"finished job has no {name} log")
+            continue
+        with stream:
+            size = os.fstat(stream.fileno()).st_size
+            if receipt is not None and size != receipt[name + "_size"]:
+                raise ValueError(f"{name} log size does not match the job receipt")
+            tail_size = min(2048, size)
+            stream.seek(size - tail_size)
+            raw = stream.read(tail_size)
+            if raw:
+                text = printable(raw.decode("utf-8", errors="replace"), "\n\t")
+                parts.append(f"[{name}] " + ("… " if size > tail_size else "") + text)
+    result["output"] = "\n".join(parts)
+    if receipt is not None:
+        result["exit_code"] = receipt["exit_code"]
+        result["phase"] = "succeeded" if receipt["exit_code"] == 0 else "failed"
+    return result
 
 
 def follow(job_dir, out_offset=0, err_offset=0):

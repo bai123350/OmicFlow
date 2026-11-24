@@ -24,14 +24,33 @@
       <div>
         <h1>服务器控制台</h1>
       </div>
-      <button class="primary" id="add" type="button"><span aria-hidden="true">＋</span> 添加服务器</button>
+      <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
     </header>
+    <section id="connection" aria-labelledby="connection-title" hidden>
+      <form id="connect-form">
+        <h2 id="connection-title">连接 SSH 主机</h2>
+        <div class="connect-fields">
+          <label>SSH 主机
+            <input id="host" name="host" required autocomplete="off" spellcheck="false" placeholder="如 gpu-01 或 user@server">
+          </label>
+          <label>远端辅助程序路径
+            <input id="helper" name="helper" required spellcheck="false" value="remote/kagent_tmux.py" aria-describedby="helper-hint">
+          </label>
+        </div>
+        <p id="helper-hint" class="hint">填写绝对路径或相对 SSH 登录目录的路径。</p>
+        <p id="form-error" role="alert"></p>
+        <div class="connect-actions">
+          <button type="button" id="cancel">取消</button>
+          <button type="submit" class="primary">连接</button>
+        </div>
+      </form>
+    </section>
     <section id="panels" aria-label="服务器命令行"></section>
     <section id="empty">
       <div class="empty-copy">
         <h2>连接第一台服务器</h2>
         <p>添加 SSH 主机，即可查看资源巡查读数和运行中的 tmux 作业。</p>
-        <button id="empty-add" type="button">配置 SSH 主机 <span aria-hidden="true">↗</span></button>
+        <button id="empty-add" type="button" aria-controls="connection" aria-expanded="false">配置 SSH 主机 <span aria-hidden="true">↗</span></button>
       </div>
       <div class="rack" aria-hidden="true"><i></i><i></i><i></i></div>
     </section>
@@ -42,41 +61,32 @@
         <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>Agent 对话</h2>
         <span id="chat-status" role="status"></span>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
-        <button id="chat-toggle" type="button" aria-controls="chat-log" aria-expanded="false">展开对话</button>
       </header>
       <div id="chat-confirm" hidden>
-        <span>清空已保存的对话记录？</span>
+        <span>清空对话和已结束的任务记录？进行中的任务会继续跟踪。</span>
         <button id="chat-cancel-clear" type="button">取消</button>
         <button id="chat-do-clear" type="button">确认清空</button>
       </div>
-      <div id="chat-log" tabindex="0" role="region" aria-label="对话记录" hidden>
-        <p id="chat-empty">暂无对话记录。</p>
+      <div class="chat-columns">
+        <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
+          <p id="chat-empty">可以询问服务器状态，或输入「在 /srv/project 执行目录巡检」分配任务。</p>
+        </div>
+        <section id="chat-jobs" aria-labelledby="jobs-heading" hidden>
+          <h3 id="jobs-heading">任务回执 <span id="job-count"></span></h3>
+          <p id="job-error" role="status" hidden></p>
+          <div id="job-list" tabindex="0" aria-label="已分配任务"></div>
+        </section>
       </div>
       <div class="chat-errors">
         <p role="alert" id="chat-error" hidden></p>
         <button type="button" id="chat-reload" hidden>重试读取</button>
       </div>
       <form id="chat-form">
-        <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题" placeholder="询问当前服务器的资源或采样状态…" title="Enter 发送，Shift+Enter 换行"></textarea>
+        <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" placeholder="输入任务需求和工作目录，或询问服务器状态…" title="Enter 发送，Shift+Enter 换行"></textarea>
         <button type="submit" id="chat-send" class="primary" disabled>发送 <span aria-hidden="true">↗</span></button>
       </form>
     </div>
   </section>
-  <dialog id="connection" aria-labelledby="dialog-title">
-    <form id="connect-form">
-      <h2 id="dialog-title">添加服务器</h2>
-      <label for="host">SSH 主机</label>
-      <input id="host" name="host" required autofocus autocomplete="off" spellcheck="false" placeholder="如 gpu-01 或 user@server">
-      <label for="helper">远端辅助程序路径</label>
-      <input id="helper" name="helper" required spellcheck="false" value="remote/kagent_tmux.py">
-      <p class="hint">填写绝对路径或相对 SSH 登录目录的路径。</p>
-      <p id="form-error" role="alert"></p>
-      <div class="dialog-actions">
-        <button type="button" id="cancel">取消</button>
-        <button type="submit" class="primary">连接</button>
-      </div>
-    </form>
-  </dialog>
   <template id="panel-template">
     <article class="host-panel">
       <header class="panel-header">

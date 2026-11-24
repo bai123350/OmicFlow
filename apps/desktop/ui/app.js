@@ -7,7 +7,9 @@ const defaultHelper = "remote/kagent_tmux.py";
 const panels = new Map();
 const grid = document.querySelector("#panels");
 const template = document.querySelector("#panel-template");
-const dialog = document.querySelector("#connection");
+const connection = document.querySelector("#connection");
+const add = document.querySelector("#add");
+const emptyAdd = document.querySelector("#empty-add");
 const form = document.querySelector("#connect-form");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 
@@ -78,7 +80,7 @@ async function readResources(panel) {
   const active = () => panels.get(panel.host) === panel;
   try {
     if (panel.watchId == null) {
-      const id = await window.__TAURI__.core.invoke("watch_resources", {host: panel.host});
+      const id = await window.__TAURI__.core.invoke("watch_resources", {host: panel.host, helper: panel.helper});
       if (!active()) { release(id); return; }
       panel.watchId = id;
     }
@@ -215,16 +217,21 @@ function addHost(host, helper) {
   readResources(panel);
 }
 
-function addDialog() {
-  form.reset();
-  text(document.querySelector("#form-error"), "");
-  dialog.showModal();
-  form.elements.host.focus();
+function showConnection(open) {
+  if (open && connection.hidden) {
+    form.reset();
+    text(document.querySelector("#form-error"), "");
+  }
+  connection.hidden = !open;
+  add.setAttribute("aria-expanded", String(open));
+  emptyAdd.setAttribute("aria-expanded", String(open));
+  if (open) form.elements.host.focus();
+  else add.focus();
 }
 
-document.querySelector("#add").onclick = addDialog;
-document.querySelector("#empty-add").onclick = addDialog;
-document.querySelector("#cancel").onclick = () => dialog.close();
+add.onclick = emptyAdd.onclick = () => showConnection(true);
+document.querySelector("#cancel").onclick = () => showConnection(false);
+form.onkeydown = event => { if (event.key === "Escape") showConnection(false); };
 form.onsubmit = event => {
   event.preventDefault();
   const host = form.elements.host.value.trim();
@@ -235,7 +242,7 @@ form.onsubmit = event => {
   }
   addHost(host, helper);
   saveHosts();
-  dialog.close();
+  showConnection(false);
 };
 
 try {

@@ -10,10 +10,10 @@ from threading import Event, Thread
 
 def command_line(argv):
     # Keep a multiline argument on the command line without executing terminal controls.
-    return _printable(shlex.join(argv))
+    return printable(shlex.join(argv))
 
 
-def _printable(text, whitespace=""):
+def printable(text, whitespace=""):
     return "".join(c if c.isprintable() or c in whitespace else ascii(c)[1:-1] for c in text)
 
 
@@ -31,20 +31,20 @@ def _display(job_dir, request, done):
                 reader = files.enter_context((job_dir / name).open("rb", buffering=0))
                 decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
                 streams.append((reader, decoder))
-            _write_pane(f"{_printable(request['workdir'])}\n$ {command_line(request['argv'])}\n")
+            _write_pane(f"{printable(request['workdir'])}\n$ {command_line(request['argv'])}\n")
             while True:
                 finished = done.is_set()
                 received = False
                 for reader, decoder in streams:
                     chunk = reader.read(8192)
                     if chunk:
-                        _write_pane(_printable(decoder.decode(chunk), "\r\n\t"))
+                        _write_pane(printable(decoder.decode(chunk), "\r\n\t"))
                         received = True
                 if received:
                     continue
                 if finished:
                     for _, decoder in streams:
-                        _write_pane(_printable(decoder.decode(b"", final=True), "\r\n\t"))
+                        _write_pane(printable(decoder.decode(b"", final=True), "\r\n\t"))
                     return
                 done.wait(0.05)
     except OSError:

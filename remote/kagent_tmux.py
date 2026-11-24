@@ -1,6 +1,7 @@
 """Linux-side tmux transport for a previously authorized foreground job."""
 
 import fcntl
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -51,18 +52,48 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@contextmanager
+def bound_directory(path):
+    # Read identity from the opened directory, not from a second resolution of
+    # the input path. The worker can enter this exact inode using fchdir.
+    if not Path(path).is_absolute():
+        raise ValueError("workdir must be absolute")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd_path = f"/proc/self/fd/{fd}"
+        if not os.access(fd_path, os.X_OK):
+            raise ValueError("workdir is not searchable")
+        resolved = os.readlink(fd_path)
+        machine = Path("/etc/machine-id").read_text(encoding="ascii").strip()
+        if not re.fullmatch("[a-fA-F0-9]{32}", machine):
+            raise ValueError("unavailable machine identity")
+        info = os.fstat(fd)
+        identity = [machine.lower(), os.geteuid(), resolved, info.st_dev, info.st_ino]
+        binding = hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
+        yield fd, resolved, binding
+    finally:
+        os.close(fd)
+
+
 def worker(job_dir):
     request = read_json(job_dir / "request.json")
     # Even a second invocation of the internal entry point cannot start the job twice.
     (job_dir / "worker.claim").touch(mode=0o600, exist_ok=False)
     with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err, PaneDisplay(job_dir, request):
         try:
+            cwd = request["workdir"]
+            if "binding" in request:
+                with bound_directory(request["requested_workdir"]) as (fd, _, binding):
+                    if binding != request["binding"]:
+                        raise ValueError("server or directory binding changed before execution")
+                    os.fchdir(fd)
+                cwd = None  # The worker process now holds the verified directory as its cwd.
             completed = subprocess.run(
-                request["argv"], cwd=request["workdir"], stdin=subprocess.DEVNULL,
+                request["argv"], cwd=cwd, stdin=subprocess.DEVNULL,
                 stdout=out, stderr=err, check=False,
             )
             status = completed.returncode
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             err.write(f"Cannot start job: {exc}\n".encode("utf-8", errors="replace"))
             status = 127 if isinstance(exc, FileNotFoundError) else 126
         for stream in (out, err):
@@ -81,13 +112,10 @@ def worker(job_dir):
     # default remain-on-exit=off, tmux removes this pane and its session.
 
 
-def start(operation_id, workdir, argv):
+def start(operation_id, workdir, argv=None, *, kind=None, expected=None):
     directory = Path(workdir)
     if not directory.is_absolute():
         raise ValueError("workdir must be an absolute path on the remote host")
-    request = {"operation_id": operation_id, "workdir": str(directory.resolve()), "argv": argv}
-    digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode("utf-8")).hexdigest()
-    request["request_hash"] = digest
     root = state_root()
     job_dir = root / operation_id
     session = "kagent-" + operation_id
@@ -95,6 +123,27 @@ def start(operation_id, workdir, argv):
     # This lock is held for tmux startup only, never for the lifetime of the command.
     with (root / ".start.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if kind is not None:
+            if job_dir.exists():
+                # A prior start may have run even when its reply never arrived.
+                # Never classify an already claimed operation as a preflight rejection.
+                recorded = read_json(job_dir / "request.json")
+                if (recorded.get("kind"), recorded.get("requested_workdir"), recorded.get("binding")) != (kind, workdir, expected):
+                    raise ValueError("operation ID already belongs to a different request")
+                return {"result": "accepted", "operation_id": operation_id, "session": session, "reused": True}
+            try:
+                argv = catalog_job(kind)
+                with bound_directory(workdir) as (_, resolved, binding):
+                    if binding != expected:
+                        raise ValueError("server or directory binding changed since preflight")
+            except (OSError, ValueError) as exc:
+                return {"result": "rejected", "operation_id": operation_id, "reason": str(exc)}
+            request = {"operation_id": operation_id, "workdir": resolved, "argv": argv,
+                       "kind": kind, "requested_workdir": workdir, "binding": binding}
+        else:
+            request = {"operation_id": operation_id, "workdir": str(directory.resolve()), "argv": argv}
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode("utf-8")).hexdigest()
+        request["request_hash"] = digest
         if job_dir.exists():
             recorded = job_dir / "request.json"
             if not recorded.exists():
@@ -160,10 +209,34 @@ def terminals():
     return sorted(result, key=lambda job: job["operation_id"])
 
 
+def catalog_job(kind):
+    commands = {"directory": ["ls", "-la", "--", "."], "disk": ["df", "-Pk", "--", "."]}
+    if kind not in commands:
+        raise ValueError("unsupported catalog job")
+    if shutil.which("tmux") is None:
+        raise ValueError("tmux is not installed on this host")
+    program, *args = commands[kind]
+    executable = shutil.which(program, path=os.defpath)
+    if executable is None:
+        raise ValueError(f"required program is missing: {program}")
+    return [executable, *args]
+
+
 def main(args):
     os.umask(0o077)
     if len(args) >= 4 and args[0] == "start":
         print(json.dumps(start(check_id(args[1]), args[2], args[3:])), flush=True)
+    elif len(args) == 3 and args[0] == "preflight":
+        catalog_job(args[1])
+        with bound_directory(args[2]) as (_, _, binding):
+            print(json.dumps({"ready": True, "binding": binding}), flush=True)
+    elif len(args) == 5 and args[0] == "dispatch":
+        reply = start(check_id(args[1]), args[3], kind=args[2], expected=args[4])
+        reply.setdefault("result", "accepted")
+        print(json.dumps(reply), flush=True)
+    elif len(args) == 2 and args[0] == "status":
+        from kagent_follow import status
+        print(json.dumps(status(state_root() / check_id(args[1]))), flush=True)
     elif args == ["terminals"]:
         print(json.dumps(terminals()), flush=True)
     elif len(args) in (2, 4) and args[0] == "follow":
@@ -176,7 +249,8 @@ def main(args):
     elif len(args) == 2 and args[0] == "_worker":
         worker(Path(args[1]))
     else:
-        raise ValueError("usage: terminals | start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
+        raise ValueError("usage: terminals | preflight KIND DIR | dispatch OP KIND DIR BINDING | status OP | "
+                         "start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
 
 
 if __name__ == "__main__":

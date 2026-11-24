@@ -222,3 +222,51 @@ fn fleet_and_named_host_queries_include_the_requested_metric() {
     assert!(cpu.answer.contains("12.0%"));
     assert!(!cpu.answer.contains("offline"));
 }
+
+#[test]
+fn job_pronouns_follow_only_the_last_unambiguous_result() {
+    let hosts = fleet();
+    let mut chat = Conversation::default();
+    assert_eq!(chat.dispatch_focus(), None);
+    ask(&mut chat, "lab 的 CPU", &hosts);
+    assert_eq!(chat.dispatch_focus(), Some("lab"));
+    ask(&mut chat, "lab 和 lab-gpu 的 CPU", &hosts);
+    assert_eq!(chat.dispatch_focus(), None);
+    ask(&mut chat, "哪台服务器最空闲？", &hosts);
+    assert_eq!(chat.dispatch_focus(), Some("lab-gpu"));
+    chat.record_assignment(
+        "req-a",
+        "在 lab 的 /tmp 执行目录巡检",
+        "已分配".into(),
+        &["lab".into()],
+        &hosts,
+    );
+    assert_eq!(chat.dispatch_focus(), Some("lab"));
+    chat.record_assignment(
+        "req-b",
+        "在 bad 的 /tmp 执行目录巡检",
+        "未登记 bad".into(),
+        &[],
+        &hosts,
+    );
+    assert_eq!(chat.dispatch_focus(), None);
+    assert_eq!(chat.focus(), None);
+}
+
+#[test]
+fn job_reports_are_local_history_and_do_not_export_logs_or_bind_a_host() {
+    let hosts = fleet();
+    let mut chat = Conversation::default();
+    ask(&mut chat, "lab 的 CPU", &hosts);
+    let report = chat.record_job_report("任务进度", "私有作业输出".into());
+    assert_eq!(report.action, Action::JobReport);
+    assert_eq!(report.request_id, None);
+    assert_eq!(report.mode, "local");
+    assert!(report.evidence.is_empty());
+    assert_eq!(chat.history().last().unwrap().answer, report.answer);
+    assert_eq!(chat.dispatch_focus(), None);
+    assert!(!chat
+        .model_context(&hosts)
+        .to_string()
+        .contains("私有作业输出"));
+}

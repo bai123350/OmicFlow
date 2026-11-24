@@ -8,12 +8,13 @@ const {spawn} = require("node:child_process");
 const {test} = require("node:test");
 
 function mockTransport() {
-  localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([{host: "node-a"}, {host: "node-b"}]));
+  localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([{host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}]));
   window.requests = [];
   window.resourceCalls = [];
   window.released = [];
   window.turns = [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
   window.chatRequests = [];
+  window.jobChecks = [];
   window.clearCount = 0;
   window.historyError = "记录文件损坏";
   window.__TAURI__ = {core: {invoke(name, args) {
@@ -21,9 +22,10 @@ function mockTransport() {
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, reject,
+      question: args.question, requestId: args.requestId, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
+    if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
     if (name === "unwatch_resources") { window.released.push(args.id); return Promise.resolve(); }
     if (name === "terminal_snapshot") {
       return new Promise((resolve, reject) => window.requests.push({...args, resolve, reject}));
@@ -58,6 +60,7 @@ async function exercise() {
     const b = panel("node-b");
     const oldRequest = next("node-a");
     const originalWatchA = takeResource("watch_resources", "node-a");
+    check(originalWatchA.helper === "/opt/kagent/probe.py", "register the host-specific helper for task dispatch");
     takeResource("watch_resources", "node-b").resolve(7);
     await Promise.resolve();
     takeResource("resource_snapshot", 7).resolve(sample);
@@ -92,6 +95,10 @@ async function exercise() {
     check(b.querySelector(".screen").textContent === "job two" && b.dataset.state === "idle", "show last screen on exit");
     a.querySelector(".remove").click();
     document.querySelector("#add").click();
+    const composer = document.querySelector("#chat-question");
+    composer.focus();
+    check(document.activeElement === composer && document.querySelector("#chat-log").offsetHeight > 0,
+      "adding a host must keep history visible and allow typing in the composer");
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
     next("node-a").resolve([job("new", "latest generation")]);
@@ -155,9 +162,7 @@ async function exerciseChat() {
   window.historyError = "";
   sel("#chat-reload").click();
   await settle();
-  check(log.hidden && log.textContent.includes("已保存的问题"), "restore completed turns without initially covering console");
-  sel("#chat-toggle").click();
-  check(log.offsetHeight > 0 && log.textContent.includes("已保存的回复"), "history opens");
+  check(log.offsetHeight > 0 && log.textContent.includes("已保存的回复"), "show restored history immediately");
   type("哪台内存最多？");
   input.dispatchEvent(new CompositionEvent("compositionstart"));
   check(!enter().defaultPrevented && !window.chatRequests.length, "IME enter must not send");
@@ -182,7 +187,8 @@ async function exerciseChat() {
   check(log.textContent.includes("其他窗口更新了回复") && input.value === first.question, "reload latest history without losing draft");
   sel("#chat-send").click();
   const retry = window.chatRequests.shift();
-  check(retry.question === first.question, "retry preserves the question");
+  check(retry.question === first.question && retry.requestId === first.requestId && /^[0-9a-f-]{36}$/i.test(first.requestId),
+    "retry reuses the original valid request ID");
   retry.complete({user: retry.question, answer: "<strong>node-b</strong>", mode:"model", evidence:[
     {host: "node-b", last_success_ms: 1700000000000, status: "采样成功", stale: true}
   ]});
@@ -193,14 +199,41 @@ async function exerciseChat() {
   log.querySelector("summary").click();
   check(log.querySelector(".turn-sources").open && log.textContent.includes("样本陈旧") &&
     log.textContent.includes("采样成功") && log.textContent.includes("2023"), "source host/time/health is readable");
+  type("在全部服务器的 /srv/project 执行目录巡检");
+  enter();
+  const dispatch = window.chatRequests.shift();
+  check(dispatch.requestId !== first.requestId, "a new task receives a distinct request ID");
+  dispatch.complete({user:dispatch.question, answer:"已分配两台服务器", mode:"local", request_id:dispatch.requestId, evidence:[]});
+  await settle();
+  const task = {operation:"op-01", host:"node-a", workdir:"/srv/project", kind:"目录巡检", state:"running",
+    reason:"空闲资源满足条件", detail:"正在跟踪作业", output:"[stderr] <em>permission denied</em>", exit_code:null, request_id:dispatch.requestId};
+  const peer = {...task, operation:"op-02", host:"node-b", output:""};
+  check(window.jobChecks.length === 1, "polls never overlap a slow backend response");
+  window.jobChecks.shift().resolve([task, peer]);
+  await settle();
+  const jobs = sel("#chat-jobs");
+  check(jobs && jobs.offsetHeight > 0 && jobs.textContent.includes("node-a") && jobs.textContent.includes("/srv/project") &&
+    jobs.textContent.includes("permission denied") && jobs.textContent.includes("空闲资源满足条件") &&
+    jobs.querySelector(".receipt-warning:not([hidden])") && !jobs.querySelector("em") &&
+    jobs.querySelectorAll(".receipt-group").length === 1 && jobs.textContent.includes(dispatch.question) &&
+    jobs.textContent.includes("node-b"), "group both assignments by the original request and display literal live errors");
+  const deadline = Date.now() + 6000;
+  while (!window.jobChecks.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
+  check(window.jobChecks.length === 1, "poll again after completion");
+  window.jobChecks.shift().resolve([{...task, state:"failed", exit_code:7}, peer]);
+  await settle();
+  check(jobs.textContent.includes("失败") && jobs.textContent.includes("退出码 7") &&
+    input.getBoundingClientRect().bottom <= innerHeight && log.offsetHeight > 0,
+    "closing receipt does not cover conversation or input");
   sel("#chat-clear").click();
   sel("#chat-cancel-clear").click();
-  check(window.clearCount === 0 && log.querySelectorAll(".chat-turn").length === 2, "cancel clear preserves history");
+  check(window.clearCount === 0 && log.querySelectorAll(".chat-turn").length === 3, "cancel clear preserves history");
   sel("#chat-clear").click();
   sel("#chat-do-clear").click();
   await settle();
   check(window.clearCount === 1 && !window.turns.length && !log.querySelector(".chat-turn") &&
-    sel("#chat-clear").hidden, "confirmed clear reaches Rust transport and clears projected turns");
+    log.offsetHeight > 0 && jobs.textContent.includes("op-02") && !jobs.textContent.includes("op-01"),
+    "clearing preserves the visible conversation area and ongoing assignments");
 }
 
 async function runConsoleRegression(windowSize) {
@@ -251,3 +284,4 @@ async function runConsoleRegression(windowSize) {
 
 test("desktop console keeps simultaneous terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
 test("narrow console keeps stacked terminals and Agent composer accessible", () => runConsoleRegression("580,720"));
+test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));

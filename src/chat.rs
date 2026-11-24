@@ -1,5 +1,5 @@
-//! A read-only operations agent. Providers propose plans; the Rust executor
-//! binds hosts, evaluates current observations and produces the evidence.
+//! Conversation history and resource reasoning shared by the desktop and CLI.
+//! Only the local dispatcher can record a job assignment or its results.
 mod planner;
 #[cfg(test)]
 mod tests;
@@ -24,6 +24,8 @@ pub enum Action {
     #[default]
     Unsupported,
     Discuss,
+    Dispatch,
+    JobReport,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -73,6 +75,8 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     #[serde(default)]
     pub action: Action,
     pub user: String,
@@ -154,11 +158,65 @@ impl Metric {
 }
 
 impl Conversation {
+    pub fn record_assignment(
+        &mut self,
+        request_id: &str,
+        question: &str,
+        answer: String,
+        assigned: &[String],
+        sources: &Fleet,
+    ) -> ChatTurn {
+        self.focus = match assigned {
+            [host] if sources.contains_key(host) => Some(host.clone()),
+            _ => None,
+        };
+        let turn = ChatTurn {
+            request_id: Some(request_id.to_owned()),
+            action: Action::Dispatch,
+            user: question.to_owned(),
+            answer,
+            mode: "local".into(),
+            evidence: assigned
+                .iter()
+                .filter_map(|h| sources.get(h).map(|s| evidence(h, s)))
+                .collect(),
+        };
+        self.remember(turn)
+    }
+
+    fn remember(&mut self, turn: ChatTurn) -> ChatTurn {
+        self.turns.push(turn.clone());
+        self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
+        turn
+    }
     pub fn history(&self) -> &[ChatTurn] {
         &self.turns
     }
     pub fn focus(&self) -> Option<&str> {
         self.focus.as_deref()
+    }
+
+    /// Job targeting requires evidence in the immediately preceding reply.
+    /// A sticky topic from an older discussion cannot authorize new work.
+    pub fn dispatch_focus(&self) -> Option<&str> {
+        let last = self.turns.last()?;
+        match (last.action, last.evidence.as_slice()) {
+            (Action::InspectHost | Action::ListHosts, [one]) => Some(&one.host),
+            (Action::RankHosts, [first, ..]) => Some(&first.host),
+            (Action::Dispatch, [one]) if self.focus() == Some(&one.host) => Some(&one.host),
+            _ => None,
+        }
+    }
+
+    pub fn record_job_report(&mut self, question: &str, answer: String) -> ChatTurn {
+        self.remember(ChatTurn {
+            request_id: None,
+            action: Action::JobReport,
+            user: question.to_owned(),
+            answer,
+            mode: "local".into(),
+            evidence: Vec::new(),
+        })
     }
 
     /// Planning needs the allowlisted host names and conversational bindings.
@@ -220,8 +278,8 @@ impl Conversation {
         let named = planner::mentions(q, sources);
         let mut facts = Vec::new();
         let answer = match plan.action {
-            Action::Help => "可以问「有哪些服务器」「某台主机的 CPU 和内存如何」「哪台可用内存最多」。追问「它的负载呢」会沿用本次对话的主机。".into(),
-            Action::Unsupported => "当前对话支持读取主机监测数据。该请求包含暂不支持的操作，本轮未执行命令。".into(),
+            Action::Help => "可以问「哪台可用内存最多」，再追问「它的负载呢」。也可以说「在 /srv/project 执行目录巡检」，由 Agent 分配服务器。".into(),
+            Action::Unsupported | Action::Dispatch | Action::JobReport => "支持主机资源查询、目录巡检和磁盘用量检查。该请求包含暂不支持的操作，本轮未执行命令。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {
                     let text: String = message.chars().take(1400).collect();
@@ -257,15 +315,14 @@ impl Conversation {
             Action::RankHosts => self.rank(&plan, named, sources, &mut facts),
         };
         let turn = ChatTurn {
+            request_id: None,
             action: plan.action,
             user: q.to_owned(),
             answer,
             mode: mode.chars().take(32).collect(),
             evidence: facts,
         };
-        self.turns.push(turn.clone());
-        self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
-        Ok(turn)
+        Ok(self.remember(turn))
     }
 
     fn inspect(

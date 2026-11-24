@@ -6,7 +6,6 @@
   const dock = document.querySelector("#chat-dock");
   const log = dock.querySelector("#chat-log");
   const empty = dock.querySelector("#chat-empty");
-  const toggle = dock.querySelector("#chat-toggle");
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
   const send = dock.querySelector("#chat-send");
@@ -17,11 +16,23 @@
   const confirm = dock.querySelector("#chat-confirm");
   const cancelClear = dock.querySelector("#chat-cancel-clear");
   const doClear = dock.querySelector("#chat-do-clear");
+  const jobsPane = dock.querySelector("#chat-jobs");
+  const jobCount = dock.querySelector("#job-count");
+  const jobList = dock.querySelector("#job-list");
+  const jobError = dock.querySelector("#job-error");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   let loading = false;
   let sending = false;
   let clearing = false;
   let composing = false;
+  let draftRequest;
+  let turnsByRequest = new Map();
+  let receipts = [];
+  let jobsTimer;
+  let readingJobs = false;
+  let refreshRequested = false;
+  let cleared = 0;
+  let historyFailed = false;
 
   function element(tag, className, content) {
     const node = document.createElement(tag);
@@ -30,11 +41,92 @@
     return node;
   }
 
-  function expand(open) {
-    log.hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-    toggle.textContent = open ? "收起对话" : "展开对话";
-    if (open) log.scrollTop = log.scrollHeight;
+  const states = {queued:"已排队", starting:"正在启动", running:"运行中", unknown:"待核对", succeeded:"已完成", failed:"失败"};
+  const finished = job => job.state === "succeeded" || job.state === "failed";
+
+  function renderReceipts() {
+    const groups = new Map();
+    for (const job of receipts) {
+      const key = job.request_id || job.operation;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(job);
+    }
+    const existing = new Map(Array.from(jobList.children, node => [node.dataset.request, node]));
+    let index = 0;
+    for (const [key, jobs] of groups) {
+      let group = existing.get(key);
+      if (!group) {
+        group = element("section", "receipt-group", "");
+        group.dataset.request = key;
+        group.append(element("h4", "receipt-question", ""));
+      }
+      existing.delete(key);
+      const label = turnsByRequest.get(key) || `需求 ${key}`;
+      if (group.firstChild.textContent !== label) group.firstChild.textContent = label;
+      group.firstChild.title = label;
+      const cards = new Map(Array.from(group.querySelectorAll(".receipt-card"), node => [node.dataset.operation, node]));
+      for (const job of jobs) {
+        let card = cards.get(job.operation);
+        if (!card) {
+          card = element("article", "receipt-card", "");
+          card.dataset.operation = job.operation;
+          card.append(element("b", "receipt-host", ""), element("span", "receipt-state", ""),
+            element("p", "receipt-location", ""), element("p", "receipt-detail", ""),
+            element("span", "receipt-warning", "有标准错误输出"), element("pre", "receipt-output", ""), element("small", "receipt-id", ""));
+          group.append(card);
+        }
+        cards.delete(job.operation);
+        card.dataset.state = job.state;
+        const [host, state, location, detail, warning, output, id] = card.children;
+        const stateLabel = states[job.state] || job.state;
+        text(host, job.host);
+        text(state, job.exit_code == null ? stateLabel : `${stateLabel} · 退出码 ${job.exit_code}`);
+        text(location, `${job.kind} · ${job.workdir}`);
+        const explanation = [job.reason, job.detail].filter(Boolean).join(" · ");
+        text(detail, explanation);
+        detail.hidden = !explanation;
+        const excerpt = job.output || "";
+        warning.hidden = !excerpt.startsWith("[stderr] ");
+        const follow = output.textContent !== excerpt &&
+          output.scrollTop + output.clientHeight >= output.scrollHeight - 2;
+        output.hidden = !excerpt;
+        if (output.textContent !== excerpt) {
+          output.textContent = excerpt;
+          if (follow) output.scrollTop = output.scrollHeight;
+        }
+        text(id, `作业 ${job.operation}`);
+      }
+      for (const node of cards.values()) node.remove();
+      if (jobList.children[index] !== group) jobList.insertBefore(group, jobList.children[index] || null);
+      index++;
+    }
+    for (const node of existing.values()) node.remove();
+    text(jobCount, String(receipts.length));
+    jobsPane.hidden = !receipts.length && jobError.hidden;
+    clear.hidden = !historyFailed && !log.querySelector(".chat-turn") && !receipts.some(finished);
+  }
+
+  async function refreshJobs() {
+    clearTimeout(jobsTimer);
+    if (readingJobs) {
+      refreshRequested = true;
+      return;
+    }
+    readingJobs = true;
+    refreshRequested = false;
+    const generation = cleared;
+    try {
+      const next = await invoke("chat_jobs");
+      if (generation === cleared) receipts = next;
+      jobError.hidden = true;
+    } catch (reason) {
+      jobError.textContent = `回执更新失败 · ${reason}`;
+      jobError.hidden = false;
+    } finally {
+      readingJobs = false;
+      renderReceipts();
+      jobsTimer = setTimeout(refreshJobs, refreshRequested ? 0 : 2000);
+    }
   }
 
   function controls() {
@@ -88,13 +180,16 @@
     controls();
     try {
       const turns = await invoke("chat_history");
+      turnsByRequest = new Map(turns.map(turn => [turn.request_id, turn.user]));
+      historyFailed = false;
       log.replaceChildren(empty, ...turns.map(renderTurn));
       empty.hidden = turns.length > 0;
-      clear.hidden = turns.length === 0;
+      renderReceipts();
       reload.hidden = true;
       showError();
-      if (!log.hidden) log.scrollTop = log.scrollHeight;
+      log.scrollTop = log.scrollHeight;
     } catch (reason) {
+      historyFailed = true;
       showError(`读取对话失败 · ${reason}`);
       clear.hidden = reload.hidden = false;
     } finally {
@@ -103,7 +198,6 @@
     }
   }
 
-  toggle.onclick = () => expand(log.hidden);
   reload.onclick = loadHistory;
   clear.onclick = () => { confirm.hidden = false; cancelClear.focus(); };
   cancelClear.onclick = () => { confirm.hidden = true; clear.focus(); };
@@ -113,11 +207,17 @@
     controls();
     try {
       await invoke("chat_clear");
+      cleared++;
+      draftRequest = undefined;
+      historyFailed = false;
+      receipts = receipts.filter(job => !finished(job));
+      turnsByRequest.clear();
       log.replaceChildren(empty);
       empty.hidden = false;
       confirm.hidden = clear.hidden = reload.hidden = true;
       showError();
-      expand(false);
+      renderReceipts();
+      refreshJobs();
       question.focus();
     } catch (reason) {
       showError(`清空失败 · ${reason}`);
@@ -145,12 +245,16 @@
     empty.hidden = true;
     const pending = turnNode(draft);
     log.append(pending);
-    expand(true);
+    log.scrollTop = log.scrollHeight;
     try {
-      const turn = await invoke("chat_send", {question: draft});
+      if (draftRequest?.question !== draft) draftRequest = {question: draft, requestId: crypto.randomUUID()};
+      const turn = await invoke("chat_send", draftRequest);
+      turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
+      draftRequest = undefined;
       pending.replaceWith(renderTurn(turn));
       clear.hidden = false;
       question.value = "";
+      refreshJobs();
       log.scrollTop = log.scrollHeight;
     } catch (reason) {
       pending.remove();
@@ -164,4 +268,5 @@
     if (!question.value) loadHistory();
   };
   loadHistory();
+  refreshJobs();
 })();
