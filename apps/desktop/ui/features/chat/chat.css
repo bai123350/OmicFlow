@@ -1,46 +1,3 @@
-:root {
-  color-scheme: dark;
-  --bg: #101115;
-  --panel: #191a20;
-  --raised: #23232b;
-  --line: #34343d;
-  --text: #f1f0f5;
-  --dim: #a4a4b2;
-  --accent: #bba8ff;
-  --cyan: #8edbb4;
-  --amber: #eebe85;
-  --mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
-  --gutter: clamp(14px, 2.3vw, 38px);
-  font: 15px/1.5 Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  color: var(--text);
-  background: var(--bg);
-  scrollbar-color: #514d59 transparent;
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  height: 100vh;
-  height: 100dvh;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) 64%;
-  overflow: hidden;
-}
-h1,h2,h3,h4,p,pre,dl,dd { margin: 0; }
-button,input,select,textarea { font: inherit; }
-button {
-  cursor: pointer;
-  padding: 6px 11px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--raised);
-  color: var(--text);
-}
-button:hover:enabled { background: #2c2d36; }
-button:disabled { cursor: default; color: #9594a3; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-::selection { background: #635389; color: white; }
-
 #chat-dock {
   min-width: 0;
   min-height: 0;
@@ -262,14 +219,12 @@ kbd { font: 11px/1.3 var(--mono); }
   .starter-actions button { font-size: 12px; padding-inline: 8px; }
 }
 @media (max-width: 720px) {
-  :root { --gutter: 10px; }
   .chat-columns { gap: 8px; }
   .chat-columns:has(#chat-jobs:not([hidden])) { grid-template-columns: minmax(0,3fr) minmax(0,1.9fr); }
   #job-list { padding-inline: 8px; }
   #composer-hint { display: none; }
 }
 @media (max-height: 570px) {
-  body { grid-template-rows: auto minmax(0, 1fr) 62%; }
   .chat-inner { padding-bottom: 6px; }
   .chat-bar { min-height: 29px; }
   .conversation { gap: 4px; }

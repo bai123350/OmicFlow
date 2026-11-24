@@ -53,13 +53,13 @@ impl ChatStore {
                 CREATE INDEX IF NOT EXISTS jobs_poll ON jobs(state,next_poll);",
                     )
                     .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
-                    tx.execute_batch(include_str!("evidence.sql"))
+                    tx.execute_batch(include_str!("sql/evidence.sql"))
                         .map_err(|e| format!("无法初始化日志索引：{e}"))?;
                 }
                 if matches!(locked_schema, 0 | 1) {
-                    tx.execute_batch(include_str!("workflow.sql"))
+                    tx.execute_batch(include_str!("sql/workflow.sql"))
                         .map_err(|e| e.to_string())?;
-                    tx.execute_batch(include_str!("agent_memory.sql"))
+                    tx.execute_batch(include_str!("sql/agent_memory.sql"))
                         .map_err(|e| e.to_string())?;
                 }
                 if matches!(locked_schema, 0..=2) {

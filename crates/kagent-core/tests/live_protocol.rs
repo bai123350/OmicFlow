@@ -17,7 +17,7 @@ raise SystemExit(7 if pathlib.Path("ack").exists() else 11)
 with tempfile.TemporaryDirectory() as root:
     env = dict(os.environ, KAGENT_STATE_DIR=root + "/state", TMUX_TMPDIR=root)
     env.pop("TMUX", None)
-    helper = [sys.executable, "-B", "remote/kagent_tmux.py"]
+    helper = [sys.executable, "-B", "kagent_tmux.py"]
     subprocess.run(helper + ["start", "bridge", root, sys.executable, "-c", job],
                    check=True, env=env, stdout=subprocess.DEVNULL, timeout=10)
     def acknowledge():
@@ -39,6 +39,7 @@ fn live_tmux_error_reaches_rust_before_job_can_exit() {
         Command::new("python3")
     };
     let mut child = command
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote"))
         .args(["-B", "-c", FIXTURE])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

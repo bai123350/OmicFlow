@@ -1,9 +1,9 @@
-use crate::{
-    agent_memory, chat_model,
-    chat_store::ChatStore,
+use super::{
     diagnosis,
     dispatcher::{self, Dispatcher},
+    memory,
 };
+use crate::{models, research::local, storage::chat::ChatStore};
 use kagent_core::{
     agent::{workflow::WorkflowPlan, AgentServices},
     chat::{ChatTurn, Conversation, Plan},
@@ -16,7 +16,7 @@ pub struct DesktopAgent<'a> {
     pub store: &'a ChatStore,
     pub fleet: &'a FleetMonitor,
     pub routes: &'a Dispatcher,
-    pub model_selection: Option<&'a chat_model::ModelSelection>,
+    pub model_selection: Option<&'a models::ModelSelection>,
 }
 
 #[cfg(test)]
@@ -33,10 +33,10 @@ impl AgentServices for DesktopAgent<'_> {
         self.store.save(revision, conversation).await
     }
     async fn memory(&self, question: &str) -> Result<Option<ChatTurn>, String> {
-        agent_memory::handle(question, self.store).await
+        memory::handle(question, self.store).await
     }
     async fn local_research(&self, question: &str) -> Result<Option<ChatTurn>, String> {
-        crate::local_research::handle(question, self.store).await
+        local::handle(question, self.store).await
     }
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
         if diagnosis::is_diagnosis(question) {
@@ -59,7 +59,7 @@ impl AgentServices for DesktopAgent<'_> {
     }
     async fn propose(&self, question: &str, context: Value) -> Result<Option<Plan>, String> {
         let selected = self.store.model_for_turn(self.model_selection).await?;
-        let context = agent_memory::augment_context(question, context, self.store).await?;
-        chat_model::propose(question, context, &selected).await
+        let context = memory::augment_context(question, context, self.store).await?;
+        models::propose(question, context, &selected).await
     }
 }

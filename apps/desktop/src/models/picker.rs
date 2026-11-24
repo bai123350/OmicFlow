@@ -1,7 +1,5 @@
-use crate::{
-    chat_model::{self, ModelCatalog, ModelSelection},
-    chat_store::ChatStore,
-};
+use super::{ModelCatalog, ModelSelection};
+use crate::storage::chat::ChatStore;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::sync::Mutex;
@@ -23,7 +21,7 @@ pub struct ModelMenu {
 impl Default for ModelPicker {
     fn default() -> Self {
         Self {
-            catalog: Mutex::new(chat_model::initial_catalog()),
+            catalog: Mutex::new(super::initial_catalog()),
             refreshing: tokio::sync::Mutex::new(()),
         }
     }
@@ -72,7 +70,7 @@ impl ChatStore {
     ) -> Result<ModelSelection, String> {
         let selected = match self.saved_model().await? {
             Some(saved) => saved,
-            None => chat_model::default_selection()?,
+            None => super::default_selection()?,
         };
         if expected.is_some_and(|expected| expected != &selected) {
             return Err("模型选择已变化，请打开模型菜单并点「刷新列表」，确认后再发送。".into());
@@ -85,7 +83,7 @@ impl ModelPicker {
     pub async fn menu(&self, store: &ChatStore, refresh: bool) -> Result<ModelMenu, String> {
         if refresh {
             if let Ok(_guard) = self.refreshing.try_lock() {
-                let updated = chat_model::discover_catalog().await;
+                let updated = super::discover_catalog().await;
                 *self.catalog.lock().expect("model catalog poisoned") = updated;
             } else {
                 // Share the result of the discovery already in progress.
@@ -94,7 +92,7 @@ impl ModelPicker {
         }
         let mut catalog = self.catalog.lock().expect("model catalog poisoned").clone();
         let current = store.model_for_turn(None).await.and_then(|selection| {
-            chat_model::validate_selection(&selection)?;
+            super::validate_selection(&selection)?;
             Ok(selection)
         });
         let selected = match current {
@@ -114,7 +112,7 @@ impl ModelPicker {
         store: &ChatStore,
         selection: ModelSelection,
     ) -> Result<ModelSelection, String> {
-        chat_model::validate_selection(&selection)?;
+        super::validate_selection(&selection)?;
         let known = self
             .catalog
             .lock()
@@ -132,7 +130,7 @@ impl ModelPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agent_service::DesktopAgent, dispatcher::Dispatcher};
+    use crate::agent::{dispatcher::Dispatcher, service::DesktopAgent};
     use kagent_core::{agent::respond, monitor::FleetMonitor};
 
     fn cloud() -> ModelSelection {

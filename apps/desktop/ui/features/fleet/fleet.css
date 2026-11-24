@@ -292,7 +292,6 @@ main {
 }
 .failure, .resource-error { max-height: 4em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--amber); font-size: 12px; }
 .failure { padding-inline: var(--inset); }
-body:has(#panels:empty) { grid-template-rows: auto auto minmax(0, 1fr); }
 #empty {
   padding: 9px 0 2px;
   border-top: 1px solid #2a292e;

@@ -1,4 +1,7 @@
-use crate::{chat_store::ChatStore, evidence_store::JobEvidence, job_store::Job, snapshot};
+use crate::{
+    servers::ssh,
+    storage::{chat::ChatStore, evidence::JobEvidence, jobs::Job},
+};
 use kagent_core::chat::{Action, ChatTurn, Conversation};
 
 #[derive(Debug, PartialEq)]
@@ -60,9 +63,8 @@ fn scope(question: &str) -> Option<Scope<'_>> {
                 .or_else(|| name.strip_prefix("服务器"))
                 .unwrap_or(name)
                 .trim_start();
-            (host == kagent_core::agent::node::LOCAL_WINDOWS
-                || snapshot::validate_host(host).is_ok())
-            .then_some(Scope::Host(host))
+            (host == kagent_core::agent::node::LOCAL_WINDOWS || ssh::validate_host(host).is_ok())
+                .then_some(Scope::Host(host))
         }
     }
 }
@@ -275,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn diagnosis_keeps_peer_output_separate_and_does_not_turn_a_warning_into_failure() {
-        use crate::job_store::Binding;
+        use crate::storage::jobs::Binding;
         use kagent_core::dispatch::JobKind;
         use std::collections::BTreeMap;
 

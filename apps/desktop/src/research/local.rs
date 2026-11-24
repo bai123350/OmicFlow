@@ -1,4 +1,4 @@
-use crate::chat_store::ChatStore;
+use crate::storage::chat::ChatStore;
 use kagent_core::{
     agent::research::{parse, LocalResearch},
     chat::ChatTurn,
@@ -161,7 +161,7 @@ fn catalog(directory: &Path) -> Result<String, String> {
 
 pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn>, String> {
     handle_with(question, store, |query| async move {
-        crate::literature_search::search(&query).await
+        super::crossref::search(&query).await
     })
     .await
 }
@@ -178,7 +178,7 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
     let turn = match action {
         LocalResearch::InvalidSearch => return Err(SEARCH_USAGE.into()),
         LocalResearch::LiteratureSearch(query) => {
-            if crate::chat_model::contains_provider_key(&query) {
+            if crate::models::contains_provider_key(&query) {
                 return Err(SEARCH_USAGE.into());
             }
             let answer = search(query).await?;
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(result.mode, "local");
         assert!(result.request_id.is_none());
         let reopened = ChatStore::new(data.path().into());
-        let replay = crate::dispatcher::report("任务结果", &reopened)
+        let replay = crate::agent::dispatcher::report("任务结果", &reopened)
             .await
             .unwrap();
         assert_eq!(replay.answer, result.answer);

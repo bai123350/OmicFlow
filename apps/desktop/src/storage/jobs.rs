@@ -1,4 +1,4 @@
-use crate::chat_store::ChatStore;
+use super::chat::ChatStore;
 use kagent_core::chat::{ChatTurn, Conversation};
 use kagent_core::dispatch::JobKind;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -202,7 +202,7 @@ impl ChatStore {
         self.run(move |mut conn| {
             if due_only {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
-                tx.execute_batch(include_str!("reconcile_workflows.sql")).map_err(db_error)?;
+                tx.execute_batch(include_str!("sql/reconcile_workflows.sql")).map_err(db_error)?;
                 tx.commit().map_err(db_error)?;
             }
             let sql = if due_only {

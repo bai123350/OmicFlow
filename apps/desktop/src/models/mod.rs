@@ -1,5 +1,6 @@
 //! Providers propose read-only plans; the local chat core owns execution.
 mod catalog;
+pub(crate) mod picker;
 pub use catalog::{
     default_selection, discover_catalog, initial_catalog, validate_selection, ModelCatalog,
     ModelSelection,

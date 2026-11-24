@@ -2,7 +2,7 @@
 
 Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框里描述研究目标、工作目录和期望结果。Windows 本机负责检索公开书目、整理已有文献，符合条件的 Linux 服务器执行计算步骤。Agent 在对话中返回来源、执行节点、进度和结果。
 
-桌面程序运行期间持续巡查全部启用的服务器，退出或休眠期间标记监测空档。详细设计见[桌面端架构](docs/superpowers/specs/2026-11-23-kagent-design.md)，开发顺序与验收场景见[实施计划](docs/superpowers/plans/2026-11-23-kagent-desktop.md)。
+桌面程序运行期间持续巡查全部启用的服务器，退出或休眠期间标记监测空档。仓库首页按功能列出源码位置，本文记录已实现的架构和后续阶段的验收场景。本地设计草稿放在 Git 忽略的 `docs/` 中。[项目目录与开发入口](README.md) · [Agent 运行时设计](#agent-运行时设计) · [实现顺序与回放验收](#7-实现顺序与回放验收)
 
 ## 开发顺序
 
@@ -53,13 +53,13 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 | 层 | 产品入口与责任 |
 |---|---|
-| 对话驱动 | `apps/desktop/src/main.rs::chat_send` 调用 `kagent_core::agent::respond`。桌面通过 `DesktopAgent` 实现 `AgentServices`，提供会话读写、采样、项目偏好、本机调研、回执查询、任务分配和模型提案。共享驱动不依赖 Tauri。 |
-| 上下文与记忆 | `src/chat.rs` 管理最近 16 轮、关注主机和指标。最近一次任务回执单独保留，长对话后仍能追问任务结果。`src/agent/memory.rs` 按主机、绝对目录与 16 KiB 预算装配讨论上下文。`apps/desktop/src/agent_memory.rs` 在同一事务中更新用户偏好和会话版本。 |
-| 任务规划与选机 | `src/agent/workflow.rs` 把一条明确指令解析成最多 8 个有序步骤。`src/dispatch.rs` 用采样和在途需求数选机。`apps/desktop/src/dispatcher.rs` 逐主机预检所有涉及的工具。一个计划共享同一组目标主机和目录。 |
-| 节点与工具 | `src/agent/node.rs` 标识 Windows 本机。`windows_monitor.rs` 读取原生 CPU 和内存计数。`src/agent/research.rs` 解析本机文献动作，`local_research.rs` 整理目录，`literature_search.rs` 查询 Crossref 并从返回的元数据构造书目。远端工具由 `JobKind` 明确列出。 |
-| 作业执行与恢复 | `src/agent/execution.rs` 定义 `JobBackend`、已落盘的启动意图、操作引用和回执。SQLite 原子领取作业后，`snapshot.rs` 的 SSH/tmux 实现才可启动。恢复仅凭原操作引用查询状态。 |
-| 任务账本与依赖 | 桌面 `job_store.rs`、`workflow.sql`、`reconcile_workflows.sql` 把会话答复、主机名单、有序步骤和每项操作一起提交。某一步所有目标主机均返回匹配的退出码 0 后，下一步才排队。失败会阻止所有后续步骤，结果未知时继续等待。 |
-| 观察与验收 | `evidence_store.rs` 按操作和字节偏移跟进两条输出流。`workflow::assess_workflow` 核对合同中每个“步骤、主机”的唯一回执、依赖顺序与退出码。`dispatcher::report` 与 `diagnosis.rs` 把结果和关键行送回对话框。 |
+| 对话驱动 | 桌面命令 `chat_send` 调用共享的 `respond`。`DesktopAgent` 实现会话读写、采样、项目偏好、本机调研、回执查询、任务分配和模型提案。[共享驱动](crates/kagent-core/src/agent/runtime.rs) · [桌面实现](apps/desktop/src/agent/service.rs) |
+| 上下文与记忆 | 会话保留最近 16 轮、关注主机和指标。最近一次任务回执单独保存。Agent 按主机、绝对目录与 16 KiB 预算装配讨论上下文，桌面在同一事务中更新用户偏好和会话版本。[会话](crates/kagent-core/src/chat.rs) · [记忆规则](crates/kagent-core/src/agent/memory.rs) · [桌面持久化](apps/desktop/src/agent/memory.rs) |
+| 任务规划与选机 | 共享核心把明确指令解析成最多 8 个有序步骤，用采样和在途需求数选机。桌面逐主机预检工具，一个计划共享同一组目标主机和目录。[规划](crates/kagent-core/src/agent/workflow.rs) · [选机](crates/kagent-core/src/dispatch.rs) · [派发](apps/desktop/src/agent/dispatcher.rs) |
+| 节点与工具 | Windows 本机读取原生 CPU 和内存计数。共享核心解析本机文献动作，桌面工具整理目录、查询 Crossref 并从元数据构造书目。远端工具由 `JobKind` 列出。[本机节点](crates/kagent-core/src/agent/node.rs) · [Windows 采样](apps/desktop/src/servers/windows.rs) · [科研动作](crates/kagent-core/src/agent/research.rs) · [工具实现](apps/desktop/src/research/) |
+| 作业执行与恢复 | 核心定义 `JobBackend`、已落盘的启动意图、操作引用和回执。SQLite 原子领取作业后，通过 SSH 启动 tmux。恢复时凭原操作引用查询状态。[执行合同](crates/kagent-core/src/agent/execution.rs) · [SSH 实现](apps/desktop/src/servers/ssh.rs) |
+| 任务账本与依赖 | 会话答复、主机名单、有序步骤和每项操作一起提交。某一步所有目标主机均返回匹配的退出码 0 后，下一步才排队。失败会阻止后续步骤，结果未知时继续等待。[作业存储](apps/desktop/src/storage/jobs.rs) · [SQLite 脚本](apps/desktop/src/storage/sql/) |
+| 观察与验收 | Rust 按操作和字节偏移跟进两条输出流。`workflow::assess_workflow` 核对合同中每个“步骤、主机”的唯一回执、依赖顺序与退出码。桌面将结果和关键行送回对话框。[输出证据](apps/desktop/src/storage/evidence.rs) · [作业诊断](apps/desktop/src/agent/diagnosis.rs) |
 
 例如发送“在所有服务器的 /srv/experiment 先盘点实验文件，再汇总实验指标”。如果有两台远端通过预检，界面会出现四张按步骤编号的回执。Windows 本机承担文献调研。追问“任务状态”可看整批验收数，问“node-a 刚才为什么报错”可查该主机各步的本地证据。已领取作业若在 SSH 确认前失联，重开桌面后按原操作 ID 查询。应用崩溃恰好发生在领取和发送之间时，缺少可验证的远端回执，界面会保留待核对状态。按 ID 查询异步结果参考了 Ansible 的实现，整批门槛使用 SQLite 展开合同中的主机名单进行核对。[Ansible 异步作业查询](https://github.com/ansible/ansible/blob/v2.19.0/lib/ansible/modules/async_status.py#L133-L165) · [SQLite JSON 表函数](https://www.sqlite.org/json1.html#jeach)
 
@@ -126,14 +126,14 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 每个任务由一个 Rust 驱动器持有写入权。模型可在需要时拆解需求、提出下一项工具调用、解释观察或起草报告。后台主机巡检、选机、执行、恢复和终态判定均由可独立测试的 Rust 代码负责。多台服务器可以并发工作；同一任务的状态转移按事件序号串行提交。桌面和未来 CLI 调用同一应用服务。
 
-| 组件与建议位置 | 输入 | 输出与责任 |
+| 组件与扩展位置 | 输入 | 输出与责任 |
 |---|---|---|
-| 任务驱动器 `agent/driver.rs` | 用户需求、上一检查点、已提交事件 | 选择可推进步骤，发起推理或恢复，持久化下一状态；防止两个工作线程同时推进同一步 |
-| 上下文装配器 `agent/context.rs` | 任务合同、当前步骤、绑定、允许的工具、有效记忆和观测 | 生成带版本的模型请求，记录所选证据与预算；只按需读取长日志 |
-| 模型适配器 `adapters/models/` | 统一请求和能力要求 | 将供应商的文本、参数分片、完整工具调用、用量及结束原因翻译为统一事件 |
-| 工具注册表与策略校验 `agent/tools.rs` | 工具定义、提案、当前权限与节点类型 | 校验参数、能力、目录、读写范围及重试语义，生成内部执行许可 |
-| 调度器与执行器 `tasks/` | 已声明的资源条件、执行许可、最新观测 | 选择并预留主机，通过本机调研工具或远端作业适配器执行，返回可查询的证据 |
-| 事件存储与验收器 `tasks/journal.rs`、`tasks/verify.rs` | 操作意图、回执、产物、检查规则 | 记录发生了什么，核验退出状态、产物来源和完成条件，向界面发布事件 |
+| 任务驱动器（共享核心的 `agent/runtime.rs`） | 用户需求、上一检查点、已提交事件 | 选择可推进步骤，发起推理或恢复，持久化下一状态，防止两个工作线程同时推进同一步 |
+| 上下文装配器（共享核心的 `chat` 和 `agent/memory.rs`） | 任务合同、当前步骤、绑定、允许的工具、有效记忆和观测 | 生成带版本的模型请求，记录所选证据与预算，按需读取长日志 |
+| 模型适配器（桌面 Rust 的 `models/`） | 统一请求和能力要求 | 将供应商的文本、参数分片、完整工具调用、用量及结束原因翻译为统一事件 |
+| 工具注册表与策略校验（共享核心的 `agent/`） | 工具定义、提案、当前权限与节点类型 | 校验参数、能力、目录、读写范围及重试语义，生成内部执行许可 |
+| 调度器与执行器（共享核心的 `dispatch` 与桌面 Rust 的 `agent/`） | 已声明的资源条件、执行许可、最新观测 | 选择并预留主机，通过本机调研工具或远端作业适配器执行，返回可查询的证据 |
+| 事件存储与验收器（桌面 Rust 的 `storage/` 与共享核心的 `agent/workflow.rs`） | 操作意图、回执、产物、检查规则 | 记录发生了什么，核验退出状态、产物来源和完成条件，向界面发布事件 |
 
 ### 2. 数据合同与工具边界
 

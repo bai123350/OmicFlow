@@ -9,7 +9,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 dom_query = { version = "0.27", default-features = false }
-kagent-core = { path = "../.." }
+kagent-core.workspace = true
 tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["process", "io-util", "time", "macros"] }
 serde = { version = "1", features = ["derive"] }

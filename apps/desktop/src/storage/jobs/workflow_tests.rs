@@ -80,7 +80,7 @@ async fn batch_waits_for_every_host_and_recovers_from_an_unknown_receipt() {
     for job in next {
         observe(&reopened, job, "succeeded", Some(0)).await;
     }
-    let report = crate::dispatcher::report("任务结果", &reopened)
+    let report = crate::agent::dispatcher::report("任务结果", &reopened)
         .await
         .unwrap();
     assert!(

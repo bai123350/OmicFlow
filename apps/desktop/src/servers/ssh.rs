@@ -21,7 +21,7 @@ pub struct Terminal {
     screen: String,
 }
 
-pub(super) fn validate_host(host: &str) -> Result<(), String> {
+pub(crate) fn validate_host(host: &str) -> Result<(), String> {
     if host.is_empty()
         || host.len() > 255
         || host.starts_with('-')
@@ -34,7 +34,7 @@ pub(super) fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate_helper(helper: &str) -> Result<(), String> {
+pub(crate) fn validate_helper(helper: &str) -> Result<(), String> {
     if helper.is_empty() || helper.len() > 4096 || helper.chars().any(char::is_control) {
         return Err("远端程序路径无效".into());
     }

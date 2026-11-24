@@ -1,5 +1,5 @@
 use super::DesktopAgent;
-use crate::{chat_store::ChatStore, dispatcher::Dispatcher};
+use crate::{agent::dispatcher::Dispatcher, storage::chat::ChatStore};
 use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";

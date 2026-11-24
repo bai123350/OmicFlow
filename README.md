@@ -1,0 +1,40 @@
+# Kagent 科研工作台
+
+Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可以在 Windows 本机检索文献、在 Linux 服务器上分配实验任务，并跟进各台机器的 tmux 输出。
+
+在 Windows 仓库根目录运行 `cargo run --locked -p kagent-desktop` 启动桌面程序。服务器接入步骤、支持的科研指令和 Agent 设计见[项目指南](agent.md)。
+
+## 代码放在哪里
+
+| 要修改的内容 | 入口 |
+|---|---|
+| 科研需求如何解析、任务如何规划、项目记忆和执行合同 | [共享 Agent](crates/kagent-core/src/agent/) |
+| 会话上下文、选机、资源采样和输出协议 | [核心库](crates/kagent-core/src/) |
+| 对话如何调用模型、工具、调度器和任务回执 | [桌面 Agent](apps/desktop/src/agent/) |
+| 供应商协议和模型选择 | [模型适配器](apps/desktop/src/models/) |
+| 本机文献目录、Crossref 检索和 DOI | [科研工具](apps/desktop/src/research/) |
+| 主机采样、SSH 和远端 tmux 通信 | [桌面主机适配器](apps/desktop/src/servers/) |
+| 会话、任务、关键输出和 SQLite 脚本 | [桌面存储](apps/desktop/src/storage/) |
+| 常驻科研对话、模型选择器、结果和回执的展示 | [对话界面](apps/desktop/ui/features/chat/) |
+| 本机状态、多服务器分栏和终端展示 | [主机界面](apps/desktop/ui/features/fleet/) |
+| 窗口结构、全局布局和主题 | [页面入口](apps/desktop/ui/index.html) · [工作台样式](apps/desktop/ui/styles/) |
+| 部署到 Linux 的辅助脚本 | [远端执行程序](remote/) |
+
+共享核心定义任务规则和执行接口，桌面 Agent 接入 SQLite、模型供应商和操作系统。将来新增 CLI 时可直接依赖 `kagent-core`。UI 由 Tauri 从 `apps/desktop/ui/` 打包，修改对话或主机功能时，在各自目录中一起维护脚本和样式。
+
+## 验证入口
+
+| 验证范围 | 从仓库根目录运行 |
+|---|---|
+| 核心规则及协议 | `cargo test --locked` |
+| 核心与桌面 Rust | `cargo test --workspace --locked` |
+| 桌面多窗口尺寸与交互 | `node --test apps/desktop/tests/terminal-ui.test.cjs` |
+| Linux 上的 tmux 生命周期与输出 | `python3 tests/test_tmux_job.py -v` |
+
+Rust 集成用例随所属 crate 维护，远端辅助程序的黑盒测试在根目录的 [tests/](tests/) 下。运行 Windows、WSL 和 tmux 联调的完整命令见[项目指南的验证说明](agent.md#git-提交约定)。
+
+## 开源布局参考
+
+Goose 将 Agent、模型供应商和会话作为独立模块。Kagent 借鉴这一分工，并把科研工具单列，便于继续增加文献来源。[Goose 核心目录](https://github.com/aaif-goose/goose/tree/03a343f9fe309a2c2cfe63a5561cbfe9ab38762e/crates/goose/src)
+
+GitButler 把桌面应用和可复用的 Rust crates 分开。Kagent 相应地将桌面入口放在 `apps/desktop/`，将共享核心放在 `crates/kagent-core/`。[GitButler 桌面目录](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/apps/desktop/src) · [GitButler Rust crates](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/crates)

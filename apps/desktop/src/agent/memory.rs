@@ -1,4 +1,4 @@
-use crate::chat_store::ChatStore;
+use crate::storage::chat::ChatStore;
 use kagent_core::agent::memory::{self, MemoryOperation, Preference, ProjectScope};
 use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

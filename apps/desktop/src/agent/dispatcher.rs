@@ -1,7 +1,9 @@
 use crate::{
-    chat_store::ChatStore,
-    job_store::{Binding, Job},
-    snapshot,
+    servers::ssh,
+    storage::{
+        chat::ChatStore,
+        jobs::{Binding, Job},
+    },
 };
 use kagent_core::{
     agent::workflow::{assess_workflow, OperationReceipt, WorkflowPlan},
@@ -244,7 +246,7 @@ async fn check(
         if checked.contains(kind) {
             continue;
         }
-        let observed = snapshot::preflight(&assignment.host, &helper, &request.workdir, *kind)
+        let observed = ssh::preflight(&assignment.host, &helper, &request.workdir, *kind)
             .await
             .map_err(|e| format!("{} · {e}", assignment.host))?;
         if fingerprint.as_ref().is_some_and(|first| first != &observed) {
@@ -391,7 +393,7 @@ pub async fn run_worker(store: ChatStore) {
                         let Some(job) = pending.next() else {
                             break;
                         };
-                        tasks.spawn(advance(store.clone(), job, &snapshot::SshTmux));
+                        tasks.spawn(advance(store.clone(), job, &ssh::SshTmux));
                     }
                     match tasks.join_next().await {
                         Some(Ok(Ok(()))) => (),

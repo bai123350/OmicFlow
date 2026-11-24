@@ -1,5 +1,5 @@
 //! Explicit bibliographic searches from the desktop. Only the search terms leave the machine.
-use crate::doi::resolver_url;
+use super::doi::resolver_url;
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};

@@ -672,12 +672,6 @@ async function runConsoleRegression(windowSize) {
   const ui = path.join(__dirname, "../ui");
   const exe = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "kagent-browser-test-"));
-  const sources = new Map([
-    ["/app.js", ["text/javascript", "app.js"]],
-    ["/chat.js", ["text/javascript", "chat.js"]],
-    ["/style.css", ["text/css", "style.css"]],
-    ["/fleet.css", ["text/css", "fleet.css"]],
-  ]);
   let finish;
   const result = new Promise(resolve => { finish = resolve; });
   const server = http.createServer((req, res) => {
@@ -689,11 +683,18 @@ async function runConsoleRegression(windowSize) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
       res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
-    } else if (sources.has(req.url)) {
-      const [mime, file] = sources.get(req.url);
-      res.setHeader("Content-Type", mime);
-      res.end(fs.readFileSync(path.join(ui, file)));
-    } else { res.writeHead(404); res.end(); }
+    } else {
+      const asset = new URL(req.url, "http://localhost").pathname.slice(1);
+      const file = path.resolve(ui, asset);
+      const mime = {".css": "text/css", ".js": "text/javascript"}[path.extname(file)];
+      if (mime && file.startsWith(ui + path.sep) && fs.statSync(file, {throwIfNoEntry: false})?.isFile()) {
+        res.setHeader("Content-Type", mime);
+        res.end(fs.readFileSync(file));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const child = spawn(exe, ["--headless", "--disable-gpu", "--no-first-run", `--window-size=${windowSize}`,

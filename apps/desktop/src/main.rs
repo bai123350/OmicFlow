@@ -1,35 +1,29 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-mod agent_memory;
-mod agent_service;
-mod chat_model;
-mod chat_store;
-mod diagnosis;
-mod dispatcher;
-mod doi;
-mod evidence_store;
-mod job_store;
-mod literature_search;
-mod local_research;
-mod model_picker;
-mod snapshot;
-mod windows_monitor;
+mod agent;
+mod models;
+mod research;
+mod servers;
+mod storage;
 
-use chat_model::ModelSelection;
-use chat_store::ChatStore;
-use dispatcher::Dispatcher;
+use agent::{
+    dispatcher::{self, Dispatcher},
+    service::DesktopAgent,
+};
 use kagent_core::agent::respond;
 use kagent_core::chat::ChatTurn;
 use kagent_core::monitor::{FleetMonitor, HostStatus};
-use model_picker::{ModelMenu, ModelPicker};
+use models::{
+    picker::{ModelMenu, ModelPicker},
+    ModelSelection,
+};
+use servers::{ssh, windows};
+use storage::{chat::ChatStore, evidence, jobs::Job};
 use tauri::{Manager, State};
 
 #[tauri::command]
-async fn terminal_snapshot(
-    host: String,
-    helper: String,
-) -> Result<Vec<snapshot::Terminal>, String> {
-    snapshot::read(&host, &helper).await
+async fn terminal_snapshot(host: String, helper: String) -> Result<Vec<ssh::Terminal>, String> {
+    ssh::read(&host, &helper).await
 }
 
 #[tauri::command]
@@ -39,9 +33,9 @@ async fn watch_resources(
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
 ) -> Result<u64, String> {
-    snapshot::validate_host(&host)?;
+    ssh::validate_host(&host)?;
     let helper = helper.unwrap_or_else(|| "remote/kagent_tmux.py".into());
-    snapshot::validate_helper(&helper)?;
+    ssh::validate_helper(&helper)?;
     let mut paths = routes.subscriptions.lock().expect("subscriptions poisoned");
     if paths
         .values()
@@ -50,7 +44,7 @@ async fn watch_resources(
         return Err("同一主机已绑定其他辅助程序，请先移除原配置。".into());
     }
     let id = fleet.subscribe(host.clone(), |host| async move {
-        snapshot::read_counters(&host).await
+        ssh::read_counters(&host).await
     });
     paths.insert(id, (host, helper));
     Ok(id)
@@ -63,7 +57,7 @@ async fn watch_local_resources(fleet: State<'_, FleetMonitor>) -> Result<u64, St
     }
     Ok(
         fleet.subscribe(kagent_core::agent::node::LOCAL_WINDOWS.into(), |_| {
-            windows_monitor::read_counters()
+            windows::read_counters()
         }),
     )
 }
@@ -91,7 +85,7 @@ async fn chat_clear(store: State<'_, ChatStore>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn chat_jobs(store: State<'_, ChatStore>) -> Result<Vec<job_store::Job>, String> {
+async fn chat_jobs(store: State<'_, ChatStore>) -> Result<Vec<Job>, String> {
     store.jobs(false).await
 }
 
@@ -99,7 +93,7 @@ async fn chat_jobs(store: State<'_, ChatStore>) -> Result<Vec<job_store::Job>, S
 async fn chat_job_evidence(
     operation: String,
     store: State<'_, ChatStore>,
-) -> Result<evidence_store::JobEvidence, String> {
+) -> Result<evidence::JobEvidence, String> {
     store.job_evidence(operation).await
 }
 
@@ -130,7 +124,7 @@ async fn chat_send(
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
 ) -> Result<ChatTurn, String> {
-    let agent = agent_service::DesktopAgent {
+    let agent = DesktopAgent {
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -157,7 +151,7 @@ fn main() {
             };
             let store = ChatStore::new(directory);
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
-            tauri::async_runtime::spawn(evidence_store::run(store.clone()));
+            tauri::async_runtime::spawn(evidence::run(store.clone()));
             app.manage(store);
             Ok(())
         })
@@ -183,7 +177,7 @@ fn main() {
             chat_clear,
             chat_jobs,
             chat_job_evidence,
-            doi::open_literature_doi
+            research::doi::open_literature_doi
         ])
         .run(tauri::generate_context!())
         .expect("cannot start Kagent desktop");

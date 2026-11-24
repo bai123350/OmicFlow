@@ -1,5 +1,6 @@
 //! Read-only observation of jobs previously bound by the dispatcher.
-use crate::{chat_store::ChatStore, snapshot};
+use super::chat::ChatStore;
+use crate::servers::ssh;
 use kagent_core::evidence::{scan_page, Finding, OutputPage, StreamCursor};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -220,7 +221,7 @@ impl ChatStore {
 }
 
 async fn collect(store: ChatStore, reader: LogReader) -> Result<(), String> {
-    match snapshot::job_events(
+    match ssh::job_events(
         &reader.host,
         &reader.helper,
         &reader.operation,
