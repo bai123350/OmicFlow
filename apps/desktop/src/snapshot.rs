@@ -146,6 +146,7 @@ fn kind_arg(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Directory => "directory",
         JobKind::Disk => "disk",
+        JobKind::MetricsSummary => "metrics_summary",
     }
 }
 

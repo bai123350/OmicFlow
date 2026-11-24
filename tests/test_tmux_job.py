@@ -99,6 +99,39 @@ class TmuxJobTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(HELPER), *map(str, args)],
                               env=self.env, capture_output=True, text=True, timeout=TIMEOUT, check=check)
 
+    def test_metrics_job_runs_on_experiment_data_and_closes_its_session(self):
+        metrics = self.work / "metrics.csv"
+        rejected = lambda: self.catalog("preflight", "metrics_summary", self.work, check=False).returncode
+        self.assertNotEqual(rejected(), 0)
+        outside = self.work.parent / "other.csv"
+        outside.write_text("loss\n10\n", encoding="utf-8")
+        metrics.symlink_to(outside)
+        self.assertNotEqual(rejected(), 0)
+        metrics.unlink()
+        os.mkfifo(metrics)
+        self.assertNotEqual(rejected(), 0)
+        metrics.unlink()
+        metrics.write_text('run,accuracy,loss\n"baseline, A",0.5,NA\nB,1,0.25\n',
+                           encoding="utf-8-sig")
+        checked = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)
+        self.catalog("dispatch", self.op, "metrics_summary", self.work, checked["binding"])
+        self.follow()
+        result = json.loads(self.catalog("status", self.op).stdout)
+        self.assertEqual((result["phase"], result["exit_code"]), ("succeeded", 0))
+        self.assertIn("accuracy: n=2, mean=0.75, min=0.5, max=1", result["output"])
+        self.assertIn("loss: n=1, mean=0.25", result["output"])
+        self.assertIn("run", result["output"])
+        self.assert_job_closed()
+
+        metrics.write_text("accuracy,loss\n1,2,3\n", encoding="utf-8")
+        operation = self.op + "-malformed"
+        self.catalog("dispatch", operation, "metrics_summary", self.work, checked["binding"])
+        self.catalog("follow", operation)
+        result = json.loads(self.catalog("status", operation).stdout)
+        self.assertEqual(result["phase"], "failed")
+        self.assertNotIn("mean=", result["output"])
+        self.assertIn("metrics.csv", result["output"])
+
     def test_preflight_and_catalog_dispatch_are_bound_to_directory_and_kind(self):
         bindings = {}
         for kind in ("directory", "disk"):

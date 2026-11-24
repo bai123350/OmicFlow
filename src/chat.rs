@@ -321,16 +321,16 @@ impl Conversation {
         let named = planner::mentions(q, sources);
         let mut facts = Vec::new();
         let answer = match plan.action {
-            Action::Help => r#"可以问「哪台可用内存最多」，或发「在 /srv/project 先执行目录巡检，再检查磁盘用量」，然后问「任务状态」。本机支持「在本机的 "C:\papers" 整理文献目录」。"#.into(),
-            Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research => "当前可以查询资源、整理本机文献目录，或在远端执行目录巡检与磁盘用量检查。".into(),
+            Action::Help => r#"可以让我整理本机文献，例如「在本机的 "C:\papers" 整理文献目录」。如果实验目录有 metrics.csv，发送「在 /srv/experiment 汇总实验指标」即可自动选一台服务器统计数值列。也可以先盘点实验文件，再汇总实验指标；发送「任务结果」查看回执。"#.into(),
+            Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research => "当前支持整理本机文献目录、查询资源、在远端盘点实验文件、检查磁盘用量或汇总 metrics.csv 的数值列。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {
                     let text: String = message.chars().take(1400).collect();
                     format!("一般说明（本轮未读取主机数据）\n{text}")
                 }
-                None => "本地模式可以查询已登记服务器的状态、CPU、可用内存和负载。通用讨论可使用配置的模型服务。".into(),
+                None => "本地模式支持整理本机文献目录和派发已支持的远端科研任务。可从任务示例选择一个需求，或选择云端模型讨论实验设计和分析方法。".into(),
             },
-            Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "请先点击「监测本机」，取得样本后即可查询这台 Windows 电脑的 CPU 和内存。".into(),
+            Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "本机监测随 Windows 桌面端启动；当前还没有本机样本，请查看本机采样状态后重试。".into(),
             Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),
             _ if sources.is_empty() => "当前没有已添加的监测主机。添加服务器并取得样本后，就可以查询状态和资源。".into(),
             Action::ListHosts => {

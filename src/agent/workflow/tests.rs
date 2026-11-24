@@ -65,6 +65,40 @@ fn old_single_job_and_chat_inputs_remain_compatible() {
 }
 
 #[test]
+fn research_workflow_routes_to_the_full_requested_scope() {
+    for (scope, target) in [
+        ("", Target::Auto),
+        ("gpu-01 的 ", Target::Host("gpu-01".into())),
+        ("所有服务器的 ", Target::All),
+    ] {
+        let question = format!("在 {scope}/srv/experiment 先盘点实验文件，再汇总实验指标");
+        let steps = parse_workflow(&question).unwrap().unwrap().steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].kind, JobKind::Directory);
+        assert_eq!(
+            serde_json::to_value(steps[1].kind).unwrap(),
+            "metrics_summary"
+        );
+        assert!(steps
+            .iter()
+            .all(|s| s.target == target && s.workdir == "/srv/experiment"));
+    }
+    for invalid in [
+        "不要在 /srv/experiment 汇总实验指标",
+        "在 /srv/experiment 汇总实验指标，然后训练模型",
+        "在 /srv/experiment 先分析 RNA 数据，再汇总实验指标",
+        "在 /srv/experiment 只汇总实验指标中 A 组的数据",
+        "在 /srv/experiment 盘点实验文件并运行仿真",
+        "在 /srv/experiment 训练分类模型",
+        "在 /srv/experiment 分析实验结果",
+        "汇总实验指标",
+    ] {
+        assert!(parse_workflow(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(parse_workflow("汇总实验指标的原理是什么？").unwrap(), None);
+}
+
+#[test]
 fn no_negation_condition_path_change_or_unsupported_suffix_is_ignored() {
     for text in [
         "不要在 /srv 先执行目录巡检，再检查磁盘用量",

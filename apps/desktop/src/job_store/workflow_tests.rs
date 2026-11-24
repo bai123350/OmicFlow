@@ -5,7 +5,7 @@ async fn submit(store: &ChatStore, id: &str) -> ChatTurn {
     let hosts = ["node-a".to_owned(), "node-b".to_owned()];
     let turn = c.record_assignment(
         id,
-        "在两台主机先执行目录巡检，再检查磁盘用量",
+        "在两台主机先盘点实验文件，再汇总实验指标",
         "已接受".into(),
         &hosts,
         &BTreeMap::new(),
@@ -25,7 +25,7 @@ async fn submit(store: &ChatStore, id: &str) -> ChatTurn {
             c,
             turn,
             "/project".into(),
-            vec![JobKind::Directory, JobKind::Disk],
+            vec![JobKind::Directory, JobKind::MetricsSummary],
             bindings,
         )
         .await
@@ -37,8 +37,10 @@ async fn observe(store: &ChatStore, mut job: Job, state: &str, code: Option<i32>
         assert!(store.claim(job.operation.clone()).await.unwrap());
         job.version += 1;
     }
+    let output = (job.kind == JobKind::MetricsSummary && state == "succeeded")
+        .then(|| "accuracy: n=2, mean=0.9, min=0.85, max=0.95".into());
     store
-        .observed(job, state.into(), String::new(), None, code)
+        .observed(job, state.into(), String::new(), output, code)
         .await
         .unwrap();
 }
@@ -74,7 +76,7 @@ async fn batch_waits_for_every_host_and_recovers_from_an_unknown_receipt() {
     assert_eq!(next.len(), 2);
     assert!(next
         .iter()
-        .all(|j| j.step_index == 2 && j.state == "queued"));
+        .all(|j| j.step_index == 2 && j.state == "queued" && j.kind == JobKind::MetricsSummary));
     for job in next {
         observe(&reopened, job, "succeeded", Some(0)).await;
     }
@@ -86,6 +88,7 @@ async fn batch_waits_for_every_host_and_recovers_from_an_unknown_receipt() {
         "{}",
         report.answer
     );
+    assert_eq!(report.answer.matches("accuracy: n=2, mean=0.9").count(), 2);
     assert!(reopened.jobs(true).await.unwrap().is_empty());
 }
 

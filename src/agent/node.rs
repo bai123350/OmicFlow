@@ -37,6 +37,7 @@ mod tests {
         for question in [
             "在本机的 /data 执行目录巡检",
             "在 node-a、本机 的 /data 执行目录巡检",
+            "在本机的 /data 汇总实验指标",
         ] {
             let request = parse_request(question).unwrap().unwrap();
             assert!(candidates(&request, &fleet, &active)

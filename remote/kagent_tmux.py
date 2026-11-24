@@ -211,6 +211,11 @@ def terminals():
 
 def catalog_job(kind):
     commands = {"directory": ["ls", "-la", "--", "."], "disk": ["df", "-Pk", "--", "."]}
+    if kind == "metrics_summary":
+        script = Path(__file__).resolve().with_name("kagent_metrics.py")
+        if not script.is_file():
+            raise ValueError("请在远端辅助程序目录安装 kagent_metrics.py")
+        commands[kind] = [sys.executable, "-I", "-B", "-X", "utf8", str(script)]
     if kind not in commands:
         raise ValueError("unsupported catalog job")
     if shutil.which("tmux") is None:
@@ -228,7 +233,11 @@ def main(args):
         print(json.dumps(start(check_id(args[1]), args[2], args[3:])), flush=True)
     elif len(args) == 3 and args[0] == "preflight":
         catalog_job(args[1])
-        with bound_directory(args[2]) as (_, _, binding):
+        with bound_directory(args[2]) as (fd, _, binding):
+            if args[1] == "metrics_summary":
+                from kagent_metrics import open_metrics
+                with open_metrics(fd):
+                    pass  # Auto placement may try another host when its copy is unavailable.
             print(json.dumps({"ready": True, "binding": binding}), flush=True)
     elif len(args) == 5 and args[0] == "dispatch":
         reply = start(check_id(args[1]), args[3], kind=args[2], expected=args[4])

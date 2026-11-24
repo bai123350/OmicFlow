@@ -216,6 +216,28 @@ impl Conversation {
         .filter_map(|(m, selected)| selected.then_some(m))
         .collect();
         let metric = (metrics.len() == 1).then(|| metrics[0]);
+        // "有哪些", "当前" and "汇总" occur in research questions just as
+        // often as in fleet queries. Only attach telemetry when a host or a
+        // resource is actually part of the question.
+        if hosts.is_empty()
+            && metrics.is_empty()
+            && includes(&q, &["研究", "论文", "文献", "实验", "数据集"])
+            && !includes(
+                &q,
+                &[
+                    "服务器",
+                    "主机",
+                    "本机",
+                    "节点",
+                    "哪台",
+                    "显存",
+                    "磁盘",
+                    "gpu",
+                ],
+            )
+        {
+            return Plan::new(Action::Discuss);
+        }
         let order = if includes(
             &q,
             &[

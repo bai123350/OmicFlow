@@ -271,6 +271,21 @@ fn fleet_and_named_host_queries_include_the_requested_metric() {
 }
 
 #[test]
+fn research_questions_about_methods_are_not_fleet_queries() {
+    let mut conversation = Conversation::default();
+    let hosts = fleet();
+    for question in [
+        "有哪些方法可以比较两组实验结果？",
+        "汇总文献中常见的评估方法",
+        "当前这项研究应该采集多少数据？",
+    ] {
+        let turn = ask(&mut conversation, question, &hosts);
+        assert_eq!(turn.action, Action::Discuss, "{question}");
+        assert!(turn.evidence.is_empty());
+    }
+}
+
+#[test]
 fn job_pronouns_follow_only_the_last_unambiguous_result() {
     let hosts = fleet();
     let mut chat = Conversation::default();

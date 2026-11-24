@@ -99,8 +99,13 @@ pub async fn report(question: &str, store: &ChatStore) -> Result<ChatTurn, Strin
                     if !job.detail.is_empty() {
                         lines.push(job.detail.chars().take(300).collect());
                     }
-                    if question.contains("输出") && !job.output.is_empty() {
-                        lines.push(job.output.chars().take(1200).collect());
+                    let wants_metrics = question.contains("结果")
+                        && job.kind == JobKind::MetricsSummary
+                        && job.state == "succeeded"
+                        && job.exit_code == Some(0);
+                    if (question.contains("输出") || wants_metrics) && !job.output.is_empty() {
+                        let excerpt: String = job.output.chars().take(1200).collect();
+                        lines.push(format!("输出摘录\n{excerpt}"));
                     }
                 }
                 if jobs.len() > 8 {

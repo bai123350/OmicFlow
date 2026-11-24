@@ -13,6 +13,7 @@ mod tests;
 pub enum JobKind {
     Directory,
     Disk,
+    MetricsSummary,
 }
 
 impl JobKind {
@@ -20,6 +21,7 @@ impl JobKind {
         match self {
             Self::Directory => "目录巡检",
             Self::Disk => "磁盘用量检查",
+            Self::MetricsSummary => "实验指标汇总",
         }
     }
 }
@@ -46,7 +48,7 @@ pub struct Assignment {
     pub reason: String,
 }
 
-const REQUEST_HELP: &str = "请说明任务和远端绝对工作目录。例如「在 /srv/project 执行目录巡检」「在 gpu-01 的 /data 执行磁盘用量检查」或「在所有服务器的 /data 执行目录巡检」。含中文、空格或特殊字符的路径请用引号括起。";
+const REQUEST_HELP: &str = "请说明任务和远端绝对工作目录。例如「在 /srv/experiment 汇总实验指标」会统计该目录下 metrics.csv 的数值列；「在所有服务器的 /data 盘点实验文件」会列出各目录的直接条目。含中文、空格或特殊字符的路径请用引号括起。";
 
 impl JobKind {
     pub(crate) fn from_instruction(text: &str) -> Option<Self> {
@@ -56,8 +58,10 @@ impl JobKind {
             .find_map(|verb| text.strip_prefix(verb))
             .map(str::trim);
         match (text, operation) {
-            ("巡检目录", _) | (_, Some("目录巡检" | "目录概览" | "目录内容")) => {
-                Some(Self::Directory)
+            ("盘点实验文件" | "列出实验文件" | "巡检目录", _)
+            | (_, Some("目录巡检" | "目录概览" | "目录内容")) => Some(Self::Directory),
+            ("汇总实验指标", _) | (_, Some("实验指标汇总")) => {
+                Some(Self::MetricsSummary)
             }
             (_, Some("磁盘用量" | "磁盘空间" | "磁盘用量检查" | "磁盘使用情况")) => {
                 Some(Self::Disk)
@@ -87,17 +91,28 @@ pub fn parse_request(question: &str) -> Result<Option<JobRequest>, String> {
         "磁盘用量",
         "磁盘空间",
         "磁盘使用情况",
+        "实验文件",
+        "实验指标",
     ]
     .iter()
     .any(|word| text.contains(word));
     let dispatch_verb = ["执行", "运行", "分配", "派发", "提交"]
         .iter()
-        .any(|word| text.contains(word));
-    let inspection_verb = ["查看", "检查", "列出", "巡检", "进行", "做"]
+        .any(|word| text.contains(word))
+        || text.starts_with('在')
+            && text.contains('/')
+            && ["训练", "仿真", "分析", "拟合"]
+                .iter()
+                .any(|word| text.contains(word));
+    let inspection_verb = ["查看", "检查", "列出", "巡检", "进行", "做", "盘点", "汇总"]
         .iter()
         .any(|word| text.contains(word));
     if !text.contains('/') && !dispatch_verb && !text.starts_with(['检', '巡', '查', '列']) {
-        return Ok(None);
+        return if JobKind::from_instruction(text).is_some() {
+            Err(REQUEST_HELP.into())
+        } else {
+            Ok(None)
+        };
     }
     if !(dispatch_verb && (known_job || text.starts_with('在')) || known_job && inspection_verb) {
         return Ok(None);
@@ -115,7 +130,7 @@ pub fn parse_request(question: &str) -> Result<Option<JobRequest>, String> {
     } else {
         // e.g. “在 node-1 上检查 /data 的磁盘用量”.
         let noun = after.strip_prefix('的').unwrap_or(after).trim();
-        ["检查", "查看", "列出"]
+        ["检查", "查看", "列出", "盘点", "汇总"]
             .iter()
             .find_map(|verb| {
                 let prefix = scope.strip_suffix(verb)?;
