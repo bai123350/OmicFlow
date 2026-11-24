@@ -20,7 +20,7 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 
 ## Windows 本机监测与任务分工
 
-- 用户可以将运行桌面端的 Windows 电脑加入主机列表。本机直接采集 CPU、内存、磁盘和可读取的 GPU 指标，标注“Windows 本机”和最近采样时间。最小化时继续采集，退出或休眠期间标记空档。
+- 用户可以将运行桌面端的 Windows 电脑加入主机列表。目前直接采集 CPU、可用逻辑处理器数和物理内存，多处理器组设备暂缺整机 CPU 百分比。磁盘与 GPU 指标列入后续探针。最小化时继续采集，两次有效读数之间的监测空档在面板中标出。
 - 本机可承接文献检索、阅读整理、引用核对、综述撰写等调研工作。任务绑定用户指定的本地工作目录，结果保留可核查的资料来源。模型推理如有需要，调用已配置的远端模型服务。
 - 训练、本地模型推理、仿真、批量数据处理等计算任务仅调度至符合条件的远端服务器。调度器按实际步骤和工具能力过滤候选，执行前再次校验。本机空闲、手动选机或远端全部离线都不能放宽此规则；没有合适的远端时，计算步骤保持待分配。
 - 混合任务按步骤分配，例如本机整理文献，远端运行实验，本机取得经授权的结果后撰写总结。未能判定用途的步骤先澄清或拆分，再决定执行位置。
@@ -43,9 +43,27 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 
 ## 多模型接入
 
-通过统一的模型接口接入多家大模型服务商。用户可配置服务地址、凭据和模型名称，并选择任务使用的模型。各服务商的协议差异由适配层处理，远程命令由任务执行层统一运行。日志和提交内容中不得包含模型密钥或服务器凭据。
+启动桌面前设置 `KAGENT_CHAT_PROVIDER`。选 `deepseek` 时使用 `DEEPSEEK_API_KEY`，选 `anthropic` 时使用 `ANTHROPIC_API_KEY`，两者都用 `KAGENT_CHAT_MODEL` 指定该账号可用的模型名。选 `local` 可完全在本机处理支持的任务。未设置供应商时兼容原 DeepSeek 配置。两个适配器分别访问官方固定端点，校验结构、结束原因和响应大小，模型讨论每轮至多发出一次请求。供应商配置与已派发的作业相互独立。[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion) · [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
 
 ## Agent 运行时设计
+
+### 已运行的 Rust 架构
+
+| 层 | 产品入口与责任 |
+|---|---|
+| 对话驱动 | `apps/desktop/src/main.rs::chat_send` 调用 `kagent_core::agent::respond`。桌面通过 `DesktopAgent` 实现 `AgentServices`，提供会话读写、采样、项目偏好、本机调研、回执查询、任务分配和模型提案。共享驱动不依赖 Tauri。 |
+| 上下文与记忆 | `src/chat.rs` 管理最近 16 轮、关注主机和指标。最近一次任务回执单独保留，长对话后仍能追问任务结果。`src/agent/memory.rs` 按主机、绝对目录与 16 KiB 预算装配讨论上下文。`apps/desktop/src/agent_memory.rs` 在同一事务中更新用户偏好和会话版本。 |
+| 任务规划与选机 | `src/agent/workflow.rs` 把一条明确指令解析成最多 8 个有序步骤。`src/dispatch.rs` 用采样和在途需求数选机。`apps/desktop/src/dispatcher.rs` 逐主机预检所有涉及的工具。一个计划共享同一组目标主机和目录。 |
+| 节点与工具 | `src/agent/node.rs` 标识 Windows 本机。`windows_monitor.rs` 读取原生 CPU 和内存计数。`src/agent/research.rs` 定义本机文献清单动作，`local_research.rs` 执行有上限的只读枚举。远端工具由 `JobKind` 明确列出。 |
+| 作业执行与恢复 | `src/agent/execution.rs` 定义 `JobBackend`、已落盘的启动意图、操作引用和回执。SQLite 原子领取作业后，`snapshot.rs` 的 SSH/tmux 实现才可启动。恢复仅凭原操作引用查询状态。 |
+| 任务账本与依赖 | 桌面 `job_store.rs`、`workflow.sql`、`reconcile_workflows.sql` 把会话答复、主机名单、有序步骤和每项操作一起提交。某一步所有目标主机均返回匹配的退出码 0 后，下一步才排队。失败会阻止所有后续步骤，结果未知时继续等待。 |
+| 观察与验收 | `evidence_store.rs` 按操作和字节偏移跟进两条输出流。`workflow::assess_workflow` 核对合同中每个“步骤、主机”的唯一回执、依赖顺序与退出码。`dispatcher::report` 与 `diagnosis.rs` 把结果和关键行送回对话框。 |
+
+例如发送“在所有服务器的 /srv/project 先执行目录巡检，再检查磁盘用量”。如果有两台远端通过预检，界面会出现四张按步骤编号的回执。本机即使已加入监测也只承担本机调研。追问“任务状态”可看整批验收数，问“node-a 刚才为什么报错”可查该主机各步的本地证据。已领取作业若在 SSH 确认前失联，重开桌面后按原操作 ID 查询。应用崩溃恰好发生在领取和发送之间时，缺少可验证的远端回执，界面会保留待核对状态。按 ID 查询异步结果参考了 Ansible 的实现，整批门槛使用 SQLite 展开合同中的主机名单进行核对。[Ansible 异步作业查询](https://github.com/ansible/ansible/blob/v2.19.0/lib/ansible/modules/async_status.py#L133-L165) · [SQLite JSON 表函数](https://www.sqlite.org/json1.html#jeach)
+
+在桌面点“监测本机”可将 Windows 加入面板并询问“本机的 CPU 呢”。发送 `在本机的 "C:\papers" 整理文献目录` 会列出该目录直接包含的 PDF、BibTeX、RIS、ENW 和 NBIB 文件及数量。单次最多检查 512 个子项，显示最多 20 个文件名。文件内容保留在原处。此工具的验收是带来源目录的文件清单，联网检索、正文综述和计算作业模板属于后续阶段。
+
+项目偏好可通过“记住 node-a 的 /srv/project 的偏好：报告用中文”“查看 node-a 的 /srv/project 的偏好”“忘记 node-a 的 /srv/project 的偏好”管理。明确发送“关于 node-a 的 /srv/project，怎样组织报告？”时，模型只收到这个项目的范围与当前有效偏好。普通聊天历史排除这些讨论。撤回会使仍在推理的旧回复无法保存。清空对话清理可见记录，项目偏好单独管理。
 
 ### 对话框是桌面 Agent 的入口
 
@@ -71,7 +89,7 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 
 使用这两类作业前，将本版本 `remote/` 下的三个 Python 文件一起更新到目标 Linux 主机。目录巡检列出该目录的直接条目，磁盘用量检查读取该目录所在文件系统的容量。两者都通过专属 tmux 会话运行，完成即退出。预检绑定 Linux 主机、执行用户和目标目录的身份，真正启动时复核。重启服务、部署和自定义计算作业仍属于后续扩展。
 
-Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite 事务。每次提交带有请求编号，每台主机有独立操作编号。重试同一请求会复用已有记录。后台工作线程领取排队的作业，桌面运行时持续核对运行状态，并读取 stdout、stderr 各自最近 2 KiB 的输出。远端启动结果不明确时标记“待核对”，按原编号继续查询。桌面重开后接续处理，清空历史会移除已结束回执，在途作业继续跟踪。界面按原问题归组，展示全部在途回执及最近 48 份终态回执。
+Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite 事务。每次提交带有请求编号，每个步骤在每台主机有独立操作编号。重试同一请求会复用已有记录。后台工作线程领取排队的作业，桌面运行时持续核对运行状态，并读取 stdout、stderr 各自最近 2 KiB 的输出。远端启动结果不明确时标记“待核对”，按原编号继续查询。桌面重开后接续处理。清空对话时，在途多步计划会保留已完成的前置回执，供恢复与验收使用。界面展示所有在途需求，并按完整需求分组展示最近 48 项操作涉及的回执。
 
 **作业报错与关键输出**
 
@@ -83,7 +101,7 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 日志游标设计参考了 Fluent Bit 按文件身份恢复及更新 SQLite 偏移的实现；Kagent 使用操作编号与流名定位。作业查询参考了 Ansible 按作业编号读取异步结果的实现。本项目通过 Context7 核对了锁定版本 rusqlite 的事务接口。[Fluent Bit 偏移恢复](https://github.com/fluent/fluent-bit/blob/v3.2.0/plugins/in_tail/tail_db.c#L270-L314) · [Ansible 异步作业查询](https://github.com/ansible/ansible/blob/v2.19.0/lib/ansible/modules/async_status.py#L132-L167) · [rusqlite 事务](https://docs.rs/rusqlite/0.32.1/rusqlite/struct.Transaction.html)
 
-**后续增量按同一段对话验收**
+**产品扩展场景与验收目标**
 
 | 对话中的需求 | 要接入的现有能力或新能力 | 验收方式 |
 |---|---|---|
@@ -91,7 +109,7 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 | “本机查文献，远端做计算” | 把同一轮需求拆成有依赖的步骤，Windows 只分配调研，远端按资源分配计算 | 回答包含文献出处、作业证据与产物路径，远端资源不足时计算步骤保持待分配 |
 | “下次这个项目沿用这套配置” | 增加带来源、项目范围和撤回入口的持久偏好，并复用供应商无关的任务检查点 | 新会话可解释采用了哪条偏好，切换模型能恢复任务，撤回后下一轮停止引用 |
 
-以下是首版 Rust 核心的实现约定。以“在本机整理相关论文，在一台具备 GPU 的服务器上运行已配置的评测作业，再把结果写入综述”为例：用户提交一个任务，Agent 记录三个有依赖关系的步骤。调研可以先行，评测等候匹配的服务器，综述等候两者的产物。每个步骤单独绑定节点和目录，界面切换、模型切换都不改变这个绑定。
+以下是扩展到跨节点研究、计算和产物验收的目标设计。当前可运行组件及其实际路径见上表。后续的混合任务允许不同步骤分别绑定主机与目录，例如本机整理相关论文，远端运行已配置的 GPU 评测，本机取得结果后写综述。
 
 ### 1. 一个任务由谁推进
 
@@ -147,23 +165,7 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 检查点保存任务版本、计划、步骤绑定、预算、最近事件序号及待核对操作 ID。本地事务可以记录“准备派发”，远端回执才能证明作业已经启动或结束。重连时按原节点、原操作 ID 和参数摘要查询。核实终态后接续验收；仍在运行则继续跟随；回执丢失且无法判断是否执行时保留“待核对”。用户取消也要以远端终态和已发生的改动为准。
 
-两个供实现与代码审查对照的 Rust 接口草图如下。签名表达数据流，尚未写入产品代码。
-
-```rust
-// 校验器从本地任务状态取得绑定、工具权限与版本，产出只供执行器使用的许可。
-fn validate_proposal(
-    step: &BoundStep,
-    proposal: ToolProposal,
-    catalog: &ToolCatalog,
-    current: &ExecutionPolicy,
-) -> Result<AuthorizedOperation, Rejection>;
-
-// 恢复时只观察已记录的操作。启动入口单独接收持久化的操作意图。
-trait JobBackend {
-    async fn dispatch(&self, intent: &PersistedIntent) -> Result<Receipt, DispatchError>;
-    async fn observe(&self, operation: &OperationRef) -> Result<JobObservation, QueryError>;
-}
-```
+现有代码通过 `JobBackend::dispatch(&PersistedIntent)` 启动已领取的操作，通过 `JobBackend::observe(&OperationRef)` 恢复观察。启动返回 `Receipt`，核对操作 ID 和专属 tmux 会话名。观察返回类型化的 `Progress` 与输出。需要按产物验收的新工具，应先在任务合同中声明产物及验证方法，再扩展当前的退出码验收器。
 
 例如远端已完成评测，但模型服务在接收工具结果前中断。核心先把远端回执与校验过的产物写入本地事件。一旦该批所有工具调用均有本地结果，就可以用另一家已授权的模型开启新一轮，把实验产物作为证据交给综述步骤。若仍有不明结果，驱动器先核对该操作；供应商返回的新调用编号不能触发第二次实验。
 
@@ -199,3 +201,7 @@ trait JobBackend {
 本阶段的固定回归入口为 `cargo test --locked` 和 Linux 上的 `python3 tests/test_tmux_job.py -v`。有 Linux tmux 环境时，加跑 `cargo test --locked --test live_protocol -- --ignored`。在 Windows 上为该测试设置 `KAGENT_TEST_WSL_DISTRO` 为测试用 Ubuntu 发行版名。端到端用例要求 Rust 收到运行中的错误事件并确认，Linux 作业才按预期退出。
 
 桌面端调整后运行 `cargo test --locked -p kagent-desktop` 和 `node --test apps/desktop/tests/terminal-ui.test.cjs`，分别验证 SSH 命令构造与同窗多栏交互。后者在安装 Edge 的 Windows 上使用隔离的浏览器实例。
+
+Windows 全量回归可在 PowerShell 设置 `$env:KAGENT_TEST_WSL_DISTRO='Ubuntu-22.04'`，再运行 `cargo test --locked --workspace -- --include-ignored`。该入口包括 WSL 的实际 procfs/tmux 用例、真实 Windows 内存与 CPU 采样，以及临时目录的 junction 用例。模型适配器的协议测试使用本机 HTTP 回环。
+
+桌面端到端验收使用 Windows WebView2 和同一台 WSL Ubuntu 下的两个隔离测试别名。先在本机整理临时书目文件，确认远端作业数为零。再向全部服务器提交目录巡检和磁盘检查，确认两台的第一步均结束后第二步才启动、四个操作编号互异、四个退出码为零，并检查对应的 tmux 会话都已退出。生产 SSH 跳板配置与真实模型账户需要在目标部署环境联调。
