@@ -24,12 +24,41 @@ function mockTransport() {
   window.evidenceChecks = [];
   window.clearCount = 0;
   window.historyError = "记录文件损坏";
+  const modelOptions = [
+    {provider:"local", model:null, label:"本地模式"},
+    {provider:"deepseek", model:"deepseek-chat", label:"DeepSeek Chat"},
+    {provider:"anthropic", model:"claude-sonnet-fixture", label:"Claude Sonnet " + "long-model-id-".repeat(6)},
+  ];
+  window.modelReads = [];
+  window.modelWrites = [];
+  let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
+    {provider:"deepseek", model:"deepseek-chat"};
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "chat_model_catalog") {
+      window.modelReads.push(args.refresh);
+      const options = modelOptions.filter(m => args.refresh || m.provider === "local" || m.provider === selectedModel.provider);
+      const catalog = {selected:selectedModel, options, notices:[]};
+      if (!args.refresh && !sessionStorage.getItem("fixture.testReopen")) {
+        return new Promise(resolve => { window.finishInitialCatalog = () => resolve(catalog); });
+      }
+      if (window.holdRefresh && args.refresh) {
+        window.holdRefresh = false;
+        return new Promise(resolve => { window.finishRefresh = () => resolve(catalog); });
+      }
+      return Promise.resolve(catalog);
+    }
+    if (name === "chat_set_model") return new Promise((resolve, reject) => {
+      window.modelWrites.push({selection:args.selection, reject, save() {
+        selectedModel = args.selection;
+        sessionStorage.setItem("fixture.savedModel", JSON.stringify(selectedModel));
+        resolve(selectedModel);
+      }});
+    });
     if (name === "chat_history") return window.historyError
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, reject,
+      question: args.question, requestId: args.requestId, modelSelection: args.modelSelection, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -76,6 +105,14 @@ async function exercise() {
     resources: {cpu_percent: 0, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: 3.5 * 2 ** 30, load_one: null},
   };
   try {
+    if (sessionStorage.getItem("fixture.testReopen")) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      check(window.modelReads.includes(false) && !window.modelReads.includes(true) &&
+        /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
+        "reopen restores the saved provider and model without contacting the providers");
+      await fetch("/report", {method: "POST", body: "ok"});
+      return;
+    }
     const a = panel("node-a");
     const b = panel("node-b");
     const restoredLocal = panel("本机");
@@ -264,7 +301,8 @@ async function exercise() {
     for (const card of document.querySelectorAll(".host-panel")) card.querySelector(".remove").click();
     check(!document.querySelector("#empty").hidden, "the empty state returns after removing the last host");
     checkWorkspace("no configured servers");
-    await fetch("/report", {method: "POST", body: "ok"});
+    sessionStorage.setItem("fixture.testReopen", "true");
+    location.reload();
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
   }
@@ -307,6 +345,53 @@ async function exerciseChat() {
   }
   check(form.contains(shell), "the textarea and submit button share one rounded input container");
   const hostsHeight = sel("main").getBoundingClientRect().height;
+  const modelToggle = sel("#chat-model-toggle");
+  const modelPicker = sel("#chat-model-picker");
+  const cloudOption = () => modelPicker.querySelector('[data-provider="anthropic"][data-model="claude-sonnet-fixture"]');
+  type("模型选择加载中");
+  form.requestSubmit();
+  check(send.disabled && window.chatRequests.length === 0, "wait for the saved model before sending the first draft");
+  window.finishInitialCatalog();
+  await settle();
+  check(window.modelReads.includes(false) && !window.modelReads.includes(true) && /deepseek/i.test(modelToggle.textContent),
+    "initialize with the configured model without fetching the cloud catalogs");
+  type("保留这段草稿");
+  modelToggle.focus();
+  modelToggle.click();
+  await settle();
+  check(window.modelReads.includes(true) && !modelPicker.hidden && cloudOption(),
+    "opening the selector obtains available models from the provider catalog");
+  modelToggle.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+  check(modelPicker.contains(document.activeElement), "arrow keys focus selectable models");
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+  check(modelPicker.hidden && document.activeElement === modelToggle, "Escape dismisses the selector and returns focus");
+  modelToggle.click();
+  await settle();
+  cloudOption().click();
+  const failedSave = window.modelWrites.shift();
+  check(failedSave && send.disabled && !window.chatRequests.length, "wait for selection confirmation before sending");
+  failedSave.reject("无法保存模型");
+  await settle();
+  check(/deepseek/i.test(modelToggle.textContent) && input.value === "保留这段草稿",
+    "a failed save preserves both the previous active model and the draft");
+  if (modelPicker.hidden) modelToggle.click();
+  await settle();
+  window.holdRefresh = true;
+  sel("#chat-model-refresh").click();
+  cloudOption().click();
+  const nextModel = window.modelWrites.shift();
+  check(nextModel.selection.provider === "anthropic" && nextModel.selection.model === "claude-sonnet-fixture",
+    "save the selected provider and exact model ID");
+  nextModel.save();
+  await settle();
+  window.finishRefresh();
+  await settle();
+  const modelBox = modelToggle.getBoundingClientRect();
+  const sendBox = send.getBoundingClientRect();
+  check(/claude/i.test(modelToggle.textContent) && modelBox.width > 0 &&
+    modelBox.right <= sendBox.left + 1 && modelBox.bottom > sendBox.top && modelBox.top < sendBox.bottom &&
+    modelBox.left >= form.getBoundingClientRect().left && sendBox.right <= innerWidth,
+    "active model and send arrow share the composer toolbar at every window size");
   type(("请核对 /srv/" + "project/".repeat(15) + "\n").repeat(20));
   const box = shell.getBoundingClientRect();
   const arrow = send.getBoundingClientRect();
@@ -345,7 +430,7 @@ async function exerciseChat() {
   input.dispatchEvent(new CompositionEvent("compositionend"));
   check(!enter({shiftKey:true}).defaultPrevented && !window.chatRequests.length, "Shift+Enter must leave native newline");
   enter(); form.requestSubmit(); enter();
-  check(window.chatRequests.length === 1 && input.readOnly && send.disabled && toggle.disabled,
+  check(window.chatRequests.length === 1 && input.readOnly && send.disabled && toggle.disabled && modelToggle.disabled,
     "a single in-flight chat send keeps the draft and template controls locked");
   const gridArea = sel("main");
   gridArea.scrollTop = gridArea.scrollHeight;
@@ -353,6 +438,8 @@ async function exerciseChat() {
     sel("#chat-dock").getBoundingClientRect().top >= gridArea.getBoundingClientRect().bottom - 1,
     "composer remains visible and does not overlay the scrolling hosts");
   const first = window.chatRequests.shift();
+  check(first.modelSelection.provider === "anthropic" && first.modelSelection.model === "claude-sonnet-fixture",
+    "send the confirmed provider and model with the turn");
   first.reject("记录已修改，请重新读取");
   await settle();
   check(input.value === "哪台内存最多？" && !input.readOnly && !sel("#chat-error").hidden &&
@@ -391,6 +478,11 @@ async function exerciseChat() {
   await settle();
   const jobs = sel("#chat-jobs");
   checkWorkspace("conversation with receipts");
+  const compactModel = modelToggle.getBoundingClientRect();
+  const compactSend = send.getBoundingClientRect();
+  check(compactModel.width > 0 && compactModel.left >= form.getBoundingClientRect().left &&
+    compactModel.right <= compactSend.left + 1 && compactSend.right <= form.getBoundingClientRect().right &&
+    document.documentElement.scrollWidth <= innerWidth, "a long model label leaves room for send beside live task receipts");
   check(jobs.textContent.includes("第 2/2 步") && jobs.textContent.includes("等待前置步骤"), "display ordered waiting steps");
   check(jobs && jobs.offsetHeight > 0 && jobs.textContent.includes("node-a") && jobs.textContent.includes("/srv/project") &&
     jobs.textContent.includes("permission denied") && jobs.textContent.includes("空闲资源满足条件") &&

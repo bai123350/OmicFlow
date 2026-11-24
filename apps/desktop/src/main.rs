@@ -9,14 +9,17 @@ mod dispatcher;
 mod evidence_store;
 mod job_store;
 mod local_research;
+mod model_picker;
 mod snapshot;
 mod windows_monitor;
 
+use chat_model::ModelSelection;
 use chat_store::ChatStore;
 use dispatcher::Dispatcher;
 use kagent_core::agent::respond;
 use kagent_core::chat::ChatTurn;
 use kagent_core::monitor::{FleetMonitor, HostStatus};
+use model_picker::{ModelMenu, ModelPicker};
 use tauri::{Manager, State};
 
 #[tauri::command]
@@ -99,9 +102,28 @@ async fn chat_job_evidence(
 }
 
 #[tauri::command]
+async fn chat_model_catalog(
+    refresh: bool,
+    picker: State<'_, ModelPicker>,
+    store: State<'_, ChatStore>,
+) -> Result<ModelMenu, String> {
+    picker.menu(&store, refresh).await
+}
+
+#[tauri::command]
+async fn chat_set_model(
+    selection: ModelSelection,
+    picker: State<'_, ModelPicker>,
+    store: State<'_, ChatStore>,
+) -> Result<ModelSelection, String> {
+    picker.select(&store, selection).await
+}
+
+#[tauri::command]
 async fn chat_send(
     question: String,
     request_id: Option<String>,
+    model_selection: Option<ModelSelection>,
     store: State<'_, ChatStore>,
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
@@ -110,6 +132,7 @@ async fn chat_send(
         store: &store,
         fleet: &fleet,
         routes: &routes,
+        model_selection: model_selection.as_ref(),
     };
     respond(&agent, &question, request_id.as_deref()).await
 }
@@ -118,6 +141,7 @@ fn main() {
     tauri::Builder::default()
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
+        .manage(ModelPicker::default())
         .setup(|app| {
             let directory = match std::env::var_os("KAGENT_DATA_DIR") {
                 Some(path) => {
@@ -151,6 +175,8 @@ fn main() {
             resource_snapshot,
             unwatch_resources,
             chat_history,
+            chat_model_catalog,
+            chat_set_model,
             chat_send,
             chat_clear,
             chat_jobs,

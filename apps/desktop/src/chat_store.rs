@@ -26,7 +26,7 @@ impl ChatStore {
             let schema: i64 = conn
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .map_err(|e| format!("无法读取数据库版本：{e}"))?;
-            if schema < 2 {
+            if schema < 3 {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
@@ -61,13 +61,21 @@ impl ChatStore {
                         .map_err(|e| e.to_string())?;
                     tx.execute_batch(include_str!("agent_memory.sql"))
                         .map_err(|e| e.to_string())?;
-                    tx.pragma_update(None, "user_version", 2)
+                }
+                if matches!(locked_schema, 0..=2) {
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS chat_model_preference (
+                        id INTEGER PRIMARY KEY CHECK(id=1), selection TEXT NOT NULL
+                    )",
+                    )
+                    .map_err(|e| format!("无法初始化模型选择：{e}"))?;
+                    tx.pragma_update(None, "user_version", 3)
                         .map_err(|e| e.to_string())?;
-                } else if locked_schema != 2 {
+                } else if locked_schema != 3 {
                     return Err(format!("不支持的数据库版本 {locked_schema}"));
                 }
                 tx.commit().map_err(|e| e.to_string())?;
-            } else if schema != 2 {
+            } else if schema != 3 {
                 return Err(format!("对话数据库版本 {schema} 需要更新版 Kagent"));
             }
             work(conn)

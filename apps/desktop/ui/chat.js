@@ -11,6 +11,13 @@
   const send = dock.querySelector("#chat-send");
   const templateToggle = dock.querySelector("#chat-templates-toggle");
   const templates = dock.querySelector("#chat-templates");
+  const modelToggle = dock.querySelector("#chat-model-toggle");
+  const modelPicker = dock.querySelector("#chat-model-picker");
+  const modelList = dock.querySelector("#chat-model-options");
+  const modelRefresh = dock.querySelector("#chat-model-refresh");
+  const modelError = dock.querySelector("#chat-model-error");
+  const modelStatus = dock.querySelector("#chat-model-status");
+  const modelNotices = dock.querySelector("#chat-model-notices");
   const status = dock.querySelector("#chat-status");
   const error = dock.querySelector("#chat-error");
   const reload = dock.querySelector("#chat-reload");
@@ -35,6 +42,15 @@
   let refreshRequested = false;
   let cleared = 0;
   let historyFailed = false;
+  let selectedModel = null;
+  let loadingInitialModel = true;
+  let modelOptions = [];
+  let savingModel = false;
+  let refreshingModels = false;
+  let discoveredModels = false;
+  let nextCatalog = 0;
+  let appliedCatalog = 0;
+  let selectionVersion = 0;
 
   function element(tag, className, content) {
     const node = document.createElement(tag);
@@ -169,9 +185,13 @@
 
   function controls() {
     const busy = loading || sending || clearing;
-    send.disabled = busy || !question.value.trim();
+    send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim();
     templateToggle.disabled = busy;
-    if (busy) setTemplatesOpen(false);
+    modelToggle.disabled = busy;
+    if (busy) {
+      setTemplatesOpen(false);
+      setModelPickerOpen(false);
+    }
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
     question.readOnly = sending;
     status.textContent = sending ? "正在处理…" : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
@@ -268,9 +288,156 @@
     }
   };
   function setTemplatesOpen(open) {
+    if (open) setModelPickerOpen(false);
     templates.hidden = !open;
     templateToggle.setAttribute("aria-expanded", String(open));
   }
+
+  const providerNames = {local:"本地", deepseek:"DeepSeek", anthropic:"Anthropic"};
+  function sameModel(a, b) {
+    return a && b && a.provider === b.provider && a.model === b.model;
+  }
+
+  function modelMessage(node, message) {
+    node.textContent = message;
+    node.hidden = !message;
+  }
+
+  function renderModelSelection() {
+    const current = modelOptions.find(option => sameModel(option, selectedModel));
+    const label = current?.label || selectedModel?.model || (selectedModel?.provider === "local" ? "本地模式" : "选择模型");
+    const provider = selectedModel && selectedModel.provider !== "local" ? providerNames[selectedModel.provider] : "";
+    dock.querySelector("#chat-model-name").textContent = label;
+    modelMessage(dock.querySelector("#chat-model-provider"), provider || "");
+    const description = selectedModel ? `选择模型，当前为 ${label}${provider ? " · " + provider : ""}` : "选择模型";
+    modelToggle.setAttribute("aria-label", description);
+    modelToggle.title = description;
+    for (const button of modelList.querySelectorAll("button")) {
+      const selected = button.dataset.provider === selectedModel?.provider && button.dataset.model === (selectedModel?.model || "");
+      button.setAttribute("aria-pressed", String(selected));
+      button.setAttribute("aria-disabled", String(savingModel));
+    }
+    modelRefresh.disabled = savingModel || refreshingModels;
+  }
+
+  function renderModelList() {
+    const focused = modelList.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const groups = [];
+    for (const [provider, name] of Object.entries(providerNames)) {
+      const options = modelOptions.filter(option => option.provider === provider);
+      if (!options.length) continue;
+      const group = element("div", "model-group", "");
+      group.append(element("h3", "", name));
+      for (const option of options) {
+        const button = element("button", "model-option", option.label);
+        button.type = "button";
+        button.dataset.provider = provider;
+        button.dataset.model = option.model || "";
+        button.title = option.model || option.label;
+        group.append(button);
+      }
+      groups.push(group);
+    }
+    modelList.replaceChildren(...groups);
+    renderModelSelection();
+    if (focused && !modelPicker.hidden) {
+      const replacement = Array.from(modelList.querySelectorAll("button")).find(button =>
+        button.dataset.provider === focused.provider && button.dataset.model === focused.model);
+      (replacement || modelToggle).focus({preventScroll:true});
+    }
+  }
+
+  async function loadModelCatalog(refresh) {
+    const sequence = ++nextCatalog;
+    const version = selectionVersion;
+    if (refresh) {
+      refreshingModels = true;
+      discoveredModels = true;
+      modelRefresh.disabled = true;
+      modelMessage(modelError, "");
+      modelMessage(modelStatus, "正在刷新模型列表…");
+    }
+    try {
+      const catalog = await invoke("chat_model_catalog", {refresh});
+      if (sequence < appliedCatalog) return;
+      appliedCatalog = sequence;
+      modelOptions = catalog.options;
+      // A discovery response may arrive after the user has saved a new selection.
+      if (version === selectionVersion && !savingModel) selectedModel = catalog.selected;
+      modelMessage(modelNotices, catalog.notices.join("\n"));
+      renderModelList();
+    } catch (reason) {
+      if (sequence === nextCatalog) modelMessage(modelError, `读取模型列表失败 · ${reason}`);
+    } finally {
+      if (refresh) {
+        refreshingModels = false;
+        modelRefresh.disabled = savingModel;
+        if (!savingModel) modelMessage(modelStatus, "");
+      } else {
+        loadingInitialModel = false;
+        controls();
+      }
+    }
+  }
+
+  function setModelPickerOpen(open) {
+    modelPicker.hidden = !open;
+    modelToggle.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    setTemplatesOpen(false);
+    if (!discoveredModels) loadModelCatalog(true);
+  }
+
+  modelToggle.addEventListener("click", () => setModelPickerOpen(modelPicker.hidden));
+  modelRefresh.addEventListener("click", () => loadModelCatalog(true));
+  modelList.addEventListener("click", async event => {
+    const button = event.target.closest("button");
+    if (!button || savingModel) return;
+    const selection = {provider:button.dataset.provider, model:button.dataset.model || null};
+    savingModel = true;
+    selectionVersion++;
+    modelMessage(modelError, "");
+    modelMessage(modelStatus, "正在切换模型…");
+    controls();
+    renderModelSelection();
+    try {
+      selectedModel = await invoke("chat_set_model", {selection});
+      if (!modelPicker.hidden) {
+        setModelPickerOpen(false);
+        question.focus({preventScroll:true});
+      }
+    } catch (reason) {
+      modelMessage(modelError, `切换模型失败 · ${reason}`);
+      if (modelPicker.hidden) showError(modelError.textContent);
+    } finally {
+      savingModel = false;
+      modelMessage(modelStatus, refreshingModels ? "正在刷新模型列表…" : "");
+      renderModelSelection();
+      controls();
+    }
+  });
+
+  const modelTools = modelToggle.parentElement;
+  modelTools.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !modelPicker.hidden) {
+      event.preventDefault();
+      setModelPickerOpen(false);
+      modelToggle.focus();
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      if (modelPicker.hidden) setModelPickerOpen(true);
+      const options = Array.from(modelList.querySelectorAll("button"));
+      if (!options.length) return;
+      const current = options.indexOf(document.activeElement);
+      const last = options.length - 1;
+      const position = {Home:0, End:last, ArrowUp:current <= 0 ? last : current - 1,
+        ArrowDown:current === last ? 0 : current + 1}[event.key];
+      options[position].focus();
+    }
+  });
+  modelTools.addEventListener("focusout", event => {
+    if (event.relatedTarget && !modelTools.contains(event.relatedTarget)) setModelPickerOpen(false);
+  });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
   templates.addEventListener("click", event => {
@@ -294,6 +461,7 @@
   });
   document.addEventListener("pointerdown", event => {
     if (!templates.hidden && !templateTools.contains(event.target)) setTemplatesOpen(false);
+    if (!modelPicker.hidden && !modelTools.contains(event.target)) setModelPickerOpen(false);
   });
 
   question.addEventListener("input", controls);
@@ -307,7 +475,7 @@
   form.onsubmit = async event => {
     event.preventDefault();
     const draft = question.value.trim();
-    if (composing || !draft || sending || loading || clearing) return;
+    if (composing || !draft || sending || loading || clearing || loadingInitialModel || savingModel) return;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -318,7 +486,8 @@
     log.scrollTop = log.scrollHeight;
     try {
       if (draftRequest?.question !== draft) draftRequest = {question: draft, requestId: crypto.randomUUID()};
-      const turn = await invoke("chat_send", draftRequest);
+      const modelSelection = selectedModel ?? {provider:"local", model:null};
+      const turn = await invoke("chat_send", {...draftRequest, modelSelection});
       turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
       draftRequest = undefined;
       pending.replaceWith(renderTurn(turn));
@@ -339,4 +508,5 @@
   };
   loadHistory();
   refreshJobs();
+  loadModelCatalog(false);
 })();

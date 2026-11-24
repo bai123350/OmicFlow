@@ -43,7 +43,9 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 
 ## 多模型接入
 
-启动桌面前设置 `KAGENT_CHAT_PROVIDER`。选 `deepseek` 时使用 `DEEPSEEK_API_KEY`，选 `anthropic` 时使用 `ANTHROPIC_API_KEY`，两者都用 `KAGENT_CHAT_MODEL` 指定该账号可用的模型名。选 `local` 可完全在本机处理支持的任务。未设置供应商时兼容原 DeepSeek 配置。两个适配器分别访问官方固定端点，校验结构、结束原因和响应大小，模型讨论每轮至多发出一次请求。供应商配置与已派发的作业相互独立。[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion) · [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
+点击对话输入框右下角、发送箭头左侧的模型名，可切换本地模式或具体的云端模型。使用 DeepSeek 或 Anthropic 时，在启动应用的环境中分别设置 `DEEPSEEK_API_KEY` 或 `ANTHROPIC_API_KEY`。首次打开菜单或点击“刷新列表”时，Rust 向已配置的供应商查询模型 ID 和显示名称。目录读取失败会在菜单中给出原因，本地模式仍可选择。[DeepSeek 模型目录](https://api-docs.deepseek.com/api/list-models/) · [Anthropic 模型目录](https://platform.claude.com/docs/en/api/models/list)
+
+选择成功后，SQLite 保存供应商与模型 ID，重开应用或清空对话后继续使用。首次使用时可通过 `KAGENT_CHAT_PROVIDER` 和 `KAGENT_CHAT_MODEL` 指定默认值，已有用户手动保存的选择优先。云端讨论按发送时确认的模型调用，服务器采样、任务派发和回执查询由本机处理。[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion) · [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
 
 ## Agent 运行时设计
 
@@ -73,7 +75,7 @@ Kagent 是一个用 Rust 编写的服务器运维 Agent。用户在本地桌面�
 
 - 先在控制台添加 SSH 主机，在对话中问“有哪些服务器”或“哪台可用内存最多”。打开回复下方的“采样依据”可查主机、最近成功采样时间和状态。排行只计入采样正常、仍在有效期内且有该项指标的主机，并报告可比较的台数。
 - 排行后问“它的 CPU 呢”可查看首位主机的新读数。若本轮显式指定另一台主机，则切换对象。故障、过期或缺失的指标会在回复中标明。一个会话最多保留最近 16 轮，主机绑定、指标与消息一起保存在应用本地数据目录的 `conversation.sqlite3`。可通过绝对路径 `KAGENT_DATA_DIR` 指定数据目录。重新打开窗口能读取会话，“清空记录”同时清除绑定。并发回复按会话版本保存，清除前已在途的回复无法写回。
-- 明确的巡查问题由本机处理。需要通用解释或语义澄清时，可在启动程序的环境里同时设置 `DEEPSEEK_API_KEY` 和服务商当前支持的模型名 `KAGENT_CHAT_MODEL`。发送给该服务的内容有当前问题、最多 24 个主机标识、主机数、仍有效的关注对象、指标和有限的近期讨论摘录。历史采样、终端日志和 SSH 诊断保留在本机。两项设置均为空时使用本地模式。模型返回的结构化提案由 Rust 解析，涉及监测的结论由本机读取工具获得。
+- 明确的巡查问题由本机处理。需要通用解释或语义澄清时，使用对话框选中的模型。一般讨论可附当前问题、最多 24 个主机标识、主机数、仍有效的关注对象、指标和有限的近期讨论摘录。历史采样、终端日志和 SSH 诊断保留在本机。模型返回的结构化提案由 Rust 解析，涉及监测的结论由本机读取工具获得。
 - 对话工具支持主机列表、单机指标、资源排行、目录巡检和磁盘用量检查。通用模型讨论带有来源标记。模型协议按 Context7 查阅的上游规范检查正常结束、JSON 结构和大小边界。[DeepSeek JSON 输出](https://api-docs.deepseek.com/guides/json_mode)
 
 **通过对话分配作业**

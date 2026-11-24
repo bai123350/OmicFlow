@@ -1,4 +1,9 @@
 //! Providers propose read-only plans; the local chat core owns execution.
+mod catalog;
+pub use catalog::{
+    default_selection, discover_catalog, initial_catalog, validate_selection, ModelCatalog,
+    ModelSelection,
+};
 use kagent_core::chat::{Action, Plan};
 use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
@@ -20,6 +25,31 @@ enum Provider {
 }
 
 impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "DeepSeek",
+            Self::Anthropic => "Anthropic",
+        }
+    }
+
+    fn authenticate(
+        self,
+        request: reqwest::RequestBuilder,
+        key: &str,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        match self {
+            Self::DeepSeek => Ok(request.bearer_auth(key)),
+            Self::Anthropic => {
+                let mut header = reqwest::header::HeaderValue::from_str(key)
+                    .map_err(|_| "ANTHROPIC_API_KEY 格式无效")?;
+                header.set_sensitive(true);
+                Ok(request
+                    .header("x-api-key", header)
+                    .header("anthropic-version", "2023-06-01"))
+            }
+        }
+    }
+
     fn endpoint(self) -> &'static str {
         match self {
             Self::DeepSeek => "https://api.deepseek.com/chat/completions",
@@ -58,25 +88,37 @@ fn settings<'a>(
         ),
         _ => return Err("KAGENT_CHAT_PROVIDER 仅支持 local、deepseek 或 anthropic".into()),
     };
+    if model.is_empty() && selection.is_empty() {
+        return Ok(None);
+    }
     let key = key.trim();
     let model = model.trim();
-    match (key.is_empty(), model.is_empty()) {
-        (true, true) if selection.is_empty() => Ok(None),
-        (true, _) => Err(format!("模型配置缺少 {key_name}")),
-        (false, true) => Err("模型配置缺少 KAGENT_CHAT_MODEL".into()),
-        _ if key.len() > 2048 || !key.bytes().all(|b| b.is_ascii_graphic()) => {
-            Err(format!("{key_name} 格式无效"))
-        }
-        _ if model.len() > 128 || model.chars().any(char::is_control) => {
-            Err("KAGENT_CHAT_MODEL 格式无效".into())
-        }
-        _ => Ok(Some(Settings {
-            provider,
-            key,
-            model,
-            other_key: other_key.trim(),
-        })),
+    validate_key(key, key_name)?;
+    if model.is_empty() {
+        return Err(format!(
+            "请在输入框选择 {} 的模型，或设置 KAGENT_CHAT_MODEL 作为默认值。",
+            provider.name()
+        ));
     }
+    if model.len() > 128 || model.chars().any(char::is_control) {
+        return Err("KAGENT_CHAT_MODEL 格式无效".into());
+    }
+    Ok(Some(Settings {
+        provider,
+        key,
+        model,
+        other_key: other_key.trim(),
+    }))
+}
+
+fn validate_key(key: &str, name: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err(format!("模型配置缺少 {name}"));
+    }
+    if key.len() > 2048 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(format!("{name} 格式无效"));
+    }
+    Ok(())
 }
 
 fn transport() -> reqwest::ClientBuilder {
@@ -224,21 +266,10 @@ async fn request(
     settings: &Settings<'_>,
     body: Value,
 ) -> Result<Plan, String> {
-    let request = client.post(endpoint);
-    let (request, provider_name) = match settings.provider {
-        Provider::DeepSeek => (request.bearer_auth(settings.key), "DeepSeek"),
-        Provider::Anthropic => {
-            let mut header = reqwest::header::HeaderValue::from_str(settings.key)
-                .map_err(|_| "ANTHROPIC_API_KEY 格式无效")?;
-            header.set_sensitive(true);
-            (
-                request
-                    .header("x-api-key", header)
-                    .header("anthropic-version", "2023-06-01"),
-                "Anthropic",
-            )
-        }
-    };
+    let request = settings
+        .provider
+        .authenticate(client.post(endpoint), settings.key)?;
+    let provider_name = settings.provider.name();
     let mut response = request.json(&body).send().await.map_err(|e| {
         if e.is_timeout() {
             "模型请求超时"
@@ -272,19 +303,13 @@ async fn request(
     decode(settings.provider, &bytes)
 }
 
-/// With no configuration or an explicit local selection, use the local planner.
-pub async fn propose(question: &str, context: Value) -> Result<Option<Plan>, String> {
-    let selection = match std::env::var("KAGENT_CHAT_PROVIDER") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => String::new(),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err("KAGENT_CHAT_PROVIDER 格式无效".into())
-        }
-    };
-    let deepseek_key = std::env::var("DEEPSEEK_API_KEY").unwrap_or_default();
-    let anthropic_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
-    let model = std::env::var("KAGENT_CHAT_MODEL").unwrap_or_default();
-    let Some(settings) = settings(&selection, &model, &deepseek_key, &anthropic_key)? else {
+pub async fn propose(
+    question: &str,
+    context: Value,
+    selected: &ModelSelection,
+) -> Result<Option<Plan>, String> {
+    let keys = catalog::Keys::read();
+    let Some(settings) = keys.for_selection(selected)? else {
         return Ok(None);
     };
     let body = request_body(question, context, &settings)?;
@@ -365,6 +390,11 @@ mod tests {
     #[test]
     fn settings_and_payload_fail_before_network_access() {
         assert!(settings("", "", "", SECOND_KEY).unwrap().is_none());
+        assert!(settings("", "", TEST_KEY, SECOND_KEY).unwrap().is_none());
+        assert!(settings("deepseek", "", TEST_KEY, "")
+            .err()
+            .unwrap()
+            .contains("输入框选择"));
         assert!(settings("local", "test-model", TEST_KEY, SECOND_KEY)
             .unwrap()
             .is_none());
@@ -432,7 +462,12 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_accepts_one_finished_plan_and_never_exposes_upstream_error_body() {
-        let deepseek = configured("deepseek");
+        let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+        let selected: ModelSelection = serde_json::from_value(
+            json!({"provider":"deepseek","model":"selected-deepseek-model"}),
+        )
+        .unwrap();
+        let deepseek = keys.for_selection(&selected).unwrap().unwrap();
         let body = request_body("列出主机", json!({"hosts":["node-a"]}), &deepseek).unwrap();
         let client = transport().no_proxy().build().unwrap();
         let (url, witness) = mock(
@@ -452,7 +487,7 @@ mod tests {
         assert!(!headers.to_ascii_lowercase().contains("x-api-key:"));
         assert_eq!(payload["response_format"]["type"], "json_object");
         assert_eq!(payload["stream"], false);
-        assert_eq!(payload["model"], "test-model");
+        assert_eq!(payload["model"], "selected-deepseek-model");
         assert!(!payload.to_string().contains(TEST_KEY));
         let (url, witness) = mock(Provider::DeepSeek, "302 Found", TEST_KEY.to_owned());
         let error = request(&client, &url, &deepseek, body.clone())
@@ -477,7 +512,11 @@ mod tests {
 
     #[tokio::test]
     async fn anthropic_loopback_sends_only_its_credential_and_accepts_a_complete_text_plan() {
-        let config = configured("anthropic");
+        let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+        let selected: ModelSelection =
+            serde_json::from_value(json!({"provider":"anthropic","model":"selected-claude-model"}))
+                .unwrap();
+        let config = keys.for_selection(&selected).unwrap().unwrap();
         let context = json!({"hosts": ["node-a"]});
         let body = request_body("列出主机", context.clone(), &config).unwrap();
         let client = transport().no_proxy().build().unwrap();
@@ -500,7 +539,7 @@ mod tests {
         assert_eq!(
             payload,
             json!({
-                "model":"test-model", "stream":false, "max_tokens":1024, "system":SYSTEM,
+                "model":"selected-claude-model", "stream":false, "max_tokens":1024, "system":SYSTEM,
                 "messages":[{"role":"user","content":json!({"question":"列出主机","context":context}).to_string()}]
             })
         );

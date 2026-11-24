@@ -16,6 +16,7 @@ pub struct DesktopAgent<'a> {
     pub store: &'a ChatStore,
     pub fleet: &'a FleetMonitor,
     pub routes: &'a Dispatcher,
+    pub model_selection: Option<&'a chat_model::ModelSelection>,
 }
 
 #[cfg(test)]
@@ -57,7 +58,8 @@ impl AgentServices for DesktopAgent<'_> {
             .await
     }
     async fn propose(&self, question: &str, context: Value) -> Result<Option<Plan>, String> {
+        let selected = self.store.model_for_turn(self.model_selection).await?;
         let context = agent_memory::augment_context(question, context, self.store).await?;
-        chat_model::propose(question, context).await
+        chat_model::propose(question, context, &selected).await
     }
 }

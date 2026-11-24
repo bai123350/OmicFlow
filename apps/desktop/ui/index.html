@@ -85,7 +85,20 @@
                   <button type="button" data-draft="任务状态">查询任务进度</button>
                 </div>
               </div>
-              <span id="composer-hint">Shift + Enter 换行</span>
+              <span id="composer-hint" class="user-label">Shift + Enter 换行</span>
+              <div class="model-control">
+                <button type="button" id="chat-model-toggle" aria-label="选择模型" aria-controls="chat-model-picker" aria-expanded="false">
+                  <span id="chat-model-name">选择模型</span><span id="chat-model-provider" hidden></span>
+                  <span class="model-chevron" aria-hidden="true">⌄</span>
+                </button>
+                <section id="chat-model-picker" aria-label="选择对话模型" hidden>
+                  <header><strong>选择模型</strong><button type="button" id="chat-model-refresh">刷新列表</button></header>
+                  <p id="chat-model-status" role="status" hidden></p>
+                  <p id="chat-model-error" role="alert" hidden></p>
+                  <div id="chat-model-options"></div>
+                  <p id="chat-model-notices" hidden></p>
+                </section>
+              </div>
               <button type="submit" id="chat-send" aria-label="发送消息" title="发送消息（Enter）" disabled><span aria-hidden="true">↑</span></button>
             </div>
           </form>
