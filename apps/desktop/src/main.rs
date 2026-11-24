@@ -6,8 +6,10 @@ mod chat_model;
 mod chat_store;
 mod diagnosis;
 mod dispatcher;
+mod doi;
 mod evidence_store;
 mod job_store;
+mod literature_search;
 mod local_research;
 mod model_picker;
 mod snapshot;
@@ -180,7 +182,8 @@ fn main() {
             chat_send,
             chat_clear,
             chat_jobs,
-            chat_job_evidence
+            chat_job_evidence,
+            doi::open_literature_doi
         ])
         .run(tauri::generate_context!())
         .expect("cannot start Kagent desktop");

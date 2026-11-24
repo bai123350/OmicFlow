@@ -1697,6 +1697,7 @@ dependencies = [
 name = "kagent-desktop"
 version = "0.1.0"
 dependencies = [
+ "dom_query",
  "kagent-core",
  "reqwest 0.12.28",
  "rusqlite",

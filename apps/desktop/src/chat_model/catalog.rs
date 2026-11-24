@@ -88,9 +88,13 @@ impl Keys {
             && s.len() <= 128
             && s == s.trim()
             && !s.chars().any(char::is_control)
-            && [&self.deepseek, &self.anthropic]
-                .iter()
-                .all(|key| key.is_empty() || !s.contains(key.as_str()))
+            && !self.contains_key(s)
+    }
+
+    pub(super) fn contains_key(&self, text: &str) -> bool {
+        [&self.deepseek, &self.anthropic]
+            .iter()
+            .any(|key| !key.is_empty() && text.contains(key.as_str()))
     }
 
     pub(super) fn for_selection<'a>(

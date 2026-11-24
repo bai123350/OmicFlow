@@ -12,7 +12,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const ENTRY_LIMIT: usize = 512;
 const DISPLAY_LIMIT: usize = 20;
-const BOUNDARY: &str = r#"本机支持整理已有论文和书目文件的目录。请输入「在本机的 "C:\papers" 整理文献目录」。计算任务需要分配给远端服务器。"#;
+const BOUNDARY: &str = r#"输入「检索文献：图神经网络」可以按关键词查询 Crossref 书目。输入「在本机的 "C:\papers" 整理文献目录」可以盘点已有文件。计算任务需要分配给远端服务器。"#;
+const SEARCH_USAGE: &str = "请输入一行题名或关键词，例如「检索文献：graph neural networks」，最多 256 个字符。请移除路径、网址或凭据，并单独发送其他任务。";
 
 fn plain_file(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -159,28 +160,47 @@ fn catalog(directory: &Path) -> Result<String, String> {
 }
 
 pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn>, String> {
+    handle_with(question, store, |query| async move {
+        crate::literature_search::search(&query).await
+    })
+    .await
+}
+
+async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
+    question: &str,
+    store: &ChatStore,
+    search: impl FnOnce(String) -> F,
+) -> Result<Option<ChatTurn>, String> {
     let Some(action) = parse(question) else {
         return Ok(None);
     };
     let (revision, mut conversation) = store.load().await?;
-    let answer = match action {
-        LocalResearch::ExplainBoundary => BOUNDARY.into(),
+    let turn = match action {
+        LocalResearch::InvalidSearch => return Err(SEARCH_USAGE.into()),
+        LocalResearch::LiteratureSearch(query) => {
+            if crate::chat_model::contains_provider_key(&query) {
+                return Err(SEARCH_USAGE.into());
+            }
+            let answer = search(query).await?;
+            conversation.record_literature_search(question, answer)
+        }
+        LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
             #[cfg(windows)]
-            {
+            let answer = {
                 tauri::async_runtime::spawn_blocking(move || catalog(Path::new(&directory)))
                     .await
                     .map_err(|_| "本机资料目录读取中断".to_string())?
                     .unwrap_or_else(|reason| reason)
-            }
+            };
             #[cfg(not(windows))]
-            {
+            let answer = {
                 let _ = directory;
                 "本机资料目录工具需要 Windows 桌面。".into()
-            }
+            };
+            conversation.record_research(question, answer)
         }
     };
-    let turn = conversation.record_research(question, answer);
     store.save(revision, conversation).await?;
     Ok(Some(turn))
 }
@@ -188,6 +208,61 @@ pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kagent_core::chat::Action;
+
+    #[tokio::test]
+    async fn search_can_retry_then_restore_without_sending_or_reusing_other_research() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(data.path().into());
+        let (revision, mut history) = store.load().await.unwrap();
+        history.record_research("整理本机目录", "private-filename.pdf".into());
+        store.save(revision, history).await.unwrap();
+        let question = "请在本机检索文献：图神经网络";
+        let failed = handle_with(question, &store, |query| async move {
+            assert_eq!(query, "图神经网络");
+            Err("检索超时".into())
+        })
+        .await;
+        assert_eq!(failed.unwrap_err(), "检索超时");
+        assert_eq!(store.load().await.unwrap().1.history().len(), 1);
+        let result = handle_with(question, &store, |query| async move {
+            assert_eq!(query, "图神经网络");
+            Ok("示例引用\nDOI https://doi.org/10.1000/abc".into())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.action, Action::LiteratureSearch);
+        assert_eq!(result.mode, "local");
+        assert!(result.request_id.is_none());
+        let reopened = ChatStore::new(data.path().into());
+        let replay = crate::dispatcher::report("任务结果", &reopened)
+            .await
+            .unwrap();
+        assert_eq!(replay.answer, result.answer);
+        assert_eq!(replay.action, Action::LiteratureSearch);
+        let (_, history) = reopened.load().await.unwrap();
+        assert_eq!(history.history().len(), 3);
+        assert_eq!(history.latest_task().unwrap().user, question);
+        let context = history.model_context(&Default::default()).to_string();
+        for private in ["图神经网络", "示例引用", "doi.org", "private-filename"] {
+            assert!(!context.contains(private));
+        }
+        assert!(reopened.jobs(false).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_search_after_chat_clear_does_not_restore_a_deleted_conversation() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(data.path().into());
+        let result = handle_with("检索文献: case/control studies", &store, |_| async {
+            store.clear().await.unwrap();
+            Ok("late citation".into())
+        })
+        .await;
+        assert!(result.unwrap_err().contains("对话已更新"));
+        assert!(store.load().await.unwrap().1.history().is_empty());
+    }
 
     #[test]
     fn lists_only_regular_direct_files_without_reading_contents() {

@@ -27,7 +27,14 @@ pub enum Action {
     Dispatch,
     JobReport,
     Research,
+    LiteratureSearch,
     Memory,
+}
+
+impl Action {
+    pub fn is_local_research(self) -> bool {
+        matches!(self, Self::Research | Self::LiteratureSearch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -190,12 +197,16 @@ impl Conversation {
     }
 
     fn remember(&mut self, turn: ChatTurn) -> ChatTurn {
-        if turn.request_id.is_some() || turn.action == Action::Research {
+        if turn.request_id.is_some() || turn.action.is_local_research() {
             self.latest_task = Some(turn.clone());
         } else if self.latest_task.is_none() {
             // Older saved sessions only have a bounded turns array.
             self.latest_task = self.latest_task().cloned();
         }
+        self.append_turn(turn)
+    }
+
+    fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
         turn
@@ -228,12 +239,27 @@ impl Conversation {
             self.turns
                 .iter()
                 .rev()
-                .find(|t| t.request_id.is_some() || t.action == Action::Research)
+                .find(|t| t.request_id.is_some() || t.action.is_local_research())
         })
     }
 
     pub fn record_research(&mut self, question: &str, answer: String) -> ChatTurn {
         self.local_turn(Action::Research, question, answer)
+    }
+
+    pub fn record_literature_search(&mut self, question: &str, answer: String) -> ChatTurn {
+        self.local_turn(Action::LiteratureSearch, question, answer)
+    }
+
+    /// Re-display the saved sources without reissuing the network request or
+    /// replacing the original research task with a status question.
+    pub fn replay_literature_search(&mut self, question: &str) -> Option<ChatTurn> {
+        let mut turn = self
+            .latest_task()
+            .filter(|t| t.action == Action::LiteratureSearch)?
+            .clone();
+        turn.user = question.to_owned();
+        Some(self.append_turn(turn))
     }
 
     pub fn record_memory(&mut self, question: &str, answer: String) -> ChatTurn {
@@ -262,9 +288,10 @@ impl Conversation {
             .take(6)
             .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
             .filter(|t| {
-                // Older databases may contain preference commands as ordinary dialogue.
+                // Older databases may contain explicit tool commands as ordinary dialogue.
                 matches!(crate::agent::memory::parse_command(&t.user), Ok(None))
                     && !crate::agent::memory::is_scoped_discussion(&t.user)
+                    && crate::agent::research::parse(&t.user).is_none()
             })
             .take(3)
             .map(|t| {
@@ -321,14 +348,14 @@ impl Conversation {
         let named = planner::mentions(q, sources);
         let mut facts = Vec::new();
         let answer = match plan.action {
-            Action::Help => r#"可以让我整理本机文献，例如「在本机的 "C:\papers" 整理文献目录」。如果实验目录有 metrics.csv，发送「在 /srv/experiment 汇总实验指标」即可自动选一台服务器统计数值列。也可以先盘点实验文件，再汇总实验指标；发送「任务结果」查看回执。"#.into(),
-            Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research => "当前支持整理本机文献目录、查询资源、在远端盘点实验文件、检查磁盘用量或汇总 metrics.csv 的数值列。".into(),
+            Action::Help => r#"输入「检索文献：图神经网络」可用关键词查询 Crossref 书目。要整理本地文件，请输入「在本机的 "C:\papers" 整理文献目录」。如果实验目录有 metrics.csv，发送「在 /srv/experiment 汇总实验指标」即可自动选一台服务器统计数值列。也可以先盘点实验文件，再汇总实验指标；发送「任务结果」查看回执。"#.into(),
+            Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research | Action::LiteratureSearch => "当前支持检索 Crossref 书目、整理本机文献目录、查询资源、在远端盘点实验文件、检查磁盘用量或汇总 metrics.csv 的数值列。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {
                     let text: String = message.chars().take(1400).collect();
                     format!("一般说明（本轮未读取主机数据）\n{text}")
                 }
-                None => "本地模式支持整理本机文献目录和派发已支持的远端科研任务。可从任务示例选择一个需求，或选择云端模型讨论实验设计和分析方法。".into(),
+                None => "本地模式支持检索 Crossref 书目、整理本机文献目录和派发已支持的远端科研任务。可从任务示例选择一个需求，或选择云端模型讨论实验设计和分析方法。".into(),
             },
             Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "本机监测随 Windows 桌面端启动；当前还没有本机样本，请查看本机采样状态后重试。".into(),
             Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),

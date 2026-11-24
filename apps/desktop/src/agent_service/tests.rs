@@ -5,6 +5,28 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn invalid_search_never_falls_through_to_a_model_or_a_server_job() {
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let fleet = FleetMonitor::new();
+    let routes = Dispatcher::default();
+    let agent = DesktopAgent {
+        store: &store,
+        fleet: &fleet,
+        routes: &routes,
+        model_selection: None,
+    };
+    for question in ["检索文献：", "在本机检索文献：图学习，再训练模型"] {
+        assert!(respond(&agent, question, None)
+            .await
+            .unwrap_err()
+            .contains("关键词"));
+    }
+    assert!(store.load().await.unwrap().1.history().is_empty());
+    assert!(store.jobs(false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn followups_on_local_research_keep_file_names_on_the_right_host() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(tmp.path().into());

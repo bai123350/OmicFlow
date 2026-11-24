@@ -2,7 +2,81 @@
 #[derive(Debug, PartialEq, Eq)]
 pub enum LocalResearch {
     Catalog(String),
+    LiteratureSearch(String),
+    InvalidSearch,
     ExplainBoundary,
+}
+
+fn literature_search(text: &str) -> Option<LocalResearch> {
+    let text = text.strip_prefix("在本机").unwrap_or(text).trim_start();
+    let rest = text.strip_prefix("检索文献")?;
+    let Some(terms) = rest.trim_start().strip_prefix([':', '：']) else {
+        // A question about search methods is still an ordinary discussion.
+        return (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .then_some(LocalResearch::InvalidSearch);
+    };
+    let query = terms.trim();
+    let lower = query.to_ascii_lowercase();
+    let path_or_credential = lower
+        .split(|c: char| c.is_whitespace() || "\"'`“”，,；;（）()".contains(c))
+        .any(|word| {
+            word.starts_with(['/', '\\'])
+                || word.starts_with("../")
+                || word.starts_with("./")
+                || word.starts_with("~/")
+                || word.contains(":/")
+                || word.contains('\\')
+                || word.contains('@')
+                || word.starts_with("sk-")
+                || word.ends_with(".pdf")
+                || word.ends_with(".bib")
+                || ["token=", "password=", "api_key=", "api-key=", "access_key="]
+                    .iter()
+                    .any(|key| word.contains(key))
+        });
+    if query.chars().count() > 256
+        || !query.chars().any(char::is_alphanumeric)
+        || terms.chars().any(char::is_control)
+        || query.contains(['\u{2028}', '\u{2029}'])
+        || lower.contains("bearer ")
+        || path_or_credential
+        || contains_another_task(&lower)
+    {
+        return Some(LocalResearch::InvalidSearch);
+    }
+    Some(LocalResearch::LiteratureSearch(query.to_owned()))
+}
+
+fn contains_another_task(query: &str) -> bool {
+    let commands = [
+        "训练",
+        "运行",
+        "执行",
+        "汇总",
+        "派发",
+        "分配",
+        "计算",
+        "启动",
+        "跑",
+        "在本机",
+        "在服务器",
+        "让本机",
+        "让服务器",
+        "run ",
+        "execute ",
+        "train ",
+        "launch ",
+    ];
+    [
+        "然后", "顺便", "同时", "再", "并", " and ", " then ", "，", ",", "。", "；", ";",
+    ]
+    .iter()
+    .any(|separator| {
+        query.split(separator).skip(1).any(|clause| {
+            let clause = clause.trim_start();
+            commands.iter().any(|verb| clause.starts_with(verb))
+        })
+    })
 }
 
 fn addresses_local(text: &str) -> bool {
@@ -59,18 +133,18 @@ fn valid_directory(path: &str) -> bool {
     })
 }
 
-/// A local read is authorized only when the entire command specifies a quoted
-/// drive-absolute directory. Mixed requests never run an executable prefix.
+/// Match explicit research commands before sending ordinary questions to a model.
 pub fn parse(question: &str) -> Option<LocalResearch> {
-    let text = question
-        .trim()
-        .trim_end_matches(['。', '！', '!'])
-        .trim_end();
+    let text = question.trim();
     let text = ["请帮我", "帮我", "请"]
         .iter()
         .find_map(|prefix| text.strip_prefix(prefix))
         .unwrap_or(text)
         .trim_start();
+    if let Some(action) = literature_search(text) {
+        return Some(action);
+    }
+    let text = text.trim_end_matches(['。', '！', '!']).trim_end();
     if !addresses_local(text) {
         return None;
     }
@@ -192,6 +266,64 @@ pub fn parse(question: &str) -> Option<LocalResearch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_extracts_only_the_explicit_title_or_terms() {
+        for (question, expected) in [
+            ("检索文献：graph neural networks", "graph neural networks"),
+            ("请帮我 在本机 检索文献 : 图神经网络", "图神经网络"),
+            ("帮我检索文献: case/control studies", "case/control studies"),
+            (
+                "检索文献：N=1 trials; methods and limitations",
+                "N=1 trials; methods and limitations",
+            ),
+            ("检索文献：10.1000/abc", "10.1000/abc"),
+            ("检索文献：先观察然后猜想", "先观察然后猜想"),
+        ] {
+            assert_eq!(
+                parse(question),
+                Some(LocalResearch::LiteratureSearch(expected.into())),
+                "{question}"
+            );
+        }
+        for discussion in [
+            "怎么检索文献？",
+            "检索文献有哪些方法？",
+            "请比较图神经网络方法",
+        ] {
+            assert_eq!(parse(discussion), None, "{discussion}");
+        }
+    }
+
+    #[test]
+    fn search_rejects_paths_secrets_and_mixed_tasks_before_routing() {
+        for question in [
+            "检索文献：",
+            "检索文献 图神经网络",
+            "在本机检索文献",
+            r#"检索文献："C:\private\paper.pdf""#,
+            "检索文献：/srv/private",
+            "检索文献：./papers",
+            "检索文献：https://private.test/data",
+            "检索文献：sk-abcdef",
+            "检索文献：password=abc",
+            "检索文献：name@example.com",
+            "检索文献：study\nprivate",
+            "检索文献：graph neural networks，然后在服务器上训练模型",
+            "检索文献：图学习并运行仿真",
+            "检索文献：embeddings and then run the experiment",
+        ] {
+            assert_eq!(
+                parse(question),
+                Some(LocalResearch::InvalidSearch),
+                "{question}"
+            );
+        }
+        assert_eq!(
+            parse(&format!("检索文献：{}", "测".repeat(257))),
+            Some(LocalResearch::InvalidSearch)
+        );
+    }
+
     #[test]
     fn requires_the_complete_local_catalog_request() {
         let cmd = |path| format!("在本机的 \"{path}\" 整理文献目录");

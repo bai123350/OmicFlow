@@ -9,6 +9,7 @@
   const starters = empty.querySelector(".starter-actions");
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
+  const literatureHint = dock.querySelector("#literature-hint");
   const send = dock.querySelector("#chat-send");
   const templateToggle = dock.querySelector("#chat-templates-toggle");
   const templates = dock.querySelector("#chat-templates");
@@ -186,6 +187,9 @@
 
   function controls() {
     const busy = loading || sending || clearing;
+    const searching = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?检索文献\s*[:：]/u.test(question.value);
+    literatureHint.hidden = !searching;
+    question.setAttribute("aria-describedby", searching ? "composer-hint literature-hint" : "composer-hint");
     send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim();
     templateToggle.disabled = busy;
     starters.disabled = busy;
@@ -196,7 +200,7 @@
     }
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
     question.readOnly = sending;
-    status.textContent = sending ? "正在处理…" : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
+    status.textContent = sending ? (searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
   }
 
   function showError(message = "") {
@@ -220,10 +224,60 @@
     return [item.host, stamp, health, item.stale ? "样本陈旧" : ""].filter(Boolean).join(" · ");
   }
 
+  function sourceDoi(line) {
+    const source = /^DOI：https:\/\/doi\.org\/([^\s?#\\]+)$/u.exec(line);
+    if (!source) return null;
+    try {
+      const doi = decodeURIComponent(source[1]);
+      if (/^10\.\d{4,9}(?:\.\d+)*\/[^\s\\\u0000-\u001f\u007f-\u009f]+$/u.test(doi) &&
+          !doi.split("/").some(part => part === "." || part === "..")) return doi;
+    } catch {
+      // Malformed escapes in stored text do not become clickable.
+    }
+    return null;
+  }
+
+  function literatureAnswer(answer) {
+    const body = element("div", "chat-body", "");
+    const notice = element("p", "doi-notice", "");
+    notice.setAttribute("role", "alert");
+    notice.hidden = true;
+    for (const [index, line] of answer.split("\n").entries()) {
+      if (index) body.append("\n");
+      const doi = sourceDoi(line);
+      if (!doi) {
+        body.append(/^\d+\. /u.test(line) ? element("strong", "citation-title", line) : line);
+        continue;
+      }
+      const button = element("button", "doi-source", doi);
+      button.type = "button";
+      button.title = "使用系统浏览器打开 DOI";
+      button.setAttribute("aria-label", button.title + " " + doi);
+      button.onclick = async () => {
+        if (button.getAttribute("aria-busy") === "true") return;
+        button.setAttribute("aria-busy", "true");
+        notice.hidden = true;
+        try {
+          await invoke("open_literature_doi", {doi});
+        } catch (reason) {
+          notice.textContent = "打开 DOI 失败 · " + reason;
+          notice.hidden = false;
+        } finally {
+          button.removeAttribute("aria-busy");
+        }
+      };
+      body.append("DOI：", button);
+    }
+    body.append(notice);
+    return body;
+  }
+
   function renderTurn(turn) {
     const row = turnNode(turn.user);
-    row.append(element("span", "speaker agent", "Kagent"), element("p", "chat-body", turn.answer));
-    const meta = element("div", "turn-meta", turn.mode === "local" ? "本地回复" : "模型回复");
+    const literature = turn.mode === "local" && turn.action === "literature_search";
+    const body = literature ? literatureAnswer(turn.answer) : element("p", "chat-body", turn.answer);
+    row.append(element("span", "speaker agent", "Kagent"), body);
+    const meta = element("div", "turn-meta", literature ? "来源 · Crossref" : turn.mode === "local" ? "本地回复" : "模型回复");
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
       const items = document.createElement("ul");

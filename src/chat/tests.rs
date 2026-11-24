@@ -179,6 +179,33 @@ fn model_context_is_bounded_and_leaves_tool_contents_on_the_device() {
 }
 
 #[test]
+fn provider_history_excludes_legacy_discussion_that_used_the_search_command() {
+    let mut chat = Conversation::default();
+    chat.local_turn(
+        Action::Discuss,
+        "检索文献：private experiment",
+        "private details".into(),
+    );
+    chat.local_turn(
+        Action::Discuss,
+        "解释随机抽样",
+        "ordinary discussion".into(),
+    );
+    let dialogue = chat.model_context(&Fleet::new())["recent_dialogue"].to_string();
+    assert!(!dialogue.contains("private"));
+    assert!(dialogue.contains("ordinary discussion"));
+    let forged = chat
+        .apply(
+            Plan::new(Action::LiteratureSearch),
+            "讨论未来的研究方法",
+            &Fleet::new(),
+            "model",
+        )
+        .unwrap();
+    assert_ne!(forged.action, Action::LiteratureSearch);
+}
+
+#[test]
 fn distinguishes_live_readings_from_general_technical_discussion() {
     let mut chat = Conversation::default();
     let hosts = fleet();

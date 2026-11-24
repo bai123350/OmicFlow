@@ -9,6 +9,7 @@ const {test} = require("node:test");
 
 function mockTransport() {
   const firstRun = !sessionStorage.getItem("fixture.seeded");
+  const reopened = Boolean(sessionStorage.getItem("fixture.testReopen"));
   window.previousSample = Date.now() - 90_000;
   if (!firstRun && !sessionStorage.getItem("fixture.testReopen")) {
     localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
@@ -23,11 +24,13 @@ function mockTransport() {
   window.resourceCalls = [];
   window.released = [];
   window.turns = firstRun ? [] : [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
+  if (reopened) window.turns = JSON.parse(sessionStorage.getItem("fixture.literatureTurns"));
   window.chatRequests = [];
+  window.openedDois = [];
   window.jobChecks = [];
   window.evidenceChecks = [];
   window.clearCount = 0;
-  window.historyError = firstRun ? "" : "记录文件损坏";
+  window.historyError = firstRun || reopened ? "" : "记录文件损坏";
   const modelOptions = [
     {provider:"local", model:null, label:"本地模式"},
     {provider:"deepseek", model:"deepseek-chat", label:"DeepSeek Chat"},
@@ -38,6 +41,10 @@ function mockTransport() {
   let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
     (firstRun ? {provider:"local", model:null} : {provider:"deepseek", model:"deepseek-chat"});
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "open_literature_doi") {
+      window.openedDois.push(args.doi);
+      return window.openDoiError ? Promise.reject(window.openDoiError) : Promise.resolve();
+    }
     if (name === "chat_model_catalog") {
       window.modelReads.push(args.refresh);
       const options = modelOptions.filter(m => args.refresh || m.provider === "local" || m.provider === selectedModel.provider);
@@ -129,6 +136,12 @@ async function exercise() {
       check(window.modelReads.includes(false) && !window.modelReads.includes(true) &&
         /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
         "reopen restores the saved provider and model without contacting the providers");
+      const links = document.querySelectorAll(".chat-turn .doi-source");
+      check(links.length === 1 && !window.openedDois.length,
+        "reopen rebuilds only confirmed Crossref sources without opening any");
+      links[0].click();
+      await Promise.resolve();
+      check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
       const pending = takeResource("watch_local_resources");
       window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
       pending.resolve(32);
@@ -381,6 +394,53 @@ async function checkFirstRun() {
   sel("#cancel").click();
   check(sel("#connection").hidden && input.value === draft && !window.chatRequests.length,
     "cancelling first host setup preserves the chat draft");
+
+  const publicSearch = starters.find(button => button.dataset.draft === "检索文献：graph neural networks");
+  input.select();
+  publicSearch.click();
+  const hint = sel("#literature-hint");
+  check(input.value === publicSearch.dataset.draft && !hint.hidden && hint.textContent.includes("Crossref") &&
+    hint.textContent.includes("关键词") && !window.chatRequests.length,
+    "selecting a public search discloses the keyword destination before the user sends it");
+  sel("#chat-send").click();
+  const request = window.chatRequests.shift();
+  check(request?.question === publicSearch.dataset.draft && sel("#chat-status").textContent.includes("Crossref"),
+    "submit an explicit literature request and show search progress");
+  const source = "DOI：https://doi.org/10.1234.5/graphs/a%231";
+  const answer = [
+    "1. <img src=x onerror=alert(1)>",
+    source,
+    "DOI：https://doi.org.evil.test/10.1234/no",
+    "DOI：https://doi.org/10.1234/escape%0Atext",
+    "DOI：https://doi.org/10.1234/%ZZ",
+  ].join("\n");
+  window.turns.push({user:"讨论论文", answer:source, action:"discuss", mode:"model", evidence:[]},
+    {user:"模型回复", answer:source, action:"literature_search", mode:"model", evidence:[]},
+    {user:"整理文献目录", answer:source, action:"research", mode:"local", evidence:[]});
+  request.complete({user: request.question, answer, action:"literature_search", mode:"local", evidence:[]});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const log = sel("#chat-log");
+  const links = log.querySelectorAll(".doi-source");
+  const link = links[0];
+  check(hint.hidden && links.length === 1 && !log.querySelector("img,a") &&
+    log.textContent.includes("<img") && log.textContent.includes("evil.test") && !window.openedDois.length,
+    "external metadata stays text and only a confirmed DOI line in the search result becomes a control");
+  link.focus();
+  check(link.tagName === "BUTTON" && link.tabIndex === 0 && document.activeElement === link &&
+    link.getAttribute("aria-label").includes("系统浏览器"), "the source can be activated with native keyboard controls");
+  window.openDoiError = "系统浏览器不可用";
+  link.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const notice = link.closest(".chat-body").querySelector("[role=alert]");
+  check(!notice.hidden && notice.textContent.includes(window.openDoiError) && document.activeElement === link &&
+    !link.hasAttribute("aria-busy"),
+    "a failed external open stays visible in the originating turn and can be retried");
+  window.openDoiError = null;
+  link.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(notice.hidden && window.openedDois.length === 2 && window.openedDois.every(doi=>doi==="10.1234.5/graphs/a#1"),
+    "a DOI click passes only the decoded identifier to native IPC");
+  sessionStorage.setItem("fixture.literatureTurns", JSON.stringify(window.turns));
 }
 
 async function exerciseChat() {

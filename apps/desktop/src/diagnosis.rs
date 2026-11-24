@@ -214,7 +214,7 @@ pub async fn diagnose(question: &str, store: &ChatStore) -> Result<ChatTurn, Str
     let scope = scope(question).ok_or("请说明要诊断的任务或主机。")?;
     let (revision, mut conversation) = store.load().await?;
     let latest = conversation.latest_task();
-    let answer = if let Some(local) = latest.filter(|turn| turn.action == Action::Research) {
+    let answer = if let Some(local) = latest.filter(|turn| turn.action.is_local_research()) {
         let host = match scope {
             Scope::Host(name) => Some(name),
             Scope::Focus => conversation.dispatch_focus(),

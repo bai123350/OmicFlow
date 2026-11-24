@@ -41,6 +41,10 @@ pub fn asks_job_report(question: &str) -> bool {
 
 pub async fn report(question: &str, store: &ChatStore) -> Result<ChatTurn, String> {
     let (revision, mut conversation) = store.load().await?;
+    if let Some(turn) = conversation.replay_literature_search(question) {
+        store.save(revision, conversation).await?;
+        return Ok(turn);
+    }
     let answer = match conversation.latest_task() {
         None => "最近的对话中没有任务分配记录。".into(),
         Some(turn) if turn.action == kagent_core::chat::Action::Research => turn.answer.clone(),
