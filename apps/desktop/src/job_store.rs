@@ -28,6 +28,7 @@ pub struct Job {
     pub reason: String,
     pub detail: String,
     pub output: String,
+    pub finding_count: u64,
     pub exit_code: Option<i32>,
     #[serde(skip)]
     pub version: i64,
@@ -77,6 +78,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         reason: row.get("reason")?,
         detail: row.get("detail")?,
         output: row.get("output")?,
+        finding_count: row.get("finding_count")?,
         exit_code: row.get("exit_code")?,
         version: row.get("version")?,
     })
@@ -99,7 +101,7 @@ impl ChatStore {
     pub async fn jobs_for_request(&self, id: String) -> Result<Vec<Job>, String> {
         self.run(move |conn| {
             let mut stmt = conn
-                .prepare("SELECT * FROM jobs WHERE request_id=?1 ORDER BY host")
+                .prepare("SELECT *,0 AS finding_count FROM jobs WHERE request_id=?1 ORDER BY host")
                 .map_err(db_error)?;
             let jobs = stmt
                 .query_map([id], read_job)
@@ -164,10 +166,12 @@ impl ChatStore {
     pub async fn jobs(&self, due_only: bool) -> Result<Vec<Job>, String> {
         self.run(move |conn| {
             let sql = if due_only {
-                "SELECT * FROM jobs WHERE state NOT IN ('failed','succeeded') AND next_poll <= unixepoch()
+                "SELECT *,0 AS finding_count FROM jobs WHERE state NOT IN ('failed','succeeded') AND next_poll <= unixepoch()
                  ORDER BY next_poll,rowid LIMIT 32"
             } else {
-                "SELECT * FROM jobs WHERE state NOT IN ('failed','succeeded') OR rowid IN
+                "SELECT jobs.*, (SELECT count(*) FROM job_findings f WHERE f.operation=jobs.operation)
+                    + coalesce((SELECT dropped FROM job_log_progress p WHERE p.operation=jobs.operation),0)
+                    AS finding_count FROM jobs WHERE state NOT IN ('failed','succeeded') OR rowid IN
                  (SELECT rowid FROM jobs WHERE state IN ('failed','succeeded') ORDER BY rowid DESC LIMIT 48)
                  ORDER BY rowid DESC"
             };

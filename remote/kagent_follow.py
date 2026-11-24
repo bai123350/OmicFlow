@@ -14,26 +14,58 @@ def _emit(event):
     print(json.dumps(event, separators=(",", ":")), flush=True)
 
 
-def _receipt(job_dir):
+def _request(job_dir):
+    with (job_dir / "request.json").open(encoding="utf-8") as request_file:
+        request = json.load(request_file)
+    if (not isinstance(request, dict) or request.get("operation_id") != job_dir.name
+            or not request.get("request_hash")):
+        raise ValueError("invalid recorded request for this operation")
+    return request
+
+
+def _receipt(job_dir, request=None):
     try:
         with (job_dir / "receipt.json").open(encoding="utf-8") as receipt:
             data = json.load(receipt)
     except FileNotFoundError:
         return None
-    if not isinstance(data, dict) or type(data.get("exit_code")) is not int:
-        raise ValueError("invalid job receipt: expected an integer exit_code")
+    if (not isinstance(data, dict) or type(data.get("exit_code")) is not int
+            or not 0 <= data["exit_code"] <= 255):
+        raise ValueError("invalid job receipt: expected exit_code from 0 to 255")
     for key in ("stdout_size", "stderr_size"):
         if type(data.get(key)) is not int or data[key] < 0:
             raise ValueError(f"invalid job receipt: expected a non-negative {key}")
-    with (job_dir / "request.json").open(encoding="utf-8") as request_file:
-        request = json.load(request_file)
-    if (not isinstance(request, dict)
-            or data.get("operation_id") != job_dir.name
-            or request.get("operation_id") != job_dir.name
-            or not request.get("request_hash")
+    if request is None:
+        request = _request(job_dir)
+    if (data.get("operation_id") != job_dir.name
             or data.get("request_hash") != request["request_hash"]):
         raise ValueError("job receipt does not match the recorded request")
     return data
+
+
+def events(job_dir, out_offset, err_offset):
+    """Read one non-blocking page of both append-only streams at the supplied cursors."""
+    receipt = _receipt(job_dir, _request(job_dir))
+    page = {"operation_id": job_dir.name, "complete": receipt is not None}
+    for name, offset in (("stdout", out_offset), ("stderr", err_offset)):
+        if type(offset) is not int or offset < 0:
+            raise ValueError(f"invalid {name} offset")
+        # Logs are created before tmux starts. A missing file is not an empty stream.
+        with (job_dir / (name + ".log")).open("rb") as stream:
+            end = os.fstat(stream.fileno()).st_size
+            if receipt is not None and end != receipt[name + "_size"]:
+                raise ValueError(f"{name} log size does not match the job receipt")
+            if offset > end:
+                raise ValueError(f"{name} cursor exceeds the log size")
+            count = min(8192, end - offset)
+            stream.seek(offset)
+            chunk = stream.read(count)
+            if len(chunk) != count:
+                raise ValueError(f"{name} log shrank during the read")
+            page[name] = {"offset": offset, "data": base64.b64encode(chunk).decode("ascii"), "end": end}
+            if offset + count < end:
+                page["complete"] = False
+    return page
 
 
 def _session_available(job_dir):

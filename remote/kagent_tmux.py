@@ -237,6 +237,10 @@ def main(args):
     elif len(args) == 2 and args[0] == "status":
         from kagent_follow import status
         print(json.dumps(status(state_root() / check_id(args[1]))), flush=True)
+    elif len(args) == 4 and args[0] == "events":
+        from kagent_follow import events
+        page = events(state_root() / check_id(args[1]), int(args[2]), int(args[3]))
+        print(json.dumps(page, separators=(",", ":")), flush=True)
     elif args == ["terminals"]:
         print(json.dumps(terminals()), flush=True)
     elif len(args) in (2, 4) and args[0] == "follow":
@@ -250,7 +254,8 @@ def main(args):
         worker(Path(args[1]))
     else:
         raise ValueError("usage: terminals | preflight KIND DIR | dispatch OP KIND DIR BINDING | status OP | "
-                         "start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET]")
+                         "start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET] | "
+                         "events OP OUT_OFFSET ERR_OFFSET")
 
 
 if __name__ == "__main__":

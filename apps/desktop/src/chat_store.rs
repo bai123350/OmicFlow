@@ -1,5 +1,5 @@
 use kagent_core::chat::Conversation;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::{fs, path::PathBuf, time::Duration};
 
 #[derive(Clone)]
@@ -19,12 +19,19 @@ impl ChatStore {
         let directory = self.directory.clone();
         tauri::async_runtime::spawn_blocking(move || {
             fs::create_dir_all(&directory).map_err(|e| format!("无法打开对话目录：{e}"))?;
-            let conn = Connection::open(directory.join("conversation.sqlite3"))
+            let mut conn = Connection::open(directory.join("conversation.sqlite3"))
                 .map_err(|e| format!("无法打开对话数据库：{e}"))?;
             conn.busy_timeout(Duration::from_secs(3))
                 .map_err(|e| e.to_string())?;
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS conversation (
+            let schema: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .map_err(|e| format!("无法读取数据库版本：{e}"))?;
+            if schema == 0 {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS conversation (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     revision INTEGER NOT NULL, body TEXT NOT NULL
                 );
@@ -40,8 +47,16 @@ impl ChatStore {
                     next_poll INTEGER NOT NULL DEFAULT 0, UNIQUE(request_id,host)
                 );
                 CREATE INDEX IF NOT EXISTS jobs_poll ON jobs(state,next_poll);",
-            )
-            .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
+                )
+                .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
+                tx.execute_batch(include_str!("evidence.sql"))
+                    .map_err(|e| format!("无法初始化日志索引：{e}"))?;
+                tx.pragma_update(None, "user_version", 1)
+                    .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
+            } else if schema != 1 {
+                return Err(format!("对话数据库版本 {schema} 需要更新版 Kagent"));
+            }
             work(conn)
         })
         .await

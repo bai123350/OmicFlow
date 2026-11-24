@@ -43,6 +43,37 @@
 
   const states = {queued:"已排队", starting:"正在启动", running:"运行中", unknown:"待核对", succeeded:"已完成", failed:"失败"};
   const finished = job => job.state === "succeeded" || job.state === "failed";
+  const evidenceReads = new WeakSet();
+  const evidenceStates = {pending:"等待采集", tracking:"采集中", complete:"采集完成", unavailable:"暂时无法读取"};
+  const findingKinds = {error:"错误文字", warning:"警告文字", diagnostic:"标准错误输出"};
+
+  function evidencePanel(operation) {
+    const panel = element("details", "job-evidence", "");
+    panel.dataset.operationId = operation;
+    panel.append(element("summary", "", "关键输出证据"), element("p", "evidence-status", ""), element("pre", "evidence-lines", ""));
+    panel.addEventListener("toggle", () => readEvidence(panel));
+    return panel;
+  }
+
+  async function readEvidence(panel) {
+    if (!panel.open || panel.dataset.status === "complete" || evidenceReads.has(panel)) return;
+    evidenceReads.add(panel);
+    const [, status, excerpt] = panel.children;
+    if (!status.textContent) text(status, "正在读取…");
+    try {
+      const page = await invoke("chat_job_evidence", {operation:panel.dataset.operationId});
+      if (!panel.isConnected) return;
+      panel.dataset.status = page.status;
+      const discarded = page.dropped ? `中段省略 ${page.dropped} 条` : "";
+      text(status, [evidenceStates[page.status] || page.status, discarded, page.detail].filter(Boolean).join(" · "));
+      const lines = page.findings.map(f => `${f.stream} 字节 [${f.offset}, ${f.end}) · ${findingKinds[f.kind] || f.kind}\n${f.text}`);
+      text(excerpt, lines.length ? lines.join("\n\n") : "尚无关键输出");
+    } catch (reason) {
+      text(status, `证据读取失败 · ${reason}`);
+    } finally {
+      evidenceReads.delete(panel);
+    }
+  }
 
   function renderReceipts() {
     const groups = new Map();
@@ -72,12 +103,15 @@
           card.dataset.operation = job.operation;
           card.append(element("b", "receipt-host", ""), element("span", "receipt-state", ""),
             element("p", "receipt-location", ""), element("p", "receipt-detail", ""),
-            element("span", "receipt-warning", "有标准错误输出"), element("pre", "receipt-output", ""), element("small", "receipt-id", ""));
+            element("span", "receipt-warning", "有标准错误输出"), element("pre", "receipt-output", ""), element("small", "receipt-id", ""),
+            evidencePanel(job.operation));
           group.append(card);
         }
         cards.delete(job.operation);
         card.dataset.state = job.state;
-        const [host, state, location, detail, warning, output, id] = card.children;
+        const [host, state, location, detail, warning, output, id, evidence] = card.children;
+        const count = job.finding_count || 0;
+        text(evidence.firstChild, count ? `关键输出证据 · ${count} 条` : "关键输出证据");
         const stateLabel = states[job.state] || job.state;
         text(host, job.host);
         text(state, job.exit_code == null ? stateLabel : `${stateLabel} · 退出码 ${job.exit_code}`);
@@ -125,6 +159,7 @@
     } finally {
       readingJobs = false;
       renderReceipts();
+      jobList.querySelectorAll(".job-evidence[open]").forEach(readEvidence);
       jobsTimer = setTimeout(refreshJobs, refreshRequested ? 0 : 2000);
     }
   }

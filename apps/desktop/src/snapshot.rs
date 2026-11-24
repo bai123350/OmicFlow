@@ -1,4 +1,5 @@
 use kagent_core::dispatch::JobKind;
+use kagent_core::evidence::OutputPage;
 use kagent_core::resources::{parse_counters, Counters, LINUX_PROC_PROBE};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -271,9 +272,55 @@ pub async fn job_status(
     parse_observation(&bytes, operation)
 }
 
+fn parse_event_page(
+    bytes: &[u8],
+    operation: &str,
+    stdout: u64,
+    stderr: u64,
+) -> Result<OutputPage, String> {
+    let page: OutputPage =
+        serde_json::from_slice(bytes).map_err(|_| "远端返回了无效的作业日志分页")?;
+    if page.operation_id != operation
+        || page.stdout.offset != stdout
+        || page.stderr.offset != stderr
+    {
+        return Err("日志页与所请求的操作或字节偏移不符".into());
+    }
+    // The evidence scanner validates and decodes the bounded byte slices
+    // against the persisted cursor before advancing it.
+    Ok(page)
+}
+
+pub async fn job_events(
+    host: &str,
+    helper: &str,
+    operation: &str,
+    stdout: u64,
+    stderr: u64,
+) -> Result<OutputPage, String> {
+    let command = helper_command(
+        helper,
+        "events",
+        &[operation, &stdout.to_string(), &stderr.to_string()],
+    )?;
+    // Two 8 KiB streams as base64 plus the operation and byte ranges.
+    let data = read_ssh(host, &command, 24 * 1024).await?;
+    parse_event_page(&data, operation, stdout, stderr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_page_belongs_to_requested_job_and_cursors() {
+        let raw = br#"{"operation_id":"job","stdout":{"offset":2,"end":3,"data":"Cg=="},"stderr":{"offset":0,"end":0,"data":""},"complete":false}"#;
+        assert!(parse_event_page(raw, "job", 2, 0).is_ok());
+        assert!(parse_event_page(raw, "other", 2, 0).is_err());
+        assert!(parse_event_page(raw, "job", 1, 0).is_err());
+        assert!(parse_event_page(raw, "job", 2, 5).is_err());
+        assert!(parse_event_page(b"{}", "job", 0, 0).is_err());
+    }
 
     #[test]
     fn host_is_one_destination_and_helper_is_a_literal_remote_path() {

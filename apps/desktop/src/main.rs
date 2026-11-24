@@ -2,7 +2,9 @@
 
 mod chat_model;
 mod chat_store;
+mod diagnosis;
 mod dispatcher;
+mod evidence_store;
 mod job_store;
 mod snapshot;
 
@@ -73,6 +75,14 @@ async fn chat_jobs(store: State<'_, ChatStore>) -> Result<Vec<job_store::Job>, S
 }
 
 #[tauri::command]
+async fn chat_job_evidence(
+    operation: String,
+    store: State<'_, ChatStore>,
+) -> Result<evidence_store::JobEvidence, String> {
+    store.job_evidence(operation).await
+}
+
+#[tauri::command]
 async fn chat_send(
     question: String,
     request_id: Option<String>,
@@ -81,6 +91,9 @@ async fn chat_send(
     routes: State<'_, Dispatcher>,
 ) -> Result<ChatTurn, String> {
     let question = validate_question(&question)?;
+    if diagnosis::is_diagnosis(question) {
+        return diagnosis::diagnose(question, &store).await;
+    }
     if dispatcher::asks_job_report(question) {
         return dispatcher::report(question, &store).await;
     }
@@ -139,6 +152,7 @@ fn main() {
             };
             let store = ChatStore::new(directory);
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
+            tauri::async_runtime::spawn(evidence_store::run(store.clone()));
             app.manage(store);
             Ok(())
         })
@@ -159,7 +173,8 @@ fn main() {
             chat_history,
             chat_send,
             chat_clear,
-            chat_jobs
+            chat_jobs,
+            chat_job_evidence
         ])
         .run(tauri::generate_context!())
         .expect("cannot start Kagent desktop");

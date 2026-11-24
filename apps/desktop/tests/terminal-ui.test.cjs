@@ -15,6 +15,7 @@ function mockTransport() {
   window.turns = [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
   window.chatRequests = [];
   window.jobChecks = [];
+  window.evidenceChecks = [];
   window.clearCount = 0;
   window.historyError = "记录文件损坏";
   window.__TAURI__ = {core: {invoke(name, args) {
@@ -26,6 +27,7 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
+    if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
     if (name === "unwatch_resources") { window.released.push(args.id); return Promise.resolve(); }
     if (name === "terminal_snapshot") {
       return new Promise((resolve, reject) => window.requests.push({...args, resolve, reject}));
@@ -207,7 +209,7 @@ async function exerciseChat() {
   await settle();
   const task = {operation:"op-01", host:"node-a", workdir:"/srv/project", kind:"目录巡检", state:"running",
     reason:"空闲资源满足条件", detail:"正在跟踪作业", output:"[stderr] <em>permission denied</em>", exit_code:null, request_id:dispatch.requestId};
-  const peer = {...task, operation:"op-02", host:"node-b", output:""};
+  const peer = {...task, operation:"op-02", host:"node-b", output:"", finding_count:136};
   check(window.jobChecks.length === 1, "polls never overlap a slow backend response");
   window.jobChecks.shift().resolve([task, peer]);
   await settle();
@@ -217,11 +219,31 @@ async function exerciseChat() {
     jobs.querySelector(".receipt-warning:not([hidden])") && !jobs.querySelector("em") &&
     jobs.querySelectorAll(".receipt-group").length === 1 && jobs.textContent.includes(dispatch.question) &&
     jobs.textContent.includes("node-b"), "group both assignments by the original request and display literal live errors");
+  check(!window.evidenceChecks.length, "collapsed receipts must not fetch evidence");
+  check(jobs.querySelector('[data-operation="op-02"] summary').textContent.includes("136 条"),
+    "show all observed findings on collapsed receipt even after its error leaves the terminal tail");
+  const evidence = jobs.querySelector('[data-operation="op-01"] details');
+  check(evidence, "receipt should let the user open evidence for one operation");
+  evidence.querySelector("summary").click();
+  await settle();
+  check(window.evidenceChecks.length === 1 && window.evidenceChecks[0].operation === "op-01",
+    "request evidence for the selected operation only");
+  window.evidenceChecks.shift().resolve({status:"tracking",detail:"",dropped:2, findings:[
+    {stream:"stderr", offset:9,end:29,kind:"diagnostic",text:"<img src=x>"}]});
+  await settle();
+  check(evidence.textContent.includes("采集中") && evidence.textContent.includes("2 条") &&
+    evidence.textContent.includes("stderr") && evidence.textContent.includes("[9, 29)") &&
+    evidence.textContent.includes("<img src=x>") && !evidence.querySelector("img"), "byte range and literal evidence");
   const deadline = Date.now() + 6000;
   while (!window.jobChecks.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
   check(window.jobChecks.length === 1, "poll again after completion");
   window.jobChecks.shift().resolve([{...task, state:"failed", exit_code:7}, peer]);
   await settle();
+  check(window.evidenceChecks.length === 1 && window.evidenceChecks[0].operation === "op-01",
+    "job completion still polls open incomplete evidence");
+  window.evidenceChecks.shift().resolve({status:"complete", detail:"", dropped:0, findings:[]});
+  await settle();
+  check(evidence.textContent.includes("采集完成") && evidence.textContent.includes("尚无关键输出"), "complete empty evidence");
   check(jobs.textContent.includes("失败") && jobs.textContent.includes("退出码 7") &&
     input.getBoundingClientRect().bottom <= innerHeight && log.offsetHeight > 0,
     "closing receipt does not cover conversation or input");

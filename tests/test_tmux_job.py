@@ -343,6 +343,51 @@ while not Path('finish').exists() and time.monotonic() < limit:
         self.assertFalse(receipt.exists())
         self.assert_job_closed()
 
+    def test_event_pages_resume_independent_byte_offsets_before_and_after_exit(self):
+        out = b"\xff" * 8200
+        err = b"warning\x00" * 1300
+        (self.work / "out").write_bytes(out)
+        (self.work / "err").write_bytes(err)
+        self.start(sys.executable, "-c", """
+import os, time
+from pathlib import Path
+os.write(1, Path('out').read_bytes())
+os.write(2, Path('err').read_bytes())
+Path('ready').touch()
+deadline = time.monotonic() + 10
+while not Path('finish').exists() and time.monotonic() < deadline: time.sleep(.02)
+raise SystemExit(7)
+""")
+        deadline = time.monotonic() + TIMEOUT
+        while not (self.work / "ready").exists():
+            self.assertLess(time.monotonic(), deadline, "worker did not produce test output")
+            time.sleep(.02)
+
+        def page(stdout, stderr):
+            return json.loads(self.catalog("events", self.op, stdout, stderr).stdout)
+
+        live = page(0, 5)
+        self.assertEqual(live["operation_id"], self.op)
+        self.assertFalse(live["complete"])
+        for name, raw, offset in [("stdout", out, 0), ("stderr", err, 5)]:
+            item = live[name]
+            self.assertEqual((item["offset"], item["end"]), (offset, len(raw)))
+            self.assertEqual(base64.b64decode(item["data"], validate=True), raw[offset:offset + 8192])
+        self.assertFalse(page(len(out), len(err))["complete"])
+        (self.work / "finish").touch()
+        self.follow()
+        self.assertEqual(live, page(0, 5))  # Retry the first page after exit.
+        tail = page(8192, 8197)
+        self.assertTrue(tail["complete"])
+        self.assertEqual(base64.b64decode(tail["stdout"]["data"]), out[8192:])
+        self.assertEqual(base64.b64decode(tail["stderr"]["data"]), err[8197:])
+        drained = page(len(out), len(err))
+        self.assertTrue(drained["complete"])
+        self.assertEqual((drained["stdout"]["data"], drained["stderr"]["data"]), ("", ""))
+        for out_offset, err_offset in [(len(out) + 1, 0), (0, -1)]:
+            self.assertNotEqual(self.catalog("events", self.op, out_offset, err_offset,
+                                             check=False).returncode, 0)
+
     def test_conflicting_receipt_or_truncated_log_cannot_finish(self):
         self.start(sys.executable, "-c", "print('evidence')")
         self.assert_transcript(self.follow(), b"evidence\n", b"", 0)
@@ -368,6 +413,9 @@ while not Path('finish').exists() and time.monotonic() < limit:
                 snapshot = self.catalog("status", self.op, check=False)
                 self.assertNotEqual(snapshot.returncode, 0)
                 self.assertFalse(snapshot.stdout)
+                page = self.catalog("events", self.op, 0, 0, check=False)
+                self.assertNotEqual(page.returncode, 0)
+                self.assertFalse(page.stdout)
 
 
 if __name__ == "__main__":

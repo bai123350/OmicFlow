@@ -1,7 +1,7 @@
 //! Consume the remote tmux follower's JSON lines on a background reader.
 //! Each invocation is bound by its caller to one host and operation.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub enum Stream {
     Stderr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     Output,
     Diagnostic,
@@ -68,7 +68,7 @@ fn invalid(message: &str) -> io::Error {
 }
 
 // Keep only enough recent bytes to recognize keywords split between frames.
-fn classify(tail: &mut Vec<u8>, bytes: &[u8], stream: Stream) -> Level {
+pub(crate) fn classify(tail: &mut Vec<u8>, bytes: &[u8], stream: Stream) -> Level {
     const ERRORS: &[&str] = &["error", "fatal", "panic", "traceback", "错误", "报错"];
     const WARNINGS: &[&str] = &["warning", "warn:", "警告"];
     let previous = tail.len();

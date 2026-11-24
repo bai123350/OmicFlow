@@ -137,6 +137,10 @@ input { width: 100%; border: 1px solid #455b70; border-radius: 4px; background: 
 .receipt-card[data-state="failed"] .receipt-state,.receipt-card[data-state="unknown"] .receipt-state,.receipt-warning { color: var(--amber); }
 .receipt-detail,.receipt-id { color: var(--dim); }
 .receipt-output { padding: 3px 6px; max-height: 5em; overflow: auto; border-left: 2px solid #365665; background: #080f19; white-space: pre-wrap; }
+.job-evidence { grid-column: 1 / -1; min-width: 0; }
+.job-evidence summary { width: fit-content; color: var(--cyan); cursor: pointer; }
+.evidence-status { margin: 3px 0; color: var(--dim); }
+.evidence-lines { padding: 4px 6px; max-height: 11em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); background: #080f19; }
 .chat-turn { display: grid; grid-template-columns: 4em minmax(0,1fr); gap: 5px 9px; align-items: baseline; font-size: 14px; }
 .chat-turn + .chat-turn { margin-top: 10px; padding-top: 10px; border-top: 1px solid #253747; }
 .speaker { color: var(--dim); font-weight: 600; font-size: 12px; }
