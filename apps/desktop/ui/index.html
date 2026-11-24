@@ -7,14 +7,20 @@
   <link rel="stylesheet" href="styles/workspace.css">
   <link rel="stylesheet" href="features/chat/chat.css">
   <link rel="stylesheet" href="features/fleet/fleet.css">
+  <link rel="stylesheet" href="features/projects/home.css">
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
+  <script src="features/projects/home.js" defer></script>
 </head>
-<body>
+<body data-view="home">
   <header class="appbar">
-    <span class="wordmark"><span class="brand-icon" aria-hidden="true"></span>Kagent</span>
-    <span class="appbar-divider" aria-hidden="true">/</span>
-    <h1>科研工作台</h1>
+    <h1 class="workspace-title">Kagent 科研工作台</h1>
+    <span class="wordmark" aria-hidden="true"><span class="brand-icon"></span><span class="brand-name">Kagent</span></span>
+    <nav class="workspace-nav" aria-label="工作台导航">
+      <button id="projects-back" type="button" aria-controls="project-home" aria-pressed="true" aria-label="项目首页" title="项目首页"><i class="home-tab-icon" aria-hidden="true"></i><span>项目首页</span></button>
+      <button id="workspace-tab" type="button" aria-controls="fleet-workspace" aria-pressed="false" aria-label="服务器工作台" title="服务器工作台"><i class="fleet-icon" aria-hidden="true"></i><span>服务器</span></button>
+    </nav>
+    <span id="workspace-project-name" hidden></span>
     <div class="host-actions">
       <details id="local-node" aria-label="Windows 本机">
         <summary title="查看本机资源和调研用途">
@@ -37,7 +43,47 @@
       <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
     </div>
   </header>
-  <main aria-label="远端科研计算节点">
+  <section id="project-home" role="main" aria-labelledby="project-heading">
+    <div class="project-intro">
+      <h2 id="project-heading">科研项目</h2>
+      <p>用本机文件夹管理研究资料。各项目共用对话和服务器。</p>
+      <div class="project-actions">
+        <button id="project-new" type="button" aria-haspopup="dialog"><span class="new-project-icon" aria-hidden="true">＋</span>新建项目</button>
+        <button id="project-open" type="button"><i class="task-icon icon-folder" aria-hidden="true"></i>打开文件夹</button>
+      </div>
+      <button id="project-manual" type="button" aria-haspopup="dialog">输入文件夹路径</button>
+      <p id="project-error" role="alert" hidden></p>
+    </div>
+    <section class="project-library" aria-labelledby="recent-projects-heading">
+      <h3 id="recent-projects-heading">最近项目</h3>
+      <div id="project-list"></div>
+      <div id="project-empty" hidden>
+        <i class="empty-folder task-icon icon-folder" aria-hidden="true"></i>
+        <span>还没有打开过项目</span>
+      </div>
+    </section>
+  </section>
+  <dialog id="project-dialog" aria-labelledby="project-form-title">
+    <form id="project-form">
+      <h2 id="project-form-title">新建项目</h2>
+      <label id="project-name-field">项目名称
+        <input id="project-name" name="project-name" autocomplete="off" placeholder="例如：材料表征实验" required>
+      </label>
+      <div class="project-path-field">
+        <label id="project-path-label" for="project-path">父文件夹</label>
+        <div class="project-path-controls">
+          <input id="project-path" name="project-path" autocomplete="off" spellcheck="false" placeholder="选择或输入绝对路径" required>
+          <button id="project-browse" type="button">浏览…</button>
+        </div>
+      </div>
+      <p id="project-form-error" role="alert" hidden></p>
+      <div class="project-form-actions">
+        <button id="project-cancel" type="button">取消</button>
+        <button id="project-submit" type="submit">创建项目</button>
+      </div>
+    </form>
+  </dialog>
+  <main id="fleet-workspace" aria-label="远端科研计算节点">
     <header class="fleet-heading">
       <h2><span class="fleet-icon" aria-hidden="true"></span><span>远端<span class="fleet-long">节点</span></span> <span id="total" aria-label="远端节点总数">0</span></h2>
       <div class="overview" aria-label="远端节点采样概况">
@@ -99,7 +145,7 @@
               <div class="composer-tools">
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
                 <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
-                  <button type="button" data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
+                  <button type="button" data-local-catalog data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
                   <button type="button" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
                   <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
                   <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看远端任务</button>

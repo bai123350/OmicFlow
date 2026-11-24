@@ -40,7 +40,22 @@ function mockTransport() {
   window.modelWrites = [];
   let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
     (firstRun ? {provider:"local", model:null} : {provider:"deepseek", model:"deepseek-chat"});
+  const projects = JSON.parse(sessionStorage.getItem("fixture.projects") || "[]");
+  window.projectCalls = [];
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "project_list") return Promise.resolve([...projects]);
+    if (name === "select_project_folder") return Promise.resolve(window.chosenFolder ?? null);
+    if (name === "project_create" || name === "project_open") {
+      window.projectCalls.push({name, ...args});
+      if (window.projectFailure) return Promise.reject(window.projectFailure);
+      const path = name === "project_create" ? args.parent + "\\" + args.name : args.path;
+      const project = {name:path.split("\\").pop(), path};
+      const index = projects.findIndex(item => item.path === path);
+      if (index >= 0) projects.splice(index, 1);
+      projects.unshift(project);
+      sessionStorage.setItem("fixture.projects", JSON.stringify(projects));
+      return Promise.resolve(project);
+    }
     if (name === "open_literature_doi") {
       window.openedDois.push(args.doi);
       return window.openDoiError ? Promise.reject(window.openDoiError) : Promise.resolve();
@@ -88,7 +103,7 @@ function mockTransport() {
 function checkWorkspace(stage) {
   const bounds = selector => document.querySelector(selector).getBoundingClientRect();
   const dock = bounds("#chat-dock");
-  const hosts = bounds("main");
+  const hosts = bounds("#fleet-workspace");
   const input = bounds("#chat-question");
   const local = bounds("#local-node summary");
   const attention = bounds("#attention");
@@ -123,11 +138,16 @@ async function exercise() {
   };
   try {
     if (!sessionStorage.getItem("fixture.seeded")) {
+      await checkProjectHome();
       await checkFirstRun();
       sessionStorage.setItem("fixture.seeded", "true");
       location.reload();
       return;
     }
+    await Promise.resolve();
+    check(document.body.dataset.view === "home" && document.querySelector("#project-list .project-row"),
+      "the next launch starts on the project home with its saved folders");
+    document.querySelector("#workspace-tab").click();
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
       check(window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
@@ -346,6 +366,84 @@ async function exercise() {
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
   }
+}
+
+async function checkProjectHome() {
+  const sel = id => document.getElementById(id);
+  const check = (value, label) => { if (!value) throw Error(label); };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  await settle();
+  check(document.body.dataset.view === "home" && !sel("project-empty").hidden &&
+    sel("chat-dock").getBoundingClientRect().height >= innerHeight * .6 - 1 &&
+    window.resourceCalls.some(call => call.name === "watch_local_resources"), "home has a persistent composer and live monitoring");
+  for (const id of ["project-new", "project-open", "project-manual", "workspace-tab"]) {
+    const button = sel(id);
+    button.scrollIntoView({block:"nearest"});
+    const rect = button.getBoundingClientRect();
+    check(rect.height > 0 && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+      "home action must be reachable at this window size: " + id);
+  }
+  sel("project-open").click();
+  await settle();
+  check(!window.projectCalls.length && document.body.dataset.view === "home", "cancelling folder selection leaves home intact");
+  sel("chat-question").value = "保留科研草稿";
+  sel("project-new").click();
+  check(sel("project-dialog").open && document.activeElement === sel("project-name"), "new project focuses the project name");
+  sel("project-name").value = "论文 基线";
+  window.chosenFolder = "C:\\Research";
+  sel("project-browse").click();
+  await settle();
+  check(sel("project-path").value === window.chosenFolder, "the native picker fills the parent folder");
+  window.projectFailure = "目标文件夹已经存在";
+  sel("project-submit").click();
+  await settle();
+  check(sel("project-dialog").open && sel("project-form-error").textContent.includes(window.projectFailure) &&
+    sel("project-name").value === "论文 基线", "a failed create keeps editable inputs and explains the collision");
+  window.projectFailure = null;
+  sel("project-submit").click();
+  await settle();
+  const folder = "C:\\Research\\论文 基线";
+  check(!sel("project-dialog").open && document.body.dataset.view === "workspace" &&
+    sel("workspace-project-name").title === folder && sel("chat-question").value === "保留科研草稿",
+    "creating a project enters the workspace without replacing the draft");
+  const catalogButtons = [...document.querySelectorAll("[data-local-catalog]")];
+  check(catalogButtons.length === 2 && catalogButtons.every(button =>
+    button.dataset.draft === '在本机的 "' + folder + '" 整理文献目录') && !window.chatRequests.length,
+    "the local research action uses the selected project and awaits an explicit send");
+  sel("projects-back").click();
+  await settle();
+  const row = sel("project-list").querySelector("button");
+  check(row && row.title === folder && sel("project-empty").hidden, "home lists the selected folder");
+  window.projectFailure = "文件夹已移动";
+  row.click();
+  await settle();
+  check(sel("project-error").textContent.includes(window.projectFailure) && document.body.dataset.view === "home",
+    "a missing recent folder reports the error without changing the workspace");
+  window.projectFailure = null;
+  sel("project-manual").click();
+  check(sel("project-name-field").hidden && document.activeElement === sel("project-path"),
+    "opening an existing folder takes a path without a new name");
+  sel("project-path").value = folder;
+  sel("project-submit").click();
+  await settle();
+  check(window.projectCalls.at(-1).name === "project_open" && window.projectCalls.at(-1).path === folder &&
+    document.body.dataset.view === "workspace", "manual open validates and enters the selected folder");
+  sel("projects-back").click();
+  window.chosenFolder = "C:\\研究\\课题二";
+  sel("project-open").click();
+  await settle();
+  check(sel("workspace-project-name").title === window.chosenFolder &&
+    window.resourceCalls.filter(call => call.name === "watch_local_resources").length === 1,
+    "switching folders updates the active project without restarting monitoring");
+  sel("projects-back").click();
+  await settle();
+  const recent = [...sel("project-list").querySelectorAll("button")];
+  check(recent.length === 2 && recent[1].title === folder, "reopened folders appear once in most-recent order");
+  recent[1].click();
+  await settle();
+  check(document.body.dataset.view === "workspace" && sel("workspace-project-name").title === folder,
+    "choosing a recent project validates the directory and restores its research template");
+  sel("chat-question").value = "";
 }
 
 async function checkFirstRun() {
@@ -694,7 +792,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

@@ -28,7 +28,7 @@ fn plain_file(metadata: &fs::Metadata) -> bool {
 }
 
 #[cfg(windows)]
-fn hold_local_directories(path: &Path) -> Result<Vec<fs::File>, String> {
+pub(crate) fn hold_local_directories(path: &Path) -> Result<Vec<fs::File>, String> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Component, Prefix};
     let Some(Component::Prefix(prefix)) = path.components().next() else {

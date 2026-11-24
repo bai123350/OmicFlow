@@ -2,6 +2,7 @@
 
 mod agent;
 mod models;
+mod projects;
 mod research;
 mod servers;
 mod storage;
@@ -149,6 +150,7 @@ fn main() {
                 }
                 None => app.path().app_local_data_dir()?,
             };
+            app.manage(projects::ProjectStore::new(directory.clone()));
             let store = ChatStore::new(directory);
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
             tauri::async_runtime::spawn(evidence::run(store.clone()));
@@ -165,6 +167,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            projects::project_create,
+            projects::project_open,
+            projects::project_list,
+            projects::picker::select_project_folder,
             terminal_snapshot,
             watch_resources,
             watch_local_resources,

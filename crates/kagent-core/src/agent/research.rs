@@ -95,7 +95,34 @@ fn addresses_local(text: &str) -> bool {
     false
 }
 
-fn valid_directory(path: &str) -> bool {
+/// An ordinary Windows file name, without a separator, device name or Win32 alias.
+pub fn valid_folder_name(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    !part.is_empty()
+        && !part.ends_with([' ', '.'])
+        && !part.chars().any(char::is_control)
+        && !part.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        )
+        && !numbered_device
+}
+
+pub fn valid_local_research_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     if bytes.len() < 3
         || bytes.len() > 2048
@@ -107,30 +134,9 @@ fn valid_directory(path: &str) -> bool {
     }
     // Win32 can silently trim names and interpret device names even below
     // ordinary drive paths. Use explicit, unambiguous filesystem components.
-    path[3..].split(['/', '\\']).all(|part| {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim_end()
-            .to_ascii_uppercase();
-        let numbered_device = ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        });
-        !part.ends_with([' ', '.'])
-            && !part.chars().any(char::is_control)
-            && !part.contains([':', '<', '>', '"', '|', '?', '*'])
-            && !matches!(
-                stem.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-            )
-            && !numbered_device
-    })
+    path[3..]
+        .split(['/', '\\'])
+        .all(|part| part.is_empty() || valid_folder_name(part))
 }
 
 /// Match explicit research commands before sending ordinary questions to a model.
@@ -158,7 +164,7 @@ pub fn parse(question: &str) -> Option<LocalResearch> {
             .find(|(q, _)| tail.starts_with(*q))
         {
             if let Some((path, action)) = tail[open.len_utf8()..].split_once(close) {
-                if action.trim() == "整理文献目录" && valid_directory(path) {
+                if action.trim() == "整理文献目录" && valid_local_research_path(path) {
                     return Some(LocalResearch::Catalog(path.into()));
                 }
             }

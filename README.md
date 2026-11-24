@@ -4,6 +4,8 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 
 在 Windows 仓库根目录运行 `cargo run --locked -p kagent-desktop` 启动桌面程序。服务器接入步骤、支持的科研指令和 Agent 设计见[项目指南](agent.md)。
 
+启动后，在「项目首页 → 新建项目」中填写名称、选择父文件夹，即可在磁盘上建立项目目录。已有研究资料可通过「打开文件夹」加入。下次启动时从「最近项目」重新进入。工作台里的「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。各项目共用科研对话和服务器监测，远端任务使用需求中指定的 Linux 工作目录。
+
 ## 代码放在哪里
 
 | 要修改的内容 | 入口 |
@@ -15,6 +17,7 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 | 对话如何调用模型、工具、调度器和任务回执 | [桌面 Agent](apps/desktop/src/agent/) |
 | 供应商协议和模型选择 | [模型适配器](apps/desktop/src/models/) |
 | 本机文献目录、Crossref 检索和 DOI | [科研工具](apps/desktop/src/research/) |
+| 项目首页、创建本机文件夹、恢复最近项目 | [项目界面](apps/desktop/ui/features/projects/) · [项目登记](apps/desktop/src/projects/) |
 | 主机采样、SSH 和远端 tmux 通信 | [桌面主机适配器](apps/desktop/src/servers/) |
 | 会话、任务、关键输出和 SQLite 脚本 | [桌面存储](apps/desktop/src/storage/) |
 | 科研数据库的表、文件布局、报告溯源和迁移 | [表设计](architecture/agent/storage/README.md) · [候选 SQLite DDL](architecture/agent/storage/schema.sql) |

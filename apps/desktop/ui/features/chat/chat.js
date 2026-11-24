@@ -510,6 +510,14 @@
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
   starters.replaceChildren(...Array.from(templates.querySelectorAll("button[data-draft]"), button => button.cloneNode(true)));
+  document.addEventListener("kagent:project-opened", event => {
+    const project = event.detail;
+    for (const button of dock.querySelectorAll("[data-local-catalog]")) {
+      button.dataset.draft = `在本机的 "${project.path}" 整理文献目录`;
+      button.title = project.path;
+      button.replaceChildren(button.querySelector(".task-icon"), "整理此项目文献");
+    }
+  });
   function insertExample(event) {
     const choice = event.target.closest("button[data-draft]");
     if (!choice || templateToggle.disabled) return;
