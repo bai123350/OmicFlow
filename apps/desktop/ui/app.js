@@ -12,8 +12,7 @@ const grid = document.querySelector("#panels");
 const template = document.querySelector("#panel-template");
 const connection = document.querySelector("#connection");
 const add = document.querySelector("#add");
-const addLocal = document.querySelector("#add-local");
-const emptyAdd = document.querySelector("#empty-add");
+const localNode = document.querySelector("#local-node");
 const form = document.querySelector("#connect-form");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 const formatDateTime = new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", timeStyle: "medium", hour12: false});
@@ -23,11 +22,9 @@ function text(element, value) {
 }
 
 function updateLayout() {
-  const health = Array.from(panels.values(), p => p.root.dataset.health);
-  addLocal.disabled = panels.has(localHost);
-  text(addLocal, addLocal.disabled ? "已添加本机" : "监测本机");
-  document.querySelector("#empty").hidden = panels.size > 0;
-  text(document.querySelector("#total"), String(panels.size));
+  const health = Array.from(grid.children, node => node.dataset.health);
+  document.querySelector("#empty").hidden = health.length > 0;
+  text(document.querySelector("#total"), String(health.length));
   text(document.querySelector("#healthy"), String(health.filter(state => state === "ok").length));
   const count = health.filter(state => state === "error" || state === "stale").length;
   const attention = document.querySelector("#attention");
@@ -36,8 +33,8 @@ function updateLayout() {
 }
 
 function saveHosts() {
-  const hosts = Array.from(panels.values(), panel => panel.local
-    ? {kind: "local", host: localHost} : {host: panel.host, helper: panel.helper});
+  const hosts = Array.from(panels.values()).filter(panel => !panel.local)
+    .map(panel => ({host: panel.host, helper: panel.helper}));
   try {
     localStorage.setItem(settingsKey, JSON.stringify(hosts));
   } catch {
@@ -237,44 +234,45 @@ async function refresh(panel) {
   }
 }
 
-function addHost(host, helper) {
-  if (panels.has(host)) return;
-  const local = host === localHost;
-  const root = template.content.firstElementChild.cloneNode(true);
+function monitorNode(host, root, terminal) {
   const find = selector => root.querySelector(selector);
   const samples = restoreSamples(host);
   const panel = {
-    host, helper, local, root, timer: null, busy: false, jobs: [], shownId: null,
+    host, local: host === localHost, root, ...terminal,
     watchId: null, resourceTimer: null,
     samples, awaitingSample: samples.last !== null, gap: find(".resource-gap"),
     cpu: find(".cpu"), cpuMeter: find(".cpu-meter"), mem: find(".mem"),
     memTotal: find(".mem-total"), load: find(".load"), lastSuccess: find(".resource-stamp time"),
     resourceError: find(".resource-error"), resourceState: find(".resource-state"),
+  };
+  panels.set(host, panel);
+  renderSampleTimes(panel, null);
+  readResources(panel);
+  return panel;
+}
+
+function addHost(host, helper) {
+  if (panels.has(host)) return;
+  const root = template.content.firstElementChild.cloneNode(true);
+  const find = selector => root.querySelector(selector);
+  const panel = monitorNode(host, root, {
+    helper, timer: null, busy: false, jobs: [], shownId: null,
     screen: find(".screen"), state: find(".state"), failure: find(".failure"),
     time: find(".sample-time"), picker: find(".jobs"), select: find("select"),
     info: find(".command"), directory: find(".directory"), command: find(".command code"),
     fullCommand: find(".full-command"),
     refresh: find(".refresh"),
-  };
+  });
   root.setAttribute("aria-label", host);
-  text(find(".host-name"), local ? "Windows 本机" : host);
+  text(find(".host-name"), host);
   find(".host-name").title = host;
-  if (local) {
-    find(".terminal-pane").hidden = true;
-    find(".local-research").hidden = false;
-    find(".load-label").textContent = "逻辑处理器";
-    find(".load-label").title = "逻辑处理器";
-    find(".remove").title = "停止本机监测";
-    panel.refresh.hidden = true;
-  } else {
-    panel.select.setAttribute("aria-label", host + " 的作业");
-    text(panel.state, "正在读取终端");
-    panel.refresh.onclick = () => refresh(panel);
-    panel.select.onchange = () => {
-      const job = panel.jobs.find(item => item.operation_id === panel.select.value);
-      if (job) renderScreen(panel, job);
-    };
-  }
+  panel.select.setAttribute("aria-label", host + " 的作业");
+  text(panel.state, "正在读取终端");
+  panel.refresh.onclick = () => refresh(panel);
+  panel.select.onchange = () => {
+    const job = panel.jobs.find(item => item.operation_id === panel.select.value);
+    if (job) renderScreen(panel, job);
+  };
   find(".remove").onclick = () => {
     clearTimeout(panel.timer);
     clearTimeout(panel.resourceTimer);
@@ -285,12 +283,9 @@ function addHost(host, helper) {
     saveHosts();
     updateLayout();
   };
-  panels.set(host, panel);
   grid.append(root);
-  renderSampleTimes(panel, null);
   updateLayout();
-  if (!local) refresh(panel);
-  readResources(panel);
+  refresh(panel);
 }
 
 function showConnection(open) {
@@ -300,15 +295,20 @@ function showConnection(open) {
   }
   connection.hidden = !open;
   add.setAttribute("aria-expanded", String(open));
-  emptyAdd.setAttribute("aria-expanded", String(open));
+  if (open) localNode.open = false;
   if (open) form.elements.host.focus();
   else add.focus();
 }
 
-add.onclick = emptyAdd.onclick = () => showConnection(true);
-addLocal.onclick = () => {
-  addHost(localHost, null);
-  saveHosts();
+add.onclick = () => showConnection(true);
+document.addEventListener("pointerdown", event => {
+  if (localNode.open && !localNode.contains(event.target)) localNode.open = false;
+});
+localNode.onkeydown = event => {
+  if (event.key === "Escape" && localNode.open) {
+    localNode.open = false;
+    localNode.querySelector("summary").focus();
+  }
 };
 document.querySelector("#cancel").onclick = () => showConnection(false);
 form.onkeydown = event => { if (event.key === "Escape") showConnection(false); };
@@ -317,7 +317,7 @@ form.onsubmit = event => {
   const host = form.elements.host.value.trim();
   const helper = form.elements.helper.value.trim();
   if (host === localHost) {
-    text(document.querySelector("#form-error"), "请通过「监测本机」添加 Windows 本机。");
+    text(document.querySelector("#form-error"), "本机已自动接入，请填写远端服务器的 SSH 主机名。");
     return;
   }
   if (!host || !helper || panels.has(host)) {
@@ -329,14 +329,14 @@ form.onsubmit = event => {
   showConnection(false);
 };
 
+monitorNode(localHost, localNode);
 try {
   const stored = JSON.parse(localStorage.getItem(settingsKey) || "[]");
   if (Array.isArray(stored)) {
     for (const item of stored) {
-      if (item?.kind === "local" && item.host === localHost) {
-        addHost(localHost, null);
-      } else if (item && typeof item.host === "string" && item.host.trim() && item.host !== localHost) {
-        addHost(item.host, typeof item.helper === "string" && item.helper ? item.helper : defaultHelper);
+      const host = typeof item?.host === "string" ? item.host.trim() : "";
+      if (host && host !== localHost && item.kind !== "local") {
+        addHost(host, typeof item.helper === "string" && item.helper ? item.helper : defaultHelper);
       }
     }
   }

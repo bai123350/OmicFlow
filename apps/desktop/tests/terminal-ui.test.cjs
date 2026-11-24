@@ -10,9 +10,10 @@ const {test} = require("node:test");
 function mockTransport() {
   const firstRun = !sessionStorage.getItem("fixture.seeded");
   window.previousSample = Date.now() - 90_000;
-  if (!firstRun) {
+  if (!firstRun && !sessionStorage.getItem("fixture.testReopen")) {
     localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
-      {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}, {kind: "local", host: "本机"},
+      {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"},
+      {kind: "local", host: "本机"}, {kind: "local", host: "本机"},
     ]));
     for (const host of ["node-b", "本机"]) {
       localStorage.setItem("kagent.monitor.times.v1:" + host, JSON.stringify({last: window.previousSample, gap: null}));
@@ -82,6 +83,12 @@ function checkWorkspace(stage) {
   const dock = bounds("#chat-dock");
   const hosts = bounds("main");
   const input = bounds("#chat-question");
+  const local = bounds("#local-node summary");
+  const attention = bounds("#attention");
+  if (attention.top < local.bottom && attention.bottom > local.top &&
+      attention.right > local.left && attention.left < local.right) {
+    throw new Error(`${stage}: remote status count overlaps the local node control`);
+  }
   if (dock.height < innerHeight * .6 - 1 || Math.abs(dock.bottom - innerHeight) > 1 ||
       hosts.bottom > dock.top + 1 || input.bottom > dock.bottom + 1 || input.top < dock.top ||
       bounds("#chat-log").height <= 0) {
@@ -116,15 +123,23 @@ async function exercise() {
     }
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
+      check(window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
+        document.querySelector("#local-node") && !panel("本机") && !document.querySelector("#panels .host-panel"),
+        "a malformed remote configuration still starts a single local research node");
       check(window.modelReads.includes(false) && !window.modelReads.includes(true) &&
         /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
         "reopen restores the saved provider and model without contacting the providers");
+      const pending = takeResource("watch_local_resources");
+      window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
+      pending.resolve(32);
+      await Promise.resolve();
+      check(window.released.includes(32), "closing during initial local registration releases the late subscription");
       await fetch("/report", {method: "POST", body: "ok"});
       return;
     }
     const a = panel("node-a");
     const b = panel("node-b");
-    const restoredLocal = panel("本机");
+    const local = document.querySelector("#local-node");
     checkWorkspace("empty conversation with restored hosts");
     const equalCards = cards => {
       const boxes = cards.map(card => card.getBoundingClientRect());
@@ -133,29 +148,25 @@ async function exercise() {
           "every registered host should receive an equal-sized card");
       }
     };
-    equalCards([a, b, restoredLocal]);
-    const enableLocal = document.querySelector("#add-local");
-    check(restoredLocal && enableLocal.disabled && restoredLocal.querySelector(".terminal-pane").hidden,
-      "restore an opted-in Windows resource panel alongside legacy SSH hosts");
-    for (const restored of [restoredLocal, b]) {
+    equalCards([a, b]);
+    check(!panel("本机") && window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
+      !local.querySelector(".remove") && document.querySelector("#total").textContent === "2",
+      "old duplicate opt-in records produce one pinned local node, distinct from the two SSH servers");
+    for (const restored of [local, b]) {
       check(restored.querySelector(".resource-gap").textContent.includes("等待新样本") &&
         restored.querySelector(".resource-stamp time").textContent !== "—" &&
         !restored.querySelector(".resource-state").textContent.includes("不可达"),
         "display last observation and the open monitoring gap before the collector replies");
     }
-    const pendingLocalWatch = takeResource("watch_local_resources");
-    restoredLocal.querySelector(".remove").click();
-    pendingLocalWatch.resolve(30);
+    takeResource("watch_local_resources").reject("local probe unavailable");
     await Promise.resolve();
-    check(!enableLocal.disabled && window.released.includes(30), "clean up an unmounted local subscription");
-    check(localStorage.getItem("kagent.monitor.times.v1:本机") === null, "remove the local monitoring timestamps");
-    enableLocal.click();
-    const local = panel("本机");
-    check(local.querySelector(".resource-gap").hidden, "re-adding a removed host starts a fresh timeline");
-    check(local && document.querySelector("#chat-question").getBoundingClientRect().bottom <= innerHeight,
-      "local and remote panels leave the chat composer in view");
-    const savedLocal = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).find(h => h.kind === "local");
-    check(savedLocal?.host === "本机" && !savedLocal.helper, "local data has an explicit kind and no SSH helper");
+    checkWorkspace("local sampling failure");
+    check(local.dataset.health === "error" && local.querySelector(".resource-error").textContent.includes("local probe unavailable") &&
+      document.querySelector("#attention").textContent === "0", "local sampling failure is visible without affecting remote counts");
+    const retryDeadline = Date.now() + 5000;
+    while (!window.resourceCalls.some(q => q.name === "watch_local_resources") && Date.now() < retryDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
     takeResource("watch_local_resources").resolve(31);
     await Promise.resolve();
     const setItem = Storage.prototype.setItem;
@@ -166,28 +177,30 @@ async function exercise() {
     takeResource("resource_snapshot", 31).resolve({...sample, resources:{...sample.resources, logical_cpus:8}});
     await Promise.resolve();
     Storage.prototype.setItem = setItem;
-    check(local.querySelector(".cpu").textContent === "0.0" && local.querySelector(".load").textContent === "8" &&
-      local.querySelector(".mem").textContent === "3.5" && local.querySelector(".local-research").innerText.includes("整理文献目录"),
-      "report Windows local resource values and the research command");
+    local.querySelector("summary").click();
+    check(local.open && local.dataset.health === "ok" && local.querySelector(".cpu").textContent === "0.0" &&
+      local.querySelector(".load").textContent === "8" && local.querySelector(".mem").textContent === "3.5" &&
+      local.querySelector(".resource-error").hidden && /文献/.test(local.innerText),
+      "expand the pinned node and inspect Windows resources and its literature role after automatic recovery");
+    local.querySelector("summary").click();
     check(!window.requests.some(q=>q.host === "本机") && !window.resourceCalls.some(q=>q.name === "watch_resources" && q.host === "本机"),
       "local monitoring never uses the SSH transport");
+    check(local.querySelector(".resource-gap").textContent.includes("最近监测空档"),
+      "a new Windows sample closes the interruption from before restart");
     const realNow = Date.now;
     try {
       const localModel = panels.get("本机");
       Date.now = () => sample.last_success_ms + 45000;
       renderSampleTimes(localModel, sample.last_success_ms);
-      check(local.querySelector(".resource-gap").hidden, "45-second-old samples are still within the sampling window");
+      check(!local.querySelector(".resource-gap").textContent.includes("等待新样本"), "a 45-second-old observation is still current");
       Date.now = () => sample.last_success_ms + 45001;
       renderSampleTimes(localModel, sample.last_success_ms);
       check(local.querySelector(".resource-gap").textContent.includes("等待新样本") && local.dataset.health === "ok",
-        "an expired observation opens a gap without claiming a server outage");
+        "expiry opens a monitoring gap without declaring a probe failure");
       renderSampleTimes(localModel, Date.now());
       const gap = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:本机")).gap;
-      check(gap.from === sample.last_success_ms && gap.to === Date.now(), "a new Windows sample closes the expired interval");
+      check(gap.from === sample.last_success_ms && gap.to === Date.now(), "a fresh observation closes and persists the local gap");
     } finally { Date.now = realNow; }
-    local.querySelector(".remove").click();
-    check(window.released.includes(31) && !JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(h=>h.kind==="local"),
-      "stop sampling and persist opting out");
     const oldRequest = next("node-a");
     const originalWatchA = takeResource("watch_resources", "node-a");
     check(originalWatchA.helper === "/opt/kagent/probe.py", "register the host-specific helper for task dispatch");
@@ -281,7 +294,8 @@ async function exercise() {
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
     const saved = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1"));
-    check(saved.length === 2 && saved.some(s => s.host === "node-a"), "persist host settings");
+    check(saved.length === 2 && saved.some(s => s.host === "node-a") && saved.every(s => s.host !== "本机"),
+      "persist only remote host settings, dropping legacy local entries");
     const until = Date.now() + 5000;
     while (!window.resourceCalls.some(q => q.name === "resource_snapshot" && q.id === 7) && Date.now() < until) {
       await new Promise(resolve => setTimeout(resolve, 30));
@@ -307,9 +321,13 @@ async function exercise() {
       b.dataset.health === "ok" && b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
       "resume normal health and remember the last interruption without reusing the old gap");
     await exerciseChat();
-    for (const card of document.querySelectorAll(".host-panel")) card.querySelector(".remove").click();
-    check(!document.querySelector("#empty").hidden, "the empty state returns after removing the last host");
+    for (const card of document.querySelectorAll("#panels .host-panel")) card.querySelector(".remove").click();
+    check(!document.querySelector("#empty").hidden && local.isConnected && !window.released.includes(31),
+      "removing all remote servers keeps the local node subscribed");
     checkWorkspace("no configured servers");
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
+    check(window.released.includes(31), "closing the desktop releases the active local subscription");
+    localStorage.setItem("kagent.terminals.hosts.v1", "{broken");
     sessionStorage.setItem("fixture.testReopen", "true");
     location.reload();
   } catch (err) {
@@ -324,17 +342,18 @@ async function checkFirstRun() {
   checkWorkspace("first launch");
   check(!sel("#empty").hidden && !sel("#chat-empty").hidden && !sel(".host-panel") && !sel(".chat-turn"),
     "first launch shows both empty states without inventing hosts or conversation history");
-  const background = getComputedStyle(sel("#empty"), "::before").backgroundImage;
-  const rackImage = background.match(/url\("([^"]*\/assets\/server-rack\.webp)"\)/);
-  check(rackImage, "the empty fleet renders the bundled server rack image");
-  const rack = new Image();
-  rack.src = rackImage[1];
-  await rack.decode();
-  check(rack.naturalWidth > 0 && rack.naturalHeight > 0, "the bundled rack image loads and decodes in Edge");
+  const local = sel("#local-node");
+  check(local && !sel("#add-local") && !local.querySelector(".remove") &&
+    window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
+    !window.resourceCalls.some(q => q.name === "watch_resources") && !window.requests.length,
+    "the local workstation subscribes automatically before adding any SSH hosts");
+  check(!sel("#empty img") && ["::before","::after"].every(pseudo => !getComputedStyle(sel("#empty"), pseudo).backgroundImage.includes("url(")),
+    "the empty remote section presents its connection status without a hardware illustration");
 
   const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
   const templates = [...document.querySelectorAll("#chat-templates button[data-draft]")];
-  check(starters.length > 0 && starters.length === templates.length &&
+  check(starters.some(button => /文献/.test(button.dataset.draft)) && starters.some(button => /实验/.test(button.dataset.draft)) &&
+    starters.length === templates.length &&
     starters.every((button, index) => button.dataset.draft === templates[index].dataset.draft),
     "first-launch actions insert the same supported tasks as the composer examples");
   const input = sel("#chat-question");
@@ -357,7 +376,7 @@ async function checkFirstRun() {
   }
 
   const draft = input.value;
-  sel("#empty-add").click();
+  sel("#add").click();
   check(!sel("#connection").hidden && document.activeElement === sel("#host"), "the empty fleet opens SSH setup");
   sel("#cancel").click();
   check(sel("#connection").hidden && input.value === draft && !window.chatRequests.length,
@@ -598,7 +617,6 @@ async function runConsoleRegression(windowSize) {
     ["/chat.js", ["text/javascript", "chat.js"]],
     ["/style.css", ["text/css", "style.css"]],
     ["/fleet.css", ["text/css", "fleet.css"]],
-    ["/assets/server-rack.webp", ["image/webp", "assets/server-rack.webp"]],
   ]);
   let finish;
   const result = new Promise(resolve => { finish = resolve; });

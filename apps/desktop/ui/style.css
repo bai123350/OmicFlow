@@ -134,8 +134,8 @@ button:disabled { cursor: default; color: #9594a3; }
 .starter-actions button:hover:enabled { background: #2b2736; border-color: #716387; }
 .task-icon { display: inline-block; position: relative; width: 14px; height: 14px; flex: none; color: #b6accb; }
 .task-icon::before,.task-icon::after { content: ""; position: absolute; }
-.icon-status::before,.icon-status::after { inset: 1px 0 8px; border: 1.5px solid currentColor; border-radius: 2px; }
-.icon-status::after { inset: 8px 0 1px; }
+.icon-metrics::before { inset: 2px 0 1px; border: solid currentColor; border-width: 0 0 1px 1px; }
+.icon-metrics::after { bottom: 4px; left: 3px; width: 9px; height: 9px; background: linear-gradient(currentColor,currentColor) left bottom / 2px 4px, linear-gradient(currentColor,currentColor) center bottom / 2px 6px, linear-gradient(currentColor,currentColor) right bottom / 2px 9px; background-repeat: no-repeat; }
 .icon-folder::before { inset: 4px 0 1px; border: 1.5px solid currentColor; border-radius: 2px; }
 .icon-folder::after { inset: 2px 7px auto 0; height: 3px; border: 1.5px solid currentColor; border-bottom: 0; border-radius: 2px 2px 0 0; }
 .icon-progress::before { inset: 3px 0 auto 4px; height: 1.5px; background: currentColor; box-shadow: 0 4px currentColor, 0 8px currentColor; }

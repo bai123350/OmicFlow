@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Kagent · 服务器控制台</title>
+  <title>Kagent · 科研工作台</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="fleet.css">
   <script src="app.js" defer></script>
@@ -13,18 +13,35 @@
   <header class="appbar">
     <span class="wordmark"><span class="brand-icon" aria-hidden="true"></span>Kagent</span>
     <span class="appbar-divider" aria-hidden="true">/</span>
-    <h1>运维工作台</h1>
+    <h1>科研工作台</h1>
     <div class="host-actions">
-      <button id="add-local" type="button" aria-controls="panels">监测本机</button>
+      <details id="local-node" aria-label="Windows 本机">
+        <summary title="查看本机资源和调研用途">
+          <span class="status-dot" aria-hidden="true"></span>
+          本机 <span class="resource-state">待采样</span>
+        </summary>
+        <div class="local-details">
+          <h2>Windows 本机</h2>
+          <p>负责整理本地文献目录。计算任务分配到远端服务器。</p>
+          <dl>
+            <dt>CPU</dt><dd><b class="cpu">—</b>% <progress class="cpu-meter" max="100" value="0" aria-label="CPU 使用率" hidden></progress></dd>
+            <dt>可用内存</dt><dd><b class="mem">—</b> GiB <span class="mem-total"></span></dd>
+            <dt>逻辑处理器</dt><dd class="load">—</dd>
+          </dl>
+          <div class="resource-stamp">最近成功 <time>—</time></div>
+          <div class="resource-gap" hidden></div>
+          <p class="resource-error" hidden></p>
+        </div>
+      </details>
       <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
     </div>
   </header>
-  <main aria-label="服务器工作区">
+  <main aria-label="远端科研计算节点">
     <header class="fleet-heading">
-      <h2><span class="fleet-icon" aria-hidden="true"></span>主机监测 <span id="total" aria-label="主机总数">0</span></h2>
-      <div class="overview" aria-label="巡查概况">
-        <span class="healthy-summary">采样正常 <b id="healthy">0</b></span>
-        <span class="attention-summary">需关注 <b id="attention">0</b></span>
+      <h2><span class="fleet-icon" aria-hidden="true"></span><span>远端<span class="fleet-long">节点</span></span> <span id="total" aria-label="远端节点总数">0</span></h2>
+      <div class="overview" aria-label="远端节点采样概况">
+        <span class="healthy-summary"><span><span class="fleet-long">采样</span>正常</span> <b id="healthy">0</b></span>
+        <span class="attention-summary"><span><span class="fleet-long">需</span>关注</span> <b id="attention">0</b></span>
       </div>
     </header>
     <section id="connection" aria-labelledby="connection-title" hidden>
@@ -47,18 +64,12 @@
       </form>
     </section>
     <section id="panels" aria-label="主机监测与服务器命令行"></section>
-    <section id="empty">
-      <div class="empty-copy">
-        <h2>连接第一台服务器</h2>
-        <p>通过 SSH 接入主机，在这里查看资源和 tmux 输出。</p>
-        <button id="empty-add" type="button" aria-controls="connection" aria-expanded="false">配置 SSH 连接 <span aria-hidden="true">→</span></button>
-      </div>
-    </section>
+    <p id="empty">尚未添加远端节点。需要派发服务器任务时，可通过 SSH 添加服务器。</p>
   </main>
   <section id="chat-dock" aria-labelledby="chat-heading">
     <div class="chat-inner">
       <header class="chat-bar">
-        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>运维对话</h2>
+        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>科研对话</h2>
         <span id="chat-status" role="status"></span>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
       </header>
@@ -72,7 +83,7 @@
           <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
             <div id="chat-empty">
               <div class="welcome-art" aria-hidden="true"><span class="agent-mark"></span></div>
-              <h3>今天要处理什么任务？</h3>
+              <h3>今天要研究什么？</h3>
               <fieldset class="starter-actions" aria-label="选择任务示例"></fieldset>
             </div>
           </div>
@@ -81,14 +92,14 @@
             <button type="button" id="chat-reload" hidden>重试读取</button>
           </div>
           <form id="chat-form" aria-label="给 Kagent 发消息">
-            <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" aria-describedby="composer-hint" placeholder="询问服务器状态，或输入工作目录和任务…"></textarea>
+            <textarea id="chat-question" rows="1" aria-label="科研需求与工作目录" aria-describedby="composer-hint" placeholder="描述科研目标，或给出实验目录和要完成的任务…"></textarea>
             <div class="composer-toolbar">
               <div class="composer-tools">
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
                 <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
-                  <button type="button" data-draft="有哪些服务器？"><i class="task-icon icon-status" aria-hidden="true"></i>查看服务器状态</button>
-                  <button type="button" data-draft="在 /srv/project 执行目录巡检"><i class="task-icon icon-folder" aria-hidden="true"></i>在指定目录巡检</button>
-                  <button type="button" data-draft="任务状态"><i class="task-icon icon-progress" aria-hidden="true"></i>查询任务进度</button>
+                  <button type="button" data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
+                  <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
+                  <button type="button" data-draft="任务状态"><i class="task-icon icon-progress" aria-hidden="true"></i>跟踪任务进度</button>
                 </div>
               </div>
               <span id="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
@@ -148,11 +159,6 @@
           <span class="sample-time">等待终端快照</span>
         </div>
       </details>
-      <section class="local-research" aria-label="本机调研" hidden>
-        <h3>整理文献清单</h3>
-        <p>在对话框中指定资料目录，Agent 会列出其中已有的论文和书目文件。计算任务使用远端服务器。</p>
-        <code>在本机的 "C:\papers" 整理文献目录</code>
-      </section>
       <div class="terminal-pane">
         <div class="terminal-bar">
           <span class="terminal-label">tmux</span>
