@@ -6,6 +6,7 @@
   const dock = document.querySelector("#chat-dock");
   const log = dock.querySelector("#chat-log");
   const empty = dock.querySelector("#chat-empty");
+  const starters = empty.querySelector(".starter-actions");
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
   const send = dock.querySelector("#chat-send");
@@ -187,6 +188,7 @@
     const busy = loading || sending || clearing;
     send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim();
     templateToggle.disabled = busy;
+    starters.disabled = busy;
     modelToggle.disabled = busy;
     if (busy) {
       setTemplatesOpen(false);
@@ -440,14 +442,17 @@
   });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
-  templates.addEventListener("click", event => {
+  starters.replaceChildren(...Array.from(templates.querySelectorAll("button[data-draft]"), button => button.cloneNode(true)));
+  function insertExample(event) {
     const choice = event.target.closest("button[data-draft]");
     if (!choice || templateToggle.disabled) return;
     question.setRangeText(choice.dataset.draft, question.selectionStart, question.selectionEnd, "end");
     setTemplatesOpen(false);
     question.focus();
     question.dispatchEvent(new Event("input", {bubbles: true}));
-  });
+  }
+  templates.addEventListener("click", insertExample);
+  starters.addEventListener("click", insertExample);
   const templateTools = templateToggle.parentElement;
   templateTools.addEventListener("keydown", event => {
     if (event.key === "Escape" && !templates.hidden) {

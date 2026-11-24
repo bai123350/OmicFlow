@@ -5,25 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kagent · 服务器控制台</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="fleet.css">
   <script src="app.js" defer></script>
   <script src="chat.js" defer></script>
 </head>
 <body>
   <header class="appbar">
     <span class="wordmark"><span class="brand-icon" aria-hidden="true"></span>Kagent</span>
-    <span class="appbar-divider"></span>
-    <h1>服务器控制台</h1>
-    <div class="overview" aria-label="巡查概况">
-      <span>主机 <b id="total">0</b></span>
-      <span>采样正常 <b id="healthy">0</b></span>
-      <span>需关注 <b id="attention">0</b></span>
-    </div>
+    <span class="appbar-divider" aria-hidden="true">/</span>
+    <h1>运维工作台</h1>
     <div class="host-actions">
       <button id="add-local" type="button" aria-controls="panels">监测本机</button>
       <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
     </div>
   </header>
   <main aria-label="服务器工作区">
+    <header class="fleet-heading">
+      <h2><span class="fleet-icon" aria-hidden="true"></span>主机监测 <span id="total" aria-label="主机总数">0</span></h2>
+      <div class="overview" aria-label="巡查概况">
+        <span class="healthy-summary">采样正常 <b id="healthy">0</b></span>
+        <span class="attention-summary">需关注 <b id="attention">0</b></span>
+      </div>
+    </header>
     <section id="connection" aria-labelledby="connection-title" hidden>
       <form id="connect-form">
         <h2 id="connection-title">连接 SSH 主机</h2>
@@ -47,16 +50,15 @@
     <section id="empty">
       <div class="empty-copy">
         <h2>连接第一台服务器</h2>
-        <p>添加 SSH 主机，即可查看资源巡查读数和运行中的 tmux 作业。</p>
-        <button id="empty-add" type="button" aria-controls="connection" aria-expanded="false">配置 SSH 主机 <span aria-hidden="true">↗</span></button>
+        <p>通过 SSH 接入主机，在这里查看资源和 tmux 输出。</p>
+        <button id="empty-add" type="button" aria-controls="connection" aria-expanded="false">配置 SSH 连接 <span aria-hidden="true">→</span></button>
       </div>
-      <div class="rack" aria-hidden="true"><i></i><i></i><i></i></div>
     </section>
   </main>
   <section id="chat-dock" aria-labelledby="chat-heading">
     <div class="chat-inner">
       <header class="chat-bar">
-        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>Agent 对话</h2>
+        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>运维对话</h2>
         <span id="chat-status" role="status"></span>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
       </header>
@@ -68,24 +70,28 @@
       <div class="chat-columns">
         <div class="conversation">
           <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
-            <p id="chat-empty">可以询问服务器状态，或告诉 Kagent 工作目录和任务。</p>
+            <div id="chat-empty">
+              <div class="welcome-art" aria-hidden="true"><span class="agent-mark"></span></div>
+              <h3>今天要处理什么任务？</h3>
+              <fieldset class="starter-actions" aria-label="选择任务示例"></fieldset>
+            </div>
           </div>
           <div class="chat-errors">
             <p role="alert" id="chat-error" hidden></p>
             <button type="button" id="chat-reload" hidden>重试读取</button>
           </div>
           <form id="chat-form" aria-label="给 Kagent 发消息">
-            <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" aria-describedby="composer-hint" placeholder="给 Kagent 发消息，或描述要执行的任务…"></textarea>
+            <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" aria-describedby="composer-hint" placeholder="询问服务器状态，或输入工作目录和任务…"></textarea>
             <div class="composer-toolbar">
               <div class="composer-tools">
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
                 <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
-                  <button type="button" data-draft="有哪些服务器？">查看服务器状态</button>
-                  <button type="button" data-draft="在 /srv/project 执行目录巡检">在指定目录巡检</button>
-                  <button type="button" data-draft="任务状态">查询任务进度</button>
+                  <button type="button" data-draft="有哪些服务器？"><i class="task-icon icon-status" aria-hidden="true"></i>查看服务器状态</button>
+                  <button type="button" data-draft="在 /srv/project 执行目录巡检"><i class="task-icon icon-folder" aria-hidden="true"></i>在指定目录巡检</button>
+                  <button type="button" data-draft="任务状态"><i class="task-icon icon-progress" aria-hidden="true"></i>查询任务进度</button>
                 </div>
               </div>
-              <span id="composer-hint" class="user-label">Shift + Enter 换行</span>
+              <span id="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
               <div class="model-control">
                 <button type="button" id="chat-model-toggle" aria-label="选择模型" aria-controls="chat-model-picker" aria-expanded="false">
                   <span id="chat-model-name">选择模型</span><span id="chat-model-provider" hidden></span>
@@ -121,15 +127,15 @@
           <span class="gap-cue" title="展开主机详情可查看最近监测空档">空档</span>
         </div>
         <div class="tools">
-          <button class="refresh" type="button">刷新</button>
+          <button class="refresh" type="button" title="刷新终端快照">刷新</button>
           <button class="remove" type="button" title="移除此面板，远端作业继续运行">移除</button>
         </div>
       </header>
       <details class="resources">
         <summary title="展开或收起主机详情">
-          <span>CPU <b class="cpu">—</b>%</span>
-          <span title="可用内存">可用<span class="metric-long">内存</span> <b class="mem">—</b> GiB</span>
-          <span><span class="load-label" title="1 分钟平均负载">负载</span> <b class="load">—</b></span>
+          <span class="metric"><span class="metric-label">CPU</span> <span class="metric-value"><b class="cpu">—</b><small>%</small></span></span>
+          <span class="metric" title="可用内存"><span class="metric-label">可用<span class="metric-long">内存</span></span> <span class="metric-value"><b class="mem">—</b><small>GiB</small></span></span>
+          <span class="metric"><span class="metric-label load-label" title="1 分钟平均负载">负载</span> <span class="metric-value"><b class="load">—</b></span></span>
         </summary>
         <div class="resource-details">
           <span class="mem-total">总量 —</span>

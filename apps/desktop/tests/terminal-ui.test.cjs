@@ -8,22 +8,25 @@ const {spawn} = require("node:child_process");
 const {test} = require("node:test");
 
 function mockTransport() {
-  localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
-    {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}, {kind: "local", host: "本机"},
-  ]));
+  const firstRun = !sessionStorage.getItem("fixture.seeded");
   window.previousSample = Date.now() - 90_000;
-  for (const host of ["node-b", "本机"]) {
-    localStorage.setItem("kagent.monitor.times.v1:" + host, JSON.stringify({last: window.previousSample, gap: null}));
+  if (!firstRun) {
+    localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
+      {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"}, {kind: "local", host: "本机"},
+    ]));
+    for (const host of ["node-b", "本机"]) {
+      localStorage.setItem("kagent.monitor.times.v1:" + host, JSON.stringify({last: window.previousSample, gap: null}));
+    }
   }
   window.requests = [];
   window.resourceCalls = [];
   window.released = [];
-  window.turns = [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
+  window.turns = firstRun ? [] : [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
   window.chatRequests = [];
   window.jobChecks = [];
   window.evidenceChecks = [];
   window.clearCount = 0;
-  window.historyError = "记录文件损坏";
+  window.historyError = firstRun ? "" : "记录文件损坏";
   const modelOptions = [
     {provider:"local", model:null, label:"本地模式"},
     {provider:"deepseek", model:"deepseek-chat", label:"DeepSeek Chat"},
@@ -32,13 +35,13 @@ function mockTransport() {
   window.modelReads = [];
   window.modelWrites = [];
   let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
-    {provider:"deepseek", model:"deepseek-chat"};
+    (firstRun ? {provider:"local", model:null} : {provider:"deepseek", model:"deepseek-chat"});
   window.__TAURI__ = {core: {invoke(name, args) {
     if (name === "chat_model_catalog") {
       window.modelReads.push(args.refresh);
       const options = modelOptions.filter(m => args.refresh || m.provider === "local" || m.provider === selectedModel.provider);
       const catalog = {selected:selectedModel, options, notices:[]};
-      if (!args.refresh && !sessionStorage.getItem("fixture.testReopen")) {
+      if (!firstRun && !args.refresh && !sessionStorage.getItem("fixture.testReopen")) {
         return new Promise(resolve => { window.finishInitialCatalog = () => resolve(catalog); });
       }
       if (window.holdRefresh && args.refresh) {
@@ -105,6 +108,12 @@ async function exercise() {
     resources: {cpu_percent: 0, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: 3.5 * 2 ** 30, load_one: null},
   };
   try {
+    if (!sessionStorage.getItem("fixture.seeded")) {
+      await checkFirstRun();
+      sessionStorage.setItem("fixture.seeded", "true");
+      location.reload();
+      return;
+    }
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
       check(window.modelReads.includes(false) && !window.modelReads.includes(true) &&
@@ -306,6 +315,53 @@ async function exercise() {
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
   }
+}
+
+async function checkFirstRun() {
+  const check = (condition, message) => { if (!condition) throw Error(message); };
+  const sel = selector => document.querySelector(selector);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  checkWorkspace("first launch");
+  check(!sel("#empty").hidden && !sel("#chat-empty").hidden && !sel(".host-panel") && !sel(".chat-turn"),
+    "first launch shows both empty states without inventing hosts or conversation history");
+  const background = getComputedStyle(sel("#empty"), "::before").backgroundImage;
+  const rackImage = background.match(/url\("([^"]*\/assets\/server-rack\.webp)"\)/);
+  check(rackImage, "the empty fleet renders the bundled server rack image");
+  const rack = new Image();
+  rack.src = rackImage[1];
+  await rack.decode();
+  check(rack.naturalWidth > 0 && rack.naturalHeight > 0, "the bundled rack image loads and decodes in Edge");
+
+  const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
+  const templates = [...document.querySelectorAll("#chat-templates button[data-draft]")];
+  check(starters.length > 0 && starters.length === templates.length &&
+    starters.every((button, index) => button.dataset.draft === templates[index].dataset.draft),
+    "first-launch actions insert the same supported tasks as the composer examples");
+  const input = sel("#chat-question");
+  for (const button of starters) {
+    button.scrollIntoView({block: "nearest"});
+    const rect = button.getBoundingClientRect();
+    check(rect.width > 0 && rect.height > 0 &&
+      button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+      "the starter is clickable at this window size: " + button.textContent.trim());
+    input.value = "请替换后核对";
+    input.focus();
+    input.setSelectionRange(1, 3);
+    button.focus();
+    button.click();
+    const caret = 1 + button.dataset.draft.length;
+    check(!window.chatRequests.length && !sel("#chat-send").disabled && document.activeElement === input &&
+      input.value === "请" + button.dataset.draft + "后核对" &&
+      input.selectionStart === caret && input.selectionEnd === caret,
+      "choosing a starter keeps the rest of the draft and returns the caret after the example");
+  }
+
+  const draft = input.value;
+  sel("#empty-add").click();
+  check(!sel("#connection").hidden && document.activeElement === sel("#host"), "the empty fleet opens SSH setup");
+  sel("#cancel").click();
+  check(sel("#connection").hidden && input.value === draft && !window.chatRequests.length,
+    "cancelling first host setup preserves the chat draft");
 }
 
 async function exerciseChat() {
@@ -537,7 +593,13 @@ async function runConsoleRegression(windowSize) {
   const ui = path.join(__dirname, "../ui");
   const exe = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "kagent-browser-test-"));
-  const sources = new Map([["/app.js", ["text/javascript", "app.js"]], ["/chat.js", ["text/javascript", "chat.js"]], ["/style.css", ["text/css", "style.css"]]]);
+  const sources = new Map([
+    ["/app.js", ["text/javascript", "app.js"]],
+    ["/chat.js", ["text/javascript", "chat.js"]],
+    ["/style.css", ["text/css", "style.css"]],
+    ["/fleet.css", ["text/css", "fleet.css"]],
+    ["/assets/server-rack.webp", ["image/webp", "assets/server-rack.webp"]],
+  ]);
   let finish;
   const result = new Promise(resolve => { finish = resolve; });
   const server = http.createServer((req, res) => {
@@ -548,7 +610,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else if (sources.has(req.url)) {
       const [mime, file] = sources.get(req.url);
       res.setHeader("Content-Type", mime);
