@@ -45,6 +45,18 @@ function mockTransport() {
   }}};
 }
 
+function checkWorkspace(stage) {
+  const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+  const dock = bounds("#chat-dock");
+  const hosts = bounds("main");
+  const input = bounds("#chat-question");
+  if (dock.height < innerHeight * .6 - 1 || Math.abs(dock.bottom - innerHeight) > 1 ||
+      hosts.bottom > dock.top + 1 || input.bottom > dock.bottom + 1 || input.top < dock.top ||
+      bounds("#chat-log").height <= 0) {
+    throw new Error(`${stage}: chat ${dock.height}px of ${innerHeight}px, hosts end at ${hosts.bottom}, chat starts at ${dock.top}, composer ends at ${input.bottom}`);
+  }
+}
+
 async function exercise() {
   function check(condition, message) { if (!condition) throw Error(message); }
   const panel = host => document.querySelector(`.host-panel[aria-label="${host}"]`);
@@ -67,6 +79,15 @@ async function exercise() {
     const a = panel("node-a");
     const b = panel("node-b");
     const restoredLocal = panel("本机");
+    checkWorkspace("empty conversation with restored hosts");
+    const equalCards = cards => {
+      const boxes = cards.map(card => card.getBoundingClientRect());
+      for (const box of boxes) {
+        check(Math.abs(box.width - boxes[0].width) <= 1 && Math.abs(box.height - boxes[0].height) <= 1,
+          "every registered host should receive an equal-sized card");
+      }
+    };
+    equalCards([a, b, restoredLocal]);
     const enableLocal = document.querySelector("#add-local");
     check(restoredLocal && enableLocal.disabled && restoredLocal.querySelector(".terminal-pane").hidden,
       "restore an opted-in Windows resource panel alongside legacy SSH hosts");
@@ -140,14 +161,38 @@ async function exercise() {
       "summary and pending host");
     const boxA = a.getBoundingClientRect();
     const boxB = b.getBoundingClientRect();
-    if (innerWidth < 650) {
-      check(boxA.bottom <= boxB.top && boxB.right <= innerWidth, "hosts stack within a narrow window");
-    } else {
-      check(boxA.top === boxB.top && boxA.right <= boxB.left, "hosts should be visible side by side");
-    }
-    next("node-b").resolve([job("x", "<strong>literal log</strong>"), job("y", "job two")]);
+    equalCards([a, b]);
+    check(Math.abs(boxA.top - boxB.top) <= 1 && boxA.right <= boxB.left &&
+      boxA.left >= 0 && boxB.right <= innerWidth + 1,
+      "two servers should share a visible row even at the minimum window width");
+    const longCommand = {...job("x", "<strong>literal log</strong>"), command: "ls -la " + "very-long-project-name/".repeat(12)};
+    next("node-b").resolve([longCommand, job("y", "job two")]);
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "<strong>literal log</strong>" && !b.querySelector(".screen strong"), "untrusted terminal text");
+    for (const host of [a, b]) {
+      const screen = host.querySelector(".screen");
+      const rect = screen.getBoundingClientRect();
+      const style = getComputedStyle(screen);
+      const innerTop = rect.top + screen.clientTop;
+      let top = innerTop + parseFloat(style.paddingTop);
+      let bottom = Math.min(innerTop + screen.clientHeight - parseFloat(style.paddingBottom),
+        document.querySelector("#chat-dock").getBoundingClientRect().top);
+      for (let el = screen.parentElement; el; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY !== "visible") {
+          const clip = el.getBoundingClientRect();
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+      }
+      check(bottom - top + 1 >= parseFloat(style.lineHeight),
+        `each SSH card should expose a terminal line (${bottom-top}px visible on ${host.getAttribute("aria-label")})`);
+    }
+    const details = b.querySelector(".resources");
+    details.querySelector("summary").click();
+    check(details.open && details.querySelector(".full-command").textContent === longCommand.command &&
+      details.querySelector(".directory").textContent === longCommand.workdir, "compact cards retain the full command and directory");
+    checkWorkspace("inspecting a server");
+    details.querySelector("summary").click();
     check(a.querySelector(".refresh").disabled, "slow host remains pending while second host displays output");
     b.querySelector("select").value = "y";
     b.querySelector("select").dispatchEvent(new Event("change"));
@@ -161,6 +206,7 @@ async function exercise() {
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "job two" && b.dataset.state === "idle", "show last screen on exit");
     a.querySelector(".remove").click();
+    check(b.getBoundingClientRect().width > boxB.width * 1.75, "the last server expands when its peer is removed");
     document.querySelector("#add").click();
     const composer = document.querySelector("#chat-question");
     composer.focus();
@@ -168,6 +214,8 @@ async function exercise() {
       "adding a host must keep history visible and allow typing in the composer");
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
+    equalCards([panel("node-a"), b]);
+    check(Math.abs(b.getBoundingClientRect().width - boxB.width) <= 1, "adding the peer restores its equal share");
     next("node-a").resolve([job("new", "latest generation")]);
     await Promise.resolve();
     oldRequest.resolve([job("old", "stale generation")]);
@@ -213,6 +261,9 @@ async function exercise() {
       b.dataset.health === "ok" && b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
       "resume normal health and remember the last interruption without reusing the old gap");
     await exerciseChat();
+    for (const card of document.querySelectorAll(".host-panel")) card.querySelector(".remove").click();
+    check(!document.querySelector("#empty").hidden, "the empty state returns after removing the last host");
+    checkWorkspace("no configured servers");
     await fetch("/report", {method: "POST", body: "ok"});
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
@@ -241,6 +292,7 @@ async function exerciseChat() {
   window.historyError = "";
   sel("#chat-reload").click();
   await settle();
+  checkWorkspace("restored conversation");
   check(log.offsetHeight > 0 && log.textContent.includes("已保存的回复"), "show restored history immediately");
   type("哪台内存最多？");
   input.dispatchEvent(new CompositionEvent("compositionstart"));
@@ -292,6 +344,7 @@ async function exerciseChat() {
   window.jobChecks.shift().resolve([task, peer, followup]);
   await settle();
   const jobs = sel("#chat-jobs");
+  checkWorkspace("conversation with receipts");
   check(jobs.textContent.includes("第 2/2 步") && jobs.textContent.includes("等待前置步骤"), "display ordered waiting steps");
   check(jobs && jobs.offsetHeight > 0 && jobs.textContent.includes("node-a") && jobs.textContent.includes("/srv/project") &&
     jobs.textContent.includes("permission denied") && jobs.textContent.includes("空闲资源满足条件") &&
@@ -336,6 +389,10 @@ async function exerciseChat() {
   check(window.clearCount === 1 && !window.turns.length && !log.querySelector(".chat-turn") &&
     log.offsetHeight > 0 && jobs.textContent.includes("op-02") && jobs.textContent.includes("op-01"),
     "clearing preserves the conversation area and every receipt needed by the active request");
+  window.jobChecks.shift().resolve([]);
+  await settle();
+  check(!sel("#chat-empty").hidden && jobs.hidden, "an empty history with no job receipts stays visible");
+  checkWorkspace("empty conversation and no receipts");
 }
 
 async function runConsoleRegression(windowSize) {
@@ -353,7 +410,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else if (sources.has(req.url)) {
       const [mime, file] = sources.get(req.url);
       res.setHeader("Content-Type", mime);
@@ -385,5 +442,5 @@ async function runConsoleRegression(windowSize) {
 }
 
 test("desktop console keeps simultaneous terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
-test("narrow console keeps stacked terminals and Agent composer accessible", () => runConsoleRegression("580,720"));
+test("narrow console keeps equal terminal columns and the Agent composer accessible", () => runConsoleRegression("580,720"));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));

@@ -167,6 +167,8 @@ function renderScreen(panel, job) {
   if (!changedJob && selection && !selection.isCollapsed && screen.contains(selection.anchorNode)) return;
   text(directory, job.workdir);
   text(command, job.command);
+  text(panel.fullCommand, job.command);
+  command.title = job.command;
   const body = job.screen || "等待终端输出…";
   if (changedJob || screen.textContent !== body) {
     const followBottom = changedJob || screen.scrollHeight - screen.clientHeight - screen.scrollTop < 8;
@@ -251,14 +253,17 @@ function addHost(host, helper) {
     screen: find(".screen"), state: find(".state"), failure: find(".failure"),
     time: find(".sample-time"), picker: find(".jobs"), select: find("select"),
     info: find(".command"), directory: find(".directory"), command: find(".command code"),
+    fullCommand: find(".full-command"),
     refresh: find(".refresh"),
   };
   root.setAttribute("aria-label", host);
   text(find(".host-name"), local ? "Windows 本机" : host);
+  find(".host-name").title = host;
   if (local) {
     find(".terminal-pane").hidden = true;
     find(".local-research").hidden = false;
     find(".load-label").textContent = "逻辑处理器";
+    find(".load-label").title = "逻辑处理器";
     find(".remove").title = "停止本机监测";
     panel.refresh.hidden = true;
   } else {
