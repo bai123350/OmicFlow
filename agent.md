@@ -49,6 +49,8 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 ## Agent 运行时设计
 
+能力扩展分为四个专题，分别记录当前实现、接入位置和验收场景。[Skills](architecture/agent/skills/README.md) · [MCP](architecture/agent/mcp/README.md) · [记忆](architecture/agent/memory/README.md) · [上下文](architecture/agent/context/README.md)
+
 ### 已运行的 Rust 架构
 
 | 层 | 产品入口与责任 |

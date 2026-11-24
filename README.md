@@ -9,6 +9,7 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 | 要修改的内容 | 入口 |
 |---|---|
 | 科研需求如何解析、任务如何规划、项目记忆和执行合同 | [共享 Agent](crates/kagent-core/src/agent/) |
+| Skills、MCP、记忆与上下文的现状、设计及验收 | [Agent 专题设计](architecture/agent/) |
 | 会话上下文、选机、资源采样和输出协议 | [核心库](crates/kagent-core/src/) |
 | 对话如何调用模型、工具、调度器和任务回执 | [桌面 Agent](apps/desktop/src/agent/) |
 | 供应商协议和模型选择 | [模型适配器](apps/desktop/src/models/) |
