@@ -53,6 +53,8 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 ### 已运行的 Rust 架构
 
+运行中的 SQLite 表与候选科研表分别列出，数据库专题附实体关系、可执行 DDL、文件生命周期和升级回放。[当前数据字典](architecture/agent/storage/current.md) · [科研数据库设计](architecture/agent/storage/README.md)
+
 | 层 | 产品入口与责任 |
 |---|---|
 | 对话驱动 | 桌面命令 `chat_send` 调用共享的 `respond`。`DesktopAgent` 实现会话读写、采样、项目偏好、本机调研、回执查询、任务分配和模型提案。[共享驱动](crates/kagent-core/src/agent/runtime.rs) · [桌面实现](apps/desktop/src/agent/service.rs) |

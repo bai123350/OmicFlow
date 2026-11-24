@@ -1,0 +1,33 @@
+# 已发布的数据结构（SQLite v3）
+
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。在内存 SQLite 中执行当前建库语句并查询 `sqlite_schema`，得到 **9 张表、1 个视图、3 个显式索引和 2 个触发器，声明的外键数为零**。计数排除了 SQLite 为主键和唯一约束建立的内部索引。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+
+## 表与读写责任
+
+以下主键和唯一约束以新建的 v3 数据库为准。
+
+| 表 | 键与主要字段 | 写入、读取与生命周期 |
+|---|---|---|
+| `conversation` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`revision`、`body` | 会话写入者通过期望版本更新 JSON。保存最近 16 轮、关注主机、指标与最近任务。清空时写入 `{}` 并增加版本，阻止迟到回复覆盖。 |
+| `job_requests` | `id TEXT PRIMARY KEY`，`turn` 可空 | 调度器保存原始分配回复。相同请求编号和用户原文可重读已有回执。清空对话时保留编号，将回复置空，防止旧请求重新派发。 |
+| `workflow_contracts` | `id TEXT PRIMARY KEY` 对应请求编号，`hosts` 为 JSON 主机名单，`step_count >= 1` | 调度器对已绑定的作业批次写入范围，后续按主机名单核对每一步的回执。 |
+| `workflow_steps` | 主键 `(request_id, ordinal)`，`ordinal >= 1`，`batch_id` 唯一 | 保存一个请求的步骤顺序与内部批次编号。第一步使用请求编号，后续步骤使用 `请求编号/序号`。 |
+| `jobs` | `operation TEXT PRIMARY KEY`，`UNIQUE(request_id, host)`。保存 `helper`、`workdir`、`kind`、`fingerprint`、`reason`、`state`、`detail`、`output`、`exit_code`、`version`、`next_poll` | 每行代表某一步在一台主机上的一次操作。这里的 `request_id` 保存步骤的 **batch_id**。工作者条件领取，按原操作编号恢复，按版本保存观察结果。 |
+| `job_log_progress` | `operation TEXT PRIMARY KEY NOT NULL`，`stdout_cursor`、`stderr_cursor` 为独立 JSON 游标，另有 `version, status, detail, next_poll, failures, dropped` | 证据采集器按游标续读。一次事务更新游标、半行状态和发现记录。作业终态与日志采集完成可在不同时间到达。 |
+| `job_findings` | `id INTEGER PRIMARY KEY`，`UNIQUE(operation, stream, start_offset)`，另有 `end_offset`、`kind`、`excerpt` | 对话诊断和任务回执读取关键行。每操作保留最前 32 条、最后 32 条和中间至多 64 条，裁减数量累计在 `job_log_progress.dropped`。 |
+| `project_preferences` | `PRIMARY KEY(host, workdir) WITHOUT ROWID`，`value` 为 1–1024 个 UTF-8 字节，`version`、`updated_at_unix` | 显式记忆指令新增、覆盖或撤回项目偏好。在同一事务中写入对话与递增版本，模型讨论按精确主机和绝对目录读取。 |
+| `chat_model_preference` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`selection` 为 JSON | 桌面模型选择器读写已选供应商与模型。尚未手动选择时可无记录。清空对话后继续沿用。 |
+
+对话数据、作业、日志和偏好分别有独立的读写入口。[会话结构](../../../crates/kagent-core/src/chat.rs) · [作业账本](../../../apps/desktop/src/storage/jobs.rs) · [日志读写](../../../apps/desktop/src/storage/evidence.rs) · [项目记忆](../../../apps/desktop/src/agent/memory.rs) · [模型选择](../../../apps/desktop/src/models/picker.rs)
+
+## 关联、索引和清理
+
+- **实际关联路径。** `job_requests.id → workflow_contracts.id → workflow_steps.request_id`，再经 `workflow_steps.batch_id → jobs.request_id` 连接到各主机操作。视图 `agent_jobs` 通过左连接派生 `task_id, step_index, step_count`，以 `jobs.rowid` 作排序列 `seq`。没有步骤映射的旧作业按原请求编号和单步骤显示，持久引用使用 `operation`。[工作流表与兼容视图](../../../apps/desktop/src/storage/sql/workflow.sql)
+- **访问路径。** `jobs_poll(state,next_poll)` 支持轮询作业，部分索引 `job_log_due(next_poll) WHERE status <> 'complete'` 支持日志调度，`job_finding_order(operation,id)` 支持按操作读取关键行。`job_log_enroll` 在插入作业时初始化日志进度，`job_log_forget` 在删除作业时清理进度和摘录。其余逻辑关系依靠事务、唯一键和应用层校验维护。[证据 DDL](../../../apps/desktop/src/storage/sql/evidence.sql)
+- **实际删除范围。** 清空对话按 `agent_jobs.task_id` 分组。仅当整组作业均为 `succeeded/failed/blocked` 时删除该组，随后清理无作业的步骤和空合同。含 `unknown` 或其他在途状态的组保留全部前置作业。项目偏好独立撤回，选定模型继续保留。新增证据、产物或实验来源若要跨清空保留，应拥有独立于可清理作业行的身份与留存规则。[清理实现](../../../apps/desktop/src/storage/chat.rs) · [依赖与清理回归](../../../apps/desktop/src/storage/jobs/workflow_tests.rs)
+
+## 升级和文件边界
+
+升级采用 `BEGIN IMMEDIATE` 并在获得写锁后再次读取版本。v0 创建或复用基础对话、作业表和日志索引，v0/v1 补工作流与项目偏好，v0/v1/v2 补模型选择，随后在同一事务将版本更新为 3。遇到高于 3 的数据库，当前桌面端会报告需更新。旧库采用 `CREATE TABLE IF NOT EXISTS`，原有同名表保留原定义，例如早期 `conversation` 可能缺少新库的单行检查。迁移应保留原请求编号、操作编号及会话版本，并对真实历史结构做回放。[兼容迁移](../../../apps/desktop/src/storage/chat.rs) · [v1 作业回归](../../../apps/desktop/src/storage/jobs/workflow_tests.rs) · [v2 模型回归](../../../apps/desktop/src/models/picker.rs)
+
+主机配置和采样时间由桌面 WebView 的 `localStorage` 保存。远端辅助程序在 `KAGENT_STATE_DIR` 或默认 `~/.local/state/kagent/jobs` 下按操作编号分目录，保存 `request.json`、`launched.json`、`receipt.json` 及 `stdout.log`、`stderr.log`。当前书目检索结果写入会话 JSON，数据库尚无可逐条关联的论文、实验产物、报告引用或跨步骤研究事件表。新设计可据此逐项确定哪些内容进入结构化表、哪些继续通过受控文件引用读取。[主机配置](../../../apps/desktop/ui/features/fleet/fleet.js) · [远端作业文件](../../../remote/kagent_tmux.py) · [本机文献流程](../../../apps/desktop/src/research/local.rs)

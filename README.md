@@ -17,6 +17,7 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 | 本机文献目录、Crossref 检索和 DOI | [科研工具](apps/desktop/src/research/) |
 | 主机采样、SSH 和远端 tmux 通信 | [桌面主机适配器](apps/desktop/src/servers/) |
 | 会话、任务、关键输出和 SQLite 脚本 | [桌面存储](apps/desktop/src/storage/) |
+| 科研数据库的表、文件布局、报告溯源和迁移 | [表设计](architecture/agent/storage/README.md) · [候选 SQLite DDL](architecture/agent/storage/schema.sql) |
 | 常驻科研对话、模型选择器、结果和回执的展示 | [对话界面](apps/desktop/ui/features/chat/) |
 | 本机状态、多服务器分栏和终端展示 | [主机界面](apps/desktop/ui/features/fleet/) |
 | 窗口结构、全局布局和主题 | [页面入口](apps/desktop/ui/index.html) · [工作台样式](apps/desktop/ui/styles/) |
