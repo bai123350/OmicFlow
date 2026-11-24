@@ -102,6 +102,119 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
 }
 
 #[tokio::test]
+async fn explicit_task_reports_survive_reopen_and_keep_the_latest_literature_task() {
+    use crate::storage::jobs::Binding;
+    use kagent_core::dispatch::JobKind;
+
+    const OTHER_ID: &str = "00000000-0000-4000-8000-000000000002";
+    const UNKNOWN_ID: &str = "00000000-0000-4000-8000-000000000003";
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let original_prompt = "私有试验 A 的提交原文";
+    for (id, prompt, hosts) in [
+        (REQUEST_ID, original_prompt, vec!["node-a", "node-b"]),
+        (OTHER_ID, "私有对照试验的提交原文", vec!["node-control"]),
+    ] {
+        let (revision, mut chat) = store.load().await.unwrap();
+        let hosts: Vec<String> = hosts.into_iter().map(str::to_owned).collect();
+        let turn = chat.record_assignment(id, prompt, "已接受".into(), &hosts, &Default::default());
+        let bindings = hosts
+            .into_iter()
+            .map(|host| Binding {
+                host,
+                fingerprint: "0".repeat(64),
+                helper: "test-helper".into(),
+                reason: "fixture".into(),
+            })
+            .collect();
+        store
+            .reserve(
+                revision,
+                chat,
+                turn,
+                "/lab".into(),
+                vec![JobKind::MetricsSummary],
+                bindings,
+            )
+            .await
+            .unwrap();
+        for mut job in store.jobs_for_request(id.into()).await.unwrap() {
+            assert!(store.claim(job.operation.clone()).await.unwrap());
+            job.version += 1;
+            let (state, output, code) = match job.host.as_str() {
+                "node-a" => ("succeeded", Some("accuracy=0.84".into()), Some(0)),
+                "node-b" => ("running", None, None),
+                "node-control" => ("succeeded", Some("accuracy=0.55".into()), Some(0)),
+                _ => unreachable!(),
+            };
+            store
+                .observed(job, state.into(), String::new(), output, code)
+                .await
+                .unwrap();
+        }
+    }
+    let (revision, mut chat) = store.load().await.unwrap();
+    chat.record_literature_search("检索文献：控制试验", "私有书目 DOI".into());
+    store.save(revision, chat).await.unwrap();
+    drop(store);
+
+    let reopened = ChatStore::new(data.path().into());
+    let fleet = FleetMonitor::new();
+    let routes = Dispatcher::default();
+    let agent = DesktopAgent {
+        store: &reopened,
+        fleet: &fleet,
+        routes: &routes,
+        model_selection: None,
+    };
+    let list = respond(&agent, "任务列表", None).await.unwrap();
+    assert_eq!(list.action, Action::JobReport);
+    assert!(list.answer.contains(REQUEST_ID) && list.answer.contains(OTHER_ID));
+    assert!(!list.answer.contains("accuracy=") && !list.answer.contains("私有书目"));
+    let status = respond(&agent, &format!("任务进度 {REQUEST_ID}"), None)
+        .await
+        .unwrap();
+    assert_eq!(status.action, Action::JobReport);
+    assert!(status.answer.contains("1/2") && status.answer.contains("node-b"));
+    assert!(!status.answer.contains("accuracy=") && !status.answer.contains("node-control"));
+    let question = format!("任务结果 {REQUEST_ID}");
+    let result = respond(&agent, &question, None).await.unwrap();
+    assert!(result.answer.contains("accuracy=0.84") && !result.answer.contains("accuracy=0.55"));
+    let unknown = respond(&agent, &format!("任务结果 {UNKNOWN_ID}"), None)
+        .await
+        .unwrap();
+    assert_eq!(unknown.action, Action::JobReport);
+    assert!(unknown.answer.contains("没有找到") && !unknown.answer.contains("私有书目"));
+    let latest = respond(&agent, "任务结果", None).await.unwrap();
+    assert_eq!(latest.action, Action::LiteratureSearch);
+    assert_eq!(latest.answer, "私有书目 DOI");
+    let context = reopened
+        .load()
+        .await
+        .unwrap()
+        .1
+        .model_context(&Default::default())
+        .to_string();
+    assert!(
+        !context.contains(REQUEST_ID)
+            && !context.contains("accuracy=")
+            && !context.contains("私有书目")
+    );
+    assert_eq!(reopened.jobs(false).await.unwrap().len(), 3);
+
+    reopened.clear().await.unwrap();
+    let list = respond(&agent, "任务列表", None).await.unwrap().answer;
+    assert!(list.contains(REQUEST_ID) && !list.contains(OTHER_ID));
+    assert!(!list.contains(original_prompt) && !list.contains("私有对照试验"));
+    let result = respond(&agent, &question, None).await.unwrap().answer;
+    assert!(
+        result.contains("node-a") && result.contains("node-b") && result.contains("accuracy=0.84")
+    );
+    assert!(!result.contains(original_prompt));
+    assert_eq!(reopened.jobs(false).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn explicit_preferences_route_locally_even_when_their_text_mentions_operations() {
     let directory = tempfile::tempdir().unwrap();
     let store = ChatStore::new(directory.path().into());

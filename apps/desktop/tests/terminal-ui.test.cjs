@@ -366,6 +366,7 @@ async function checkFirstRun() {
   const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
   const templates = [...document.querySelectorAll("#chat-templates button[data-draft]")];
   check(starters.some(button => /文献/.test(button.dataset.draft)) && starters.some(button => /实验/.test(button.dataset.draft)) &&
+    starters.some(button => button.dataset.draft === "任务列表") &&
     starters.length === templates.length &&
     starters.every((button, index) => button.dataset.draft === templates[index].dataset.draft),
     "first-launch actions insert the same supported tasks as the composer examples");
@@ -625,6 +626,13 @@ async function exerciseChat() {
     jobs.querySelectorAll(".receipt-group").length === 1 && jobs.textContent.includes(dispatch.question) &&
     jobs.textContent.includes("node-b"), "group both assignments by the original request and display literal live errors");
   check(!window.evidenceChecks.length, "collapsed receipts must not fetch evidence");
+  const showResult = jobs.querySelector(".receipt-result");
+  check(showResult && showResult.getAttribute("aria-label").includes(dispatch.requestId),
+    "the receipt group offers a result query for its logical task ID");
+  showResult.click();
+  check(input.value === "任务结果：" + dispatch.requestId && document.activeElement === input &&
+    !window.chatRequests.length, "a receipt inserts the whole task query without sending");
+  type("");
   check(jobs.querySelector('[data-operation="op-02"] summary').textContent.includes("136 条"),
     "show all observed findings on collapsed receipt even after its error leaves the terminal tail");
   const evidence = jobs.querySelector('[data-operation="op-01"] details');
@@ -662,6 +670,10 @@ async function exerciseChat() {
   check(window.clearCount === 1 && !window.turns.length && !log.querySelector(".chat-turn") &&
     log.offsetHeight > 0 && jobs.textContent.includes("op-02") && jobs.textContent.includes("op-01"),
     "clearing preserves the conversation area and every receipt needed by the active request");
+  check(jobs.querySelector(".receipt-question").textContent.includes(dispatch.requestId) &&
+    !jobs.querySelector(".receipt-question").textContent.includes(dispatch.question) &&
+    jobs.querySelector(".receipt-result").dataset.draft === "任务结果：" + dispatch.requestId,
+    "after clear the active task stays addressable by ID and its old prompt stays cleared");
   window.jobChecks.shift().resolve([]);
   await settle();
   check(!sel("#chat-empty").hidden && jobs.hidden, "an empty history with no job receipts stays visible");

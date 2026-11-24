@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use kagent_core::{
-    agent::workflow::{assess_workflow, OperationReceipt, WorkflowPlan},
+    agent::workflow::WorkflowPlan,
     chat::ChatTurn,
     dispatch::{candidates, Assignment, JobKind, JobRequest, Target},
     monitor::FleetMonitor,
@@ -23,108 +23,8 @@ pub struct Dispatcher {
     scheduling: tokio::sync::Mutex<()>,
 }
 
-pub fn asks_job_report(question: &str) -> bool {
-    let q = question.trim().trim_end_matches(['？', '?', '。']);
-    matches!(
-        q,
-        "任务状态"
-            | "任务进度"
-            | "任务结果"
-            | "查看任务进度"
-            | "查看任务结果"
-            | "刚才的任务完成了吗"
-            | "我的任务完成了吗"
-            | "刚才的任务怎么样了"
-            | "刚才的任务结果"
-            | "查看上次作业的输出"
-            | "查看刚才的任务输出"
-    )
-}
-
-pub async fn report(question: &str, store: &ChatStore) -> Result<ChatTurn, String> {
-    let (revision, mut conversation) = store.load().await?;
-    if let Some(turn) = conversation.replay_literature_search(question) {
-        store.save(revision, conversation).await?;
-        return Ok(turn);
-    }
-    let answer = match conversation.latest_task() {
-        None => "最近的对话中没有任务分配记录。".into(),
-        Some(turn) if turn.action == kagent_core::chat::Action::Research => turn.answer.clone(),
-        Some(turn) => {
-            let id = turn.request_id.as_deref().ok_or("缺少任务编号")?;
-            let jobs = store.jobs_for_request(id.to_owned()).await?;
-            let contract = store.contract(id.to_owned()).await?;
-            if jobs.is_empty() && contract.is_none() {
-                "上一条任务需求未派发，尚无远端作业回执。".into()
-            } else {
-                let (steps, hosts) = contract.unwrap_or_else(|| {
-                    // v1 reserved one operation per host and only supported a single step.
-                    (1, jobs.iter().map(|j| j.host.clone()).collect())
-                });
-                let names = hosts.iter().map(String::as_str).collect::<Vec<_>>();
-                let receipts = jobs
-                    .iter()
-                    .map(|j| OperationReceipt {
-                        step: j.step_index,
-                        host: &j.host,
-                        operation: &j.operation,
-                        state: &j.state,
-                        exit_code: j.exit_code,
-                    })
-                    .collect::<Vec<_>>();
-                let assessment = assess_workflow(steps, &names, &receipts);
-                let mut lines = vec![format!(
-                    "上一条需求分配至 {} 台主机，共 {steps} 步。任务{}，已验收 {}/{} 项作业。",
-                    hosts.len(),
-                    assessment.phase.label(),
-                    assessment.succeeded,
-                    assessment.expected
-                )];
-                for job in jobs.iter().take(8) {
-                    let state = match job.state.as_str() {
-                        "queued" => "已排队",
-                        "waiting" => "等待前置步骤",
-                        "blocked" => "受前置失败阻止",
-                        "starting" => "正在启动",
-                        "running" => "运行中",
-                        "succeeded" => "已完成",
-                        "failed" => "失败",
-                        _ => "待核对",
-                    };
-                    let code = job
-                        .exit_code
-                        .map(|n| format!("，退出码 {n}"))
-                        .unwrap_or_default();
-                    lines.push(format!(
-                        "第 {} 步 · {} · {} · {} · {state}{code}",
-                        job.step_index,
-                        job.kind.label(),
-                        job.host,
-                        job.workdir
-                    ));
-                    if !job.detail.is_empty() {
-                        lines.push(job.detail.chars().take(300).collect());
-                    }
-                    let wants_metrics = question.contains("结果")
-                        && job.kind == JobKind::MetricsSummary
-                        && job.state == "succeeded"
-                        && job.exit_code == Some(0);
-                    if (question.contains("输出") || wants_metrics) && !job.output.is_empty() {
-                        let excerpt: String = job.output.chars().take(1200).collect();
-                        lines.push(format!("输出摘录\n{excerpt}"));
-                    }
-                }
-                if jobs.len() > 8 {
-                    lines.push("其余作业见回执列表。".into());
-                }
-                lines.join("\n")
-            }
-        }
-    };
-    let turn = conversation.record_job_report(question, answer);
-    store.save(revision, conversation).await?;
-    Ok(turn)
-}
+mod reports;
+pub(crate) use reports::{asks_job_report, report};
 
 impl Dispatcher {
     fn helpers(&self) -> BTreeMap<String, String> {

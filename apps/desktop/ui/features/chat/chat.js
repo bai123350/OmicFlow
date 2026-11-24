@@ -109,12 +109,24 @@
       if (!group) {
         group = element("section", "receipt-group", "");
         group.dataset.request = key;
-        group.append(element("h4", "receipt-question", ""));
+        const header = element("div", "receipt-header", "");
+        header.append(element("h4", "receipt-question", ""));
+        if (jobs[0].request_id && !/[\s\p{Cc}]/u.test(key)) {
+          const result = element("button", "receipt-result", "查结果");
+          result.type = "button";
+          result.dataset.draft = `任务结果：${key}`;
+          result.title = `在对话框填入任务 ${key} 的结果查询`;
+          result.setAttribute("aria-label", result.title);
+          result.disabled = templateToggle.disabled;
+          header.append(result);
+        }
+        group.append(header);
       }
       existing.delete(key);
       const label = turnsByRequest.get(key) || `需求 ${key}`;
-      if (group.firstChild.textContent !== label) group.firstChild.textContent = label;
-      group.firstChild.title = label;
+      const heading = group.querySelector(".receipt-question");
+      text(heading, label);
+      heading.title = label;
       const cards = new Map(Array.from(group.querySelectorAll(".receipt-card"), node => [node.dataset.operation, node]));
       for (const job of jobs) {
         let card = cards.get(job.operation);
@@ -192,6 +204,7 @@
     question.setAttribute("aria-describedby", searching ? "composer-hint literature-hint" : "composer-hint");
     send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim();
     templateToggle.disabled = busy;
+    jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     starters.disabled = busy;
     modelToggle.disabled = busy;
     if (busy) {
@@ -507,6 +520,7 @@
   }
   templates.addEventListener("click", insertExample);
   starters.addEventListener("click", insertExample);
+  jobList.addEventListener("click", insertExample);
   const templateTools = templateToggle.parentElement;
   templateTools.addEventListener("keydown", event => {
     if (event.key === "Escape" && !templates.hidden) {

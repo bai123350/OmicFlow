@@ -179,12 +179,17 @@ fn model_context_is_bounded_and_leaves_tool_contents_on_the_device() {
 }
 
 #[test]
-fn provider_history_excludes_legacy_discussion_that_used_the_search_command() {
+fn provider_history_excludes_legacy_discussion_that_used_local_research_or_report_commands() {
     let mut chat = Conversation::default();
     chat.local_turn(
         Action::Discuss,
         "检索文献：private experiment",
         "private details".into(),
+    );
+    chat.local_turn(
+        Action::Discuss,
+        "任务结果：private-run-7",
+        "private output from an earlier release".into(),
     );
     chat.local_turn(
         Action::Discuss,

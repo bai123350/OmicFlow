@@ -46,6 +46,68 @@ async fn observe(store: &ChatStore, mut job: Job, state: &str, code: Option<i32>
 }
 
 #[tokio::test]
+async fn recent_tasks_page_logical_workflows_and_preserve_legacy_bindings() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(directory.path().into());
+    store.run(|conn| {
+        conn.execute_batch(
+            r#"INSERT INTO job_requests(id,turn) VALUES ('no-jobs',NULL);
+               INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,fingerprint,reason,state,exit_code)
+               VALUES ('old-a','legacy','node-a','helper','/first','"disk"','binding','test','succeeded',0);"#,
+        ).map_err(db_error)
+    }).await.unwrap();
+    submit(&store, "two-steps").await;
+    store.run(|conn| {
+        // A later legacy member must not make its older task the newest task.
+        conn.execute_batch(
+            r#"INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,fingerprint,reason,state,exit_code)
+               VALUES ('old-b','legacy','node-b','helper','/second','"disk"','binding','test','blocked',NULL),
+                      ('old-c','legacy','node-c','helper','/second','"disk"','binding','test','unknown',NULL),
+                      ('old-d','legacy','node-d','helper','/second','"disk"','binding','test','failed',3),
+                      ('old-e','legacy','node-e','helper','/second','"disk"','binding','test','succeeded',3);
+               UPDATE jobs SET state='succeeded',exit_code=0 WHERE request_id IN ('two-steps','two-steps/2');"#,
+        ).map_err(db_error)
+    }).await.unwrap();
+
+    let reopened = ChatStore::new(directory.path().into());
+    let page = reopened.recent_tasks(1, 0).await.unwrap();
+    assert_eq!(page.len(), 1);
+    let first = &page[0];
+    assert_eq!(first.id, "two-steps");
+    assert_eq!(
+        (first.host_count, first.step_count, first.operation_count),
+        (2, 2, 4)
+    );
+    assert_eq!(first.workdir.as_deref(), Some("/project"));
+    assert_eq!((first.succeeded, first.failed, first.uncertain), (4, 0, 0));
+
+    let page = reopened.recent_tasks(10, 1).await.unwrap();
+    assert_eq!(page.len(), 1);
+    let legacy = &page[0];
+    assert_eq!(legacy.id, "legacy");
+    assert_eq!(
+        (legacy.host_count, legacy.step_count, legacy.operation_count),
+        (5, 1, 5)
+    );
+    assert_eq!(legacy.workdir, None);
+    assert_eq!(
+        (legacy.succeeded, legacy.failed, legacy.uncertain),
+        (1, 2, 2)
+    );
+    assert!(reopened
+        .recent_tasks(10, usize::MAX)
+        .await
+        .unwrap()
+        .is_empty());
+
+    reopened.clear().await.unwrap();
+    let remaining = reopened.recent_tasks(10, 0).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "legacy");
+    assert_eq!(remaining[0].operation_count, 5);
+}
+
+#[tokio::test]
 async fn batch_waits_for_every_host_and_recovers_from_an_unknown_receipt() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(tmp.path().into());

@@ -292,6 +292,7 @@ impl Conversation {
                 matches!(crate::agent::memory::parse_command(&t.user), Ok(None))
                     && matches!(crate::agent::memory::parse_named_command(&t.user), Ok(None))
                     && !crate::agent::memory::is_scoped_discussion(&t.user)
+                    && crate::agent::reports::parse(&t.user).is_none()
                     && crate::agent::research::parse(&t.user).is_none()
             })
             .take(3)
@@ -349,7 +350,7 @@ impl Conversation {
         let named = planner::mentions(q, sources);
         let mut facts = Vec::new();
         let answer = match plan.action {
-            Action::Help => r#"输入「检索文献：图神经网络」可用关键词查询 Crossref 书目。要整理本地文件，请输入「在本机的 "C:\papers" 整理文献目录」。如果实验目录有 metrics.csv，发送「在 /srv/experiment 汇总实验指标」即可自动选一台服务器统计数值列。也可以先盘点实验文件，再汇总实验指标；发送「任务结果」查看回执。"#.into(),
+            Action::Help => r#"输入「检索文献：图神经网络」可用关键词查询 Crossref 书目。要整理本地文件，请输入「在本机的 "C:\papers" 整理文献目录」。如果实验目录有 metrics.csv，发送「在 /srv/experiment 汇总实验指标」即可自动选一台服务器统计数值列。也可以先盘点实验文件，再汇总实验指标。发送「任务结果」看最近的回执，或用「任务列表」找到较早的远端任务，按编号查看结果。"#.into(),
             Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research | Action::LiteratureSearch => "当前支持检索 Crossref 书目、整理本机文献目录、查询资源、在远端盘点实验文件、检查磁盘用量或汇总 metrics.csv 的数值列。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {

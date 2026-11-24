@@ -12,6 +12,17 @@ pub struct Binding {
     pub reason: String,
 }
 
+pub struct TaskSummary {
+    pub id: String,
+    pub host_count: usize,
+    pub step_count: usize,
+    pub operation_count: usize,
+    pub workdir: Option<String>,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub uncertain: usize,
+}
+
 #[derive(Serialize, Debug)]
 pub struct Job {
     #[serde(skip)]
@@ -113,6 +124,36 @@ impl ChatStore {
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db_error)?;
             Ok(jobs)
+        })
+        .await
+    }
+    pub async fn recent_tasks(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<TaskSummary>, String> {
+        self.run(move |conn| {
+            let mut stmt = conn
+                .prepare(include_str!("sql/recent_tasks.sql"))
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map(
+                    params![limit.min(100), i64::try_from(offset).unwrap_or(i64::MAX)],
+                    |row| {
+                        Ok(TaskSummary {
+                            id: row.get("task_id")?,
+                            host_count: row.get("host_count")?,
+                            step_count: row.get("step_count")?,
+                            operation_count: row.get("operation_count")?,
+                            workdir: row.get("workdir")?,
+                            succeeded: row.get("succeeded")?,
+                            failed: row.get("failed")?,
+                            uncertain: row.get("uncertain")?,
+                        })
+                    },
+                )
+                .map_err(db_error)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_error)
         })
         .await
     }

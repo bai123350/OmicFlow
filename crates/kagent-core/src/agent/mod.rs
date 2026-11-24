@@ -2,6 +2,7 @@
 pub mod execution;
 pub mod memory;
 pub mod node;
+pub mod reports;
 pub mod research;
 mod runtime;
 pub mod workflow;
