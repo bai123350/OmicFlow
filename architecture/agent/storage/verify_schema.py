@@ -114,6 +114,72 @@ class ResearchSchemaTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM job_log_progress").fetchone(), (0,))
         self.assertEqual(self.db.execute("SELECT turn FROM job_requests").fetchone(), (None,))
 
+    def test_experiment_params_on_two_hosts(self):
+        self.old_job("op-a", "shared-batch")
+        self.db.execute("""INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,
+                                            fingerprint,reason,state,exit_code)
+                           SELECT 'op-b',request_id,'node-b',helper,workdir,kind,
+                                  fingerprint,reason,state,exit_code FROM jobs WHERE operation='op-a'""")
+        migrate(self.db)
+        self.add_run("comparison")
+        self.db.executemany(
+            """INSERT INTO research_actions(id,run_id,plan_rev,step_no,action_key,kind,tool,
+                                            tool_version,job_operation)
+               VALUES (?,'comparison',1,1,?,'remote_job','metrics','1',?)""",
+            [("a", "node-a", "op-a"), ("b", "node-b", "op-b")],
+        )
+        insert = "INSERT INTO research_params(action_id,key,value) VALUES (?,?,?)"
+        self.db.executemany(insert, [("a", "seed", "42"), ("b", "seed", "7")])
+        for invalid in [("a", "seed", "7"), ("missing", "seed", "42"), ("a", "", "42"),
+                        ("a", "x" * 251, "42"), ("a", "notes", "x" * 8001), ("a", "seed2", None)]:
+            with self.subTest(invalid=invalid), self.assertRaises(sqlite3.IntegrityError):
+                self.db.execute(insert, invalid)
+        rows = self.db.execute("""SELECT j.host,p.value FROM research_params p
+                                  JOIN research_actions a ON a.id=p.action_id
+                                  JOIN jobs j ON j.operation=a.job_operation
+                                  WHERE a.run_id=? AND p.key=? ORDER BY j.host""",
+                               ("comparison", "seed")).fetchall()
+        self.assertEqual(rows, [("node-a", "42"), ("node-b", "7")])
+
+    def test_paper_catalog_preserves_each_runs_sources(self):
+        migrate(self.db)
+        doi = "10.1234/example"
+        title = '{"title":"A reproducible experiment"}'
+        paper = "INSERT INTO research_papers(doi,metadata_json) VALUES (?,?)"
+        paper_id = self.db.execute(paper, (doi, title)).lastrowid
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(paper, (doi, title))
+        first = self.db.execute(paper, (None, title)).lastrowid
+        second = self.db.execute(paper, (None, title)).lastrowid
+        self.assertNotEqual(first, second)
+
+        appearance = """INSERT INTO research_paper_appearances(run_id,artifact_id,paper_id,source_engine)
+                        VALUES (?,?,?,?)"""
+        artifact = """INSERT INTO research_artifacts(run_id,id,source_action_id,output_key,kind,storage,locator)
+                      VALUES (?,?,?,?,?,?,?)"""
+        sources = [("review-a", "hit-a", "crossref", "doi", doi),
+                   ("review-b", "hit-b", "publisher", "uri", "https://example.org/papers/example")]
+        for run, hit, engine, storage, locator in sources:
+            self.add_run(run)
+            self.db.execute("""INSERT INTO research_actions(id,run_id,plan_rev,step_no,action_key,kind,
+                               tool,tool_version,state) VALUES (?,?,1,1,'search','local_tool',?,'1','succeeded')""",
+                            (run + "-search", run, engine))
+            self.db.execute(artifact, (run, hit, run + "-search", hit, "paper", storage, locator))
+            self.db.execute(appearance, (run, hit, paper_id, engine))
+
+        rows = self.db.execute("""SELECT s.run_id,s.artifact_id,s.source_engine,a.storage,a.locator
+                                  FROM research_paper_appearances s
+                                  JOIN research_artifacts a ON (a.run_id,a.id)=(s.run_id,s.artifact_id)
+                                  WHERE s.paper_id=? ORDER BY s.run_id""", (paper_id,)).fetchall()
+        self.assertEqual(rows, sources)
+        self.db.execute(artifact, ("review-a", "report", "review-a-search", "report", "report",
+                                   "uri", "https://example.org/report"))
+        for invalid_hit in ("hit-b", "missing", "report"):
+            with self.subTest(hit=invalid_hit), self.assertRaises(sqlite3.IntegrityError):
+                self.db.execute(appearance, ("review-a", invalid_hit, paper_id, "crossref"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("DELETE FROM research_papers WHERE id=?", (paper_id,))
+
     def test_report_provenance_and_scope(self):
         self.old_job("op", "legacy-request")
         migrate(self.db)

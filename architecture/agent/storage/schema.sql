@@ -82,6 +82,15 @@ CREATE TABLE research_actions (
             AND state IN ('queued','running','succeeded','failed','unknown','cancelled')))
 ) STRICT;
 
+-- Adapted relational layout of MLflow v2.22.0 SqlParam (see references.md).
+-- One Kagent action can identify one host's experiment inside a multi-host run.
+CREATE TABLE research_params (
+    action_id TEXT NOT NULL REFERENCES research_actions(id),
+    key       TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 250 AND instr(key, char(0)) = 0),
+    value     TEXT NOT NULL CHECK (length(value) <= 8000 AND instr(value, char(0)) = 0),
+    PRIMARY KEY (action_id, key)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE research_events (
     run_id       TEXT NOT NULL REFERENCES research_runs(id),
     seq          INTEGER NOT NULL CHECK (seq >= 1),
@@ -136,6 +145,29 @@ CREATE TABLE research_artifacts (
 CREATE INDEX research_artifact_content ON research_artifacts(sha256) WHERE storage = 'managed';
 CREATE INDEX research_import_origin ON research_artifacts(origin_run_id, origin_artifact_id)
     WHERE origin_run_id IS NOT NULL;
+
+-- Adapted from Local Deep Research's papers and paper_appearances models (MIT).
+-- See references.md for the pinned source and attribution.
+-- A paper without verified external IDs gets its own row, even if titles match.
+CREATE TABLE research_papers (
+    id            INTEGER PRIMARY KEY,
+    doi           TEXT COLLATE NOCASE UNIQUE CHECK (doi <> '' AND doi = trim(doi)),
+    arxiv_id      TEXT UNIQUE CHECK (arxiv_id <> '' AND arxiv_id = trim(arxiv_id)),
+    pmid          TEXT UNIQUE CHECK (pmid <> '' AND pmid NOT GLOB '*[^0-9]*'),
+    year          INTEGER CHECK (year BETWEEN 1 AND 9999),
+    metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_type(metadata_json) = 'object')
+) STRICT;
+
+CREATE TABLE research_paper_appearances (
+    run_id        TEXT NOT NULL,
+    artifact_id   TEXT NOT NULL,
+    artifact_kind TEXT NOT NULL DEFAULT 'paper' CHECK (artifact_kind = 'paper'),
+    paper_id      INTEGER NOT NULL REFERENCES research_papers(id),
+    source_engine TEXT,
+    PRIMARY KEY (run_id, artifact_id),
+    FOREIGN KEY (run_id, artifact_id, artifact_kind) REFERENCES research_artifacts(run_id, id, kind)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX research_appearances_by_paper ON research_paper_appearances(paper_id);
 
 -- The same bytes may support several actions. Each input names its role.
 CREATE TABLE research_action_inputs (

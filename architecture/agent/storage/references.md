@@ -2,6 +2,18 @@
 
 从 Kagent 的一段研究结论出发，应当能找到对应的论文或实验产物、生成产物的那次运行，以及比较两个数值时采用的口径。以下对照使用固定版本的上游源码。项目采用其中的数据关系，实际表名和约束以[本项目设计](README.md)为准。
 
+## Local Deep Research 的论文与检索记录
+
+Local Deep Research 是开源科研 Agent，查阅时约有 9,600 颗星。其 `papers` 表为论文分配内部标识，对 DOI、arXiv ID 和 PMID 分别约束唯一。`paper_appearances` 将一次研究中收集的来源关联到论文。这使系统可以对论文去重，又能回答“哪次任务、通过什么途径找到了它”。[项目主页](https://github.com/LearningCircuit/local-deep-research) · [论文表](https://github.com/LearningCircuit/local-deep-research/blob/7490efa217a16685c78880169f3e8e63a14b78cc/src/local_deep_research/database/models/citation.py#L57-L78) · [检索关联表](https://github.com/LearningCircuit/local-deep-research/blob/7490efa217a16685c78880169f3e8e63a14b78cc/src/local_deep_research/database/models/citation.py#L146-L178) · [MIT 许可证](https://github.com/LearningCircuit/local-deep-research/blob/7490efa217a16685c78880169f3e8e63a14b78cc/LICENSE)
+
+Kagent 用 SQLite 实现相同的两表关系。上游的来源资源外键替换为任务内的产物键 `(run_id, artifact_id)`，沿产物可找到实际检索工具、检索动作和本次证据。一个可信 DOI 能让多个科研任务复用书目记录，每次检索的观测和报告引文仍然相互独立。仅从 Crossref 得到题名和作者时，只建立书目证据。[本地表结构](schema.sql) · [现有 Crossref 工具](../../../apps/desktop/src/research/crossref.rs)
+
+## MLflow 的实验参数表
+
+查阅时 MLflow 仓库约有 2.9 万颗星。本设计选定 v2.22.0 作为可复核的来源。其 SQLAlchemy 模型 `SqlParam` 对应实际表 `params`，含 `run_uuid`、`key`、`value` 三列，以参数名和运行编号作联合主键。参数名和值的声明长度分别为 250 和 8000。项目采用 Apache-2.0 许可证。[项目主页](https://github.com/mlflow/mlflow) · [固定版本表定义](https://github.com/mlflow/mlflow/blob/fd2d9861fa52eeca178825c871d5d29fbb3b95c4/mlflow/store/tracking/dbmodels/models.py#L442-L466) · [该版本许可证](https://github.com/mlflow/mlflow/blob/fd2d9861fa52eeca178825c871d5d29fbb3b95c4/LICENSE.txt)
+
+Kagent 按这三列和唯一性约束编写 SQLite DDL。一次对话可能会把同一实验派给多台服务器，因此用 `research_actions.id` 替换上游的 `run_uuid`，主键按 `(action_id, key)` 排列，便于读取一次执行的全部参数。由此可沿 `research_params → research_actions → jobs` 查回主机和工作目录。写入者仅收录经工具核实的具名实验参数。重收同一回执时比较原值，相同即复用，有冲突则保留原值并记录异常。当前远端指标工具只返回列统计量，随机种子等信息需要单独从实验配置取得。[候选 DDL](schema.sql) · [指标工具](../../../remote/kagent_metrics.py)
+
 ## FOREST 的研究运行、工具和科研实体
 
 FOREST 的 SQLAlchemy 模型定义了真实的关系表。`task_runs` 对“项目、请求”设唯一键，存运行状态与节点修订。`tool_executions` 以外键归属某次运行。`source_papers`、`source_passages` 和 `research_claims` 区分论文、段落与结论。`goal_contract_versions` 按项目固定每一版研究目标与成功条件。[运行与工具表](https://github.com/mikamikasuki/forest/blob/afa9fc448ace11d2477e707fc150f45133d5eaca/services/api/db.py#L86-L116) · [科研实体表](https://github.com/mikamikasuki/forest/blob/afa9fc448ace11d2477e707fc150f45133d5eaca/services/api/db.py#L123-L139) · [目标版本表](https://github.com/mikamikasuki/forest/blob/afa9fc448ace11d2477e707fc150f45133d5eaca/services/research_evolution/models.py#L6-L20)
