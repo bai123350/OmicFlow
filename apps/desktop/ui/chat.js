@@ -9,6 +9,8 @@
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
   const send = dock.querySelector("#chat-send");
+  const templateToggle = dock.querySelector("#chat-templates-toggle");
+  const templates = dock.querySelector("#chat-templates");
   const status = dock.querySelector("#chat-status");
   const error = dock.querySelector("#chat-error");
   const reload = dock.querySelector("#chat-reload");
@@ -168,6 +170,8 @@
   function controls() {
     const busy = loading || sending || clearing;
     send.disabled = busy || !question.value.trim();
+    templateToggle.disabled = busy;
+    if (busy) setTemplatesOpen(false);
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
     question.readOnly = sending;
     status.textContent = sending ? "正在处理…" : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
@@ -180,7 +184,7 @@
 
   function turnNode(user) {
     const row = element("article", "chat-turn", "");
-    row.append(element("span", "speaker", "你"), element("p", "chat-body chat-user", user));
+    row.append(element("span", "user-label", "你"), element("p", "chat-body chat-user", user));
     return row;
   }
 
@@ -196,7 +200,7 @@
 
   function renderTurn(turn) {
     const row = turnNode(turn.user);
-    row.append(element("span", "speaker agent", "Agent"), element("p", "chat-body", turn.answer));
+    row.append(element("span", "speaker agent", "Kagent"), element("p", "chat-body", turn.answer));
     const meta = element("div", "turn-meta", turn.mode === "local" ? "本地回复" : "模型回复");
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
@@ -263,6 +267,35 @@
       controls();
     }
   };
+  function setTemplatesOpen(open) {
+    templates.hidden = !open;
+    templateToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
+  templates.addEventListener("click", event => {
+    const choice = event.target.closest("button[data-draft]");
+    if (!choice || templateToggle.disabled) return;
+    question.setRangeText(choice.dataset.draft, question.selectionStart, question.selectionEnd, "end");
+    setTemplatesOpen(false);
+    question.focus();
+    question.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  const templateTools = templateToggle.parentElement;
+  templateTools.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !templates.hidden) {
+      event.preventDefault();
+      setTemplatesOpen(false);
+      templateToggle.focus();
+    }
+  });
+  templateTools.addEventListener("focusout", event => {
+    if (!templateTools.contains(event.relatedTarget)) setTemplatesOpen(false);
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!templates.hidden && !templateTools.contains(event.target)) setTemplatesOpen(false);
+  });
+
   question.addEventListener("input", controls);
   question.addEventListener("compositionstart", () => { composing = true; });
   question.addEventListener("compositionend", () => { composing = false; });

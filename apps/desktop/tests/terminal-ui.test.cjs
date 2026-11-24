@@ -294,13 +294,59 @@ async function exerciseChat() {
   await settle();
   checkWorkspace("restored conversation");
   check(log.offsetHeight > 0 && log.textContent.includes("已保存的回复"), "show restored history immediately");
+  const send = sel("#chat-send");
+  check(send.getAttribute("aria-label") === "发送消息", "the send icon has a Chinese accessible name");
+  const controls = [...form.querySelectorAll("button, input, [role=button]")];
+  const controlNames = controls.map(node => [node.title, node.getAttribute("aria-label"), node.textContent].join(" "));
+  check(!form.querySelector("audio,[x-webkit-speech]") &&
+    !controlNames.some(name => /语音|录音|听写|麦克风|microphone|dictat|voice/i.test(name)),
+    "the composer offers text input without voice controls");
+  let shell = input.parentElement;
+  while (form.contains(shell) && !(shell.contains(send) && parseFloat(getComputedStyle(shell).borderTopLeftRadius) > 0)) {
+    shell = shell.parentElement;
+  }
+  check(form.contains(shell), "the textarea and submit button share one rounded input container");
+  const hostsHeight = sel("main").getBoundingClientRect().height;
+  type(("请核对 /srv/" + "project/".repeat(15) + "\n").repeat(20));
+  const box = shell.getBoundingClientRect();
+  const arrow = send.getBoundingClientRect();
+  checkWorkspace("multiline composer");
+  check(Math.abs(hostsHeight - sel("main").getBoundingClientRect().height) <= 1 &&
+    box.left >= 0 && box.right <= innerWidth + 1 && arrow.width > 0 && arrow.height > 0 &&
+    arrow.left >= box.left && arrow.right <= box.right + 1 && arrow.top >= box.top && arrow.bottom <= box.bottom + 1 &&
+    input.scrollHeight > input.clientHeight, "long multiline drafts scroll inside the composer and preserve the send control");
+  const templates = sel("#chat-templates");
+  const toggle = sel("#chat-templates-toggle");
+  type("请替换后核对");
+  input.focus();
+  input.setSelectionRange(1, 3);
+  toggle.focus();
+  toggle.click();
+  check(!templates.hidden && toggle.getAttribute("aria-expanded") === "true", "task examples open from the composer");
+  const example = templates.querySelector("button[data-draft]");
+  const sampleBox = example.getBoundingClientRect();
+  check(example.contains(document.elementFromPoint(sampleBox.x + sampleBox.width / 2, sampleBox.y + sampleBox.height / 2)),
+    "the first task example is visible and clickable at this window size");
+  example.click();
+  check(templates.hidden && toggle.getAttribute("aria-expanded") === "false" &&
+    input.value === "请" + example.dataset.draft + "后核对" && document.activeElement === input &&
+    !window.chatRequests.length, "choosing a template replaces just the selection and leaves a draft for editing");
+  toggle.focus();
+  toggle.click();
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+  check(templates.hidden, "Escape closes task examples");
+  toggle.click();
+  log.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}));
+  log.click();
+  check(templates.hidden, "clicking the conversation closes task examples");
   type("哪台内存最多？");
   input.dispatchEvent(new CompositionEvent("compositionstart"));
   check(!enter().defaultPrevented && !window.chatRequests.length, "IME enter must not send");
   input.dispatchEvent(new CompositionEvent("compositionend"));
   check(!enter({shiftKey:true}).defaultPrevented && !window.chatRequests.length, "Shift+Enter must leave native newline");
   enter(); form.requestSubmit(); enter();
-  check(window.chatRequests.length === 1 && input.readOnly, "a single in-flight chat send");
+  check(window.chatRequests.length === 1 && input.readOnly && send.disabled && toggle.disabled,
+    "a single in-flight chat send keeps the draft and template controls locked");
   const gridArea = sel("main");
   gridArea.scrollTop = gridArea.scrollHeight;
   check(sel("#chat-dock").getBoundingClientRect().bottom <= innerHeight + 1 &&

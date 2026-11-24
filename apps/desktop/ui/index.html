@@ -66,8 +66,29 @@
         <button id="chat-do-clear" type="button">确认清空</button>
       </div>
       <div class="chat-columns">
-        <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
-          <p id="chat-empty">可以询问服务器状态，或输入「在 /srv/project 执行目录巡检」分配任务。</p>
+        <div class="conversation">
+          <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
+            <p id="chat-empty">可以询问服务器状态，或告诉 Kagent 工作目录和任务。</p>
+          </div>
+          <div class="chat-errors">
+            <p role="alert" id="chat-error" hidden></p>
+            <button type="button" id="chat-reload" hidden>重试读取</button>
+          </div>
+          <form id="chat-form" aria-label="给 Kagent 发消息">
+            <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" aria-describedby="composer-hint" placeholder="给 Kagent 发消息，或描述要执行的任务…"></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-tools">
+                <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
+                <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
+                  <button type="button" data-draft="有哪些服务器？">查看服务器状态</button>
+                  <button type="button" data-draft="在 /srv/project 执行目录巡检">在指定目录巡检</button>
+                  <button type="button" data-draft="任务状态">查询任务进度</button>
+                </div>
+              </div>
+              <span id="composer-hint">Shift + Enter 换行</span>
+              <button type="submit" id="chat-send" aria-label="发送消息" title="发送消息（Enter）" disabled><span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
         </div>
         <section id="chat-jobs" aria-labelledby="jobs-heading" hidden>
           <h3 id="jobs-heading">任务回执 <span id="job-count"></span></h3>
@@ -75,14 +96,6 @@
           <div id="job-list" tabindex="0" aria-label="已分配任务"></div>
         </section>
       </div>
-      <div class="chat-errors">
-        <p role="alert" id="chat-error" hidden></p>
-        <button type="button" id="chat-reload" hidden>重试读取</button>
-      </div>
-      <form id="chat-form">
-        <textarea id="chat-question" rows="1" aria-label="发给 Agent 的问题或任务" placeholder="输入任务需求和工作目录，或询问服务器状态…" title="Enter 发送，Shift+Enter 换行"></textarea>
-        <button type="submit" id="chat-send" class="primary" disabled>发送 <span aria-hidden="true">↗</span></button>
-      </form>
     </div>
   </section>
   <template id="panel-template">
