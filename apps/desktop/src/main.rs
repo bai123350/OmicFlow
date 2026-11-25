@@ -256,5 +256,5 @@ fn main() {
             research::doi::open_literature_doi
         ])
         .run(tauri::generate_context!())
-        .expect("cannot start Kagent desktop");
+        .expect("cannot start OmicFlow desktop");
 }

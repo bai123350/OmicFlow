@@ -194,7 +194,7 @@ function renderJobs(panel, jobs) {
     panel.selectedId = null;
     panel.root.dataset.state = "idle";
     text(panel.state, panel.shownId ? "空闲 · 保留上次画面" : "空闲");
-    if (!panel.shownId) text(panel.screen, "当前没有运行中的 Kagent 作业。");
+    if (!panel.shownId) text(panel.screen, "当前没有运行中的 OmicFlow 作业。");
     return;
   }
   const selected = jobs.find(job => job.operation_id === panel.selectedId);

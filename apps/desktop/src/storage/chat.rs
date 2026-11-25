@@ -118,7 +118,7 @@ impl ChatStore {
             } else if schema == 4 {
                 return Err("此数据库使用实验性科研表结构 v4，请选择桌面应用数据目录。".into());
             } else if schema != 5 {
-                return Err(format!("对话数据库版本 {schema} 需要更新版 Kagent"));
+                return Err(format!("对话数据库版本 {schema} 需要更新版 OmicFlow"));
             }
             work(conn)
         })

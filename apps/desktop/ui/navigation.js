@@ -10,7 +10,7 @@
   function displayRoute() {
     const atHome = location.hash !== workspaceRoute;
     document.body.dataset.view = atHome ? "home" : "workspace";
-    document.title = atHome ? "Kagent · 项目首页" : "Kagent · 科研工作台";
+    document.title = atHome ? "OmicFlow · 项目首页" : "OmicFlow · 科研工作台";
     home.hidden = !atHome;
     if (atHome) {
       document.dispatchEvent(new Event("kagent:workspace-left"));

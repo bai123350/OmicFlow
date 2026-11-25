@@ -330,7 +330,7 @@
     const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
     const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
     const body = literature ? literatureAnswer(turn.answer, verified) : element("p", "chat-body", turn.answer);
-    row.append(element("span", "speaker agent", "Kagent"), body);
+    row.append(element("span", "speaker agent", "OmicFlow"), body);
     const meta = element("div", "turn-meta", replay ? "历史调研回执" : literature ? "来源 · Crossref" : turn.mode === "local" ? "本地回复" : "模型回复");
     if (turn.agent_run) meta.append(runView.receipt(turn.agent_run));
     if (turn.evidence?.length) {

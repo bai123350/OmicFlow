@@ -1,6 +1,6 @@
-# Kagent 科研工作台
+# OmicFlow 科研工作台
 
-Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可以在 Windows 本机检索文献、在 Linux 服务器上分配实验任务，并跟进各台机器的 tmux 输出。
+OmicFlow 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可以在 Windows 本机检索文献、在 Linux 服务器上分配实验任务，并跟进各台机器的 tmux 输出。
 
 在 Windows 仓库根目录运行 `cargo run --locked -p kagent-desktop` 启动桌面程序。服务器接入步骤、支持的科研指令和 Agent 设计见[项目指南](agent.md)。
 
@@ -57,6 +57,6 @@ Rust 集成用例随所属 crate 维护，远端辅助程序的黑盒测试在�
 
 ## 开源布局参考
 
-Goose 将 Agent、模型供应商和会话作为独立模块。Kagent 借鉴这一分工，并把科研工具单列，便于继续增加文献来源。[Goose 核心目录](https://github.com/aaif-goose/goose/tree/03a343f9fe309a2c2cfe63a5561cbfe9ab38762e/crates/goose/src)
+Goose 将 Agent、模型供应商和会话作为独立模块。OmicFlow 借鉴这一分工，并把科研工具单列，便于继续增加文献来源。[Goose 核心目录](https://github.com/aaif-goose/goose/tree/03a343f9fe309a2c2cfe63a5561cbfe9ab38762e/crates/goose/src)
 
-GitButler 把桌面应用和可复用的 Rust crates 分开。Kagent 相应地将桌面入口放在 `apps/desktop/`，将共享核心放在 `crates/kagent-core/`。[GitButler 桌面目录](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/apps/desktop/src) · [GitButler Rust crates](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/crates)
+GitButler 把桌面应用和可复用的 Rust crates 分开。OmicFlow 相应地将桌面入口放在 `apps/desktop/`，将共享核心放在 `crates/kagent-core/`。[GitButler 桌面目录](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/apps/desktop/src) · [GitButler Rust crates](https://github.com/gitbutlerapp/gitbutler/tree/082d06d0431e150667a53f5a12d8b8a5892b6770/crates)

@@ -68,6 +68,7 @@ pub(super) fn unknown_name(text: &str, sources: &Fleet) -> bool {
                 | "windows"
                 | "agent"
                 | "kagent"
+                | "omicflow"
         );
         // A bare alias in an explicit English target position ("on alpha")
         // must bind even if a previous turn already selected another host.
