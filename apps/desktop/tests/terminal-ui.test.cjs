@@ -33,6 +33,7 @@ function mockTransport() {
   window.chatRequests = [];
   window.openedDois = [];
   window.jobChecks = [];
+  window.replayReads = [];
   window.evidenceChecks = [];
   window.clearCount = 0;
   window.historyError = firstRun || reopened ? "" : "记录文件损坏";
@@ -204,6 +205,9 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
+    if (name === "list_task_runs" || name === "task_replay") {
+      return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
+    }
     if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
     if (name === "unwatch_resources") { window.released.push(args.id); return Promise.resolve(); }
     if (name === "terminal_snapshot") {
@@ -1361,6 +1365,39 @@ async function exerciseChat() {
     jobs.querySelectorAll(".receipt-group").length === 1 && jobs.textContent.includes(dispatch.question) &&
     jobs.textContent.includes("node-b"), "group both assignments by the original request and display literal live errors");
   check(!window.evidenceChecks.length, "collapsed receipts must not fetch evidence");
+  const historyDialog = sel("#task-history");
+  const items = sel("#task-history-items");
+  sel("#open-task-history").click();
+  const firstList = window.replayReads.shift();
+  check(historyDialog.open && firstList.name === "list_task_runs" && firstList.page === 1, "open task list without submitting a chat");
+  firstList.resolve({tasks:[{id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1}],has_more:false});
+  await settle();
+  check(items.textContent.includes("/experiment") && items.textContent.includes("待核对 1"), "show persisted receipts in the task list");
+  items.querySelector("button").click();
+  const firstReplay = window.replayReads.shift();
+  check(firstReplay.name === "task_replay" && firstReplay.taskId === dispatch.requestId && firstReplay.page === 1, "replay the selected task identity");
+  const replayPage = {task_id:dispatch.requestId,page:1,pages:2,total_events:9,phase:"待核实",steps:2,
+    accepted:1,expected:4,has_baseline:true,issue:null,phase_note:"等待远端回执",events:[{step:1,host:"node-a",
+      operation:"op-01",state:"已完成",source:"旧版快照",workdir:"/<img>",timestamp:null,exit_code:0}]};
+  firstReplay.resolve(replayPage); await settle();
+  check(items.textContent.includes("原始时间未知") && items.textContent.includes("退出码 0") && !items.querySelector("img") &&
+    sel("#task-history-summary").textContent.includes("等待远端回执"), "show the actual baseline and escaped event values");
+  sel("#task-history-next").click();
+  const delayed = window.replayReads.shift();
+  check(delayed.page === 2, "read next page without another dispatch");
+  sel("#task-history-back").click();
+  const back = window.replayReads.shift();
+  delayed.resolve({...replayPage, page:2}); back.reject("读取失败"); await settle();
+  check(!items.children.length && sel("#task-history-summary").textContent.includes("读取失败"), "ignore late replay results after returning to list");
+  sel("#task-history-reload").click();
+  window.replayReads.shift().resolve({tasks:[],has_more:false}); await settle();
+  check(sel("#task-history-summary").textContent.includes("还没有") && sel("#task-history-next").disabled, "retry an empty task list");
+  sel("#task-history-close").click();
+  jobs.querySelector(".receipt-replay").click();
+  const directReplay = window.replayReads.shift();
+  check(directReplay.taskId === dispatch.requestId && directReplay.page === 1, "open history directly from live receipt");
+  directReplay.resolve(replayPage); await settle();
+  sel("#task-history-close").click();
   const showResult = jobs.querySelector(".receipt-result");
   check(showResult && showResult.getAttribute("aria-label").includes(dispatch.requestId),
     "the receipt group offers a result query for its logical task ID");

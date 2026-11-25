@@ -128,7 +128,11 @@
           result.title = `在对话框填入任务 ${key} 的结果查询`;
           result.setAttribute("aria-label", result.title);
           result.disabled = templateToggle.disabled;
-          header.append(result);
+          const replay = element("button", "receipt-replay", "回放");
+          replay.type = "button";
+          replay.setAttribute("aria-label", `查看任务 ${key} 的执行记录`);
+          replay.addEventListener("click", () => window.OmicFlowTasks.open(key));
+          header.append(replay, result);
         }
         group.append(header);
       }
