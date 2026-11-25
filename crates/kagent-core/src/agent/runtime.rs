@@ -40,6 +40,14 @@ pub trait AgentServices: Sync {
         question: &str,
         plan: MixedPlan,
     ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
+    fn answer_clarification(
+        &self,
+        task: &str,
+        revision: i64,
+        answer: &str,
+        question: &str,
+        request: &str,
+    ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
     fn dispatch(
         &self,
         id: &str,
@@ -72,6 +80,29 @@ pub async fn respond(
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
     let question = validate_question(question)?;
+    if let Some(rest) = question
+        .strip_prefix("回答澄清")
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+    {
+        let usage = "请使用「回答澄清 任务编号 版本：你的回答」，版本随澄清问题显示。";
+        let (target, answer) = rest.trim().split_once(['：', ':']).ok_or(usage)?;
+        let mut fields = target.split_whitespace();
+        let task = fields.next().filter(|id| valid_id(id)).ok_or(usage)?;
+        let revision = fields
+            .next()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v > 0)
+            .ok_or(usage)?;
+        if fields.next().is_some() || answer.trim().is_empty() {
+            return Err(usage.into());
+        }
+        let request = request_id
+            .filter(|id| valid_id(id))
+            .ok_or("请重新发送这条澄清回答。")?;
+        return services
+            .answer_clarification(task, revision, answer.trim(), question, request)
+            .await;
+    }
     if let Some(turn) = services.memory(question).await? {
         return Ok(turn);
     }

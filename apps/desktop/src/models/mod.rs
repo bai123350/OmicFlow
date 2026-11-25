@@ -1,5 +1,6 @@
 //! Providers propose read-only plans; the local chat core owns execution.
 pub(crate) mod catalog;
+pub(crate) mod decision;
 pub(crate) mod picker;
 mod provider;
 pub(crate) use catalog::Keys as CredentialSnapshot;

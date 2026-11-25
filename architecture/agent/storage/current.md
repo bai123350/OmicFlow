@@ -1,6 +1,6 @@
 # 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.2 的基础库有 **13 张应用表**，包含工作流事件及跨节点研究的两张表。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.3 的基础库有 **14 张应用表**，包括独立的科研决策记录。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
 
 ## 表与读写责任
 
@@ -23,7 +23,8 @@
 | `workflow_contracts` | `id TEXT PRIMARY KEY` 对应请求编号，`hosts` 为 JSON 主机名单，`step_count >= 1` | 调度器对已绑定的作业批次写入范围，后续按主机名单核对每一步的回执。 |
 | `workflow_steps` | 主键 `(request_id, ordinal)`，`ordinal >= 1`，`batch_id` 唯一 | 保存一个请求的步骤顺序与内部批次编号。第一步使用请求编号，后续步骤使用 `请求编号/序号`。 |
 | `workflow_events` | `seq` 为全局递增序号，`(operation,version)` 唯一，按 `(task_id,seq)` 查询 | 在作业写事务中记录意图或状态改变。事件包含主机、目录、步骤、退出码和 UTC 毫秒时间。旧版作业首次生成 `legacy_snapshot`，时间留空；同状态轮询不产生新事件。随原作业清理。[建表与触发器](../../../apps/desktop/src/storage/sql/workflow_events.sql) |
-| `mixed_plans` | `id` 对应对话请求，保存 `topic` 和本机项目目录 `project` | 和对话回执一起创建，支持按原任务编号重开。 |
+| `mixed_plans` | `id` 对应对话请求，保存公开检索词 `topic`、研究目标 `goal` 和本机项目目录 `project` | 和对话回执一起创建。读取旧任务时用原检索词作为目标。 |
+| `research_decisions` | 每个计划最多一行，主键 `plan_id`。保存修订号、模型、决策检查点、领取令牌及到期时间、待复核标记 | 检查点包含轮数及上限、已放行步骤、必需指标列、当前澄清问题和历史回答。回复须匹配领取令牌、当前修订及证据。更换任务模型保留同一检查点。[决策表与变更触发器](../../../apps/desktop/src/storage/sql/decision.sql) |
 | `mixed_steps` | 主键 `(plan_id,ordinal)`，保存步骤类型、主机、目录、辅助程序、依赖、书目证据及远端操作引用 | 本机只领取书目步骤，远端按操作 ID 关联作业记录和最后回执。汇合步骤按全部依赖计算状态。目录写入冲突在领取作业时检查。[跨节点计划 SQL](../../../apps/desktop/src/storage/sql/mixed.sql) |
 | `jobs` | `operation TEXT PRIMARY KEY`，`UNIQUE(request_id, host)`。保存 `helper`、`workdir`、`kind`、`fingerprint`、`reason`、`state`、`detail`、`output`、`exit_code`、`version`、`next_poll` | 每行代表某一步在一台主机上的一次操作。这里的 `request_id` 保存步骤的 **batch_id**。工作者条件领取，按原操作编号恢复，按版本保存观察结果。 |
 | `job_log_progress` | `operation TEXT PRIMARY KEY NOT NULL`，`stdout_cursor`、`stderr_cursor` 为独立 JSON 游标，另有 `version, status, detail, next_poll, failures, dropped` | 证据采集器按游标续读。一次事务更新游标、半行状态和发现记录。作业终态与日志采集完成可在不同时间到达。 |

@@ -16,6 +16,7 @@ use serde::Serialize;
 pub(crate) struct MixedPlan {
     pub id: String,
     pub topic: String,
+    pub goal: String,
     pub project: String,
     pub steps: Vec<MixedStep>,
 }
@@ -58,6 +59,7 @@ pub(super) fn initialize(conn: &mut Connection) -> Result<(), String> {
 }
 
 impl ChatStore {
+    #[cfg(test)]
     pub(crate) async fn reserve_mixed(
         &self,
         revision: i64,
@@ -66,6 +68,32 @@ impl ChatStore {
         topic: String,
         project: String,
         targets: Vec<(String, String, String)>,
+    ) -> Result<ChatTurn, String> {
+        self.reserve_mixed_with_decision(
+            revision,
+            conversation,
+            turn,
+            topic.clone(),
+            project,
+            targets,
+            topic,
+            None,
+            Vec::new(),
+        )
+        .await
+    }
+
+    pub(crate) async fn reserve_mixed_with_decision(
+        &self,
+        revision: i64,
+        conversation: Conversation,
+        turn: ChatTurn,
+        topic: String,
+        project: String,
+        targets: Vec<(String, String, String)>,
+        goal: String,
+        config: Option<(crate::models::ModelSelection, u32)>,
+        required_metrics: Vec<String>,
     ) -> Result<ChatTurn, String> {
         self.run(move |mut conn| {
             let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
@@ -79,13 +107,13 @@ impl ChatStore {
                 }
                 return Ok(prior);
             }
-            if targets.is_empty() || topic.trim().is_empty() || project.trim().is_empty() {
+            if targets.is_empty() || topic.trim().is_empty() || goal.trim().is_empty() || project.trim().is_empty() {
                 return Err("跨节点计划缺少检索主题、科研项目或远端实验目录。".into());
             }
             jobs::insert_turn(&tx, revision, &conversation, &turn, id)?;
             tx.execute(
-                "INSERT INTO mixed_plans(id,topic,project) VALUES (?1,?2,?3)",
-                params![id, topic, project],
+                "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",
+                params![id, topic, project, goal],
             ).map_err(db_error)?;
             tx.execute(
                 "INSERT INTO mixed_steps(plan_id,ordinal,kind,workdir) VALUES (?1,1,'literature',?2)",
@@ -103,6 +131,13 @@ impl ChatStore {
                 ).map_err(db_error)?;
             }
             let join = dependencies.len() + 1;
+            if let Some((model,limit)) = config {
+                let mut checkpoint=kagent_core::agent::decision::Checkpoint::new(limit)?;
+                checkpoint.required_metrics=required_metrics;
+                super::decision::create(&tx,id,&model,&checkpoint)?;
+            } else if !required_metrics.is_empty() {
+                return Err("指标交付条件须随研究计划的检查点一起保存。".into());
+            }
             let dependencies = serde_json::to_string(&dependencies).map_err(|e| e.to_string())?;
             tx.execute(
                 "INSERT INTO mixed_steps(plan_id,ordinal,kind,dependencies) VALUES (?1,?2,'join',?3)",
@@ -116,62 +151,71 @@ impl ChatStore {
     pub(crate) async fn mixed_plan(&self, id: String) -> Result<Option<MixedPlan>, String> {
         self.run(move |mut conn| {
             let tx = conn.transaction().map_err(db_error)?;
-            let header: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT topic,project FROM mixed_plans WHERE id=?1",
-                    [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(db_error)?;
-            let Some((topic, project)) = header else {
-                return Ok(None);
-            };
-            let mut stmt = tx
-                .prepare("SELECT * FROM mixed_step_view WHERE plan_id=?1 ORDER BY ordinal")
-                .map_err(db_error)?;
-            let steps = stmt
-                .query_map([&id], |r| {
-                    let json: String = r.get("dependencies")?;
-                    Ok(MixedStep {
-                        ordinal: r.get("ordinal")?,
-                        kind: r.get("kind")?,
-                        state: r.get("state")?,
-                        host: r.get("host")?,
-                        workdir: r.get("workdir")?,
-                        helper: r.get("helper")?,
-                        dependencies: serde_json::from_str(&json).map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                r.as_ref().column_index("dependencies").unwrap_or(0),
-                                rusqlite::types::Type::Text,
-                                Box::new(e),
-                            )
-                        })?,
-                        operation: r.get("operation")?,
-                        reason: r.get("reason")?,
-                        evidence: r.get("evidence")?,
-                        exit_code: r.get("exit_code")?,
-                    })
-                })
-                .map_err(db_error)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(db_error)?;
-            Ok(Some(MixedPlan {
-                id,
-                topic,
-                project,
-                steps,
-            }))
+            read_plan(&tx, &id)
         })
         .await
     }
+}
 
+pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, String> {
+    let header: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT topic,project,coalesce(goal,topic) FROM mixed_plans WHERE id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    let Some((topic, project, goal)) = header else {
+        return Ok(None);
+    };
+    let mut stmt = tx
+        .prepare("SELECT * FROM mixed_step_view WHERE plan_id=?1 ORDER BY ordinal")
+        .map_err(db_error)?;
+    let steps = stmt
+        .query_map([&id], |r| {
+            let json: String = r.get("dependencies")?;
+            Ok(MixedStep {
+                ordinal: r.get("ordinal")?,
+                kind: r.get("kind")?,
+                state: r.get("state")?,
+                host: r.get("host")?,
+                workdir: r.get("workdir")?,
+                helper: r.get("helper")?,
+                dependencies: serde_json::from_str(&json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        r.as_ref().column_index("dependencies").unwrap_or(0),
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+                operation: r.get("operation")?,
+                reason: r.get("reason")?,
+                evidence: r.get("evidence")?,
+                exit_code: r.get("exit_code")?,
+            })
+        })
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)?;
+    Ok(Some(MixedPlan {
+        id: id.to_owned(),
+        goal,
+        topic,
+        project,
+        steps,
+    }))
+}
+
+impl ChatStore {
     pub(crate) async fn mixed_pending(&self) -> Result<Vec<MixedWork>, String> {
         self.run(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT s.*,p.topic,p.project FROM mixed_steps s JOIN mixed_plans p ON s.plan_id=p.id
                  WHERE s.kind<>'join' AND s.operation IS NULL AND s.state IN ('waiting','running')
-                   AND s.next_poll<=unixepoch() ORDER BY s.next_poll,s.rowid LIMIT 32",
+                   AND s.next_poll<=unixepoch()
+                   AND (s.plan_id,s.ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps)
+                   ORDER BY s.next_poll,s.rowid LIMIT 32",
             ).map_err(db_error)?;
             let rows = stmt.query_map([], |r| Ok(MixedWork {
                 plan_id: r.get("plan_id")?,
@@ -196,7 +240,7 @@ impl ChatStore {
             conn.query_row(
                 "UPDATE mixed_steps SET state='running',lease=lower(hex(randomblob(16))),next_poll=unixepoch()+60
                  WHERE plan_id=?1 AND ordinal=?2 AND kind='literature' AND state IN ('waiting','running')
-                   AND next_poll<=unixepoch() RETURNING lease",
+                   AND next_poll<=unixepoch() AND (plan_id,ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps) RETURNING lease",
                 params![id, ordinal], |row| row.get(0),
             ).optional().map_err(db_error)
         }).await
@@ -250,7 +294,8 @@ impl ChatStore {
             let branch: Option<(String, String, String)> = tx.query_row(
                 "UPDATE mixed_steps SET operation=lower(hex(randomblob(16))),reason=?1
                  WHERE plan_id=?2 AND ordinal=?3 AND kind='metrics' AND state='waiting' AND operation IS NULL
-                   AND host=?4 AND helper=?5 RETURNING operation,child_id,workdir",
+                   AND host=?4 AND helper=?5 AND (plan_id,ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps)
+                   RETURNING operation,child_id,workdir",
                 params![binding.reason, id, ordinal, binding.host, binding.helper],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional().map_err(db_error)?;

@@ -5,6 +5,75 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn chat_answers_only_the_current_plan_question_and_replays_its_receipt() {
+    use kagent_core::agent::decision::{Proposal, Slot};
+    const REPLY: &str = "00000000-0000-4000-8000-000000000002";
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    let created = chat.record_research_plan(REQUEST_ID, "科研计划", "已登记".into());
+    let model =
+        serde_json::from_value(serde_json::json!({"provider":"openai","model":"planner"})).unwrap();
+    store
+        .reserve_mixed_with_decision(
+            revision,
+            chat,
+            created,
+            "graph learning".into(),
+            "project".into(),
+            vec![("node-a".into(), "/lab".into(), "helper.py".into())],
+            "比较实验".into(),
+            Some((model, 3)),
+            vec!["accuracy".into()],
+        )
+        .await
+        .unwrap();
+    let claim = store.decision_claim().await.unwrap().unwrap();
+    store
+        .decision_apply(
+            &claim,
+            Ok(Proposal::Clarify {
+                slot: Slot::Unit,
+                question: "准确率单位是什么？".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: Some("project"),
+        },
+    };
+    let revision = store
+        .decision_view(REQUEST_ID.into())
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    let stale = format!("回答澄清 {REQUEST_ID} {}：百分数", revision - 1);
+    assert!(respond(&agent, &stale, Some(REPLY)).await.is_err());
+    let answer = format!("回答澄清 {REQUEST_ID} {revision}：百分数");
+    let receipt = respond(&agent, &answer, Some(REPLY)).await.unwrap();
+    assert_eq!(
+        respond(&agent, &answer, Some(REPLY)).await.unwrap().answer,
+        receipt.answer
+    );
+    assert_eq!(store.load().await.unwrap().1.history().len(), 2);
+    let report = respond(&agent, &format!("任务结果 {REQUEST_ID}"), None)
+        .await
+        .unwrap();
+    assert!(report.answer.contains("单位 · 百分数") && report.answer.contains("已用 1 / 3 轮"));
+    assert!(store.jobs(false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn chat_creates_and_recovers_one_research_plan_before_remote_nodes_are_online() {
     let data = tempfile::tempdir().unwrap();
     let store = ChatStore::new(data.path().into());

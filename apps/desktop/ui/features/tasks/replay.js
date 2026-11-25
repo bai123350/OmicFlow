@@ -62,7 +62,8 @@
   }
 
   function showPlan(data) {
-    summary.textContent = [data.topic, data.phase + " · " + data.task_id, data.project].join("\n");
+    summary.textContent = [data.goal || data.topic, data.phase + " · " + data.task_id, data.project].join("\n");
+    window.OmicFlowDecisions.show(data, () => load(true));
     const labels = {literature:"本机书目检索", metrics:"远端实验指标", join:"汇总研究证据"};
     const states = {waiting:"等待", queued:"已排队", starting:"正在启动", running:"运行中",
       unknown:"待核对", succeeded:"已完成", failed:"失败", blocked:"受阻"};
@@ -100,7 +101,11 @@
       if (mixed) {
         items.replaceChildren();
         showPlan(data);
-        if (data.steps.some(step => !["succeeded","failed","blocked"].includes(step.state))) {
+        const managed = data.decision && data.decision.model.provider !== "local";
+        const deciding = managed && ["ready","thinking","waiting_evidence","needs_clarification"].includes(data.decision.status);
+        const running = data.steps.some(step => (!managed || data.decision.approved.includes(step.ordinal)) &&
+          !["succeeded","failed","blocked"].includes(step.state));
+        if (deciding || running) {
           timer = setTimeout(() => { if (dialog.open) load(true); }, 4000);
         }
         return;
@@ -119,6 +124,7 @@
   }
 
   function openTask(id, isPlan = false) {
+    window.OmicFlowDecisions.hide();
     if (dialog.open && !task) listPage = page;
     else if (!dialog.open) listPage = 1;
     task = id;
@@ -134,7 +140,7 @@
   previous.addEventListener("click", () => { page--; load(); });
   next.addEventListener("click", () => { page++; load(); });
   get("task-history-close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", () => { if (!dialog.open) { ++request; clearTimeout(timer); } });
+  dialog.addEventListener("close", () => { if (!dialog.open) { ++request; clearTimeout(timer); window.OmicFlowDecisions.hide(); } });
   function leave() { if (dialog.open) dialog.close(); }
   document.addEventListener("kagent:workspace-left", leave);
   document.addEventListener("kagent:project-opened", leave);

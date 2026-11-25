@@ -40,30 +40,27 @@ pub fn source_urls(steps: &[MixedStep]) -> Vec<String> {
 }
 
 /// Accept only a complete metrics helper summary. A bounded log tail can start mid-row.
-fn metrics_summary(output: &str) -> bool {
+fn numeric_columns(output: &str) -> Option<HashSet<&str>> {
     // The job adapter can combine stderr and stdout and bound each stream's
     // tail. Accept a single untruncated stdout frame or the raw helper output.
     let stdout = output.strip_prefix("[stdout] ").unwrap_or(output);
     let mut lines = stdout.lines();
-    let Some(rows) = lines
+    let rows = lines
         .next()
         .and_then(|h| h.strip_prefix("metrics.csv · "))
         .and_then(|h| h.strip_suffix(" 行数据"))
-        .and_then(|n| n.parse::<u64>().ok())
-    else {
-        return false;
-    };
-    let mut found = false;
+        .and_then(|n| n.parse::<u64>().ok())?;
+    let mut numeric = HashSet::new();
+    let mut labels = HashSet::new();
     for line in lines {
-        if line
-            .strip_suffix(": 跳过（文本、非有限值或全为空值）")
-            .is_some_and(|s| !s.is_empty())
+        if let Some(skipped) = line.strip_suffix(": 跳过（文本、非有限值或全为空值）")
         {
+            if skipped.is_empty() || !labels.insert(skipped) {
+                return None;
+            }
             continue;
         }
-        let Some((label, rest)) = line.rsplit_once(": n=") else {
-            return false;
-        };
+        let (label, rest) = line.rsplit_once(": n=")?;
         let mut fields = rest.split(", ");
         let n = fields.next().and_then(|n| n.parse::<u64>().ok());
         let mut number = |key| {
@@ -74,34 +71,39 @@ fn metrics_summary(output: &str) -> bool {
                 .ok()
                 .filter(|v| v.is_finite())
         };
-        let (Some(mean), Some(min), Some(max)) = (number("mean="), number("min="), number("max="))
-        else {
-            return false;
-        };
+        let (mean, min, max) = (number("mean=")?, number("min=")?, number("max=")?);
         if label.is_empty()
+            || !labels.insert(label)
             || !n.is_some_and(|n| n > 0 && n <= rows)
             || min > mean
             || mean > max
             || fields.next().is_some()
         {
-            return false;
+            return None;
         }
-        found = true;
+        numeric.insert(label);
     }
-    found
+    (!numeric.is_empty()).then_some(numeric)
 }
 
-fn has_evidence(step: &MixedStep) -> bool {
+pub fn verified_metric_labels(step: &MixedStep) -> Option<HashSet<&str>> {
+    if step.kind != "metrics"
+        || step.state != "succeeded"
+        || step.exit_code != Some(0)
+        || !step.operation.as_ref().is_some_and(|op| !op.is_empty())
+    {
+        return None;
+    }
+    numeric_columns(&step.evidence)
+}
+
+pub fn has_evidence(step: &MixedStep) -> bool {
     if step.state != "succeeded" {
         return false;
     }
     match step.kind.as_str() {
         "literature" => doi_urls(step).next().is_some(),
-        "metrics" => {
-            step.exit_code == Some(0)
-                && step.operation.as_ref().is_some_and(|op| !op.is_empty())
-                && metrics_summary(&step.evidence)
-        }
+        "metrics" => verified_metric_labels(step).is_some(),
         _ => false,
     }
 }
@@ -134,6 +136,12 @@ fn branches_and_join(steps: &[MixedStep]) -> Option<(Vec<&MixedStep>, &MixedStep
 }
 
 /// Execution success and the availability of source evidence are separate decisions.
+pub fn verified_complete(steps: &[MixedStep]) -> bool {
+    branches_and_join(steps).is_some_and(|(branches, join)| {
+        join.state == "succeeded" && branches.iter().all(|step| has_evidence(step))
+    })
+}
+
 pub fn phase(steps: &[MixedStep]) -> &'static str {
     let Some((branches, join)) = branches_and_join(steps) else {
         return "待核实";
@@ -205,7 +213,10 @@ fn state_label(state: &str) -> &'static str {
 
 /// Report the original evidence for each bound step, even when another branch is offline.
 pub fn report(task_id: &str, query: &str, steps: &[MixedStep]) -> String {
-    let mut text = format!("跨节点研究 · {task_id}\n{query}\n{}", phase(steps));
+    let mut text = format!(
+        "跨节点研究 · {task_id}\n{query}\n证据采集 · {}",
+        phase(steps)
+    );
     for step in steps {
         match step.kind.as_str() {
             "literature" => {

@@ -182,21 +182,30 @@ impl ModelPicker {
         store: &ChatStore,
         selection: ModelSelection,
     ) -> Result<ModelSelection, String> {
-        super::validate_selection(&selection)?;
+        self.require_known(store, &selection).await?;
+        store.save_model(selection, false).await
+    }
+
+    pub(crate) async fn require_known(
+        &self,
+        store: &ChatStore,
+        selection: &ModelSelection,
+    ) -> Result<(), String> {
+        super::validate_selection(selection)?;
         let known = self
             .catalog
             .lock()
             .expect("model catalog poisoned")
             .options
             .iter()
-            .any(|option| option.selection == selection);
+            .any(|option| &option.selection == selection);
         if !known
-            && !store.added_models().await?.contains(&selection)
-            && store.saved_model().await?.as_ref() != Some(&selection)
+            && !store.added_models().await?.contains(selection)
+            && store.saved_model().await?.as_ref() != Some(selection)
         {
             return Err("模型不在可选列表中，请刷新后重试。".into());
         }
-        store.save_model(selection, false).await
+        Ok(())
     }
 
     pub async fn add(

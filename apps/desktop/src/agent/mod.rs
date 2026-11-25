@@ -1,3 +1,4 @@
+pub(crate) mod decision;
 mod diagnosis;
 pub(crate) mod dispatcher;
 pub(crate) mod memory;

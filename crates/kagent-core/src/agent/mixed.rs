@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::IpAddr};
 
 mod report;
-pub use report::{phase, report, source_urls};
+pub use report::{
+    has_evidence, phase, report, source_urls, verified_complete, verified_metric_labels,
+};
 #[cfg(test)]
 mod tests;
 
-const HELP: &str = "请在「跨节点研究：」后写公开文献检索词，再逐项写已登记的 Linux 主机和实验绝对路径，用分号或换行分隔。例如「跨节点研究：图神经网络评测；node-a /srv/a；node-b /srv/b」。";
+const HELP: &str = "请用分号或换行分隔目标、检索词、指标列和已登记的主机目录。例如「科研计划：比较实验准确率；文献：图分类评测；指标：accuracy；node-a /srv/a；node-b /srv/b」。也可以使用「跨节点研究：图分类评测；node-a /srv/a」。";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RemoteTarget {
@@ -19,7 +21,9 @@ pub struct RemoteTarget {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MixedPlan {
+    pub goal: String,
     pub query: String,
+    pub required_metrics: Vec<String>,
     pub targets: Vec<RemoteTarget>,
 }
 
@@ -47,15 +51,19 @@ pub fn parse(input: &str) -> Option<Result<MixedPlan, String>> {
         .find_map(|prefix| input.strip_prefix(prefix))
         .unwrap_or(input)
         .trim_start();
-    let rest = input.strip_prefix("跨节点研究")?;
+    let (rest, has_goal) = if let Some(rest) = input.strip_prefix("科研计划") {
+        (rest, true)
+    } else {
+        (input.strip_prefix("跨节点研究")?, false)
+    };
     match rest.trim_start().strip_prefix([':', '：']) {
-        Some(arguments) => Some(parse_arguments(arguments)),
+        Some(arguments) => Some(parse_arguments(arguments, has_goal)),
         None if rest.is_empty() || rest.starts_with(char::is_whitespace) => Some(Err(HELP.into())),
         None => None,
     }
 }
 
-fn parse_arguments(arguments: &str) -> Result<MixedPlan, String> {
+fn parse_arguments(arguments: &str, has_goal: bool) -> Result<MixedPlan, String> {
     // Treat CRLF and LF alike before checking field contents for control characters.
     let arguments = arguments.replace("\r\n", "\n");
     if arguments.chars().any(|c| c.is_control() && c != '\n') {
@@ -65,7 +73,20 @@ fn parse_arguments(arguments: &str) -> Result<MixedPlan, String> {
         .trim_start()
         .split([';', '；', '\n'])
         .map(str::trim);
-    let query = clauses.next().unwrap_or_default();
+    let first = clauses.next().unwrap_or_default();
+    let query = if has_goal {
+        if first.is_empty() || first.chars().count() > 512 {
+            return Err("请用 1 至 512 个字符说明科研目标。".into());
+        }
+        clauses
+            .next()
+            .and_then(|part| part.strip_prefix("文献"))
+            .and_then(|part| part.trim_start().strip_prefix([':', '：']))
+            .map(str::trim)
+            .ok_or("请在科研目标后单独填写「文献：公开检索词」，然后填写服务器和实验目录。")?
+    } else {
+        first
+    };
     let Some(LocalResearch::LiteratureSearch(query)) =
         research::parse(&format!("检索文献：{query}"))
     else {
@@ -73,9 +94,28 @@ fn parse_arguments(arguments: &str) -> Result<MixedPlan, String> {
             "请只填写可发送给 Crossref 的公开书目检索词，服务器和目录写在分号之后。".into(),
         );
     };
+    let mut clauses = clauses.filter(|clause| !clause.is_empty()).peekable();
+    let mut required_metrics = Vec::new();
+    if has_goal {
+        if let Some(names) = clauses
+            .peek()
+            .and_then(|clause| clause.strip_prefix("指标"))
+            .and_then(|tail| tail.trim_start().strip_prefix([':', '：']))
+        {
+            for field in names.split([',', '，', '、']).map(str::trim) {
+                if field.is_empty() || field.chars().count() > 100 || required_metrics.len() >= 16 {
+                    return Err("请填写 1 至 16 个实验指标列名，以逗号分隔。".into());
+                }
+                if !required_metrics.iter().any(|name| name == field) {
+                    required_metrics.push(field.to_owned());
+                }
+            }
+            clauses.next();
+        }
+    }
     let mut targets = Vec::new();
     let mut hosts = HashSet::new();
-    for clause in clauses.filter(|clause| !clause.is_empty()) {
+    for clause in clauses {
         let (host, path) = clause.split_once(char::is_whitespace).ok_or(HELP)?;
         let path = path.trim_start();
         let path = match path.chars().next() {
@@ -105,7 +145,12 @@ fn parse_arguments(arguments: &str) -> Result<MixedPlan, String> {
     if targets.is_empty() {
         return Err(HELP.into());
     }
-    Ok(MixedPlan { query, targets })
+    Ok(MixedPlan {
+        goal: first.to_owned(),
+        query,
+        required_metrics,
+        targets,
+    })
 }
 
 fn remote_host(alias: &str) -> bool {

@@ -1,0 +1,183 @@
+use super::*;
+use crate::storage::jobs::Binding;
+use std::sync::Mutex;
+
+const ID: &str = "cross-node-decision";
+const GOAL: &str = "Review measurement evidence";
+const TOPIC: &str = "graph benchmarking";
+const DIR: &str = "/private/experiment/path";
+const SOURCE: &str =
+    "Crossref 书目检索 · 1 条结果\n\n1. Private title\nDOI：https://doi.org/10.1234/metrics";
+
+struct Witness {
+    next: Value,
+    requests: Mutex<Vec<(ModelSelection, Value)>>,
+}
+
+impl Witness {
+    fn returning(next: Value) -> Self {
+        Self {
+            next,
+            requests: Mutex::default(),
+        }
+    }
+}
+
+impl DecisionProvider for Witness {
+    async fn propose(
+        &self,
+        goal: &str,
+        context: Value,
+        model: &ModelSelection,
+    ) -> Result<Proposal, String> {
+        assert_eq!(goal, GOAL);
+        assert_eq!(context["topic"], TOPIC);
+        let sent = context.to_string();
+        for private in [
+            DIR,
+            "private-host",
+            "Private title",
+            "remote/helper.py",
+            "10.1234/metrics",
+            "private-stderr",
+        ] {
+            assert!(
+                !sent.contains(private),
+                "unexpected private field: {private}"
+            );
+        }
+        self.requests.lock().unwrap().push((model.clone(), context));
+        serde_json::from_value(self.next.clone()).map_err(|_| "invalid proposal".into())
+    }
+}
+
+fn model(id: &str) -> ModelSelection {
+    serde_json::from_value(
+        json!({"provider":"custom","model":id,"base_url":"http://127.0.0.1:8080/v1/"}),
+    )
+    .unwrap()
+}
+
+async fn reserve(store: &ChatStore, budget: u32) {
+    let (revision, mut chat) = store.load().await.unwrap();
+    let turn = chat.record_research_plan(ID, "科研计划", "已登记".into());
+    store
+        .reserve_mixed_with_decision(
+            revision,
+            chat,
+            turn,
+            TOPIC.into(),
+            "C:/private-project".into(),
+            vec![("private-host".into(), DIR.into(), "remote/helper.py".into())],
+            GOAL.into(),
+            Some((model("planner-a"), budget)),
+            vec!["accuracy".into()],
+        )
+        .await
+        .unwrap();
+}
+
+async fn run_one(store: &ChatStore, provider: &Witness) {
+    let claim = store
+        .decision_claim()
+        .await
+        .unwrap()
+        .expect("new research decision");
+    assert!(evaluate(store, claim, provider).await.unwrap());
+}
+
+#[tokio::test]
+async fn clarification_switch_and_failed_artifact_preserve_evidence_and_rounds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    reserve(&store, 10).await;
+    let select_local = Witness::returning(json!({"action":"plan","steps":[1]}));
+    run_one(&store, &select_local).await;
+    assert!(store.decision_claim().await.unwrap().is_none());
+    let token = store
+        .mixed_claim_local(ID.into(), 1)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .mixed_local_result(ID.into(), 1, token, Ok(SOURCE.into()))
+        .await
+        .unwrap();
+    let clarify = Witness::returning(
+        json!({"action":"clarify","slot":"metric_definition","question":"How is accuracy defined?"}),
+    );
+    run_one(&store, &clarify).await;
+    assert_eq!(clarify.requests.lock().unwrap()[0].1["citation_count"], 1);
+    let reopened = ChatStore::new(tmp.path().into());
+    assert!(reopened.decision_claim().await.unwrap().is_none());
+    let (_, decision) = reopened
+        .mixed_plan_with_decision(ID.into())
+        .await
+        .unwrap()
+        .unwrap();
+    let view = decision.unwrap();
+    assert_eq!(view.checkpoint.rounds, 2);
+    let answered = reopened
+        .decision_answer(ID.into(), view.revision, "Macro-average".into())
+        .await
+        .unwrap();
+    reopened
+        .decision_select_model(ID.into(), answered.revision, model("planner-b"), 10)
+        .await
+        .unwrap();
+    let remote = Witness::returning(json!({"action":"plan","steps":[2]}));
+    run_one(&reopened, &remote).await;
+    {
+        let req = remote.requests.lock().unwrap();
+        assert_eq!(req[0].0, model("planner-b"));
+        assert_eq!(req[0].1["answers"]["metric_definition"], "Macro-average");
+        assert_eq!(req[0].1["citation_count"], 1);
+    }
+    assert!(reopened.decision_claim().await.unwrap().is_none());
+    reopened
+        .mixed_remote_ready(
+            ID.into(),
+            2,
+            Binding {
+                host: "private-host".into(),
+                helper: "remote/helper.py".into(),
+                fingerprint: "a".repeat(64),
+                reason: "private-stderr".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let job = reopened
+        .jobs_for_request(ID.into())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(reopened.claim(job.operation.clone()).await.unwrap());
+    reopened
+        .reject(job.operation.clone(), "private-stderr".into())
+        .await
+        .unwrap();
+    let finish = Witness::returning(json!({"action":"finish"}));
+    run_one(&reopened, &finish).await;
+    assert_eq!(
+        finish.requests.lock().unwrap()[0].1["steps"][1]["missing_fields"],
+        json!(["accuracy"])
+    );
+    run_one(&reopened, &finish).await;
+    assert!(reopened.decision_claim().await.unwrap().is_none());
+    let (plan, view) = reopened
+        .mixed_plan_with_decision(ID.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        view.unwrap().checkpoint.status,
+        kagent_core::agent::decision::DecisionStatus::NoProgress
+    );
+    assert_eq!(plan.steps[0].evidence, SOURCE);
+    assert_eq!(
+        plan.steps[1].operation.as_deref(),
+        Some(job.operation.as_str())
+    );
+}

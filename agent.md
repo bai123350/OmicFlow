@@ -225,6 +225,8 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 ## 跨节点科研计划
 
+0.3 支持 `科研计划：比较两组实验；文献：graph classification benchmarks；指标：accuracy；node-a /srv/a；node-b /srv/b`。每个计划冻结本次轮数上限，默认 10。模型每轮可以提出一批原合同中的步骤、就数据集等条件提问，或申请结束。工作者根据 SQLite 领取步骤，轮询和终端输出不触发新推理。Rust 按原作业编号核对远端目录、退出回执及必需数值列，同时核对本机取得的 DOI。换模型、回答澄清和重开桌面都沿用原任务。[决策状态机](crates/kagent-core/src/agent/decision.rs) · [数据库与兼容迁移](architecture/agent/storage/current.md)
+
 工作台可发送 `跨节点研究：图神经网络评测；node-a /srv/a；node-b /srv/b`。每个远端分支绑定提交时已添加的 SSH 主机、辅助程序及该机上的独立实验目录。本机检索 Crossref，其余分支等各自的采样及目录预检通过后读取 `metrics.csv`。已领取的操作按原编号核对。打开对话回执上的「研究计划」，可以跟踪步骤依赖和原始证据；发送「任务结果」可把当前报告记入对话。[研究计划与回执](apps/desktop/src/agent/plans.rs) · [快速开始](apps/desktop/WINDOWS.md)
 
 ## Git 提交约定

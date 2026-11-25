@@ -31,6 +31,29 @@ fn binds_literature_terms_and_independent_directories() {
 }
 
 #[test]
+fn keeps_the_research_question_out_of_the_public_bibliography_query() {
+    let plan = parse(
+        "科研计划：比较两组实验的准确率；文献：graph benchmarks；指标：accuracy, F1；node-a /lab",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(plan.goal, "比较两组实验的准确率");
+    assert_eq!(plan.query, "graph benchmarks");
+    assert_eq!(plan.required_metrics, ["accuracy", "F1"]);
+    assert!(
+        parse("科研计划：比较准确率；文献：图学习；指标：；node-a /lab")
+            .unwrap()
+            .is_err()
+    );
+    assert!(parse("科研计划：比较准确率；node-a /lab").unwrap().is_err());
+    assert!(
+        parse("科研计划：比较准确率；文献：/private/path；node-a /lab")
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[test]
 fn rejects_ambiguous_or_local_bindings_and_private_queries() {
     for arguments in [
         "",

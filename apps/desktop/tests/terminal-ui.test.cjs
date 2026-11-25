@@ -205,7 +205,7 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
-    if (name === "list_task_runs" || name === "task_replay" || name === "research_plan") {
+    if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model"].includes(name)) {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
     if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
@@ -762,6 +762,17 @@ async function checkFirstRun() {
   const setLimit = value => { limit.value = value; limit.dispatchEvent(new Event("input")); };
   check(!sel("#review-budget").hidden && sel("#review-default").textContent.includes("6") && !limit.value,
     "the model-backed draft shows the effective application default");
+  const literatureDraft = input.value;
+  input.value = "科研计划：核对两个实验；文献：图学习；指标：accuracy；node-a /lab";
+  input.dispatchEvent(new Event("input"));
+  setLimit("7");
+  sel("#chat-send").click();
+  const planned = window.chatRequests.shift();
+  check(planned.maxIterations === 7 && planned.modelSelection.provider === "deepseek",
+    "a research plan freezes the displayed task budget and model when sent");
+  planned.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
+  input.value = literatureDraft;
+  input.dispatchEvent(new Event("input"));
   checkWorkspace("iterative research budget visible");
   const sendBox = sel("#chat-send").getBoundingClientRect();
   check(sendBox.height > 0 && sendBox.bottom <= innerHeight && limit.getBoundingClientRect().width > 0,
@@ -1380,16 +1391,43 @@ async function exerciseChat() {
   const planRead = window.replayReads.shift();
   check(planRead.name === "research_plan" && planRead.taskId === "research-one", "select mixed research by its parent identity");
   const validDoi = "https://doi.org/10.1234/paper";
-  planRead.resolve({topic:"图学习",phase:"等待节点",task_id:"research-one",project:"project A",steps:[
+  const planFixture = {goal:"比较图学习实验",topic:"图学习",phase:"等待澄清",task_id:"research-one",project:"project A",
+    decision:{model:{provider:"custom",model:"planner"},revision:4,rounds:2,limit:9,status:"needs_clarification",
+      approved:[1],detail:"请核对指标",question:{slot:"unit",question:"指标单位是什么？"}},steps:[
     {ordinal:1,kind:"literature",state:"succeeded",dependencies:[]},
     {ordinal:2,kind:"metrics",state:"waiting",host:"node-a",workdir:"/<img>",reason:"等待主机",dependencies:[]},
     {ordinal:3,kind:"join",state:"waiting",dependencies:[1,2]}
-  ],report:"书目\nDOI：" + validDoi + "\n实验日志\nDOI：https://doi.org/10.1234/untrusted",source_urls:[validDoi]});
+  ],report:"书目\nDOI：" + validDoi + "\n实验日志\nDOI：https://doi.org/10.1234/untrusted",source_urls:[validDoi]};
+  planRead.resolve(planFixture);
   await settle();
   check(items.textContent.includes("依赖步骤 1、2") && items.textContent.includes("node-a") && !items.querySelector("img") &&
     items.querySelectorAll(".doi-source").length === 1 && sel("#task-history-next").hidden,
     "show bound branches and verified literature separately from untrusted metrics");
+  const answerField = sel("#plan-answer");
+  check(sel("#plan-rounds").textContent.includes("2 / 9") && sel("#plan-question").textContent === "指标单位是什么？",
+    "show the persisted round budget and the current research question");
+  answerField.value = "百分数";
+  answerField.dispatchEvent(new Event("input"));
+  sel("#task-history-reload").click();
+  window.replayReads.shift().resolve(planFixture); await settle();
+  check(answerField.value === "百分数", "same-revision refresh preserves an unsent clarification");
+  sel("#plan-answer-form").requestSubmit();
+  const submitAnswer = window.replayReads.shift();
+  check(submitAnswer.name === "answer_research_question" && submitAnswer.taskId === "research-one" &&
+    submitAnswer.expectedRevision === 4 && submitAnswer.answer === "百分数", "bind clarification to the displayed plan revision");
+  submitAnswer.resolve(); await settle();
+  const answered = {...planFixture, decision:{...planFixture.decision,revision:5,status:"ready",question:null}};
+  window.replayReads.shift().resolve(answered); await settle();
+  check(sel("#plan-answer-form").hidden && answerField.value === "", "close the answered question after its receipt");
+  const taskModel = sel("#plan-model");
+  taskModel.value = Array.from(taskModel.options).find(option => JSON.parse(option.value).provider === "local").value;
+  taskModel.dispatchEvent(new Event("change"));
+  sel("#plan-model-form").requestSubmit();
+  const switchModel = window.replayReads.shift();
+  check(switchModel.name === "select_research_model" && switchModel.taskId === "research-one" &&
+    switchModel.expectedRevision === 5 && switchModel.selection.provider === "local", "switch the selected task's model at its current revision");
   sel("#task-history-back").click();
+  switchModel.resolve(); await settle();
   window.replayReads.shift().resolve({tasks:[{id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1}],has_more:false});
   await settle();
   items.querySelector("button").click();

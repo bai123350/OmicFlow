@@ -1,0 +1,120 @@
+//! Schedule model calls only for durably claimed research decisions.
+use crate::{
+    models::{self, ModelSelection},
+    storage::{chat::ChatStore, decision::DecisionClaim},
+};
+use kagent_core::agent::{
+    decision::{missing_metrics, Proposal},
+    mixed::{has_evidence, source_urls},
+};
+use serde_json::{json, Value};
+use std::{future::Future, time::Duration};
+use tokio::task::JoinSet;
+
+trait DecisionProvider: Sync {
+    fn propose(
+        &self,
+        goal: &str,
+        context: Value,
+        selected: &ModelSelection,
+    ) -> impl Future<Output = Result<Proposal, String>> + Send;
+}
+
+struct DesktopProvider;
+impl DecisionProvider for DesktopProvider {
+    async fn propose(
+        &self,
+        goal: &str,
+        context: Value,
+        selected: &ModelSelection,
+    ) -> Result<Proposal, String> {
+        models::decision::propose(goal, context, selected).await
+    }
+}
+
+fn evidence_context(claim: &DecisionClaim) -> Value {
+    // Hosts, directories, raw receipts, provider secrets and terminal output stay in the workbench.
+    let missing = missing_metrics(&claim.steps, &claim.state.required_metrics);
+    let steps = claim
+        .steps
+        .iter()
+        .map(|step| {
+            let missing_fields: Vec<_> = missing
+                .iter()
+                .filter(|(ordinal, _)| *ordinal == step.ordinal)
+                .map(|(_, field)| field.as_str())
+                .collect();
+            let artifact = has_evidence(step);
+            let verified_fields: Vec<_> = claim
+                .state
+                .required_metrics
+                .iter()
+                .filter(|field| {
+                    step.kind == "metrics" && artifact && !missing_fields.contains(&field.as_str())
+                })
+                .collect();
+            json!({
+                "ordinal":step.ordinal,
+                "kind":step.kind,
+                "state":step.state,
+                "dependencies":step.dependencies,
+                "exit_code":step.exit_code,
+                "artifact_verified":artifact && missing_fields.is_empty(),
+                "verified_fields":verified_fields,
+                "missing_fields":missing_fields,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "topic":claim.topic,
+        "steps":steps,
+        "required_metrics":claim.state.required_metrics,
+        "citation_count":source_urls(&claim.steps).len(),
+        "approved":claim.state.approved,
+        "answers":claim.state.answers,
+        "round":claim.state.rounds,
+        "limit":claim.state.limit,
+        "feedback":claim.state.detail,
+    })
+}
+
+async fn evaluate(
+    store: &ChatStore,
+    claim: DecisionClaim,
+    provider: &impl DecisionProvider,
+) -> Result<bool, String> {
+    let result = provider
+        .propose(&claim.goal, evidence_context(&claim), &claim.selection)
+        .await;
+    store.decision_apply(&claim, result).await
+}
+
+pub(crate) async fn run_worker(store: ChatStore) {
+    let mut running = JoinSet::new();
+    loop {
+        while running.len() < 4 {
+            match store.decision_claim().await {
+                Ok(Some(claim)) => {
+                    let store = store.clone();
+                    running.spawn(async move { evaluate(&store, claim, &DesktopProvider).await });
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    eprintln!("读取科研决策失败：{err}");
+                    break;
+                }
+            }
+        }
+        tokio::select! {
+            Some(result) = running.join_next(), if !running.is_empty() => match result {
+                Ok(Ok(_)) => (),
+                Ok(Err(err)) => eprintln!("保存科研决策失败：{err}"),
+                Err(err) => eprintln!("科研决策已中断：{err}"),
+            },
+            _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

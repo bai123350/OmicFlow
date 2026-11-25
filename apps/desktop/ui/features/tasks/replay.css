@@ -16,6 +16,17 @@
 #task-history-items:not(:empty) { margin-top: 15px; }
 #task-history-items h3 { margin: 8px 0 0; font-size: 14px; }
 #task-history-items .chat-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+#plan-decisions { margin: 15px 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+#plan-decisions header, #plan-model-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#plan-decisions h3 { margin: 0; font-size: 14px; }
+#plan-rounds { margin-left: auto; color: var(--accent); font: 12px var(--mono); }
+#plan-decisions p { font-size: 13px; margin: 6px 0; }
+#plan-model-form label { font-size: 12px; }
+#plan-model-form select { flex: 1; min-width: 100px; max-width: 100%; }
+#plan-answer-form { margin-top: 12px; }
+#plan-answer-form label, #plan-answer { display: block; margin-bottom: 7px; }
+#plan-answer { width: 100%; box-sizing: border-box; resize: vertical; }
+#plan-decision-error { color: var(--warning, #e6ae77); }
 .task-list-item { display: grid; gap: 4px; padding: 10px 12px; text-align: left; overflow-wrap: anywhere; }
 #task-history code { font: 12px/1.5 var(--mono); }
 #task-history small, #task-history code { color: var(--dim); }

@@ -15,6 +15,7 @@
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/agent-run.js" defer></script>
+  <script src="features/tasks/decision.js" defer></script>
   <script src="features/tasks/replay.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
@@ -99,6 +100,23 @@
     </header>
     <div id="task-history-scroll">
       <p id="task-history-summary" role="status"></p>
+      <section id="plan-decisions" hidden aria-labelledby="plan-decision-title">
+        <header><h3 id="plan-decision-title">科研决策</h3><span id="plan-rounds"></span></header>
+        <p id="plan-decision-state"></p>
+        <p id="plan-decision-detail"></p>
+        <p id="plan-approved"></p>
+        <form id="plan-model-form">
+          <label for="plan-model">任务模型</label>
+          <select id="plan-model"></select>
+          <button type="submit" id="plan-model-save">应用到此任务</button>
+        </form>
+        <form id="plan-answer-form" hidden>
+          <label for="plan-answer" id="plan-question"></label>
+          <textarea id="plan-answer" rows="2" placeholder="填写本任务的研究条件" required></textarea>
+          <button type="submit" id="plan-answer-send">提交回答</button>
+        </form>
+        <p id="plan-decision-error" role="alert" hidden></p>
+      </section>
       <div id="task-history-items"></div>
     </div>
     <footer>
@@ -149,10 +167,10 @@
       </section>
       <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
         <h2 id="agent-title">Agent 运行</h2>
-        <p class="section-intro">保存后从下一次文献调研生效。进行中的任务沿用启动时的设置。</p>
+        <p class="section-intro">保存后从下一次文献调研或科研计划生效。进行中的任务沿用启动时的轮数上限。</p>
         <form id="agent-form" class="research-settings-form">
           <fieldset disabled>
-            <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">模型每轮决定继续检索或给出总结。发送调研时可单独调整轮数。</p></div>
+            <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">文献调研和科研计划每次请求模型各计一轮。发送时可调整本次上限。</p></div>
               <input type="number" id="agent-iterations" min="1" max="4294967295" step="1" required aria-describedby="agent-budget-hint"></div>
             <div class="agent-presets" role="group" aria-label="快捷填写迭代轮数">
               <button type="button" data-agent-budget="1">快速 <small>1 轮</small></button>
@@ -412,7 +430,7 @@
                   <button type="button" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
                   <button type="button" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i>迭代调研</button>
                   <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
-                  <button type="button" data-draft="跨节点研究：图神经网络评测；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
+                  <button type="button" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
                   <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看科研任务</button>
                 </div>
               </div>

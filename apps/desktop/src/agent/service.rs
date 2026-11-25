@@ -83,6 +83,25 @@ impl AgentServices for DesktopAgent<'_> {
     ) -> Result<ChatTurn, String> {
         super::plans::submit(self, id, question, plan).await
     }
+    async fn answer_clarification(
+        &self,
+        task: &str,
+        revision: i64,
+        answer: &str,
+        question: &str,
+        request: &str,
+    ) -> Result<ChatTurn, String> {
+        super::plans::validate_answer(answer)?;
+        self.store
+            .decision_answer_chat(
+                task.into(),
+                revision,
+                answer.into(),
+                question.into(),
+                request.into(),
+            )
+            .await
+    }
     async fn dispatch(
         &self,
         id: &str,
