@@ -205,7 +205,7 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
-    if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model","control_research_plan"].includes(name)) {
+    if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model","control_research_plan","export_research_report"].includes(name)) {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
     if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
@@ -1376,6 +1376,8 @@ async function exerciseChat() {
     jobs.querySelectorAll(".receipt-group").length === 1 && jobs.textContent.includes(dispatch.question) &&
     jobs.textContent.includes("node-b"), "group both assignments by the original request and display literal live errors");
   check(!window.evidenceChecks.length, "collapsed receipts must not fetch evidence");
+  window.KagentNavigation.openWorkspace({name:"图谱研究", path:"C:\\Research\\Graphs"});
+  await settle();
   const historyDialog = sel("#task-history");
   const items = sel("#task-history-items");
   sel("#open-task-history").click();
@@ -1392,15 +1394,25 @@ async function exerciseChat() {
   check(planRead.name === "research_plan" && planRead.taskId === "research-one", "select mixed research by its parent identity");
   const validDoi = "https://doi.org/10.1234/paper";
   const metricLine = "accuracy: n=2, mean=0.85, min=0.8, max=0.9";
-  const planFixture = {goal:"比较图学习实验",topic:"图学习",phase:"等待澄清",task_id:"research-one",project:"project A",
+  const measured = {ordinal:2,host:"node-a",stats:{n:2,mean:0.85,min:0.8,max:0.9},unit:"fraction",
+    dataset:"benchmark <img>",dataset_version:"v1",split:"held-out",definition:"correct/total",aggregation:"micro",
+    metrics_sha256:"a".repeat(64),manifest_sha256:"b".repeat(64)};
+  const peerMeasurement = {...measured,ordinal:3,host:"node-b",stats:{n:2,mean:0,min:0,max:0}};
+  const comparisons = [{metric:"accuracy",status:"comparable",reasons:[],rows:[measured,peerMeasurement]},
+    {metric:"F1",status:"incompatible",reasons:["聚合方式不同"],rows:[measured,{...peerMeasurement,aggregation:"macro"}]},
+    {metric:"recall",status:"insufficient",reasons:["步骤 3 缺少口径文件"],rows:[measured,{...peerMeasurement,stats:null}]}];
+  const planFixture = {goal:"比较图学习实验",topic:"图学习",phase:"等待澄清",task_id:"research-one",project:history.state.project.path,
+    comparisons,
     control:{revision:0,state:"active",events:[]}, provenance:[{ordinal:2,kind:"metrics",host:"node-a",workdir:"/<img>",
       operation:"op-a",exit_code:0,verified:false,checks:[{label:"缺少 F1",verified:false}],evidence:metricLine,
-      log_status:"tracking",dropped:2,findings:[{kind:"diagnostic",stream:"stderr",offset:1,end:9,excerpt:"<img>error"}]}],
+      log_status:"tracking",dropped:2,findings:[{kind:"diagnostic",stream:"stderr",offset:1,end:9,excerpt:"<img>error"}]},
+      {ordinal:3,kind:"metrics",host:"node-b",workdir:"/experiment",operation:"op-b",verified:true}],
     decision:{model:{provider:"custom",model:"planner"},revision:4,rounds:2,limit:9,status:"needs_clarification",
       approved:[1],detail:"请核对指标",question:{slot:"unit",question:"指标单位是什么？"}},steps:[
     {ordinal:1,kind:"literature",state:"succeeded",dependencies:[]},
     {ordinal:2,kind:"metrics",state:"waiting",host:"node-a",workdir:"/<img>",reason:"等待主机",dependencies:[]},
-    {ordinal:3,kind:"join",state:"waiting",dependencies:[1,2]}
+    {ordinal:3,kind:"metrics",state:"succeeded",host:"node-b",workdir:"/experiment",operation:"op-b",dependencies:[]},
+    {ordinal:4,kind:"join",state:"waiting",dependencies:[1,2,3]}
   ],report:"书目\nDOI：" + validDoi + "\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine +
       "\nDOI：https://doi.org/10.1234/untrusted\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine,
       report_sources:{2:2,3:2},source_urls:[validDoi]};
@@ -1410,6 +1422,31 @@ async function exerciseChat() {
     items.querySelectorAll(".doi-source").length === 1 && sel("#task-history-next").hidden,
     "show bound branches and verified literature separately from untrusted metrics");
   const metricSource = sel("#plan-source-2");
+  const comparison = sel("#plan-comparison");
+  const metricCards = comparison.querySelectorAll("article");
+  check(!comparison.hidden && metricCards.length === 3 && metricCards[0].textContent.includes("口径一致") &&
+    metricCards[1].textContent.includes("聚合方式不同") && metricCards[2].textContent.includes("步骤 3 缺少口径文件") &&
+    metricCards[0].querySelectorAll("tbody tr")[1].cells[2].textContent === "0" &&
+    metricCards[2].querySelectorAll("tbody tr")[1].cells[2].textContent === "—",
+    "show all comparability outcomes and preserve measured zero separately from missing observations");
+  const records = metricCards[0].querySelector("details");
+  records.open = true;
+  check(records.textContent.includes("a".repeat(64)) && records.textContent.includes("benchmark <img>") && !records.querySelector("img"),
+    "allow inspection of verified dataset, split, metric definition and source file hashes as text");
+  metricCards[0].querySelectorAll(".plan-source-link")[1].click();
+  check(sel("#plan-source-3").open && !metricSource.open, "link the second node to its own original evidence");
+  const exportButton = sel("#plan-export");
+  const exportResult = sel("#plan-export-result");
+  exportButton.click(); exportButton.click();
+  const write = window.replayReads.shift();
+  check(exportButton.disabled && write.name === "export_research_report" && write.taskId === planFixture.task_id &&
+    write.projectPath === history.state.project.path && !window.replayReads.length, "export exactly once for the visible task and project");
+  write.reject("文件夹只读"); await settle();
+  check(!exportButton.disabled && exportResult.textContent.includes("文件夹只读"), "surface write errors and allow retry");
+  exportButton.click();
+  const deliveredPath = history.state.project.path + "/reports/research-delivery.md";
+  window.replayReads.shift().resolve({path:deliveredPath,sha256:"c".repeat(64)}); await settle();
+  check(exportResult.textContent.includes(deliveredPath), "display the actual Markdown file returned by the exporter");
   check(items.querySelectorAll(".plan-source-link").length === 2,
     "copied step headings and identical numeric lines inside untrusted output are never report references");
   [...items.querySelectorAll(".plan-source-link")].find(button => button.textContent === metricLine).click();
@@ -1507,9 +1544,14 @@ async function exerciseChat() {
   window.replayReads.shift().resolve({...cancelling,control:{...cancelling.control,state:"cancelled",revision:5}}); await settle();
   check(sel("#plan-control-state").textContent === "已取消" && !sel("#plan-audit").hidden && !sel("#plan-sources").hidden &&
     sel("#plan-note-box").hidden, "confirmed cancellation keeps provenance and permits no new interventions");
+  exportButton.click();
+  const oldExport = window.replayReads.shift();
   window.OmicFlowTasks.open("archived-plan",true);
-  window.replayReads.shift().resolve({...answered,task_id:"archived-plan",control:{state:"active",revision:3,sealed:true,events:[]}});
+  window.replayReads.shift().resolve({...answered,task_id:"archived-plan",project:"another project",control:{state:"active",revision:3,sealed:true,events:[]}});
   await settle();
+  oldExport.resolve({path:"stale.md",sha256:"d".repeat(64)}); await settle();
+  check(exportButton.disabled && !exportResult.textContent.includes("stale.md") && exportResult.textContent.includes("所属项目"),
+    "prevent cross-project export and suppress a late delivery from the previous task");
   check(sel("#plan-pause").hidden && sel("#plan-cancel").hidden && sel("#plan-note-box").hidden && sel("#plan-model-save").disabled &&
     sel("#plan-control-state").textContent === "已验收", "an accepted archived plan is read-only");
   sel("#task-history-back").click();

@@ -17,7 +17,7 @@ const DISPLAY_LIMIT: usize = 20;
 const BOUNDARY: &str = r#"输入「检索文献：图神经网络」可以按关键词查询 Crossref 书目。输入「在本机的 "C:\papers" 整理文献目录」可以盘点已有文件。计算任务需要分配给远端服务器。"#;
 const SEARCH_USAGE: &str = "请输入一行题名或关键词，例如「检索文献：graph neural networks」，最多 256 个字符。请移除路径、网址或凭据，并单独发送其他任务。";
 
-fn plain_file(metadata: &fs::Metadata) -> bool {
+pub(crate) fn plain_file(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

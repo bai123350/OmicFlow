@@ -32,6 +32,10 @@ impl DecisionProvider for Witness {
     ) -> Result<Proposal, String> {
         assert_eq!(goal, GOAL);
         assert_eq!(context["topic"], TOPIC);
+        assert_eq!(
+            context["comparisons"],
+            json!([{"metric":"accuracy","status":"insufficient"}])
+        );
         let sent = context.to_string();
         for private in [
             DIR,

@@ -1,4 +1,5 @@
 use super::MixedStep;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
@@ -39,8 +40,16 @@ pub fn source_urls(steps: &[MixedStep]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MetricStats {
+    pub n: u64,
+    pub mean: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
 /// Accept only a complete metrics helper summary. A bounded log tail can start mid-row.
-fn numeric_columns(output: &str) -> Option<HashSet<&str>> {
+fn numeric_columns(output: &str) -> Option<BTreeMap<&str, MetricStats>> {
     // The job adapter can combine stderr and stdout and bound each stream's
     // tail. Accept a single untruncated stdout frame or the raw helper output.
     let stdout = output.strip_prefix("[stdout] ").unwrap_or(output);
@@ -50,7 +59,7 @@ fn numeric_columns(output: &str) -> Option<HashSet<&str>> {
         .and_then(|h| h.strip_prefix("metrics.csv · "))
         .and_then(|h| h.strip_suffix(" 行数据"))
         .and_then(|n| n.parse::<u64>().ok())?;
-    let mut numeric = HashSet::new();
+    let mut numeric = BTreeMap::new();
     let mut labels = HashSet::new();
     for line in lines {
         if let Some(skipped) = line.strip_suffix(": 跳过（文本、非有限值或全为空值）")
@@ -62,7 +71,7 @@ fn numeric_columns(output: &str) -> Option<HashSet<&str>> {
         }
         let (label, rest) = line.rsplit_once(": n=")?;
         let mut fields = rest.split(", ");
-        let n = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let n = fields.next()?.parse::<u64>().ok()?;
         let mut number = |key| {
             fields
                 .next()?
@@ -74,19 +83,20 @@ fn numeric_columns(output: &str) -> Option<HashSet<&str>> {
         let (mean, min, max) = (number("mean=")?, number("min=")?, number("max=")?);
         if label.is_empty()
             || !labels.insert(label)
-            || !n.is_some_and(|n| n > 0 && n <= rows)
+            || n == 0
+            || n > rows
             || min > mean
             || mean > max
             || fields.next().is_some()
         {
             return None;
         }
-        numeric.insert(label);
+        numeric.insert(label, MetricStats { n, mean, min, max });
     }
     (!numeric.is_empty()).then_some(numeric)
 }
 
-pub fn verified_metric_labels(step: &MixedStep) -> Option<HashSet<&str>> {
+pub fn verified_metric_stats(step: &MixedStep) -> Option<BTreeMap<&str, MetricStats>> {
     if step.kind != "metrics"
         || step.state != "succeeded"
         || step.exit_code != Some(0)
@@ -95,6 +105,10 @@ pub fn verified_metric_labels(step: &MixedStep) -> Option<HashSet<&str>> {
         return None;
     }
     numeric_columns(&step.evidence)
+}
+
+pub fn verified_metric_labels(step: &MixedStep) -> Option<HashSet<&str>> {
+    Some(verified_metric_stats(step)?.into_keys().collect())
 }
 
 pub fn has_evidence(step: &MixedStep) -> bool {
@@ -198,7 +212,7 @@ pub fn phase(steps: &[MixedStep]) -> &'static str {
     "已完成"
 }
 
-fn state_label(state: &str) -> &'static str {
+pub fn step_state_label(state: &str) -> &'static str {
     match state {
         "waiting" => "等待就绪",
         "queued" => "已排队",
@@ -254,7 +268,7 @@ pub fn report_with_sources(
             _ => continue,
         }
         anchors.insert(line + 2, step.ordinal);
-        write!(text, "\n{}", state_label(&step.state)).unwrap();
+        write!(text, "\n{}", step_state_label(&step.state)).unwrap();
         if !step.reason.is_empty() {
             write!(text, " · {}", step.reason).unwrap();
         }
@@ -282,7 +296,7 @@ pub fn report_with_sources(
         line += text[start..].matches('\n').count();
     }
     if steps.iter().filter(|step| step.kind == "metrics").count() > 1 {
-        text.push_str("\n\n跨机比较待核实。请先核对各实验的数据集、划分、指标单位和平均方式。");
+        text.push_str("\n\n跨机比较需要核对各实验的数据集及版本、划分、指标单位和平均方式。");
     }
     (text, anchors)
 }

@@ -35,6 +35,14 @@ impl DecisionProvider for DesktopProvider {
 fn evidence_context(claim: &DecisionClaim) -> Value {
     // Hosts, directories, raw receipts, provider secrets and terminal output stay in the workbench.
     let missing = missing_metrics(&claim.steps, &claim.state.required_metrics);
+    let comparisons = kagent_core::agent::comparison::compare(
+        &claim.steps,
+        &claim.state.required_metrics,
+        &claim.captures,
+    )
+    .into_iter()
+    .map(|c| json!({"metric": c.metric, "status": c.status}))
+    .collect::<Vec<_>>();
     let steps = claim
         .steps
         .iter()
@@ -69,6 +77,7 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
         "topic":claim.topic,
         "steps":steps,
         "required_metrics":claim.state.required_metrics,
+        "comparisons":comparisons,
         "citation_count":source_urls(&claim.steps).len(),
         "approved":claim.state.approved,
         "answers":claim.state.answers,

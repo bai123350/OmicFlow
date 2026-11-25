@@ -105,5 +105,5 @@
       if (rows.has(id)) return link(id,line);
     };
   }
-  window.OmicFlowProvenance = {show, hide, reportLinks};
+  window.OmicFlowProvenance = {show, hide, reportLinks, link};
 })();

@@ -1,0 +1,422 @@
+//! Compare declared experimental methods only after verifying the original metric receipts.
+use super::mixed::{verified_metric_stats, MetricStats, MixedStep};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricDefinition {
+    pub definition: String,
+    pub unit: String,
+    pub aggregation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperimentManifest {
+    pub schema_version: u32,
+    pub metrics_sha256: String,
+    pub dataset: String,
+    pub dataset_version: String,
+    pub split: String,
+    pub metrics: BTreeMap<String, MetricDefinition>,
+}
+
+fn valid_text(text: &str, limit: usize) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && text.chars().count() <= limit
+        && !text.chars().any(char::is_control)
+}
+
+fn digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl ExperimentManifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1 {
+            return Err("experiment.json 的 schema_version 须为 1。".into());
+        }
+        if !digest(&self.metrics_sha256) {
+            return Err("experiment.json 的 metrics_sha256 无效。".into());
+        }
+        if [&self.dataset, &self.dataset_version, &self.split]
+            .iter()
+            .any(|v| !valid_text(v, 256))
+        {
+            return Err("experiment.json 需填写有效的数据集名称、版本与划分。".into());
+        }
+        if self.metrics.is_empty() || self.metrics.len() > 64 {
+            return Err("experiment.json 需声明 1 至 64 个指标。".into());
+        }
+        for (name, field) in &self.metrics {
+            if !valid_text(name, 100)
+                || [&field.definition, &field.unit, &field.aggregation]
+                    .iter()
+                    .any(|v| !valid_text(v, 256))
+            {
+                return Err("experiment.json 存在无效的指标名称、定义、单位或汇总方式。".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Captured in the same remote run as the numeric summary; old operations may lack this record.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturedExperiment {
+    pub metrics_sha256: String,
+    pub manifest_sha256: Option<String>,
+    pub manifest: Option<ExperimentManifest>,
+    pub issue: Option<String>,
+}
+
+/// Retrieved only after the job, metric step and recorded artifact agree on their binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundExperiment {
+    pub fingerprint: String,
+    pub capture: CapturedExperiment,
+}
+
+impl CapturedExperiment {
+    fn checked_manifest(&self) -> Result<&ExperimentManifest, String> {
+        if let Some(issue) = &self.issue {
+            let reason = match issue.as_str() {
+                "manifest_missing" => "本次作业没有 experiment.json。",
+                "manifest_invalid" => "本次读取的 experiment.json 格式或内容无效。",
+                "metrics_digest_mismatch" => {
+                    "experiment.json 中的 metrics_sha256 与作业实际读取的 metrics.csv 不一致。"
+                }
+                _ => "实验清单读取失败。",
+            };
+            return Err(reason.into());
+        }
+        let manifest = self
+            .manifest
+            .as_ref()
+            .ok_or("本次作业没有取得 experiment.json。")?;
+        if !digest(&self.metrics_sha256) || !self.manifest_sha256.as_deref().is_some_and(digest) {
+            return Err("本次读取缺少有效的 CSV 或清单文件摘要。".into());
+        }
+        manifest.validate()?;
+        if !manifest
+            .metrics_sha256
+            .eq_ignore_ascii_case(&self.metrics_sha256)
+        {
+            return Err(
+                "experiment.json 中的 metrics_sha256 与作业实际读取的 metrics.csv 不一致。".into(),
+            );
+        }
+        Ok(manifest)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonStatus {
+    Comparable,
+    Incompatible,
+    Insufficient,
+}
+
+impl ComparisonStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Comparable => "口径一致",
+            Self::Incompatible => "口径不一致",
+            Self::Insufficient => "证据不足",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComparisonRow {
+    pub ordinal: usize,
+    pub host: String,
+    pub workdir: String,
+    pub operation: Option<String>,
+    pub stats: Option<MetricStats>,
+    pub dataset: Option<String>,
+    pub dataset_version: Option<String>,
+    pub split: Option<String>,
+    pub definition: Option<String>,
+    pub unit: Option<String>,
+    pub aggregation: Option<String>,
+    pub metrics_sha256: Option<String>,
+    pub manifest_sha256: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MetricComparison {
+    pub metric: String,
+    pub status: ComparisonStatus,
+    pub reasons: Vec<String>,
+    pub rows: Vec<ComparisonRow>,
+}
+
+struct Branch<'a> {
+    step: &'a MixedStep,
+    columns: Option<BTreeMap<&'a str, MetricStats>>,
+    binding: Option<&'a BoundExperiment>,
+    manifest: Result<&'a ExperimentManifest, String>,
+}
+
+impl<'a> Branch<'a> {
+    fn read(step: &'a MixedStep, captures: &'a BTreeMap<String, BoundExperiment>) -> Self {
+        let succeeded = step.state == "succeeded"
+            && step.exit_code == Some(0)
+            && !step.host.is_empty()
+            && !step.workdir.is_empty()
+            && step.operation.as_deref().is_some_and(|op| !op.is_empty());
+        let binding = step
+            .operation
+            .as_ref()
+            .filter(|_| succeeded)
+            .and_then(|id| captures.get(id));
+        let manifest = if succeeded {
+            binding
+                .ok_or_else(|| "原作业未保存实验清单与 CSV 摘要。".to_owned())
+                .and_then(|bound| bound.capture.checked_manifest())
+        } else {
+            Err("尚无匹配节点和目录的成功作业回执。".into())
+        };
+        Self {
+            step,
+            columns: if succeeded {
+                verified_metric_stats(step)
+            } else {
+                None
+            },
+            binding,
+            manifest,
+        }
+    }
+
+    fn row(&self, metric: &str, reasons: &mut Vec<String>) -> ComparisonRow {
+        let step = self.step;
+        let prefix = format!("步骤 {}（{}）", step.ordinal, step.host);
+        let stats = self
+            .columns
+            .as_ref()
+            .and_then(|values| values.get(metric))
+            .copied();
+        if stats.is_none() {
+            reasons.push(format!("{prefix}缺少 {metric} 的完整数值统计。"));
+        }
+        let manifest = match &self.manifest {
+            Ok(manifest) => Some(*manifest),
+            Err(problem) => {
+                reasons.push(format!("{prefix}：{problem}"));
+                None
+            }
+        };
+        let field = manifest.and_then(|m| m.metrics.get(metric));
+        if manifest.is_some() && field.is_none() {
+            reasons.push(format!("{prefix}的 experiment.json 没有声明 {metric}。"));
+        }
+        ComparisonRow {
+            ordinal: step.ordinal,
+            host: step.host.clone(),
+            workdir: step.workdir.clone(),
+            operation: step.operation.clone(),
+            stats,
+            dataset: manifest.map(|m| m.dataset.clone()),
+            dataset_version: manifest.map(|m| m.dataset_version.clone()),
+            split: manifest.map(|m| m.split.clone()),
+            definition: field.map(|f| f.definition.clone()),
+            unit: field.map(|f| f.unit.clone()),
+            aggregation: field.map(|f| f.aggregation.clone()),
+            metrics_sha256: self
+                .binding
+                .map(|b| &b.capture.metrics_sha256)
+                .filter(|s| digest(s))
+                .cloned(),
+            manifest_sha256: self
+                .binding
+                .and_then(|b| b.capture.manifest_sha256.as_ref())
+                .filter(|s| digest(s))
+                .cloned(),
+        }
+    }
+}
+
+/// Always display observations in their original step order. Different nodes can legitimately
+/// have different CSV digests. Each digest must match its own manifest, never another node's.
+pub fn compare(
+    steps: &[MixedStep],
+    required: &[String],
+    captures: &BTreeMap<String, BoundExperiment>,
+) -> Vec<MetricComparison> {
+    if required.is_empty() {
+        return vec![];
+    }
+    let branches: Vec<_> = steps
+        .iter()
+        .filter(|s| s.kind == "metrics")
+        .map(|s| Branch::read(s, captures))
+        .collect();
+    let mut hosts = HashSet::new();
+    let mut operations = HashSet::new();
+    let mut ordinals = HashSet::new();
+    let unique = branches.iter().all(|b| {
+        hosts.insert(b.step.host.to_ascii_lowercase())
+            && ordinals.insert(b.step.ordinal)
+            && b.step
+                .operation
+                .as_ref()
+                .is_none_or(|id| operations.insert(id))
+    });
+    let mut reasons = Vec::new();
+    if branches.len() < 2 {
+        reasons.push("跨机比较需要至少两台已绑定的实验节点。".into());
+    }
+    if !unique {
+        reasons.push("实验节点、步骤或原作业编号重复，请核对原任务绑定。".into());
+    }
+    let mut directories = HashSet::new();
+    for branch in &branches {
+        if let Some(bound) = branch.binding {
+            if !digest(&bound.fingerprint) {
+                reasons.push(format!(
+                    "步骤 {} 缺少有效的实验目录指纹。",
+                    branch.step.ordinal
+                ));
+            } else if !directories.insert(bound.fingerprint.to_ascii_lowercase()) {
+                reasons.push(format!(
+                    "步骤 {} 与其他节点绑定到同一实验目录。",
+                    branch.step.ordinal
+                ));
+            }
+        }
+    }
+    required
+        .iter()
+        .map(|metric| compare_metric(&branches, metric, reasons.clone()))
+        .collect()
+}
+
+fn compare_metric(
+    branches: &[Branch<'_>],
+    metric: &str,
+    mut reasons: Vec<String>,
+) -> MetricComparison {
+    let rows: Vec<_> = branches
+        .iter()
+        .map(|branch| branch.row(metric, &mut reasons))
+        .collect();
+    let insufficient = !reasons.is_empty();
+    let mut declared = rows.iter().filter(|row| row.definition.is_some());
+    if let Some(first) = declared.next() {
+        for next in declared {
+            let fields = [
+                ("数据集", &first.dataset, &next.dataset),
+                ("数据集版本", &first.dataset_version, &next.dataset_version),
+                ("数据划分", &first.split, &next.split),
+                ("指标定义", &first.definition, &next.definition),
+                ("指标单位", &first.unit, &next.unit),
+                ("汇总方式", &first.aggregation, &next.aggregation),
+            ];
+            let differences: Vec<_> = fields
+                .into_iter()
+                .filter_map(|(label, a, b)| (a != b).then_some(label))
+                .collect();
+            if !differences.is_empty() {
+                reasons.push(format!(
+                    "步骤 {} 与步骤 {} 的{}不一致。",
+                    first.ordinal,
+                    next.ordinal,
+                    differences.join("、")
+                ));
+            }
+        }
+    }
+    let status = if insufficient {
+        ComparisonStatus::Insufficient
+    } else if reasons.is_empty() {
+        reasons.push(
+            "各节点清单均匹配本次 CSV，且声明的数据集、版本、划分、指标定义、单位和汇总方式一致。"
+                .into(),
+        );
+        ComparisonStatus::Comparable
+    } else {
+        ComparisonStatus::Incompatible
+    };
+    MetricComparison {
+        metric: metric.into(),
+        status,
+        reasons,
+        rows,
+    }
+}
+
+/// A portable, plain-text comparison also used by chat and report export.
+pub fn render(comparisons: &[MetricComparison]) -> String {
+    if comparisons.is_empty() {
+        return "未指定需跨机核对的指标列。已有观测可在各步骤的原始证据中查看。".into();
+    }
+    let mut sections = Vec::new();
+    for comparison in comparisons {
+        let mut section = format!("{} · {}", comparison.metric, comparison.status.label());
+        for reason in &comparison.reasons {
+            write!(section, "\n{reason}").unwrap();
+        }
+        for row in &comparison.rows {
+            write!(
+                section,
+                "\n步骤 {} · {} · {}/metrics.csv",
+                row.ordinal,
+                row.host,
+                row.workdir.trim_end_matches('/')
+            )
+            .unwrap();
+            if let Some(op) = &row.operation {
+                write!(section, " · 操作 {op}").unwrap();
+            }
+            if let Some(s) = row.stats {
+                write!(
+                    section,
+                    "\n{} · n={}，均值 {}，最小 {}，最大 {}",
+                    comparison.metric, s.n, s.mean, s.min, s.max
+                )
+                .unwrap();
+                if let Some(unit) = &row.unit {
+                    write!(section, " · 单位 {unit}").unwrap();
+                }
+            }
+            if let (Some(dataset), Some(version), Some(split)) =
+                (&row.dataset, &row.dataset_version, &row.split)
+            {
+                write!(
+                    section,
+                    "\n数据集 {dataset} · 版本 {version} · 划分 {split}"
+                )
+                .unwrap();
+            }
+            if let (Some(definition), Some(unit), Some(aggregation)) =
+                (&row.definition, &row.unit, &row.aggregation)
+            {
+                write!(
+                    section,
+                    "\n定义 {definition} · 单位 {unit} · 汇总方式 {aggregation}"
+                )
+                .unwrap();
+            }
+            if let Some(hash) = &row.metrics_sha256 {
+                write!(section, "\nmetrics.csv SHA-256 {hash}").unwrap();
+            }
+            if let Some(hash) = &row.manifest_sha256 {
+                write!(section, "\nexperiment.json SHA-256 {hash}").unwrap();
+            }
+        }
+        sections.push(section);
+    }
+    sections.join("\n\n")
+}

@@ -1,4 +1,4 @@
-# OmicFlow 0.4 桌面版快速开始
+# OmicFlow 0.5.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -50,6 +50,62 @@ node-b /srv/experiments/candidate
 
 验收会检查公开书目、各台主机绑定的作业回执和要求的指标列。证据不足时可查看部分结果和缺项。相同证据下收到两次等价的无进展提案或用尽轮数，决策会停止。单位、数据集和划分仍需根据实验记录确认，指标列名相同也可能对应不同口径。
 
+## 比较两台服务器的实验指标
+
+先把 0.5.0 包内 `remote/` 的四个 Python 脚本一起更新到两台主机的辅助程序目录。新的指标作业会在绑定目录读取 `metrics.csv` 及同目录的可选清单 `experiment.json`。已有的实验目录只需按实际数据补充清单。每份清单的 `metrics_sha256` 必须由该机已经写完的 CSV 原始字节计算。
+
+想从头试一次，可以在两台 Linux 节点分别运行下面这段命令。第一台保留首行的 `A`，第二台改为 `B`。脚本用 Python 标准库在当前账号的家目录下新建演示目录，打印其绝对路径。
+
+```bash
+python3 - A <<'PY'
+import hashlib
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+samples = {"A": ["0.75", "0.85"], "B": ["0.85", "0.95"]}
+values = samples[sys.argv[1]]
+workdir = Path(tempfile.mkdtemp(prefix="omicflow-demo-", dir=Path.home()))
+csv = workdir / "metrics.csv"
+csv.write_bytes(("accuracy\n" + "\n".join(values) + "\n").encode("utf-8"))
+manifest = {
+    "schema_version": 1,
+    "metrics_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+    "dataset": "graph-demo",
+    "dataset_version": "1",
+    "split": "held-out test",
+    "metrics": {
+        "accuracy": {
+            "definition": "correct predictions / all predictions",
+            "unit": "fraction",
+            "aggregation": "one accuracy observation per run",
+        }
+    },
+}
+(workdir / "experiment.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+print(workdir)
+PY
+```
+
+在对话框发送上一节的 `科研计划`，将 `node-a`、`node-b` 和目录替换为已登记的 SSH 别名及两台机器刚打印的路径，保留 `指标：accuracy`。打开回执上的「研究计划」，待两份成功回执到齐后，会看到两台主机各有 2 个观测，平均值分别为 0.8 和 0.9。点击节点名可回到原步骤，展开「实验口径与来源文件」可查看清单内容与两个文件的 SHA-256。
+
+| 面板状态 | 如何阅读 |
+|---|---|
+| 口径一致 | 各节点清单分别匹配各自的 CSV。数据集、版本、划分、指标定义、单位和聚合方式逐项相同。均值、最小值和最大值按节点并列。 |
+| 口径不同 | 已核验的清单在至少一项声明上有差异。面板指出差异字段，保留各节点自己的观测。 |
+| 证据不足 | 例如两个 SSH 别名实际指向同一个已绑定实验目录、某台作业尚未完成、原回执缺少清单、摘要不匹配，或必需指标缺少完整的数值统计。可从对应步骤查看原因。 |
+
+指标文件最多 64 列、8 MiB。64 KiB 以内的完整汇总随作业回执保存，即使终端只显示一段输出，仍可在计划中查看所选列。若汇总因列名过长超出上限，可缩短列名、同步更新清单后提交新计划。独立目录可以产出字节相同的 CSV。工作台通过绑定目录指纹识别指向同一来源的别名。
+
+每次比较核对清单中按原样填写的文字，`fraction` 和 `%` 属于不同口径。清单描述实验者声明的条件。统计显著性、模型优劣和实验是否按声明执行，仍需依据原始预测、实验设计等材料分析。没有显式指定指标列的计划仅提供各步骤的观测。旧版任务可以回放已有结果，升级或修改远端清单后，如需新证据，应在原项目提交一份新计划。
+
+## 将研究报告保存到项目
+
+从所属项目进入「任务 → 研究计划」，点击「导出研究报告」。面板会返回实际文件路径，格式为 `<项目>/reports/科研报告-<完整 SHA-256>.md`。报告记录导出时的任务状态、逐项比较、已收到的步骤回执与来源，以及已取得的 DOI。任务进行中或部分分支失败时，也可保存当时的结果并查看缺项。
+
+对相同内容重复导出会复用原文件。收到新回执或任务状态变化后，报告正文变化时会生成另一份文件，之前的版本仍可查看。如果有人编辑了同名文件，桌面会提示冲突，可先移开该文件再导出。
+
 ## 在研究过程中干预任务
 
 打开工作台的「任务」，进入跨节点研究计划。任务面板和对话框可以同时使用。也可在聊天中输入以下指令，把 `<任务编号>` 替换为创建时回执里的完整编号。
@@ -75,4 +131,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.4.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.5.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。

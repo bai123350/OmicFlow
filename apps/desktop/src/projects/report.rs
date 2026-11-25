@@ -60,7 +60,7 @@ pub(crate) struct ExportedReport {
 
 // Preserve transcript text while preventing chat messages from introducing Markdown
 // images, HTML, or headings in an exported research record.
-fn literal(source: &str, format: Format) -> String {
+pub(crate) fn literal(source: &str, format: Format) -> String {
     if format == Format::Text {
         return source.to_owned();
     }

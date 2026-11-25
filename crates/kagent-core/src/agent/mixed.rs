@@ -6,8 +6,8 @@ use std::{collections::HashSet, net::IpAddr};
 
 mod report;
 pub use report::{
-    has_evidence, phase, report, report_with_sources, source_urls, verified_complete,
-    verified_metric_labels,
+    has_evidence, phase, report, report_with_sources, source_urls, step_state_label,
+    verified_complete, verified_metric_labels, verified_metric_stats, MetricStats,
 };
 #[cfg(test)]
 mod tests;

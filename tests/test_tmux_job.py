@@ -1,6 +1,7 @@
 """Run on Linux with Python 3 and tmux: python3 tests/test_tmux_job.py -v"""
 
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 
@@ -121,6 +123,8 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual((result["phase"], result["exit_code"]), ("succeeded", 0))
         completed = json.loads(self.catalog("cancel", self.op, "metrics_summary", self.work, checked["binding"]).stdout)
         self.assertEqual((completed["phase"], completed["output"]), ("succeeded", result["output"]))
+        self.assertEqual(result["experiment"]["capture"]["issue"], "manifest_missing")
+        self.assertEqual(completed["experiment"], result["experiment"])
         self.assertIn("accuracy: n=2, mean=0.75, min=0.5, max=1", result["output"])
         self.assertIn("loss: n=1, mean=0.25", result["output"])
         self.assertIn("run", result["output"])
@@ -138,6 +142,90 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual(terminal["exit_code"], result["exit_code"])
         self.assertIn("[stderr]", terminal["screen"])
         self.assertIn("kagent_metrics.py", terminal["command"])
+
+    def test_experiment_capture_pins_manifest_and_csv_to_the_original_operation(self):
+        csv = self.work / "metrics.csv"
+        metadata = self.work / "experiment.json"
+        csv.write_bytes(b"accuracy\n0.8\n")
+        digest = hashlib.sha256(csv.read_bytes()).hexdigest()
+        manifest = dict(schema_version=1, dataset="graph", dataset_version="2025", split="test",
+                        metrics_sha256=digest, metrics={"accuracy": dict(
+                            definition="correct/total", unit="fraction", aggregation="micro")})
+        original = json.dumps(manifest, indent=2).encode()
+        metadata.write_bytes(original)
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+
+        def measure(op):
+            self.catalog("dispatch", op, "metrics_summary", self.work, binding)
+            self.catalog("follow", op)
+            receipt = json.loads(self.catalog("status", op).stdout)
+            self.assertEqual(receipt["phase"], "succeeded")
+            self.assertIn("accuracy: n=1", receipt["output"])
+            return receipt["experiment"]
+
+        first = measure(self.op)
+        self.assertEqual((first["binding"], first["workdir"]), (binding, str(self.work)))
+        self.assertEqual(first["capture"], dict(metrics_sha256=digest, manifest=manifest,
+                         manifest_sha256=hashlib.sha256(original).hexdigest(), issue=None))
+        csv.write_bytes(b"accuracy\n0.2\n")
+        stale = measure(self.op + "-stale")
+        self.assertEqual(stale["capture"]["issue"], "metrics_digest_mismatch")
+        self.assertEqual(stale["capture"]["metrics_sha256"], hashlib.sha256(csv.read_bytes()).hexdigest())
+
+        # Duplicate keys, symlinks, oversized files and pipes must not break or block statistics.
+        metadata.write_bytes(original.replace(b'"schema_version": 1', b'"schema_version": 1, "schema_version": 1'))
+        self.assertEqual(measure(self.op + "-duplicate")["capture"]["issue"], "manifest_invalid")
+        metadata.write_bytes(b"x" * (16 * 1024 + 1))
+        self.assertEqual(measure(self.op + "-oversize")["capture"]["issue"], "manifest_invalid")
+        metadata.unlink()
+        metadata.symlink_to(csv)
+        self.assertEqual(measure(self.op + "-link")["capture"]["issue"], "manifest_invalid")
+        metadata.unlink()
+        os.mkfifo(metadata)
+        self.assertEqual(measure(self.op + "-pipe")["capture"]["issue"], "manifest_invalid")
+        log = Path(self.env["KAGENT_STATE_DIR"]) / self.op / "stdout.log"
+        log.write_bytes(log.read_bytes().replace(b"0.8", b"0.9"))
+        reread = json.loads(self.catalog("status", self.op).stdout)
+        self.assertIn("mean=0.9", reread["output"])
+        self.assertIn("mean=0.8", first["summary"])
+        self.assertEqual(reread["experiment"], first)
+        cancelled = json.loads(self.catalog("cancel", self.op, "metrics_summary", self.work, binding).stdout)
+        self.assertEqual(cancelled["experiment"], first)
+
+    def test_complete_metric_receipt_survives_a_truncated_terminal_tail(self):
+        names = [f"accuracy_on_fold_{i:02d}" for i in range(64)]
+        csv = self.work / "metrics.csv"
+        csv.write_text(",".join(names) + "\n" + ",".join(["0.9"] * len(names)) + "\n")
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+        self.catalog("dispatch", self.op, "metrics_summary", self.work, binding)
+        self.follow()
+        receipt = json.loads(self.catalog("status", self.op).stdout)
+        self.assertIn("[stdout] …", receipt["output"])
+        self.assertNotIn(names[0], receipt["output"])
+        self.assertEqual(receipt["experiment"]["capture"]["issue"], "manifest_missing")
+        summary = receipt["experiment"]["summary"]
+        self.assertEqual(len(summary.splitlines()), 65)
+        self.assertIn(names[0], summary)
+        self.assertIn(names[-1], summary)
+        self.assertGreater(len(summary.encode()), 2048)
+
+    def test_optional_capture_io_failure_keeps_statistics(self):
+        with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            import kagent_tmux
+        with patch.object(kagent_tmux.tempfile, "TemporaryFile", side_effect=OSError) as temporary:
+            with kagent_tmux.metric_capture("directory") as capture:
+                self.assertIsNone(capture)
+            temporary.assert_not_called()
+            with kagent_tmux.metric_capture("metrics_summary") as capture:
+                self.assertIsNone(capture)
+            temporary.assert_called_once()
+        (self.work / "metrics.csv").write_text("score\n0.9\n")
+        with open(os.devnull, "rb") as unwritable:
+            result = subprocess.run([sys.executable, str(HELPER.with_name("kagent_metrics.py"))],
+                                    env=dict(self.env, OMICFLOW_METRICS_CAPTURE_FD=str(unwritable.fileno())),
+                                    cwd=self.work, capture_output=True, pass_fds=(unwritable.fileno(),),
+                                    check=True, timeout=TIMEOUT)
+        self.assertIn(b"score: n=1, mean=0.9", result.stdout)
 
     def test_cancel_fences_a_late_dispatch_without_creating_a_session(self):
         (self.work / "metrics.csv").write_text("accuracy\n1\n", encoding="utf-8")

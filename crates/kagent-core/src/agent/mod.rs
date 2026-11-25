@@ -1,4 +1,5 @@
 //! Application-level agent contract shared by the desktop and future clients.
+pub mod comparison;
 pub mod decision;
 pub mod execution;
 pub mod intervention;

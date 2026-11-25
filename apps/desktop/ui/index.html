@@ -18,6 +18,8 @@
   <script src="features/tasks/decision.js" defer></script>
   <script src="features/tasks/intervention.js" defer></script>
   <script src="features/tasks/provenance.js" defer></script>
+  <script src="features/tasks/comparison.js" defer></script>
+  <script src="features/tasks/report-export.js" defer></script>
   <script src="features/tasks/replay.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
@@ -143,16 +145,22 @@
         </form>
         <p id="plan-decision-error" role="alert" hidden></p>
       </section>
+      <section id="plan-comparison" aria-labelledby="plan-comparison-title" hidden>
+        <h3 id="plan-comparison-title">跨节点指标对照</h3>
+        <div id="plan-comparison-items"></div>
+      </section>
       <div id="task-history-items"></div>
       <section id="plan-sources" hidden aria-labelledby="plan-sources-title">
         <h3 id="plan-sources-title">报告溯源</h3>
         <div id="plan-source-items"></div>
       </section>
     </div>
+    <p id="plan-export-result" role="status" hidden></p>
     <footer>
       <button id="task-history-back" type="button" hidden>返回列表</button>
       <button id="task-history-reload" type="button">刷新</button>
       <span id="task-history-page"></span>
+      <button id="plan-export" type="button" title="将 Markdown 研究报告保存到当前项目" hidden>导出研究报告</button>
       <button id="task-history-prev" type="button">上一页</button>
       <button id="task-history-next" type="button">下一页</button>
     </footer>

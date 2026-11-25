@@ -352,9 +352,25 @@ impl ChatStore {
         output: Option<String>,
         code: Option<i32>,
     ) -> Result<(), String> {
-        self.run(move |conn| {
+        self.record_observation(job, state, detail, output, code, None)
+            .await
+    }
+
+    pub async fn record_observation(
+        &self,
+        job: Job,
+        state: String,
+        detail: String,
+        output: Option<String>,
+        code: Option<i32>,
+        experiment: Option<kagent_core::agent::execution::MetricArtifactReceipt>,
+    ) -> Result<(), String> {
+        let (output, capture) =
+            super::artifacts::observation(&job, Some(&state), code, output, experiment);
+        self.run(move |mut conn| {
+            let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
             let delay = if state == "unknown" { 30 } else { 2 };
-            conn.execute(
+            let changed=tx.execute(
                 "UPDATE jobs SET state=?1,detail=?2,output=COALESCE(?3,output),exit_code=?4,
                 version=version+1,next_poll=unixepoch()+?5 WHERE operation=?6 AND version=?7
                 AND state IN ('starting','running','unknown')
@@ -370,7 +386,10 @@ impl ChatStore {
                 ],
             )
             .map_err(db_error)?;
-            Ok(())
+            if changed==1 && state=="succeeded" && code==Some(0) && output.is_some() {
+                super::artifacts::save(&tx,&job,capture)?;
+            }
+            tx.commit().map_err(db_error)
         })
         .await
     }

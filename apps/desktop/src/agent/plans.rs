@@ -4,10 +4,13 @@ use crate::{
     storage::{chat::ChatStore, control::ControlView, decision::DecisionView},
 };
 use kagent_core::{
+    agent::comparison::{self, MetricComparison},
     agent::mixed::{self, MixedPlan, MixedStep},
     chat::ChatTurn,
 };
 use serde::Serialize;
+
+mod delivery;
 
 pub(super) async fn submit(
     agent: &DesktopAgent<'_>,
@@ -96,6 +99,10 @@ pub(crate) struct PlanView {
     phase: &'static str,
     steps: Vec<MixedStep>,
     report: String,
+    /// Byte offset of the raw step receipts; the Markdown exporter renders those with provenance.
+    #[serde(skip)]
+    receipt_start: usize,
+    comparisons: Vec<MetricComparison>,
     report_sources: std::collections::BTreeMap<usize, usize>,
     source_urls: Vec<String>,
     decision: Option<DecisionView>,
@@ -104,13 +111,15 @@ pub(crate) struct PlanView {
 }
 
 async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
-    let Some((plan, decision, control, logs)) = store.research_snapshot(id.into()).await? else {
+    let Some((plan, decision, control, logs, captures)) =
+        store.research_snapshot(id.into()).await?
+    else {
         return Ok(None);
     };
     let collected = mixed::phase(&plan.steps);
     let mut phase = collected;
-    let (mut report, anchors) = mixed::report_with_sources(id, &plan.topic, &plan.steps);
-    let original_breaks = report.matches('\n').count();
+    let (receipts, anchors) = mixed::report_with_sources(id, &plan.topic, &plan.steps);
+    let mut report = String::new();
     if let Some(d) = decision
         .as_ref()
         .filter(|d| d.model.provider != ModelProvider::Local)
@@ -190,6 +199,7 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         .as_ref()
         .map_or(&[][..], |d| d.checkpoint.required_metrics.as_slice());
     let provenance = super::provenance::build(&plan.steps, required, logs);
+    let comparisons = comparison::compare(&plan.steps, required, &captures);
     let control_label = match control.state.as_str() {
         "paused" => Some("已暂停"),
         "cancelling" => Some("取消待确认"),
@@ -214,16 +224,18 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         }
         report = format!("当前任务 · {phase}\n{history}\n{report}");
     }
+    let receipt_start = report.len();
+    let prefix_lines = report.matches('\n').count();
+    report.push_str(&receipts);
     Ok(Some(PlanView {
-        report_sources: {
-            let prefix = report.matches('\n').count() - original_breaks;
-            anchors
-                .into_iter()
-                .map(|(line, ordinal)| (line + prefix, ordinal))
-                .collect()
-        },
+        report_sources: anchors
+            .into_iter()
+            .map(|(line, ordinal)| (line + prefix_lines, ordinal))
+            .collect(),
         phase,
+        receipt_start,
         report,
+        comparisons,
         source_urls: mixed::source_urls(&plan.steps),
         task_id: plan.id,
         topic: plan.topic,
@@ -307,6 +319,16 @@ pub(super) fn validate_answer(answer: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) async fn export_research_report(
+    task_id: String,
+    project_path: String,
+    store: tauri::State<'_, ChatStore>,
+    projects: tauri::State<'_, crate::projects::ProjectStore>,
+) -> Result<crate::projects::delivery::ReportFile, String> {
+    delivery::export(&store, &projects, &task_id, project_path).await
+}
+
+#[tauri::command]
 pub(crate) async fn research_plan(
     task_id: String,
     store: tauri::State<'_, ChatStore>,
@@ -323,7 +345,12 @@ pub(super) async fn answer(
 ) -> Result<Option<(String, Vec<String>)>, String> {
     Ok(read(store, id).await?.map(|plan| {
         if page == 1 {
-            (plan.report, plan.source_urls)
+            let mut report = plan.report;
+            if !plan.comparisons.is_empty() {
+                report.push_str("\n\n跨节点实验指标\n");
+                report.push_str(&comparison::render(&plan.comparisons));
+            }
+            (report, plan.source_urls)
         } else {
             (
                 format!("跨节点计划 {id} 的分支和证据在第 1 页。"),

@@ -1,4 +1,5 @@
 """Two isolated WSL test nodes. B pauses in a fixture workload so a live cancel is reproducible."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,16 +16,29 @@ root = Path("/tmp") / fixture.name
 aliases = ("smoke-a", "smoke-b")
 
 
-def configure(helpers):
+def configure(helpers, comparison=False):
     root.mkdir(mode=0o700)
     for host in aliases:
         data = root / host
         work = data / "experiment"
         work.mkdir(parents=True)
-        (work / "metrics.csv").write_text("accuracy,F1\n0.7,0.6\n0.9,0.8\n")
+        csv = work / "metrics.csv"
+        csv.write_text("accuracy,F1\n0.7,0.6\n0.9,0.8\n")
         helper_dir = data / "remote"
         shutil.copytree(helpers, helper_dir)
-        if host == "smoke-b":
+        if comparison:
+            if host == "smoke-b":
+                csv.write_text("accuracy,F1\n0.8,0.7\n1.0,0.9\n")
+            manifest = {
+                "schema_version": 1,
+                "metrics_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+                "dataset": "graph-bench",
+                "dataset_version": "v2",
+                "split": "held-out test",
+                "metrics": {"accuracy": {"definition": "correct predictions / total", "unit": "fraction", "aggregation": "per run"}},
+            }
+            (work / "experiment.json").write_text(json.dumps(manifest))
+        elif host == "smoke-b":
             (helper_dir / "kagent_metrics.py").rename(helper_dir / "fixture_metrics.py")
             (helper_dir / "kagent_metrics.py").write_text(
                 "import runpy, sys, time\nfrom pathlib import Path\n"
@@ -80,27 +94,40 @@ def transport(host):
     subprocess.run(args, env=env, check=True)
 
 
-if mode == "setup":
-    configure(Path(sys.argv[3]))
-elif mode == "audit":
+if mode in ("setup", "setup-comparison"):
+    configure(Path(sys.argv[3]), comparison=mode == "setup-comparison")
+elif mode == "change-split":
+    manifest_path = root / "smoke-b" / "experiment" / "experiment.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["split"] = "validation"
+    manifest_path.write_text(json.dumps(manifest))
+elif mode == "source-digests":
+    print(json.dumps({
+        alias: [hashlib.sha256((root / alias / "experiment" / name).read_bytes()).hexdigest()
+                for name in ("metrics.csv", "experiment.json")]
+        for alias in aliases
+    }))
+elif mode in ("audit","audit-comparison"):
     audited = []
     for alias in aliases:
         data = root / alias
-        [op] = (fixture / (alias + ".dispatch")).read_text().splitlines()
-        job = data / "jobs" / op
-        request, receipt = [json.loads((job / f).read_text()) for f in ("request.json", "receipt.json")]
-        assert request["operation_id"] == receipt["operation_id"] == op
-        assert request["workdir"] == str(data / "experiment")
+        ops = (fixture / (alias + ".dispatch")).read_text().splitlines()
+        assert len(ops) == len(set(ops)) == (2 if mode == "audit-comparison" else 1)
         sessions = subprocess.run(["tmux", "-L", "kagent", "list-sessions"],
             env=dict(os.environ, TMUX_TMPDIR=str(data), LC_ALL="C"), capture_output=True, text=True)
         assert not sessions.stdout and sessions.returncode == 1
         assert any(msg in sessions.stderr for msg in ("no server running", "No such file or directory", "Connection refused"))
-        if alias == "smoke-a":
-            assert receipt["exit_code"] == 0 and not receipt["cancelled"]
-        else:
-            assert receipt["exit_code"] in (137, 143) and receipt["cancelled"]
-        audited.append(dict(host=alias, operation=op, exit_code=receipt["exit_code"],
-                            cancelled=receipt["cancelled"], live_sessions=0))
+        for op in ops:
+            job = data / "jobs" / op
+            request, receipt = [json.loads((job / f).read_text()) for f in ("request.json", "receipt.json")]
+            assert request["operation_id"] == receipt["operation_id"] == op
+            assert request["workdir"] == str(data / "experiment")
+            if mode == "audit-comparison" or alias == "smoke-a":
+                assert receipt["exit_code"] == 0 and not receipt["cancelled"]
+            else:
+                assert receipt["exit_code"] in (137, 143) and receipt["cancelled"]
+            audited.append(dict(host=alias, operation=op, exit_code=receipt["exit_code"],
+                                cancelled=receipt["cancelled"], live_sessions=0))
     print(json.dumps(audited))
 else:
     transport(mode)

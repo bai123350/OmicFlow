@@ -83,6 +83,24 @@ impl Progress {
 pub struct JobObservation {
     pub progress: Progress,
     pub output: String,
+    pub experiment: Option<MetricArtifactReceipt>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricArtifactReceipt {
+    pub workdir: String,
+    pub binding: String,
+    pub summary: String,
+    pub capture: super::comparison::CapturedExperiment,
+}
+
+#[derive(Debug)]
+pub struct CancelReceipt {
+    pub state: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub experiment: Option<MetricArtifactReceipt>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

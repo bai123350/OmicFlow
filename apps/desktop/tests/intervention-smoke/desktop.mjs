@@ -7,9 +7,11 @@ import http from "node:http";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
+import {verifyComparisons} from "./comparisons.mjs";
 
 const exe = fs.realpathSync(process.argv[2]);
-const helpers = fs.realpathSync(process.argv[3] || path.join(path.dirname(exe), "remote"));
+const comparison = process.argv.slice(3).includes("--comparison");
+const helpers = fs.realpathSync(process.argv.slice(3).find(arg => arg !== "--comparison") || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const run = "omicflow-smoke-" + crypto.randomUUID().replaceAll("-", "");
 const root = path.resolve("target", run);
@@ -21,7 +23,7 @@ const linux = s => wsl("wslpath","-a",s.replaceAll("\\","/"));
 const bridge = linux(path.join(scripts,"nodes.py"));
 const fixture = linux(root);
 execFileSync("rustc",[path.join(scripts,"ssh.rs"),"-o",path.join(root,"ssh.exe")],{windowsHide:true});
-wsl("python3","-B",bridge,"setup",fixture,linux(helpers));
+wsl("python3","-B",bridge,comparison ? "setup-comparison" : "setup",fixture,linux(helpers));
 const env = {...process.env,KAGENT_DATA_DIR:root,WEBVIEW2_USER_DATA_FOLDER:path.join(root,"webview"),
   OMICFLOW_SMOKE_FIXTURE:fixture,OMICFLOW_SMOKE_BRIDGE:bridge,KAGENT_TEST_WSL_DISTRO:distro};
 const oldPath=env.Path || env.PATH;
@@ -117,17 +119,7 @@ async function chat(question) {
   await click("#chat-send");
   return until(async()=> (await invoke("chat_history")).findLast(t=>t.user===question),"chat receipt");
 }
-const wslSession=spawn("wsl.exe",["-d",distro,"--exec","cat"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
-try {
-  await workspace();
-  await invoke("chat_set_model",{selection:{provider:"local",model:null}});
-  for(const host of hosts) {
-    await click("#add");
-    await fill("#host", host);
-    await fill("#helper", nodeDir(host) + "/remote/kagent_tmux.py");
-    await evaluate("document.querySelector('#connect-form').requestSubmit()");
-    await until(()=>evaluate("document.querySelector('#connection').hidden"),"register "+host);
-  }
+async function verifyIntervention() {
   const request="科研计划：比较实验准确率；文献：graph neural networks；指标：accuracy；"+hosts.map(h=>h+" "+nodeDir(h)+"/experiment").join("；");
   const id=(await chat(request)).request_id;
   assert.ok(id);
@@ -186,6 +178,29 @@ try {
     remoteReceipts,provenance:final.provenance};
   fs.writeFileSync(file("acceptance.json"),JSON.stringify(result,null,2));
   console.log(JSON.stringify({report:file("acceptance.json"),task:id,operations:ops,starts:hosts.map(dispatches),final:final.control.state}));
+}
+
+const wslSession=spawn("wsl.exe",["-d",distro,"--exec","cat"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
+try {
+  await workspace();
+  await invoke("chat_set_model",{selection:{provider:"local",model:null}});
+  for(const host of hosts) {
+    await click("#add");
+    await fill("#host", host);
+    await fill("#helper", nodeDir(host) + "/remote/kagent_tmux.py");
+    await evaluate("document.querySelector('#connect-form').requestSubmit()");
+    await until(()=>evaluate("document.querySelector('#connection').hidden"),"register "+host);
+  }
+  if (comparison) {
+    await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches,
+      changeSplit: () => wsl("python3","-B",bridge,"change-split",fixture),
+      sourceDigests: () => JSON.parse(wsl("python3", "-B", bridge, "source-digests", fixture)),
+      audit: () => JSON.parse(wsl("python3","-B",bridge,"audit-comparison",fixture)),
+      restart: async () => { await close(); await workspace(); },
+      screenshot: async () => (await rpc("Page.captureScreenshot",{format:"png"})).data});
+  } else {
+    await verifyIntervention();
+  }
 } finally {
   wslSession.stdin.end();
   await close();

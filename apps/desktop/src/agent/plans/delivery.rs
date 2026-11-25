@@ -1,0 +1,190 @@
+use super::{comparison::MetricComparison, read, ChatStore, PlanView};
+use crate::projects::{
+    delivery::ReportFile,
+    report::{literal, Format},
+    ProjectStore,
+};
+use std::fmt::Write;
+
+/// Treat all external evidence (including titles, log excerpts and paths) as literal Markdown.
+fn evidence_block(body: &mut String, text: &str) {
+    for line in text.replace("\r\n", "\n").split(['\n', '\r']) {
+        writeln!(body, "    {line}").unwrap();
+    }
+    body.push('\n');
+}
+
+fn table_cell(value: &str) -> String {
+    literal(&value.replace(['\r', '\n'], " "), Format::Markdown)
+}
+
+fn write_comparison(body: &mut String, c: &MetricComparison) {
+    writeln!(
+        body,
+        "### {} · {}\n",
+        table_cell(&c.metric),
+        c.status.label()
+    )
+    .unwrap();
+    for reason in &c.reasons {
+        writeln!(body, "- {}", table_cell(reason)).unwrap();
+    }
+    body.push_str("\n| 步骤 | 节点 | 观测数 | 均值 | 最小值 | 最大值 | 单位 |\n|---|---|---:|---:|---:|---:|---|\n");
+    for row in &c.rows {
+        let host = table_cell(&row.host);
+        let unit = table_cell(row.unit.as_deref().unwrap_or("—"));
+        let values = match row.stats {
+            Some(s) => format!("{} | {} | {} | {}", s.n, s.mean, s.min, s.max),
+            None => "— | — | — | —".to_owned(),
+        };
+        writeln!(body, "| {} | {host} | {values} | {unit} |", row.ordinal).unwrap();
+    }
+    body.push('\n');
+    for row in &c.rows {
+        writeln!(body, "**步骤 {} 的实验记录**\n", row.ordinal).unwrap();
+        let mut lines = vec![format!(
+            "{} · {}/metrics.csv",
+            row.host,
+            row.workdir.trim_end_matches('/')
+        )];
+        for (label, value) in [
+            ("操作编号", &row.operation),
+            ("数据集", &row.dataset),
+            ("数据集版本", &row.dataset_version),
+            ("划分", &row.split),
+            ("指标定义", &row.definition),
+            ("单位", &row.unit),
+            ("汇总方式", &row.aggregation),
+            ("metrics.csv SHA-256", &row.metrics_sha256),
+            ("experiment.json SHA-256", &row.manifest_sha256),
+        ] {
+            if let Some(value) = value {
+                lines.push(format!("{label} · {value}"));
+            }
+        }
+        evidence_block(body, &lines.join("\n"));
+    }
+}
+
+fn markdown(plan: &PlanView) -> Result<String, String> {
+    let mut body = String::from("# OmicFlow 科研报告\n\n## 研究目标\n\n");
+    evidence_block(&mut body, &plan.goal);
+    writeln!(
+        body,
+        "任务编号 · {}  \n采集与决策状态 · {}\n",
+        table_cell(&plan.task_id),
+        plan.phase
+    )
+    .unwrap();
+    body.push_str("## 跨节点实验指标\n\n各行汇总对应节点的实际观测。数据集、划分和指标定义取自该次作业的实验清单。口径一致时可并列阅读描述统计，显著性与模型优劣仍需独立分析。\n\n");
+    if plan.comparisons.is_empty() {
+        body.push_str("计划未指定跨机核对的指标列，已采集的观测见下方运行记录。\n\n");
+    }
+    for c in &plan.comparisons {
+        write_comparison(&mut body, c);
+    }
+    let overview = plan.report[..plan.receipt_start]
+        .trim_end()
+        .trim_end_matches("证据采集回执")
+        .trim_end();
+    if !overview.is_empty() {
+        body.push_str("## 任务记录\n\n");
+        evidence_block(&mut body, overview);
+    }
+    body.push_str("## 来源与运行记录\n\n");
+    writeln!(body, "书目检索词 · {}\n", table_cell(&plan.topic)).unwrap();
+    for step in &plan.steps {
+        writeln!(body, "### 步骤 {}\n", step.ordinal).unwrap();
+        let state = super::mixed::step_state_label(&step.state);
+        writeln!(body, "执行状态 · {state}\n").unwrap();
+        if !step.reason.is_empty() {
+            evidence_block(&mut body, &step.reason);
+        }
+        let (trace, _) = super::super::provenance::trace(&plan.provenance, Some(step.ordinal))?;
+        evidence_block(&mut body, &trace);
+    }
+    if !plan.source_urls.is_empty() {
+        body.push_str("## 书目来源\n\n");
+        for url in &plan.source_urls {
+            if url.starts_with("https://doi.org/")
+                && !url.contains(['<', '>', '\\'])
+                && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                writeln!(body, "- <{url}>").unwrap();
+            }
+        }
+    }
+    Ok(body)
+}
+
+pub(super) async fn export(
+    store: &ChatStore,
+    projects: &ProjectStore,
+    id: &str,
+    project: String,
+) -> Result<ReportFile, String> {
+    let plan = read(store, id).await?.ok_or("未找到该跨节点研究计划。")?;
+    if plan.project != project {
+        return Err("请在该研究计划所属的项目中导出报告。".into());
+    }
+    projects.deliver(project, markdown(&plan)?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn partial_report_preserves_missing_evidence_and_requires_the_bound_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(tmp.path().into());
+        let id = "experiment-5";
+        let (rev, mut chat) = store.load().await.unwrap();
+        let turn = chat.record_research_plan(id, "科研计划", "已登记".into());
+        store
+            .reserve_mixed_with_decision(
+                rev,
+                chat,
+                turn,
+                "public query".into(),
+                "project-a".into(),
+                vec![("node-a".into(), "/lab".into(), "tmux.py".into())],
+                "描述实验\r\n![external](https://invalid.test/image)".into(),
+                Some((crate::models::ModelSelection::local(), 10)),
+                vec!["accuracy".into()],
+            )
+            .await
+            .unwrap();
+        let plan = read(&store, id).await.unwrap().unwrap();
+        let body = markdown(&plan).unwrap();
+        assert!(body.contains("accuracy · 证据不足") && body.contains("| 2 | node-a | — |"));
+        assert!(body.contains("\n    ![external]") && !body.contains("\n![external]"));
+        assert!(!body.contains("- <https://"));
+        let (in_chat, _) = super::super::answer(&store, id, 1).await.unwrap().unwrap();
+        assert!(in_chat.contains("accuracy · 证据不足"));
+        let token = store
+            .mixed_claim_local(id.into(), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let bibliography = "Crossref 书目检索 · 1 条结果\n\n1. Example study\nDOI：https://doi.org/10.1234/example";
+        store
+            .mixed_local_result(id.into(), 1, token, Ok(bibliography.into()))
+            .await
+            .unwrap();
+        let updated = read(&store, id).await.unwrap().unwrap();
+        let cited = markdown(&updated).unwrap();
+        assert!(
+            cited.contains("- <https://doi.org/10.1234/example>")
+                && !cited.contains("- <https://invalid")
+        );
+        assert_ne!(body, cited);
+        let projects = ProjectStore::new(tmp.path().join("registry"));
+        assert!(export(&store, &projects, id, "project-b".into())
+            .await
+            .err()
+            .unwrap()
+            .contains("所属"));
+        assert!(!tmp.path().join("registry").exists());
+    }
+}

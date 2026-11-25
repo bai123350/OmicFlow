@@ -124,6 +124,7 @@ impl ChatStore {
             super::mixed::initialize(&mut conn)?;
             super::decision::initialize(&mut conn)?;
             super::control::initialize(&mut conn)?;
+            super::artifacts::initialize(&conn)?;
             work(conn)
         })
         .await

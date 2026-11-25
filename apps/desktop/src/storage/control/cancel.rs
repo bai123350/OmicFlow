@@ -85,12 +85,13 @@ impl ChatStore {
     pub(crate) async fn cancel_observation(
         &self,
         job: Job,
-        outcome: Result<(String, Option<i32>, String), String>,
+        outcome: Result<kagent_core::agent::execution::CancelReceipt, String>,
     ) -> Result<(), String> {
-        let id = job.parent_plan_id.ok_or("取消回执缺少研究计划。")?;
-        let (state, reason, code, output) = match outcome {
-            Ok((result, code, output)) => {
-                let (state, reason) = match (result.as_str(), code) {
+        let id = job.parent_plan_id.clone().ok_or("取消回执缺少研究计划。")?;
+        let (state, reason, code, output, experiment) = match outcome {
+            Ok(receipt) => {
+                let code = receipt.exit_code;
+                let (state, reason) = match (receipt.state.as_str(), code) {
                     ("succeeded", Some(0)) => ("succeeded", "取消前作业已正常结束。"),
                     ("failed", Some(1..=255)) => ("failed", "取消前作业已失败。"),
                     ("cancelled", None) => (
@@ -104,11 +105,14 @@ impl ChatStore {
                     Some(state),
                     reason.to_owned(),
                     code,
-                    (!output.is_empty()).then_some(output),
+                    (!receipt.output.is_empty()).then_some(receipt.output),
+                    receipt.experiment,
                 )
             }
-            Err(reason) => (None, format!("取消待确认 · {reason}"), None, None),
+            Err(reason) => (None, format!("取消待确认 · {reason}"), None, None, None),
         };
+        let (output, capture) =
+            super::super::artifacts::observation(&job, state, code, output, experiment);
         self.run(move |mut conn|{
             let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
             let changed=tx.execute("UPDATE jobs SET state=coalesce(?1,state),detail=?2,exit_code=?3,
@@ -117,7 +121,10 @@ impl ChatStore {
                   AND EXISTS (SELECT 1 FROM bound_research_jobs b JOIN research_controls c ON c.plan_id=b.plan_id
                     WHERE b.plan_id=?7 AND b.operation=?5 AND b.host=?8 AND b.helper=?9 AND b.workdir=?10 AND b.fingerprint=?11 AND c.state='cancelling')",
                 params![state,reason,code,output,job.operation,job.version,id,job.host,job.helper,job.workdir,job.fingerprint]).map_err(db)?;
-            if changed==1 && state.is_some() {finish_if_settled(&tx,&id)?;}
+            if changed==1 && state.is_some() {
+                if state==Some("succeeded") && output.is_some() { super::super::artifacts::save(&tx,&job,capture)?; }
+                finish_if_settled(&tx,&id)?;
+            }
             tx.commit().map_err(db)
         }).await
     }

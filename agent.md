@@ -225,6 +225,8 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 ## 跨节点科研计划
 
+0.5.0 对计划中显式指定的每个指标逐台核对。Linux 辅助程序对本次读取的 CSV 字节计算 SHA-256，并从同目录的 `experiment.json` 取得数据集、版本、划分以及各指标的定义、单位和聚合方式。Rust 将清单与原作业的绑定、成功回执、完整统计共同验收，得出口径一致、口径不同或证据不足。模型下一轮和任务面板可读取同一组比较。旧证据缺少清单时仍能回放已取得的统计。导出在所属项目 `reports/` 保存当时的 Markdown 报告，按正文 SHA-256 复用相同版本。[跨节点比较](crates/kagent-core/src/agent/comparison.rs) · [报告交付](apps/desktop/src/agent/plans/delivery.rs) · [实验清单示例](apps/desktop/WINDOWS.md#比较两台服务器的实验指标)
+
 0.4 支持在研究计划运行时按编号补充要求、暂停、恢复和取消。控制修订单独落盘，暂停期间继续收集在途作业的证据。取消时先撤销未领取步骤，再向已领取作业的原节点核对退出。离线和缺少回执时保持待确认。报告中的指标行按生成时的步骤关联到主机、目录、日志流与验收清单。对话可使用 `任务溯源 <任务编号> 第2步` 查询同一份证据。[干预与回放](architecture/agent/loop/replay.md) · [指令示例](apps/desktop/WINDOWS.md)
 
 0.3 支持 `科研计划：比较两组实验；文献：graph classification benchmarks；指标：accuracy；node-a /srv/a；node-b /srv/b`。每个计划冻结本次轮数上限，默认 10。模型每轮可以提出一批原合同中的步骤、就数据集等条件提问，或申请结束。工作者根据 SQLite 领取步骤，轮询和终端输出不触发新推理。Rust 按原作业编号核对远端目录、退出回执及必需数值列，同时核对本机取得的 DOI。换模型、回答澄清和重开桌面都沿用原任务。[决策状态机](crates/kagent-core/src/agent/decision.rs) · [数据库与兼容迁移](architecture/agent/storage/current.md)
@@ -246,3 +248,5 @@ Windows 全量回归可在 PowerShell 设置 `$env:KAGENT_TEST_WSL_DISTRO='Ubunt
 桌面端到端验收使用 Windows WebView2 和同一台 WSL Ubuntu 下的两个隔离测试别名。先在本机整理临时书目文件，确认远端作业数为零。再向全部服务器提交目录巡检和磁盘检查，确认两台的第一步均结束后第二步才启动、四个操作编号互异、四个退出码为零，并检查对应的 tmux 会话都已退出。生产 SSH 跳板配置与真实模型账户需要在目标部署环境联调。
 
 第四阶段的原生联调可从仓库根目录运行 `node apps/desktop/tests/intervention-smoke/desktop.mjs <已解压的 OmicFlow.exe>`。准备好 Windows WebView2、Rust、Node.js 22 或更高版本，以及装有 Python 3 和 tmux 的 WSL Ubuntu。设置 `KAGENT_TEST_WSL_DISTRO` 可选用其他测试发行版。测试建立两个隔离节点，其中一个节点运行可重复停止的延时指标程序并输出一条警告。任务暂停时让节点上线，随后恢复；取消时让活动节点掉线，重启后补取退出回执并检查剩余 tmux 会话。验收记录与页面截图保存在输出的独立测试目录。
+
+第五阶段在同一命令末尾加 `--comparison`。验收先让两台节点使用相同的数据划分，再更改 B 的清单并提交新计划，核对前后两份判断、原任务回放、桌面重启、报告文件摘要与各节点实际作业数。使用包内配套的 `remote/` 脚本运行。[双节点实验用例](apps/desktop/tests/intervention-smoke/comparisons.mjs)

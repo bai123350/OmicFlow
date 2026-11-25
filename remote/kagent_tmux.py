@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 
 from kagent_terminal import PaneDisplay, command_line, no_server, tmux_query
 
@@ -64,14 +65,52 @@ def cancellation_file(root, operation):
     return root / (operation + ".cancel.json")
 
 
-def run_catalog(job_dir, request, cwd, out, err):
+@contextmanager
+def metric_capture(kind):
+    capture = None
+    if kind == "metrics_summary":
+        try:
+            capture = tempfile.TemporaryFile()
+        except OSError:
+            pass
+    try:
+        yield capture
+    finally:
+        if capture is not None:
+            try:
+                capture.close()
+            except OSError:
+                pass
+
+
+def read_capture(capture):
+    if capture is not None:
+        try:
+            if 0 < capture.tell() <= 160 * 1024:
+                capture.seek(0)
+                packet = json.load(capture)
+                if isinstance(packet, dict) and packet.keys() == {"capture", "summary"}:
+                    return packet
+        except (OSError, ValueError, RecursionError):
+            pass
+    return None
+
+
+def run_catalog(job_dir, request, cwd, out, err, capture):
     """Only this worker signals the foreground process it actually spawned."""
     marker = cancellation_file(job_dir.parent, request["operation_id"])
     with start_lock(job_dir.parent):
         if marker.exists():
             write_json(job_dir / "not-started.json", {"request_hash": request["request_hash"]})
             return None, False
-        child = subprocess.Popen(request["argv"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        env = os.environ.copy()
+        env.pop("OMICFLOW_METRICS_CAPTURE_FD", None)
+        fds = ()
+        if capture is not None:
+            env["OMICFLOW_METRICS_CAPTURE_FD"] = str(capture.fileno())
+            fds = (capture.fileno(),)
+        child = subprocess.Popen(request["argv"], cwd=cwd, env=env, pass_fds=fds,
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=err)
     with child:
         while True:
             try:
@@ -116,6 +155,7 @@ def worker(job_dir):
     # Even a second invocation of the internal entry point cannot start the job twice.
     (job_dir / "worker.claim").touch(mode=0o600, exist_ok=False)
     cancelled = False
+    experiment = None
     with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err, PaneDisplay(job_dir, request):
         try:
             cwd = request["workdir"]
@@ -126,7 +166,10 @@ def worker(job_dir):
                     os.fchdir(fd)
                 cwd = None  # The worker process now holds the verified directory as its cwd.
             if "kind" in request:
-                status, cancelled = run_catalog(job_dir, request, cwd, out, err)
+                with metric_capture(request["kind"]) as capture:
+                    status, cancelled = run_catalog(job_dir, request, cwd, out, err, capture)
+                    if status == 0:
+                        experiment = read_capture(capture)
                 if status is None:
                     return
             else:
@@ -140,14 +183,18 @@ def worker(job_dir):
             os.fsync(stream.fileno())
         stdout_size = os.fstat(out.fileno()).st_size
         stderr_size = os.fstat(err.fileno()).st_size
-    write_json(job_dir / "receipt.json", {
+    receipt = {
         "operation_id": request["operation_id"],
         "request_hash": request["request_hash"],
         "exit_code": status if status >= 0 else 128 - status,
         "cancelled": cancelled,
         "stdout_size": stdout_size,
         "stderr_size": stderr_size,
-    })
+    }
+    if experiment is not None:
+        receipt["experiment"] = dict(workdir=request["requested_workdir"], binding=request["binding"],
+                                     **experiment)
+    write_json(job_dir / "receipt.json", receipt)
     # The pane's sole command returns here. With the private tmux server's
     # default remain-on-exit=off, tmux removes this pane and its session.
 
@@ -254,7 +301,8 @@ def cancel(operation, kind, workdir, binding):
         if observation["phase"] in ("succeeded", "failed", "cancelled"):
             if observation["phase"] == "cancelled" and session_present(operation):
                 return reply
-            return dict(reply, **{k: observation[k] for k in ("phase", "exit_code", "output")})
+            reply.update(observation)
+            return reply
         if recorded_marker is None:
             write_json(marker, dict(expected, registered=True))
         skipped = job_dir / "not-started.json"

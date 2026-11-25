@@ -1,6 +1,6 @@
 use kagent_core::agent::execution::{
-    DispatchError, JobBackend, JobObservation, OperationRef, PersistedIntent, Progress, QueryError,
-    Receipt,
+    CancelReceipt, DispatchError, JobBackend, JobObservation, MetricArtifactReceipt, OperationRef,
+    PersistedIntent, Progress, QueryError, Receipt,
 };
 use kagent_core::dispatch::JobKind;
 use kagent_core::evidence::OutputPage;
@@ -201,7 +201,14 @@ fn valid_binding(binding: &str) -> bool {
 
 pub struct SshTmux;
 
-pub async fn cancel(intent: &PersistedIntent<'_>) -> Result<(String, Option<i32>, String), String> {
+// Bound ASCII-escaped JSON for a 64 KiB summary, a 16 KiB manifest and both log tails.
+const METRIC_RECEIPT_BYTES: usize = 512 * 1024;
+
+fn decode_metric_receipt(raw: Option<serde_json::Value>) -> Option<MetricArtifactReceipt> {
+    serde_json::from_value(raw?).ok()
+}
+
+pub async fn cancel(intent: &PersistedIntent<'_>) -> Result<CancelReceipt, String> {
     if intent.kind != JobKind::MetricsSummary || !valid_binding(intent.fingerprint) {
         return Err("缺少已绑定的研究作业，无法确认取消。".into());
     }
@@ -215,14 +222,14 @@ pub async fn cancel(intent: &PersistedIntent<'_>) -> Result<(String, Option<i32>
             intent.fingerprint,
         ],
     )?;
-    let data = read_ssh(intent.operation.host, &command, 32 * 1024).await?;
+    let data = read_ssh(intent.operation.host, &command, METRIC_RECEIPT_BYTES).await?;
     cancellation_result(&data, intent)
 }
 
 fn cancellation_result(
     bytes: &[u8],
     intent: &PersistedIntent<'_>,
-) -> Result<(String, Option<i32>, String), String> {
+) -> Result<CancelReceipt, String> {
     #[derive(Deserialize)]
     struct Confirmation {
         operation_id: String,
@@ -232,6 +239,7 @@ fn cancellation_result(
         phase: String,
         exit_code: Option<i32>,
         output: String,
+        experiment: Option<serde_json::Value>,
     }
     let reply: Confirmation = serde_json::from_slice(bytes).map_err(|_| "取消回执格式无效。")?;
     if reply.operation_id != intent.operation.id
@@ -248,7 +256,12 @@ fn cancellation_result(
         ("failed", Some(1..=255)) => "failed",
         _ => return Err("取消回执的作业状态与退出码不一致。".into()),
     };
-    Ok((terminal.into(), reply.exit_code, reply.output))
+    Ok(CancelReceipt {
+        state: terminal.into(),
+        exit_code: reply.exit_code,
+        output: reply.output,
+        experiment: decode_metric_receipt(reply.experiment),
+    })
 }
 
 impl JobBackend for SshTmux {
@@ -280,7 +293,7 @@ impl JobBackend for SshTmux {
     async fn observe(&self, operation: &OperationRef<'_>) -> Result<JobObservation, QueryError> {
         let command = helper_command(operation.helper, "status", &[operation.id])
             .map_err(QueryError::Unavailable)?;
-        let bytes = read_ssh(operation.host, &command, 32 * 1024)
+        let bytes = read_ssh(operation.host, &command, METRIC_RECEIPT_BYTES)
             .await
             .map_err(QueryError::Unavailable)?;
         parse_observation(&bytes, operation.id)
@@ -328,6 +341,7 @@ fn parse_observation(bytes: &[u8], operation: &str) -> Result<JobObservation, Qu
         phase: String,
         exit_code: Option<i32>,
         output: String,
+        experiment: Option<serde_json::Value>,
     }
 
     let record: Record = serde_json::from_slice(bytes).map_err(|_| QueryError::InvalidReceipt)?;
@@ -337,6 +351,7 @@ fn parse_observation(bytes: &[u8], operation: &str) -> Result<JobObservation, Qu
     Ok(JobObservation {
         progress: Progress::from_wire(&record.phase, record.exit_code)?,
         output: record.output,
+        experiment: decode_metric_receipt(record.experiment),
     })
 }
 
@@ -459,9 +474,9 @@ mod tests {
             response["phase"] = serde_json::json!(phase);
             response["exit_code"] = serde_json::json!(code);
             let reply = cancellation_result(&serde_json::to_vec(&response).unwrap(), &intent).ok();
-            assert_eq!(reply.as_ref().map(|r| r.0.as_str()), state);
-            if let Some((_, verified, _)) = reply {
-                assert_eq!(verified, code);
+            assert_eq!(reply.as_ref().map(|r| r.state.as_str()), state);
+            if let Some(receipt) = reply {
+                assert_eq!(receipt.exit_code, code);
             }
         }
         for field in ["operation_id", "kind", "workdir", "binding"] {

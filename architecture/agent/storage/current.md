@@ -1,6 +1,6 @@
 # 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.4 的基础库有 **16 张应用表**，包括科研决策、干预状态与干预事件。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.5.0 的 v5 基础库有 **17 张应用表**，比 0.4 多一张用于跨节点实验比较的 `metric_artifacts`。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
 
 ## 表与读写责任
 
@@ -30,6 +30,7 @@
 | `mixed_steps` | 主键 `(plan_id,ordinal)`，保存步骤类型、主机、目录、辅助程序、依赖、书目证据及远端操作引用 | 本机只领取书目步骤，远端按操作 ID 关联作业记录和最后回执。汇合步骤按全部依赖计算状态。目录写入冲突在领取作业时检查。[跨节点计划 SQL](../../../apps/desktop/src/storage/sql/mixed.sql) |
 | `jobs` | `operation TEXT PRIMARY KEY`，`UNIQUE(request_id, host)`。保存 `helper`、`workdir`、`kind`、`fingerprint`、`reason`、`state`、`detail`、`output`、`exit_code`、`version`、`next_poll` | 每行代表某一步在一台主机上的一次操作。这里的 `request_id` 保存步骤的 **batch_id**。工作者条件领取，按原操作编号恢复，按版本保存观察结果。 |
 | `job_log_progress` | `operation TEXT PRIMARY KEY NOT NULL`，`stdout_cursor`、`stderr_cursor` 为独立 JSON 游标，另有 `version, status, detail, next_poll, failures, dropped` | 证据采集器按游标续读。一次事务更新游标、半行状态和发现记录。作业终态与日志采集完成可在不同时间到达。 |
+| `metric_artifacts` | 主键 `operation`，同存 `request_id, host, helper, workdir, fingerprint, output, capture` | 一次已成功的绑定指标作业对应一行。`capture` 保存实际 CSV 和可得到的清单摘要、解析的清单与采集问题。读取时与当前计划的原作业逐项匹配，删除作业触发 `metric_artifact_forget` 清理该行。[表和触发器](../../../apps/desktop/src/storage/sql/metric_artifacts.sql) · [关联与验证](../../../apps/desktop/src/storage/artifacts.rs) |
 | `job_findings` | `id INTEGER PRIMARY KEY`，`UNIQUE(operation, stream, start_offset)`，另有 `end_offset`、`kind`、`excerpt` | 对话诊断和任务回执读取关键行。每操作保留最前 32 条、最后 32 条和中间至多 64 条，裁减数量累计在 `job_log_progress.dropped`。 |
 | `project_preferences` | `PRIMARY KEY(host, workdir) WITHOUT ROWID`，`value` 为 1–1024 个 UTF-8 字节，`version`、`updated_at_unix` | 显式记忆指令新增、覆盖或撤回项目偏好。在同一事务中写入对话与递增版本，模型讨论按精确主机和绝对目录读取。 |
 | `chat_model_preference` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`selection` 为 JSON | 桌面模型选择器读写已选供应商与模型。尚未手动选择时可无记录。清空对话后继续沿用。 |
@@ -45,6 +46,8 @@
 
 ## 升级和文件边界
 
+0.5.0 在已有 v5 库上增量创建 `metric_artifacts` 及清理触发器。旧作业保留原统计，缺少匹配清单的指标显示证据不足。回放从同一份本机数据库快照读取步骤、干预、日志与指标证据。实际 CSV 留在远端，报告文件由用户在所属项目中显式导出到 `reports/科研报告-<正文 SHA-256>.md`，可独立保留。[计划快照](../../../apps/desktop/src/storage/control.rs) · [报告写入](../../../apps/desktop/src/projects/delivery.rs)
+
 升级采用 `BEGIN IMMEDIATE` 并在获得写锁后再次读取版本。v0 初始化对话、作业和日志，v0/v1 补工作流与项目偏好，v0–v2 补模型选择。v0–v3 在同一事务内新建独立的空记忆表、建立索引并升为 v5。项目偏好继续按原主键读取。v4 已用于早期科研设计验证，桌面识别到该版本会停止打开该文件。高于 v5 的版本同样拒绝写入。[兼容迁移与 v3 回归](../../../apps/desktop/src/storage/chat.rs) · [v1 作业回归](../../../apps/desktop/src/storage/jobs/workflow_tests.rs) · [v2 模型回归](../../../apps/desktop/src/models/picker.rs)
 
-主机配置和采样时间由桌面 WebView 的 `localStorage` 保存。远端辅助程序在 `KAGENT_STATE_DIR` 或默认 `~/.local/state/kagent/jobs` 下按操作编号分目录，保存 `request.json`、`launched.json`、`receipt.json` 及 `stdout.log`、`stderr.log`。当前书目检索结果写入会话 JSON，数据库尚无可逐条关联的论文、实验产物、报告引用或跨步骤研究事件表。新设计可据此逐项确定哪些内容进入结构化表、哪些继续通过受控文件引用读取。[主机配置](../../../apps/desktop/ui/features/fleet/fleet.js) · [远端作业文件](../../../remote/kagent_tmux.py) · [本机文献流程](../../../apps/desktop/src/research/local.rs)
+主机配置和采样时间由桌面 WebView 的 `localStorage` 保存。远端辅助程序在 `KAGENT_STATE_DIR` 或默认 `~/.local/state/kagent/jobs` 下按操作编号分目录，保存 `request.json`、`launched.json`、`receipt.json` 及 `stdout.log`、`stderr.log`。当前跨节点指标作业可将实验依据随 `receipt.json` 传回，书目证据随研究步骤保存。论文全文、通用产物及报告逐项引证的关系见候选科研表设计。[主机配置](../../../apps/desktop/ui/features/fleet/fleet.js) · [远端作业文件](../../../remote/kagent_tmux.py) · [候选科研表](README.md)

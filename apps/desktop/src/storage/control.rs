@@ -247,6 +247,7 @@ pub(crate) type ResearchSnapshot = (
     Option<DecisionView>,
     ControlView,
     BTreeMap<String, JobEvidence>,
+    BTreeMap<String, kagent_core::agent::comparison::BoundExperiment>,
 );
 
 impl ChatStore {
@@ -276,7 +277,8 @@ impl ChatStore {
                 let evidence = evidence::read_cached(&tx, &id)?;
                 logs.insert(id, evidence);
             }
-            Ok(Some((plan, decision, controls, logs)))
+            let artifacts = super::artifacts::read(&tx, &id)?;
+            Ok(Some((plan, decision, controls, logs, artifacts)))
         })
         .await
     }

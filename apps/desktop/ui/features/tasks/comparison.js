@@ -1,0 +1,104 @@
+"use strict";
+
+(() => {
+  const panel = document.getElementById("plan-comparison");
+  const items = document.getElementById("plan-comparison-items");
+  const states = {comparable:"口径一致", incompatible:"口径不同", insufficient:"证据不足"};
+  const metadata = [
+    ["数据集","dataset"], ["数据版本","dataset_version"], ["划分","split"],
+    ["指标定义","definition"], ["单位","unit"], ["聚合方式","aggregation"],
+    ["指标文件 SHA-256","metrics_sha256"], ["口径文件 SHA-256","manifest_sha256"]
+  ];
+  let taskId;
+  let snapshot;
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  function measurements(metric) {
+    const table = document.createElement("table");
+    table.setAttribute("aria-label", metric.metric + " 各节点观测值");
+    const head = table.createTHead().insertRow();
+    for (const label of ["节点", "观测数", "均值", "最小值", "最大值", "单位"]) {
+      const cell = element("th", label);
+      cell.scope = "col";
+      head.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of metric.rows) {
+      const cells = body.insertRow();
+      const host = document.createElement("th");
+      host.scope = "row";
+      host.append(window.OmicFlowProvenance.link(row.ordinal, row.host));
+      cells.append(host);
+      for (const key of ["n", "mean", "min", "max"]) {
+        cells.insertCell().textContent = row.stats?.[key] ?? "—";
+      }
+      cells.insertCell().textContent = row.unit || "—";
+    }
+    const wrapper = document.createElement("div");
+    wrapper.className = "comparison-table";
+    wrapper.append(table);
+    return wrapper;
+  }
+
+  function experimentRecords(rows) {
+    const details = document.createElement("details");
+    details.append(element("summary", "实验口径与来源文件"));
+    for (const row of rows) {
+      details.append(element("h5", row.host));
+      const fields = document.createElement("dl");
+      for (const [label, key] of metadata) {
+        if (row[key]) fields.append(element("dt", label), element("dd", row[key]));
+      }
+      details.append(fields.childElementCount ? fields : element("p", "尚无可核验的实验口径记录。"));
+    }
+    return details;
+  }
+
+  function card(metric, open) {
+    const node = document.createElement("article");
+    node.dataset.metric = metric.metric;
+    node.dataset.status = metric.status;
+    const header = document.createElement("header");
+    header.append(element("h4", metric.metric), element("strong", states[metric.status] ?? "待核验"));
+    node.append(header);
+    if (metric.reasons.length) {
+      const reasons = document.createElement("ul");
+      reasons.className = "comparison-reasons";
+      for (const reason of metric.reasons) reasons.append(element("li", reason));
+      node.append(reasons);
+    }
+    node.append(measurements(metric));
+    const details = experimentRecords(metric.rows);
+    details.open = open;
+    node.append(details);
+    return node;
+  }
+
+  function hide() {
+    taskId = snapshot = null;
+    items.replaceChildren();
+    panel.hidden = true;
+  }
+
+  function show(plan) {
+    if (taskId !== plan.task_id) hide();
+    taskId = plan.task_id;
+    const metrics = plan.comparisons ?? [];
+    const multipleNodes = plan.steps?.filter(step => step.kind === "metrics").length >= 2;
+    panel.hidden = !metrics.length && !multipleNodes;
+    const key = JSON.stringify(metrics);
+    if (snapshot === key) return;
+    snapshot = key;
+    const opened = new Set(Array.from(items.querySelectorAll("details[open]"), d => d.parentNode.dataset.metric));
+    items.replaceChildren(...metrics.map(metric => card(metric, opened.has(metric.metric))));
+    if (!metrics.length && multipleNodes) {
+      items.append(element("p", "此计划未指定对照指标。各节点的观测值可在下方步骤中查看。"));
+    }
+  }
+  window.OmicFlowComparison = {show, hide};
+})();

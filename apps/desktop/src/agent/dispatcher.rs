@@ -271,7 +271,14 @@ async fn advance(
             };
             let (state, code) = obs.progress.state_and_exit();
             store
-                .observed(job, state.into(), detail.into(), output, code)
+                .record_observation(
+                    job,
+                    state.into(),
+                    detail.into(),
+                    output,
+                    code,
+                    obs.experiment,
+                )
                 .await
         }
         Err(e) => {
@@ -394,6 +401,7 @@ mod tests {
                 _ => Ok(JobObservation {
                     progress: Progress::Succeeded,
                     output: "done".into(),
+                    experiment: None,
                 }),
             }
         }

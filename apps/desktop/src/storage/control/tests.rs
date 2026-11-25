@@ -42,6 +42,108 @@ fn model() -> ModelSelection {
 }
 
 #[tokio::test]
+async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays_bound() {
+    use kagent_core::agent::comparison::CapturedExperiment;
+    use kagent_core::agent::execution::{CancelReceipt, MetricArtifactReceipt};
+    let expected = "metrics.csv · 1 行数据\nscore: n=1, mean=0.8, min=0.8, max=0.8";
+    let capture = |host: &str| MetricArtifactReceipt {
+        workdir: "/lab".into(),
+        binding: binding(host).fingerprint,
+        summary: expected.into(),
+        capture: CapturedExperiment {
+            metrics_sha256: "a".repeat(64),
+            manifest_sha256: None,
+            manifest: None,
+            issue: Some("manifest_missing".into()),
+        },
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    reserve(&store, Some(ModelSelection::local())).await;
+    for (ordinal, host) in [(2, "node-a"), (3, "node-b")] {
+        store
+            .mixed_remote_ready(ID.into(), ordinal, binding(host))
+            .await
+            .unwrap();
+    }
+    let mut a = String::new();
+    for mut job in store.jobs(true).await.unwrap() {
+        assert!(store.claim(job.operation.clone()).await.unwrap());
+        job.version += 1;
+        if job.host == "node-a" {
+            a = job.operation.clone();
+            store
+                .record_observation(
+                    job,
+                    "succeeded".into(),
+                    String::new(),
+                    Some(expected.replace("0.8", "0.9")),
+                    Some(0),
+                    Some(capture("node-a")),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    store
+        .intervene(
+            ID.into(),
+            Some(0),
+            ControlAction::Cancel,
+            "".into(),
+            "cancel".into(),
+        )
+        .await
+        .unwrap();
+    let job = store.pending_cancellations().await.unwrap().pop().unwrap();
+    let b = job.operation.clone();
+    store
+        .cancel_observation(
+            job,
+            Ok(CancelReceipt {
+                state: "succeeded".into(),
+                exit_code: Some(0),
+                output: "[stdout] … truncated tail".into(),
+                experiment: Some(capture("node-b")),
+            }),
+        )
+        .await
+        .unwrap();
+    let store = ChatStore::new(temp.path().into());
+    for job in store.jobs(false).await.unwrap() {
+        assert_eq!(job.output, expected);
+    }
+    let (_, _, control, _, captures) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
+    assert_eq!(control.state, "cancelled");
+    assert_eq!(captures[&a].fingerprint, binding("node-a").fingerprint);
+    assert_eq!(captures[&a].capture.metrics_sha256, "a".repeat(64));
+    assert_eq!(
+        captures[&b].capture.issue.as_deref(),
+        Some("manifest_missing")
+    );
+    store
+        .run(|conn| {
+            conn.execute("UPDATE jobs SET output='other' WHERE host='node-a'", [])
+                .map_err(db)?;
+            conn.execute(
+                "UPDATE mixed_steps SET helper='other' WHERE host='node-b'",
+                [],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(store
+        .research_snapshot(ID.into())
+        .await
+        .unwrap()
+        .unwrap()
+        .4
+        .is_empty());
+}
+
+#[tokio::test]
 async fn pause_fences_queued_starts_local_claims_and_slow_preflights_until_resume() {
     let temp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(temp.path().into());
@@ -236,7 +338,7 @@ async fn offline_cancellation_survives_restart_and_only_a_bound_remote_receipt_c
         .await
         .unwrap();
     let store = ChatStore::new(temp.path().into());
-    let (plan, _, control, _) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
+    let (plan, _, control, _, _) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
     assert_eq!(control.state, "cancelling");
     assert_eq!(plan.steps[0].evidence, "来源一");
     assert!(plan
@@ -254,11 +356,16 @@ async fn offline_cancellation_survives_restart_and_only_a_bound_remote_receipt_c
     store
         .cancel_observation(
             work,
-            Ok(("cancelled".into(), Some(143), "partial output".into())),
+            Ok(kagent_core::agent::execution::CancelReceipt {
+                state: "cancelled".into(),
+                exit_code: Some(143),
+                output: "partial output".into(),
+                experiment: None,
+            }),
         )
         .await
         .unwrap();
-    let (plan, _, view, logs) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
+    let (plan, _, view, logs, _) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
     assert_eq!((view.state.as_str(), view.revision), ("cancelled", 2));
     assert_eq!(view.events[1].action, "cancel_confirmed");
     assert!(plan
@@ -340,7 +447,7 @@ async fn accepted_local_run_is_sealed_and_stale_logs_cannot_enter_another_steps_
         })
         .await
         .unwrap();
-    let (plan, _, control, logs) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
+    let (plan, _, control, logs, _) = store.research_snapshot(ID.into()).await.unwrap().unwrap();
     assert!(!control.sealed);
     assert_eq!(plan.steps[1].state, "unknown");
     assert!(!logs.contains_key(&op));
@@ -366,7 +473,8 @@ async fn pre_stage_four_database_upgrades_with_original_operations_and_no_fabric
         second.research_snapshot(ID.into())
     );
     for snapshot in [a, b] {
-        let (plan, _, control, _) = snapshot.unwrap().unwrap();
+        let (plan, _, control, _, artifacts) = snapshot.unwrap().unwrap();
+        assert!(artifacts.is_empty());
         assert_eq!(
             (
                 control.state.as_str(),

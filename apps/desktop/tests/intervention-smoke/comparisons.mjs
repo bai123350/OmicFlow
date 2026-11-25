@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+export async function verifyComparisons(harness) {
+  const {project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches} = harness;
+  const reports = path.join(project, "reports");
+  const read = id => invoke("research_plan", {taskId:id});
+  const request = goal => "科研计划：" + goal + "；文献：graph neural networks；指标：accuracy；" +
+    hosts.map(host => host + " " + nodeDir(host) + "/experiment").join("；");
+  for (const host of hosts) fs.writeFileSync(file(host + ".online"), "");
+
+  async function run(goal, expected) {
+    const receipt = await chat(request(goal));
+    const id = receipt.request_id;
+    assert.ok(id);
+    const plan = await until(async () => {
+      const snapshot = await read(id);
+      const branches = snapshot.provenance.filter(s => s.kind === "metrics");
+      const terminal = snapshot.steps.every(s => ["failed","blocked","succeeded"].includes(s.state));
+      if (!terminal || branches.length !== 2 || !branches.every(s => s.log_status === "complete")) return;
+      return snapshot;
+    }, goal + ": await remote receipts", 120000);
+    assert.equal(plan.comparisons?.length, 1);
+    const [comparison] = plan.comparisons;
+    assert.equal(comparison.status, expected, comparison.reasons.join(" "));
+    assert.equal(comparison.metric, "accuracy");
+    assert.deepEqual(comparison.rows.map(r => [r.host,r.stats.n,r.stats.mean,r.stats.min,r.stats.max,r.unit]),
+      [["smoke-a",2,0.8,0.7,0.9,"fraction"], ["smoke-b",2,0.9,0.8,1,"fraction"]]);
+    const sourceDigests = harness.sourceDigests();
+    for (const row of comparison.rows) {
+      assert.deepEqual([row.metrics_sha256, row.manifest_sha256], sourceDigests[row.host]);
+    }
+    assert.notEqual(comparison.rows[0].metrics_sha256, comparison.rows[1].metrics_sha256);
+    return plan;
+  }
+
+  async function exportFromPanel(plan, screenshotName) {
+    const id = plan.task_id;
+    const status = plan.comparisons[0].status;
+    await evaluate("window.OmicFlowTasks.open(" + JSON.stringify(id) + ",true)");
+    const selector = '#plan-comparison [data-metric="accuracy"][data-status="' + status + '"]';
+    await until(() => evaluate("!!document.querySelector(" + JSON.stringify(selector) + ")"), "comparison visible");
+    await click("#plan-export");
+    const savedPath = await until(async () => {
+      const note = await evaluate("document.querySelector('#plan-export-result').textContent");
+      if (note.startsWith("报告已保存 · ")) return note.slice("报告已保存 · ".length);
+    }, "UI report export");
+    assert.equal(path.dirname(savedPath), reports);
+    const bytes = fs.readFileSync(savedPath);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const replay = await invoke("export_research_report", {taskId:id, projectPath:project});
+    assert.deepEqual([replay.path,replay.sha256], [savedPath,sha256]);
+    const content = bytes.toString("utf8");
+    assert.ok(content.includes(id));
+    for (const row of plan.comparisons[0].rows) {
+      const numericRow = [row.ordinal, row.host, row.stats.n, row.stats.mean, row.stats.min, row.stats.max, row.unit];
+      assert.ok(content.includes("| " + numericRow.join(" | ") + " |"), "missing numeric report row");
+      for (const source of [row.operation,row.workdir,row.metrics_sha256,row.manifest_sha256,row.split]) {
+        assert.ok(source && content.includes(source), "missing report source " + source);
+      }
+    }
+    assert.ok(content.includes(status === "comparable" ? "口径一致" : "口径不一致"));
+    if (screenshotName) {
+      await evaluate("document.querySelector('#plan-comparison').scrollIntoView({block:'center'})");
+      fs.writeFileSync(file(screenshotName),Buffer.from(await harness.screenshot(),"base64"));
+    }
+    await click("#task-history-close");
+    return {path:savedPath,sha256};
+  }
+
+  const matched = await run("比较测试集口径", "comparable");
+  const first = await exportFromPanel(matched, "matched.png");
+  harness.changeSplit();
+  assert.deepEqual((await read(matched.task_id)).comparisons, matched.comparisons);
+  const mismatch = await run("复核节点 B 更新的划分", "incompatible");
+  const second = await exportFromPanel(mismatch, "different-split.png");
+  assert.notEqual(first.path, second.path);
+  assert.deepEqual(mismatch.comparisons[0].rows.map(r => r.split), ["held-out test","validation"]);
+  assert.deepEqual(matched.comparisons[0].rows.map(r => r.split), ["held-out test","held-out test"]);
+  await harness.restart();
+  assert.deepEqual((await read(matched.task_id)).comparisons, matched.comparisons);
+  assert.deepEqual((await read(mismatch.task_id)).comparisons, mismatch.comparisons);
+  assert.deepEqual(await exportFromPanel(matched),first);
+  assert.deepEqual(fs.readdirSync(reports).sort(), [path.basename(first.path),path.basename(second.path)].sort());
+  for (let i = 0; i < hosts.length; i++) {
+    const ops = [matched,mismatch].map(p => p.comparisons[0].rows[i].operation);
+    assert.equal(new Set(ops).size, 2);
+    assert.deepEqual(dispatches(hosts[i]),ops);
+  }
+  const remote = await until(harness.audit, "four tmux receipts and zero open sessions", 12000);
+  const record = {
+    matched:{id:matched.task_id,comparison:matched.comparisons[0],report:first},
+    mismatch:{id:mismatch.task_id,comparison:mismatch.comparisons[0],report:second},
+    remote,
+  };
+  fs.writeFileSync(file("comparison-acceptance.json"), JSON.stringify(record,null,2));
+  console.log(JSON.stringify({acceptance:file("comparison-acceptance.json"),first,second,remote}));
+}
