@@ -6,9 +6,11 @@ use std::{
     fmt::Write,
 };
 
+mod observations;
 mod split;
 #[cfg(test)]
 mod tests;
+pub use observations::{ObservationVerification, ObservedSamples};
 pub use split::{SplitEvidence, SplitVerification};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,10 +65,11 @@ impl ExperimentManifest {
     pub fn validate(&self) -> Result<(), String> {
         match (self.schema_version, self.split_file_sha256.as_deref()) {
             (1, None) => (),
-            (2, Some(hash)) if digest(hash) => (),
+            (2 | 3, Some(hash)) if digest(hash) => (),
             (1, _) => return Err("第 1 版清单不接受 split_file_sha256。".into()),
             (2, _) => return Err("第 2 版清单需要有效的 split_file_sha256。".into()),
-            _ => return Err("experiment.json 的 schema_version 须为 1 或 2。".into()),
+            (3, _) => return Err("第 3 版清单需要有效的 split_file_sha256。".into()),
+            _ => return Err("experiment.json 的 schema_version 须为 1、2 或 3。".into()),
         }
         if !digest(&self.metrics_sha256) {
             return Err("experiment.json 的 metrics_sha256 无效。".into());
@@ -81,6 +84,9 @@ impl ExperimentManifest {
             return Err("experiment.json 需声明 1 至 64 个指标。".into());
         }
         for (name, field) in &self.metrics {
+            if self.schema_version == 3 && name == "sample_id" {
+                return Err("第 3 版清单的 sample_id 列用于标识样本。".into());
+            }
             if !valid_text(name, 100)
                 || [&field.definition, &field.unit, &field.aggregation]
                     .iter()
@@ -107,6 +113,12 @@ pub struct CapturedExperiment {
         deserialize_with = "split::read_evidence"
     )]
     pub split_evidence: Option<SplitEvidence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "observations::read_evidence"
+    )]
+    pub observed_samples: Option<BTreeMap<String, ObservedSamples>>,
 }
 
 /// Retrieved only after the job, metric step and recorded artifact agree on their binding.
@@ -139,13 +151,22 @@ impl CapturedExperiment {
         let declared = self
             .manifest
             .as_ref()
-            .filter(|m| self.issue.is_none() && m.schema_version == 2)
+            .filter(|m| self.issue.is_none() && matches!(m.schema_version, 2 | 3))
             .and_then(|m| m.split_file_sha256.as_deref());
         if let (Some(declared), Some(proof)) = (declared, &mut self.split_evidence) {
             proof.sanitize(Some(declared));
         } else {
             self.split_evidence = None;
         }
+        let observation_manifest = self
+            .manifest
+            .as_ref()
+            .filter(|m| self.issue.is_none() && m.schema_version == 3);
+        self.observed_samples = self.observed_samples.take().and_then(|mut proofs| {
+            let manifest = observation_manifest?;
+            proofs.retain(|name, proof| manifest.metrics.contains_key(name) && proof.valid());
+            (!proofs.is_empty()).then_some(proofs)
+        });
     }
 
     fn checked_manifest(&self) -> Result<&ExperimentManifest, String> {
@@ -216,6 +237,10 @@ pub struct ComparisonRow {
     pub split_file_sha256: Option<String>,
     pub membership_sha256: Option<String>,
     pub sample_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_membership_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_sample_count: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -223,6 +248,8 @@ pub struct MetricComparison {
     pub metric: String,
     pub status: ComparisonStatus,
     pub split_verification: SplitVerification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_verification: Option<ObservationVerification>,
     pub reasons: Vec<String>,
     pub rows: Vec<ComparisonRow>,
 }
@@ -290,6 +317,12 @@ impl<'a> Branch<'a> {
         if manifest.is_some() && field.is_none() {
             reasons.push(format!("{prefix}的 experiment.json 没有声明 {metric}。"));
         }
+        let observed = self
+            .binding
+            .filter(|_| manifest.is_some_and(|m| m.schema_version == 3) && field.is_some())
+            .and_then(|bound| bound.capture.observed_samples.as_ref())
+            .and_then(|proofs| proofs.get(metric))
+            .filter(|proof| proof.valid());
         ComparisonRow {
             ordinal: step.ordinal,
             host: step.host.clone(),
@@ -315,6 +348,8 @@ impl<'a> Branch<'a> {
             split_file_sha256: self.split.file_sha256.map(str::to_owned),
             membership_sha256: self.split.membership.map(|(hash, _)| hash.to_owned()),
             sample_count: self.split.membership.map(|(_, n)| n),
+            observed_membership_sha256: observed.map(|p| p.membership_sha256.clone()),
+            observed_sample_count: observed.map(|p| p.sample_count),
         }
     }
 }
@@ -368,7 +403,20 @@ pub fn compare(
             }
         }
     }
-    let (split_verification, split_reasons) = split::compare(&branches, reasons.is_empty());
+    let proof_version = branches
+        .iter()
+        .filter_map(|b| {
+            b.binding?
+                .capture
+                .manifest
+                .as_ref()
+                .map(|m| m.schema_version)
+        })
+        .filter(|version| matches!(version, 2 | 3))
+        .max()
+        .unwrap_or(1);
+    let (split_verification, split_reasons) =
+        split::compare(&branches, reasons.is_empty(), proof_version);
     required
         .iter()
         .map(|metric| {
@@ -378,6 +426,7 @@ pub fn compare(
                 reasons.clone(),
                 split_verification,
                 &split_reasons,
+                proof_version == 3,
             )
         })
         .collect()
@@ -389,12 +438,18 @@ fn compare_metric(
     mut reasons: Vec<String>,
     split_verification: SplitVerification,
     split_reasons: &[String],
+    verify_observations: bool,
 ) -> MetricComparison {
     let rows: Vec<_> = branches
         .iter()
         .map(|branch| branch.row(metric, &mut reasons))
         .collect();
-    let insufficient = !reasons.is_empty() || split_verification == SplitVerification::Insufficient;
+    let incomplete_rows = !reasons.is_empty();
+    let observation_verification =
+        verify_observations.then(|| observations::compare(&rows, metric, &mut reasons));
+    let insufficient = incomplete_rows
+        || split_verification == SplitVerification::Insufficient
+        || observation_verification == Some(ObservationVerification::Insufficient);
     reasons.extend_from_slice(split_reasons);
     let mut declared = rows.iter().filter(|row| row.definition.is_some());
     if let Some(first) = declared.next() {
@@ -436,6 +491,7 @@ fn compare_metric(
         metric: metric.into(),
         status,
         split_verification,
+        observation_verification,
         reasons,
         rows,
     }
@@ -453,6 +509,9 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
             || comparison.rows.iter().any(|row| row.split.is_some())
         {
             write!(section, "\n{}", comparison.split_verification.label()).unwrap();
+        }
+        if let Some(verification) = comparison.observation_verification {
+            write!(section, "\n{}", verification.label()).unwrap();
         }
         for reason in &comparison.reasons {
             write!(section, "\n{reason}").unwrap();
@@ -509,6 +568,11 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
             }
             if let (Some(n), Some(hash)) = (row.sample_count, &row.membership_sha256) {
                 write!(section, "\n划分样本数 {n} · 样本集合 SHA-256 {hash}").unwrap();
+            }
+            if let (Some(n), Some(hash)) =
+                (row.observed_sample_count, &row.observed_membership_sha256)
+            {
+                write!(section, "\n指标样本数 {n} · 指标样本集合 SHA-256 {hash}").unwrap();
             }
         }
         sections.push(section);

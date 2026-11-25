@@ -77,9 +77,9 @@
 #plan-comparison h4 { margin: 0; font: 600 14px var(--mono); }
 #plan-comparison header strong { margin-left: auto; font-size: 12px; color: var(--amber); }
 #plan-comparison [data-status="comparable"] header strong { color: var(--cyan); }
-.comparison-split { margin: 5px 0; color: var(--dim); font-size: 12px; }
-.comparison-split[data-verification="verified"] { color: var(--cyan); }
-.comparison-split[data-verification="different"] { color: var(--amber); }
+.comparison-split, .comparison-observations { margin: 5px 0; color: var(--dim); font-size: 12px; }
+#plan-comparison [data-verification="verified"] { color: var(--cyan); }
+#plan-comparison [data-verification="different"] { color: var(--amber); }
 .comparison-reasons { margin: 6px 0; padding-inline-start: 1.25em; color: var(--dim); }
 .comparison-table { margin: 6px 0; overflow-x: auto; }
 .comparison-table table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }

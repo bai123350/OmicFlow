@@ -42,6 +42,12 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
         .unwrap();
         body.push_str("核对对象是各节点 split.csv 中属于所选划分的样本编号集合。下表中的观测数来自指标文件，可与划分样本数不同。\n");
     }
+    if let Some(verification) = c.observation_verification {
+        writeln!(body, "\n**指标文件核验 · {}**\n", verification.label()).unwrap();
+        body.push_str(
+            "逐台核对 metrics.csv 中该指标有数值的样本编号与 split.csv 中所选划分的样本编号。\n",
+        );
+    }
     body.push_str("\n| 步骤 | 节点 | 观测数 | 均值 | 最小值 | 最大值 | 单位 |\n|---|---|---:|---:|---:|---:|---|\n");
     for row in &c.rows {
         let host = table_cell(&row.host);
@@ -72,6 +78,7 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
             ("experiment.json SHA-256", &row.manifest_sha256),
             ("split.csv SHA-256", &row.split_file_sha256),
             ("样本集合 SHA-256", &row.membership_sha256),
+            ("指标样本集合 SHA-256", &row.observed_membership_sha256),
         ] {
             if let Some(value) = value {
                 lines.push(format!("{label} · {value}"));
@@ -79,6 +86,9 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
         }
         if let Some(count) = row.sample_count {
             lines.push(format!("划分样本数 · {count}"));
+        }
+        if let Some(count) = row.observed_sample_count {
+            lines.push(format!("指标样本数 · {count}"));
         }
         evidence_block(body, &lines.join("\n"));
     }

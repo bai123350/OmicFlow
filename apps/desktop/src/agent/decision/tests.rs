@@ -169,6 +169,25 @@ async fn model_receives_split_verdict_without_experiment_records() {
             );
         }
     }
+    for bound in claim.captures.values_mut() {
+        let capture = &mut bound.capture;
+        capture.manifest.as_mut().unwrap().schema_version = 3;
+        let split = capture.split_evidence.as_mut().unwrap();
+        split.membership_sha256 = Some(membership.clone());
+        split.sample_count = Some(2);
+        capture.observed_samples = Some(std::collections::BTreeMap::from([(
+            "accuracy".into(),
+            kagent_core::agent::comparison::ObservedSamples {
+                membership_sha256: "f".repeat(64),
+                sample_count: 2,
+            },
+        )]));
+    }
+    assert_eq!(
+        evidence_context(&claim)["comparisons"],
+        json!([{"metric":"accuracy", "status":"incompatible", "split_verification":"verified",
+                "observation_verification":"different"}])
+    );
 }
 
 #[tokio::test]

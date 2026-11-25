@@ -40,6 +40,7 @@ fn capture(hash_character: &str) -> CapturedExperiment {
         }),
         issue: None,
         split_evidence: None,
+        observed_samples: None,
     }
 }
 
@@ -141,7 +142,8 @@ fn scientific_contexts_must_match_exactly_and_are_scoped_to_each_column() {
 #[test]
 fn stale_missing_and_invalid_metadata_preserve_original_observations() {
     let (steps, metrics, original) = fixture();
-    let bad: [(&str, fn(&mut CapturedExperiment)); 7] = [
+    type InvalidCaptureCase = (&'static str, fn(&mut CapturedExperiment));
+    let bad: [InvalidCaptureCase; 7] = [
         ("metrics_sha256", |c| {
             c.manifest.as_mut().unwrap().metrics_sha256 = "c".repeat(64)
         }),
@@ -251,6 +253,151 @@ fn add_split_proof(capture: &mut CapturedExperiment, file: &str, members: &str, 
     });
 }
 
+fn v3_fixture() -> (
+    Vec<MixedStep>,
+    Vec<String>,
+    BTreeMap<String, BoundExperiment>,
+) {
+    let (steps, metrics, mut captures) = fixture();
+    for bound in captures.values_mut() {
+        let capture = &mut bound.capture;
+        add_split_proof(capture, "c", "a", 4);
+        capture.manifest.as_mut().unwrap().schema_version = 3;
+        capture.observed_samples = Some(BTreeMap::from([
+            (
+                "accuracy".into(),
+                ObservedSamples {
+                    membership_sha256: "A".repeat(64),
+                    sample_count: 4,
+                },
+            ),
+            (
+                "F1".into(),
+                ObservedSamples {
+                    membership_sha256: "b".repeat(64),
+                    sample_count: 3,
+                },
+            ),
+        ]));
+    }
+    (steps, metrics, captures)
+}
+
+#[test]
+fn v3_checks_coverage_against_each_metrics_own_observations_and_split() {
+    let (steps, metrics, mut captures) = v3_fixture();
+    let results = compare(&steps, &metrics, &captures);
+    assert_eq!(
+        results[0].observation_verification,
+        Some(ObservationVerification::Verified)
+    );
+    assert_eq!(results[0].status, ComparisonStatus::Comparable);
+    assert_eq!(results[1].split_verification, SplitVerification::Verified);
+    assert_eq!(
+        results[1].observation_verification,
+        Some(ObservationVerification::Different)
+    );
+    assert_eq!(results[1].status, ComparisonStatus::Incompatible);
+    assert_eq!(results[1].rows[0].observed_sample_count, Some(3));
+    assert!(render(&results).contains("指标样本与划分不同"));
+    let b = &mut captures.get_mut("job-3").unwrap().capture;
+    b.observed_samples
+        .as_mut()
+        .unwrap()
+        .get_mut("accuracy")
+        .unwrap()
+        .membership_sha256 = "d".repeat(64);
+    let result = compare(&steps, &metrics, &captures).remove(0);
+    assert_eq!(
+        result.observation_verification,
+        Some(ObservationVerification::Different)
+    );
+    assert_eq!(
+        result.rows[1].observed_sample_count,
+        result.rows[1].sample_count
+    );
+    // Both nodes can match their own splits while the cross-node sets differ.
+    let b = &mut captures.get_mut("job-3").unwrap().capture;
+    b.split_evidence.as_mut().unwrap().membership_sha256 = Some("d".repeat(64));
+    let result = compare(&steps, &metrics, &captures).remove(0);
+    assert_eq!(
+        result.observation_verification,
+        Some(ObservationVerification::Verified)
+    );
+    assert_eq!(result.status, ComparisonStatus::Incompatible);
+}
+
+#[test]
+fn v3_needs_independent_receipts_and_counts_that_agree_with_statistics() {
+    let (steps, metrics, original) = v3_fixture();
+    let cases: [fn(&mut BoundExperiment); 6] = [
+        |b| b.capture.manifest.as_mut().unwrap().schema_version = 2,
+        |b| b.capture.observed_samples = None,
+        |b| b.capture.split_evidence = None,
+        |b| {
+            b.capture
+                .observed_samples
+                .as_mut()
+                .unwrap()
+                .get_mut("accuracy")
+                .unwrap()
+                .sample_count = 3
+        },
+        |b| b.fingerprint = "1".repeat(64),
+        |b| b.capture.metrics_sha256 = "4".repeat(64),
+    ];
+    for mutate in cases {
+        let mut captures = original.clone();
+        mutate(captures.get_mut("job-3").unwrap());
+        let result = compare(&steps, &metrics, &captures).remove(0);
+        assert_eq!(
+            result.observation_verification,
+            Some(ObservationVerification::Insufficient)
+        );
+        assert_eq!(result.status, ComparisonStatus::Insufficient);
+    }
+    let mut interrupted = steps;
+    interrupted[1].exit_code = None;
+    let result = compare(&interrupted, &metrics, &original).remove(0);
+    assert!(result.rows[1].observed_membership_sha256.is_none());
+    assert_eq!(result.rows[0].observed_sample_count, Some(4));
+    assert!(result
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("缺少与原指标作业匹配的划分文件声明")));
+    assert_eq!(
+        result.observation_verification,
+        Some(ObservationVerification::Insufficient)
+    );
+}
+
+#[test]
+fn v3_sanitizes_optional_observations_without_losing_other_metrics() {
+    let (_, _, captures) = v3_fixture();
+    let mut wire = serde_json::to_value(&captures["job-2"].capture).unwrap();
+    wire["observed_samples"]["private-sample-id"] = wire["observed_samples"]["accuracy"].clone();
+    for invalid in [
+        serde_json::json!({"membership_sha256":"sensitive", "sample_count":4}),
+        serde_json::json!({"membership_sha256":"a".repeat(64), "sample_count":100_001}),
+        serde_json::json!({"membership_sha256":"a".repeat(64), "sample_count":0}),
+        serde_json::json!({"membership_sha256":"a".repeat(64), "sample_count":3, "sample_id":"private"}),
+        serde_json::Value::Null,
+    ] {
+        wire["observed_samples"]["F1"] = invalid;
+        let mut saved: CapturedExperiment = serde_json::from_value(wire.clone()).unwrap();
+        saved.sanitize_for_storage();
+        let observed = saved.observed_samples.unwrap();
+        assert_eq!(
+            observed.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["accuracy"]
+        );
+    }
+    wire["manifest"]["metrics"]["sample_id"] = wire["manifest"]["metrics"]["accuracy"].clone();
+    let mut invalid: CapturedExperiment = serde_json::from_value(wire).unwrap();
+    invalid.sanitize_for_storage();
+    assert!(invalid.manifest.is_none() && invalid.observed_samples.is_none());
+}
+
 #[test]
 fn distinct_split_files_can_verify_equal_members_without_changing_numeric_observations() {
     let (steps, metrics, mut captures) = fixture();
@@ -262,6 +409,12 @@ fn distinct_split_files_can_verify_equal_members_without_changing_numeric_observ
         .all(|r| r.split_verification == SplitVerification::Verified
             && r.status == ComparisonStatus::Comparable));
     let rows = &results[0].rows;
+    assert!(results[0].observation_verification.is_none());
+    assert!(!render(&results).contains("指标样本"));
+    assert!(serde_json::to_value(&results[0])
+        .unwrap()
+        .get("observation_verification")
+        .is_none());
     assert_eq!(rows[0].sample_count, Some(8));
     assert_eq!(rows[0].stats.unwrap().n, 4);
     assert_ne!(rows[0].split_file_sha256, rows[1].split_file_sha256);

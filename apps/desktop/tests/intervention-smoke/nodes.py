@@ -14,10 +14,11 @@ fixture = Path(fixture_path).resolve(strict=True)
 assert re.fullmatch(r"omicflow-smoke-[0-9a-f]{32}", fixture.name)
 root = Path("/tmp") / fixture.name
 aliases = ("smoke-a", "smoke-b")
+samples = ("stage6-private-42", "stage6-private-α", "stage6-private-猫")
 
 
 def write_membership(work, host, manifest, changed=False):
-    identifiers = ["stage6-private-42", "stage6-private-α", "stage6-private-猫"]
+    identifiers = list(samples)
     if changed:
         identifiers[1] = "stage6-private-β"
     rows = [f"{sample},held-out test\n" for sample in identifiers] + ["stage6-private-train,train\n"]
@@ -28,7 +29,21 @@ def write_membership(work, host, manifest, changed=False):
     manifest.update(schema_version=2, split_file_sha256=hashlib.sha256(raw).hexdigest())
 
 
-def configure(helpers, comparison=False, split=False):
+def write_observations(work, host, manifest, changed=False):
+    identifiers = list(samples)
+    if changed:
+        identifiers[1] = "stage6-private-β"
+    values = ("0.7,0.6", "0.8,0.7", "0.9,0.8") if host == "smoke-a" else ("0.8,0.7", "0.9,0.8", "1.0,0.9")
+    rows = [f"{sample},{metrics}\n" for sample, metrics in zip(identifiers, values)]
+    if host == "smoke-b":
+        rows.reverse()
+    raw = ("sample_id,accuracy,F1\n" + "".join(rows)).encode("utf-8")
+    (work / "metrics.csv").write_bytes(raw)
+    manifest.update(schema_version=3, metrics_sha256=hashlib.sha256(raw).hexdigest())
+    manifest["metrics"]["accuracy"]["aggregation"] = "per sample"
+
+
+def configure(helpers, comparison=False, split=False, observations=False):
     root.mkdir(mode=0o700)
     for host in aliases:
         data = root / host
@@ -51,6 +66,8 @@ def configure(helpers, comparison=False, split=False):
             }
             if split:
                 write_membership(work, host, manifest)
+            if observations:
+                write_observations(work, host, manifest)
             (work / "experiment.json").write_text(json.dumps(manifest))
         elif host == "smoke-b":
             (helper_dir / "kagent_metrics.py").rename(helper_dir / "fixture_metrics.py")
@@ -108,13 +125,16 @@ def transport(host):
     subprocess.run(args, env=env, check=True)
 
 
-if mode in ("setup", "setup-comparison", "setup-split"):
-    configure(Path(sys.argv[3]), comparison=mode != "setup", split=mode == "setup-split")
-elif mode in ("change-split", "change-sample"):
+if mode in ("setup", "setup-comparison", "setup-split", "setup-observations"):
+    configure(Path(sys.argv[3]), comparison=mode != "setup",
+              split=mode in ("setup-split", "setup-observations"), observations=mode == "setup-observations")
+elif mode in ("change-split", "change-sample", "change-observation"):
     work = root / "smoke-b" / "experiment"
     manifest_path = work / "experiment.json"
     manifest = json.loads(manifest_path.read_bytes())
-    if mode == "change-sample":
+    if mode == "change-observation":
+        write_observations(work, "smoke-b", manifest, changed=True)
+    elif mode == "change-sample":
         write_membership(work, "smoke-b", manifest, changed=True)
     else:
         manifest["split"] = "validation"

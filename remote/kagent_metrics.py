@@ -87,13 +87,17 @@ def split_membership(raw, split):
             selected.append(sample.encode("utf-8"))
     if not selected:
         raise ValueError("empty selected split")
+    return membership_digest(selected), len(selected)
+
+
+def membership_digest(samples):
     # The digest is independent of CSV quoting, BOM, row order and other groups.
     # Prefix lengths avoid collisions between concatenations such as [a, bc] and [ab, c].
     membership = hashlib.sha256()
-    for sample in sorted(selected):
+    for sample in sorted(samples):
         membership.update(len(sample).to_bytes(4, "big"))
         membership.update(sample)
-    return membership.hexdigest(), len(selected)
+    return membership.hexdigest()
 
 
 def capture_split(manifest):
@@ -112,18 +116,19 @@ def capture_split(manifest):
     return evidence
 
 
-def capture_experiment(metrics):
+def capture_experiment(metrics, read_split=True):
     captured = dict(metrics_sha256=hashlib.sha256(metrics).hexdigest(),
                     manifest_sha256=None, manifest=None, issue=None)
+    version = None
     try:
         raw = read_evidence_file("experiment.json", MAX_MANIFEST)
         captured["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         manifest = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
         version = manifest.get("schema_version") if isinstance(manifest, dict) else None
-        if type(version) is not int or version not in (1, 2):
+        if type(version) is not int or version not in (1, 2, 3):
             raise ValueError("invalid manifest version")
         keys = {"schema_version", "metrics_sha256", "dataset", "dataset_version", "split", "metrics"}
-        if version == 2:
+        if version >= 2:
             keys.add("split_file_sha256")
             if not valid_digest(manifest.get("split_file_sha256")):
                 raise ValueError("invalid split digest")
@@ -136,6 +141,8 @@ def capture_experiment(metrics):
         fields = manifest["metrics"]
         if not isinstance(fields, dict) or not 1 <= len(fields) <= MAX_COLUMNS:
             raise ValueError("invalid metric definitions")
+        if version == 3 and "sample_id" in fields:
+            raise ValueError("sample_id is reserved for observation identity")
         for name, spec in fields.items():
             if (not valid_text(name, 100) or not isinstance(spec, dict)
                     or spec.keys() != {"definition", "unit", "aggregation"}
@@ -144,13 +151,38 @@ def capture_experiment(metrics):
         captured["manifest"] = manifest
         if digest.lower() != captured["metrics_sha256"]:
             captured["issue"] = "metrics_digest_mismatch"
-        elif version == 2:
+        elif version >= 2 and read_split:
             captured["split_evidence"] = capture_split(manifest)
     except FileNotFoundError:
         captured["issue"] = "manifest_missing"
     except (OSError, ValueError, RecursionError):
         captured["issue"] = "manifest_invalid"
-    return captured
+    return captured, version
+
+
+class ObservedSamples:
+    """Keep IDs local while recording which finite values enter each metric's summary."""
+
+    def __init__(self, names, metrics):
+        self.id_column = names.index("sample_id")
+        self.seen = set()
+        self.by_column = {i: [] for i, name in enumerate(names) if name in metrics}
+
+    def begin_row(self, row):
+        sample = row[self.id_column]
+        if not valid_text(sample) or len(self.seen) >= MAX_SPLIT_ROWS:
+            return None
+        encoded = sample.encode("utf-8")
+        if encoded in self.seen:
+            return None
+        self.seen.add(encoded)
+        return encoded
+
+    def evidence(self, names, columns):
+        return {
+            names[i]: dict(membership_sha256=membership_digest(samples), sample_count=len(samples))
+            for i, samples in self.by_column.items() if columns[i]
+        }
 
 
 def summarize():
@@ -160,6 +192,7 @@ def summarize():
         if len(data) != before.st_size or before.st_mtime_ns != after.st_mtime_ns:
             raise ValueError("读取期间文件已变更，请在写入完成后重试")
     capture_fd = os.environ.get("OMICFLOW_METRICS_CAPTURE_FD")
+    captured, version = capture_experiment(data, read_split=capture_fd is not None)
     rows = csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
     names = [name.strip() for name in next(rows, [])]
     if (not 1 <= len(names) <= MAX_COLUMNS or len(set(names)) != len(names)
@@ -168,6 +201,17 @@ def summarize():
     # A numeric column may have missing observations. A text or non-finite
     # value excludes that column rather than biasing its aggregate.
     columns = [array("d") for _ in names]
+    observed = None
+    id_column = None
+    # An unreadable manifest may describe per-sample observations. Keep IDs
+    # off stdout even when JSON parsing failed before we could read its version.
+    known_legacy = type(version) is int and version in (1, 2)
+    private_ids = version == 3 or (captured["issue"] == "manifest_invalid" and not known_legacy)
+    if private_ids and "sample_id" in names:
+        id_column = names.index("sample_id")
+        columns[id_column] = None
+        if version == 3 and capture_fd is not None and captured["issue"] is None:
+            observed = ObservedSamples(names, captured["manifest"]["metrics"])
     count = 0
     for row in rows:
         if not row:
@@ -175,6 +219,10 @@ def summarize():
         if len(row) != len(names):
             raise ValueError(f"第 {rows.line_num} 行的列数与表头不符")
         count += 1
+        if observed is not None:
+            sample = observed.begin_row(row)
+            if sample is None:
+                observed = None  # A missing or ambiguous ID invalidates all metric proofs.
         for index, cell in enumerate(row):
             values = columns[index]
             cell = cell.strip()
@@ -187,12 +235,16 @@ def summarize():
                 continue
             if math.isfinite(number):
                 values.append(number)
+                if observed is not None and index in observed.by_column:
+                    observed.by_column[index].append(sample)
             else:
                 columns[index] = None
     if not any(columns):
         raise ValueError("没有可汇总的数值列")
     lines = [f"metrics.csv · {count} 行数据"]
-    for name, values in zip(names, columns):
+    for index, (name, values) in enumerate(zip(names, columns)):
+        if index == id_column:
+            continue
         if values:
             lines.append(f"{name}: n={len(values)}, mean={mean(values):.12g}, "
                          f"min={min(values):.12g}, max={max(values):.12g}")
@@ -201,11 +253,13 @@ def summarize():
     summary = "\n".join(lines)
     print(summary)
     if capture_fd is not None and len(summary.encode("utf-8")) <= MAX_SUMMARY:
+        if version == 3 and captured["issue"] is None:
+            captured["observed_samples"] = observed.evidence(names, columns) if observed is not None else {}
         try:
             # Both the raw digest and all reported numbers derive from data,
             # independent of later changes to the CSV, manifest or stdout log.
             with os.fdopen(int(capture_fd), "w", encoding="utf-8") as capture:
-                json.dump(dict(capture=capture_experiment(data), summary=summary),
+                json.dump(dict(capture=captured, summary=summary),
                           capture, ensure_ascii=False)
         except (OSError, ValueError):
             pass  # The user can still read the computed statistics in the log.

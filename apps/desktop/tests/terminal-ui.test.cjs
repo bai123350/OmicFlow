@@ -1427,10 +1427,11 @@ async function exerciseChat() {
     split_file_sha256:"c".repeat(64),membership_sha256:"d".repeat(64)};
   const peerMeasurement = {...measured,ordinal:3,host:"node-b",stats:{n:2,mean:0,min:0,max:0},split_file_sha256:"e".repeat(64)};
   const legacyMeasurement = {...peerMeasurement,sample_count:null,split_file_sha256:null,membership_sha256:null};
-  const comparisons = [{metric:"accuracy",status:"comparable",split_verification:"verified",reasons:[],rows:[measured,peerMeasurement]},
-    {metric:"F1",status:"incompatible",split_verification:"different",reasons:["聚合方式不同"],
+  const comparisons = [{metric:"accuracy",status:"comparable",split_verification:"verified",observation_verification:"verified",
+    reasons:[],rows:[measured,peerMeasurement].map(row => ({...row,sample_count:2,observed_sample_count:2,observed_membership_sha256:row.membership_sha256}))},
+    {metric:"F1",status:"incompatible",split_verification:"different",observation_verification:"different",reasons:["聚合方式不同"],
       rows:[measured,{...peerMeasurement,aggregation:"macro",membership_sha256:"f".repeat(64)}]},
-    {metric:"recall",status:"insufficient",split_verification:"insufficient",reasons:["步骤 3 缺少口径文件"],
+    {metric:"recall",status:"insufficient",split_verification:"insufficient",observation_verification:"insufficient",reasons:["步骤 3 缺少口径文件"],
       rows:[measured,{...legacyMeasurement,stats:null}]},
     {metric:"precision",status:"comparable",reasons:[],rows:[{...legacyMeasurement,ordinal:2,host:"node-a"},legacyMeasurement]},
     {metric:"AUC",status:"insufficient",split_verification:"declaration_only",reasons:["尚无清单"],
@@ -1467,11 +1468,14 @@ async function exerciseChat() {
     "样本集合一致,样本集合不同,样本集合待核验,仅有划分声明,尚无划分记录" && !metricCards[3].querySelector("details").textContent.includes("划分样本数"),
     "distinguish verified, changed, incomplete and legacy declaration-only memberships");
   const records = metricCards[0].querySelector("details");
+  check([...comparison.querySelectorAll(".comparison-observations")].map(p => p.textContent).join(",") ===
+    "指标样本与划分一致,指标样本与划分不同,指标样本待核验", "show per-metric coverage verdicts only for observation-aware receipts");
   records.open = true;
   check(records.textContent.includes("a".repeat(64)) && records.textContent.includes("benchmark <img>") && !records.querySelector("img"),
     "allow inspection of verified dataset, split, metric definition and source file hashes as text");
   const nodeRecords = [...records.querySelectorAll("dl")];
-  check(nodeRecords.every(row => row.textContent.includes("划分样本数17") && row.textContent.includes("样本集合 SHA-256" + "d".repeat(64))) &&
+  check(nodeRecords.every(row => row.textContent.includes("划分样本数2") && row.textContent.includes("指标样本数2") &&
+    row.textContent.includes("指标样本集合 SHA-256" + "d".repeat(64)) && row.textContent.includes("样本集合 SHA-256" + "d".repeat(64))) &&
     nodeRecords[0].textContent.includes("split.csv SHA-256" + "c".repeat(64)) &&
     nodeRecords[1].textContent.includes("split.csv SHA-256" + "e".repeat(64)),
     "display each source hash and its independently verified selected sample count and digest");

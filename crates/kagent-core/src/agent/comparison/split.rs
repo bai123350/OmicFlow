@@ -129,17 +129,10 @@ impl<'a> SplitObservation<'a> {
 pub(super) fn compare(
     branches: &[Branch<'_>],
     independent: bool,
+    proof_version: u32,
 ) -> (SplitVerification, Vec<String>) {
     // For all-legacy runs preserve the original report text and comparison outcome.
-    if !branches.iter().any(|b| {
-        b.binding.is_some_and(|bound| {
-            bound
-                .capture
-                .manifest
-                .as_ref()
-                .is_some_and(|m| m.schema_version == 2)
-        })
-    }) {
+    if proof_version == 1 {
         return (SplitVerification::DeclarationOnly, Vec::new());
     }
     let mut reasons = Vec::new();
@@ -148,10 +141,11 @@ pub(super) fn compare(
     for branch in branches {
         let ordinal = branch.step.ordinal;
         let Some((hash, count)) = branch.split.membership else {
-            let reason = branch
-                .split
-                .issue
-                .unwrap_or("缺少与原指标作业匹配的第 2 版实验清单。");
+            let reason = branch.split.issue.unwrap_or(if proof_version == 2 {
+                "缺少与原指标作业匹配的第 2 版实验清单。"
+            } else {
+                "缺少与原指标作业匹配的划分文件声明。"
+            });
             reasons.push(format!("步骤 {ordinal}（{}）：{reason}", branch.step.host));
             complete = false;
             continue;

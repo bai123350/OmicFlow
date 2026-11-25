@@ -265,6 +265,71 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual(measure("-oversize")["split_evidence"], invalid)
         self.assert_job_closed()
 
+    def test_v3_receipt_binds_each_metric_to_its_observed_samples(self):
+        split = b"sample_id,split\n8912341,test\n8912342,test\n"
+        (self.work / "split.csv").write_bytes(split)
+        metric_file = self.work / "metrics.csv"
+        header = b" sample_id , score ,coverage,broken,empty,inf\n"
+        rows = b"8912342,0.9,NA,1,NA,1\n8912341,0.8,1,text,,inf\n"
+        metric_file.write_bytes(header + rows)
+        definition = dict(definition="value", unit="ratio", aggregation="mean")
+        manifest = dict(schema_version=3, split_file_sha256=hashlib.sha256(split).hexdigest(),
+                        dataset="graphs", dataset_version="1", split="test",
+                        metrics={name: definition for name in ("score", "coverage", "broken", "empty", "inf", "absent")})
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+
+        def measure(label, data, raw_manifest=None):
+            metric_file.write_bytes(data)
+            manifest["metrics_sha256"] = hashlib.sha256(data).hexdigest()
+            (self.work / "experiment.json").write_text(json.dumps(manifest) if raw_manifest is None else raw_manifest)
+            op = self.op + label
+            self.catalog("dispatch", op, "metrics_summary", self.work, binding)
+            self.catalog("follow", op)
+            receipt = json.loads(self.catalog("status", op).stdout)
+            self.assertEqual(receipt["exit_code"], 0)
+            job = Path(self.env["KAGENT_STATE_DIR"]) / op
+            logs = (job / "stdout.log").read_text() + (job / "stderr.log").read_text()
+            for private_id in ("8912341", "8912342"):
+                self.assertNotIn(private_id, json.dumps(receipt) + logs)
+            return receipt["experiment"]["capture"]
+
+        proof = measure("", header + rows)
+        self.assertIsNone(proof["issue"])
+        self.assertEqual(proof["observed_samples"], {
+            "score": dict(sample_count=2, membership_sha256=proof["split_evidence"]["membership_sha256"]),
+            "coverage": dict(sample_count=1, membership_sha256=hashlib.sha256(b"\0\0\0\x078912341").hexdigest()),
+        })
+        for label, data in (("-duplicate", header + rows.replace(b"8912342", b"8912341")),
+                            ("-empty", header + rows.replace(b"8912342", b"")),
+                            ("-space", header + rows.replace(b"8912342", b" 8912342")),
+                            ("-missing", b"score\n0.5\n")):
+            capture = measure(label, data)
+            self.assertEqual(capture.get("observed_samples", {}), {})
+            self.assertEqual(capture["split_evidence"], proof["split_evidence"])
+        self.assertEqual(json.loads(self.catalog("status", self.op).stdout)["experiment"]["capture"], proof)
+        header = b"sample_id,score\n"
+        rows = b"".join(f"{i},1\n".encode() for i in range(100_000))
+        maximum = measure("-max", header + rows)
+        self.assertEqual(maximum["observed_samples"]["score"]["sample_count"], 100_000)
+        over = measure("-over", header + rows + b"last,1\n")
+        self.assertEqual(over["observed_samples"], {})
+
+        manifest["metrics"]["sample_id"] = definition
+        invalid = measure("-reserved", b"sample_id,score\n8912341,1\n")
+        self.assertEqual(invalid["issue"], "manifest_invalid")
+        self.assertNotIn("observed_samples", invalid)
+        truncated = measure("-truncated", b"sample_id,score\n8912341,1\n", '{"schema_version":3,')
+        self.assertEqual(truncated["issue"], "manifest_invalid")
+        self.assertNotIn("observed_samples", truncated)
+
+        # A legacy run that explicitly measured a numeric column named sample_id
+        # still produces the original statistics.
+        manifest["schema_version"] = 2
+        (self.work / "experiment.json").write_text(json.dumps(manifest))
+        legacy = subprocess.run([sys.executable, str(HELPER.with_name("kagent_metrics.py"))],
+                                cwd=self.work, env=self.env, capture_output=True, text=True, check=True)
+        self.assertIn("sample_id: n=1, mean=8912341", legacy.stdout)
+
     def test_split_validation_bounds_rows_and_requires_unique_ids_across_groups(self):
         with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
             import kagent_metrics
@@ -293,7 +358,7 @@ class TmuxJobTest(unittest.TestCase):
             (dict(manifest, schema_version=2, split_file_sha256="a"*64, metrics_sha256="b"*64), "metrics_digest_mismatch"),
         ):
             with patch.object(kagent_metrics, "read_evidence_file", return_value=json.dumps(candidate).encode()) as read:
-                result = kagent_metrics.capture_experiment(b"metrics")
+                result, _ = kagent_metrics.capture_experiment(b"metrics")
             read.assert_called_once_with("experiment.json", kagent_metrics.MAX_MANIFEST)
             self.assertEqual(result["issue"], issue)
             self.assertNotIn("split_evidence", result)

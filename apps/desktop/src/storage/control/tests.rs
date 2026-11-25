@@ -55,7 +55,7 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
             metrics_sha256: "a".repeat(64),
             manifest_sha256: (host == "node-a").then(|| "b".repeat(64)),
             manifest: (host == "node-a").then(|| serde_json::from_value(serde_json::json!({
-                "schema_version": 2, "metrics_sha256": "A".repeat(64),
+                "schema_version": 3, "metrics_sha256": "A".repeat(64),
                 "dataset":"study", "dataset_version":"v1", "split":"test",
                 "split_file_sha256":"C".repeat(64),
                 "metrics":{"score":{"definition":"fraction correct", "unit":"fraction", "aggregation":"mean"}}
@@ -65,6 +65,13 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
                 file_sha256: Some("c".repeat(64)), membership_sha256: Some("d".repeat(64)),
                 sample_count: Some(5), issue: None,
             }),
+            observed_samples: Some(std::collections::BTreeMap::from([(
+                "score".into(),
+                kagent_core::agent::comparison::ObservedSamples {
+                    membership_sha256: "f".repeat(64),
+                    sample_count: 1,
+                },
+            )])),
         },
     }
     };
@@ -133,6 +140,11 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
         capture("node-a").capture.split_evidence
     );
     assert!(captures[&b].capture.split_evidence.is_none());
+    assert_eq!(
+        captures[&a].capture.observed_samples,
+        capture("node-a").capture.observed_samples
+    );
+    assert!(captures[&b].capture.observed_samples.is_none());
     assert_eq!(
         captures[&b].capture.issue.as_deref(),
         Some("manifest_missing")

@@ -10,6 +10,8 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 
 两台服务器都把划分写成 `test` 时，0.6.0 可以进一步核对这个划分包含哪些样本。在各节点的 `metrics.csv` 旁准备 `split.csv` 和第 2 版 `experiment.json`。节点就地计算样本集合摘要，工作台展示两边的集合是否一致，以及各自的观测数、均值和范围。发送 `导出研究报告` 可将本会话在当前项目创建的最近计划保存为 Markdown，指定计划可用 `导出研究报告 <任务编号>`。对话返回项目 `reports/` 下的文件路径和 SHA-256。部分结果也可先保存一版。[双节点示例与导出说明](apps/desktop/WINDOWS.md#比较两台服务器的实验指标)
 
+如果需要检查每个指标是否覆盖约定的样本，0.7.0 支持第 3 版清单。在逐样本的 `metrics.csv` 中加入 `sample_id` 列，工作台会将每个指标有数值的样本集合与该节点的划分核对。即使两台服务器声明了同样的测试集，也能发现指标文件少记或换掉样本的情况。[逐样本指标示例](apps/desktop/WINDOWS.md#核对每个指标覆盖的样本)
+
 启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。左侧「返回项目首页」可回到最近项目，草稿和服务器监测持续保留。远端任务使用需求中指定的 Linux 工作目录。
 
 工作台左侧的「会话」可新建、切换科研对话或跳到当前会话的某条消息。已保存的会话在重启后可继续，各项目共用会话列表与服务器任务回执。MCP 和 Skills 跟随当前项目，分别展示 `.mcp.json` 中声明的服务名和 `.agents/skills/<名称>/SKILL.md` 对应的技能包名，目前支持清单发现。
@@ -60,6 +62,7 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 | Linux 上的 tmux 生命周期与输出 | `python3 tests/test_tmux_job.py -v` |
 | Windows 桌面、两台隔离 Linux 测试节点与报告落盘 | `node apps/desktop/tests/intervention-smoke/desktop.mjs <解压后的 OmicFlow.exe> --comparison` |
 | 同名划分的样本核验、报告和重启回放 | `node apps/desktop/tests/intervention-smoke/desktop.mjs <解压后的 OmicFlow.exe> --split` |
+| 逐指标样本覆盖、报告和重启回放 | `node apps/desktop/tests/intervention-smoke/desktop.mjs <解压后的 OmicFlow.exe> --observations` |
 
 Rust 集成用例随所属 crate 维护，远端辅助程序的黑盒测试在根目录的 [tests/](tests/) 下。运行 Windows、WSL 和 tmux 联调的完整命令见[项目指南的验证说明](agent.md#git-提交约定)。
 
