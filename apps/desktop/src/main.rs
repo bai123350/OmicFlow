@@ -7,6 +7,7 @@ mod projects;
 mod research;
 mod servers;
 mod storage;
+mod updates;
 
 use agent::{
     dispatcher::{self, Dispatcher},
@@ -184,6 +185,7 @@ fn main() {
         .manage(ModelPicker::default())
         .manage(local_console::LocalConsole::default())
         .setup(|app| {
+            updates::initialize(app);
             let directory = match std::env::var_os("KAGENT_DATA_DIR") {
                 Some(path) => {
                     let path = std::path::PathBuf::from(path);
@@ -211,6 +213,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updates::get_app_update_status,
+            updates::check_app_update,
+            updates::download_app_update,
+            updates::install_app_update,
             projects::project_create,
             projects::project_open,
             projects::project_list,

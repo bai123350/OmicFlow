@@ -19,6 +19,7 @@
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
   <script src="features/settings/memory.js" defer></script>
+  <script src="features/settings/updates.js" defer></script>
   <script src="features/settings/settings.js" defer></script>
   <script src="navigation.js" defer></script>
 </head>
@@ -101,6 +102,7 @@
         <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
         <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
         <button type="button" data-settings-tab="extensions"><span aria-hidden="true">⊞</span>项目扩展</button>
+        <button type="button" data-settings-tab="updates"><span aria-hidden="true">↓</span>软件更新<small id="updates-indicator" hidden>有新版</small></button>
       </nav>
     </aside>
     <div class="settings-content">
@@ -271,6 +273,21 @@
         <h3>Skills</h3><p class="settings-path">.agents/skills/</p>
         <p id="extensions-skills-error" role="alert" hidden></p><ul id="extensions-skills-list" class="extension-items"></ul>
         <p class="section-intro">清单用于查看项目配置。MCP 连接与技能执行尚未接入。</p>
+      </section>
+      <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
+        <h2 id="updates-title">软件更新</h2>
+        <div class="setting-row"><div><strong>Kagent 桌面端</strong><p id="updates-channel" role="status">等待读取版本信息</p></div>
+          <span id="updates-version" title="当前版本">—</span></div>
+        <label class="setting-row" for="updates-auto"><div><strong>启动时检查更新</strong><p>每次启动后首次进入工作台时检查。下载和安装由你确认。</p></div>
+          <input type="checkbox" id="updates-auto" disabled></label>
+        <div id="updates-release" hidden><h3>版本说明</h3><p id="updates-notes" class="setting-note"></p></div>
+        <p id="updates-install-info" class="setting-note" hidden></p>
+        <div class="research-setting-actions">
+          <button type="button" id="updates-check" disabled>检查更新</button>
+          <button type="button" id="updates-download" class="settings-primary" hidden>下载并验证更新</button>
+          <button type="button" id="updates-install" class="settings-primary" hidden>安装更新并关闭工作台</button>
+        </div>
+        <p id="updates-feedback" class="research-settings-feedback" role="status"></p>
       </section>
       <p id="settings-preference-error" role="alert" hidden></p>
     </div>

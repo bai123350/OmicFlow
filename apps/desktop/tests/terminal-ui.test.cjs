@@ -274,6 +274,7 @@ async function exercise() {
       await checkFirstRun();
       await checkSidebar();
       await checkResearchSettings();
+      await checkSoftwareUpdates();
       sessionStorage.setItem("fixture.seeded", "true");
       restart();
       return;
@@ -934,6 +935,60 @@ async function checkSidebar() {
   checkWorkspace("returning from sidebar navigation");
 }
 
+async function checkSoftwareUpdates() {
+  const get = id => document.getElementById(id);
+  const clockTick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const assert = (ok, why) => { if (!ok) throw Error(why); };
+  const previous = window.__TAURI__.core.invoke;
+  let state = {current_version:"0.1.0", phase:"unconfigured", version:null, notes:null};
+  let corrupt = true;
+  const actions = [];
+  window.__TAURI__.core.invoke = async (command, args) => {
+    if (command === "get_app_update_status") return {...state};
+    if (!["check_app_update", "download_app_update", "install_app_update"].includes(command)) return previous(command, args);
+    actions.push(command);
+    if (command === "check_app_update") {
+      state = {...state, phase:"available", version:"0.2.0", notes:"release <b>notes</b>"};
+    } else {
+      assert(args.version === "0.2.0", "only act on the inspected update");
+      if (command === "download_app_update") {
+        if (corrupt) throw Error("签名验证失败");
+        state.phase = "downloaded";
+      }
+    }
+    return {...state};
+  };
+  const tab = document.querySelector('[data-settings-tab="updates"]');
+  try {
+    window.KagentSettings.open("updates"); await clockTick();
+    assert(get("updates-version").textContent === "0.1.0" && get("updates-check").hidden &&
+      get("updates-auto").disabled && !actions.length, "unconfigured build reports its version locally");
+    state.phase = "idle"; tab.click(); await clockTick();
+    get("updates-auto").click();
+    assert(localStorage.getItem("kagent.preferences.check-app-updates") === "true" && !actions.length,
+      "opting into future launch checks does not download or install");
+    get("updates-auto").click();
+    get("updates-check").click(); await clockTick();
+    assert(!get("updates-download").hidden && !get("updates-notes").children.length &&
+      get("updates-notes").textContent.includes("<b>"), "show release notes as text");
+    get("updates-download").click(); await clockTick();
+    assert(get("updates-install").hidden && get("updates-feedback").textContent.includes("签名验证失败"),
+      "failed verification permits download retry only");
+    corrupt = false;
+    get("updates-download").click(); await clockTick();
+    assert(!get("updates-install").hidden && actions.at(-1) === "download_app_update", "downloading does not install");
+    get("chat-question").readOnly = true; await clockTick();
+    assert(get("updates-install").disabled, "install waits for the active research turn");
+    get("chat-question").readOnly = false; await clockTick();
+    get("updates-install").click(); await clockTick();
+    assert(actions.at(-1) === "install_app_update" && get("updates-install").disabled,
+      "handoff requires an explicit install and is not repeated");
+  } finally {
+    window.__TAURI__.core.invoke = previous;
+    get("settings-back").click();
+  }
+}
+
 async function checkResearchSettings() {
   const el = id => document.getElementById(id);
   const settle = () => new Promise(r => setTimeout(r, 0));
@@ -1351,7 +1406,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

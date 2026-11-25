@@ -36,6 +36,9 @@
 }
 #settings-search-results button:hover { background: var(--raised); }
 #settings-search-results small { color: var(--dim); }
+#updates-version { font-family: var(--mono); }
+#updates-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+#updates-indicator { margin-left: auto; color: var(--cyan); font-size: 11px; }
 #workspace-settings [data-settings-tab][aria-current="page"] { background: #302c37; color: #efe9fa; }
 .settings-content {
   min-width: 0;
