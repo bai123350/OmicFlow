@@ -112,6 +112,8 @@
   }
   for (const input of [fromYear, toYear]) input.addEventListener("input", checkYears);
   const iterations = get("agent-iterations");
+  const searchPages = get("agent-search-pages");
+  const contextSources = get("agent-context-sources");
   const standard = get("agent-standard");
   const presets = [...get("agent-form").querySelectorAll("[data-agent-budget]")];
   function showBudget() {
@@ -119,8 +121,14 @@
       preset.setAttribute("aria-pressed", String(iterations.value === preset.dataset.agentBudget));
     }
   }
-  const agent = setupForm("agent", () => ({max_iterations:iterations.valueAsNumber}), settings => {
+  const agent = setupForm("agent", () => ({
+    max_iterations:iterations.valueAsNumber,
+    max_search_pages:searchPages.value === "" ? null : searchPages.valueAsNumber,
+    max_context_sources:contextSources.value === "" ? null : contextSources.valueAsNumber,
+  }), settings => {
     iterations.value = settings.max_iterations;
+    searchPages.value = settings.max_search_pages ?? "";
+    contextSources.value = settings.max_context_sources ?? "";
     standard.dataset.agentBudget = String(settings.default_max_iterations);
     standard.querySelector("small").textContent = settings.default_max_iterations + " 轮";
     showBudget();

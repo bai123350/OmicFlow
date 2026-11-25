@@ -22,10 +22,11 @@ struct LiteratureReview<'a, 'b> {
 
 // Leave room in the model request for the instructions, query, filters and provider envelope.
 // The observations themselves are JSON inside a provider message string.
-fn recent_sources(records: &[Citation]) -> Vec<Value> {
+fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Value> {
     let mut remaining = models::MAX_REQUEST_BYTES - 6 * 1024;
     let mut sources = Vec::new();
-    for (index, source) in records.iter().enumerate().rev() {
+    let count = max_sources.map_or(records.len(), |limit| limit as usize);
+    for (index, source) in records.iter().enumerate().rev().take(count) {
         let observation = json!({
             "id": index + 1, "title": source.title.chars().take(180).collect::<String>(),
             "details": source.details.chars().take(120).collect::<String>()
@@ -55,11 +56,13 @@ impl ResearchTools for LiteratureReview<'_, '_> {
     ) -> Result<Decision, DecisionError> {
         // Transfer only public metadata from this run. Keep file paths, reports, memory,
         // and other projects' tool observations outside this model conversation.
-        let observations = recent_sources(records);
+        let observations = recent_sources(records, run.max_context_sources);
         let first_visible = records.len() - observations.len() + 1;
         let context = json!({
             "iteration": run.iterations,
             "max_iterations": run.max_iterations,
+            "pages_read": run.tool_calls,
+            "max_search_pages": run.max_search_pages,
             "has_more": has_more,
             "filters": self.filters,
             "source_count": records.len(),
@@ -151,8 +154,8 @@ mod tests {
                 doi_url: format!("https://doi.org/10.1234/{n}"),
             })
             .collect();
-        assert_eq!(recent_sources(&records[..3])[0]["id"], 1);
-        let window = recent_sources(&records);
+        assert_eq!(recent_sources(&records[..3], None)[0]["id"], 1);
+        let window = recent_sources(&records, None);
         assert!(window.len() >= 20 && window.len() < records.len());
         let first = records.len() - window.len() + 1;
         for (index, source) in window.iter().enumerate() {
@@ -162,5 +165,10 @@ mod tests {
         assert!(!cites_sources_in("[1]", first..=150));
         let wire_content = json!(json!({"sources":window}).to_string()).to_string();
         assert!(wire_content.len() < models::MAX_REQUEST_BYTES);
+        assert_eq!(recent_sources(&records, Some(150)), window);
+        assert_eq!(
+            recent_sources(&records, Some(2)),
+            window[window.len() - 2..]
+        );
     }
 }

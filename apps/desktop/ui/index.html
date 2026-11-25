@@ -125,24 +125,28 @@
         <h3>工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
       </section>
-      <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 Agent Loop" aria-labelledby="agent-title" hidden>
+      <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
         <h2 id="agent-title">Agent 运行</h2>
-        <p class="section-intro">设置每次文献调研的默认轮数。模型每轮决定继续读取 Crossref 书目，或根据已有资料给出总结。</p>
+        <p class="section-intro">保存后从下一次文献调研生效。进行中的任务沿用启动时的设置。</p>
         <form id="agent-form" class="research-settings-form">
           <fieldset disabled>
-            <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">输入正整数。发送调研时可为单次任务另设上限，模型也可提前结束。</p></div>
+            <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">模型每轮决定继续检索或给出总结。发送调研时可单独调整轮数。</p></div>
               <input type="number" id="agent-iterations" min="1" max="4294967295" step="1" required aria-describedby="agent-budget-hint"></div>
             <div class="agent-presets" role="group" aria-label="快捷填写迭代轮数">
               <button type="button" data-agent-budget="1">快速 <small>1 轮</small></button>
               <button type="button" id="agent-standard" data-agent-budget="">标准 <small></small></button>
               <button type="button" data-agent-budget="12">深入 <small>12 轮</small></button>
             </div>
+            <div class="setting-row"><div><label for="agent-search-pages">每次调研最多检索几页</label><p id="agent-pages-hint">每页读取一次 Crossref。留空时由模型、剩余轮数和可用书目决定何时停止。</p></div>
+              <input type="number" id="agent-search-pages" min="1" max="4294967295" step="1" placeholder="不限页数" aria-describedby="agent-pages-hint"></div>
+            <div class="setting-row"><div><label for="agent-context-sources">每轮模型可见的书目条数</label><p id="agent-context-hint">优先提供最近收录的书目。留空时按请求容量自动选取，调研回执保留全部已收录来源。</p></div>
+              <input type="number" id="agent-context-sources" min="1" max="4294967295" step="1" placeholder="自动" aria-describedby="agent-context-hint"></div>
             <div class="research-setting-actions"><button type="submit" class="settings-primary" id="agent-save">保存运行设置</button></div>
           </fieldset>
         </form>
         <p id="agent-feedback" class="research-settings-feedback" role="status"></p>
         <button type="button" id="agent-retry" hidden>重新读取</button>
-        <button type="button" id="agent-reset">恢复默认轮数</button>
+        <button type="button" id="agent-reset">恢复默认运行设置</button>
         <h3>调研工具</h3>
         <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
           <button type="button" data-settings-open="models">配置模型</button></div>

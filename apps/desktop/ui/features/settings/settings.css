@@ -69,7 +69,7 @@
 .settings-content form.research-settings-form { padding: 7px 0 0; }
 .research-settings-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .research-settings-form input[type="number"] { width: 7em; }
-#agent-iterations { width: 15ch; }
+#agent-form input[type="number"] { flex: none; width: 15ch; }
 .research-settings-form input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
 .year-range, .research-setting-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .year-range { color: var(--dim); }

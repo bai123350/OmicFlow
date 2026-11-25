@@ -13,10 +13,11 @@ pub(crate) async fn for_review(
     store: &ChatStore,
     max_iterations: Option<u32>,
 ) -> Result<AgentSettings, String> {
-    match max_iterations {
-        Some(max_iterations) => AgentSettings { max_iterations }.validate(),
-        None => load(store).await,
+    let mut settings = load(store).await?;
+    if let Some(iterations) = max_iterations {
+        settings.max_iterations = iterations;
     }
+    settings.validate()
 }
 
 async fn save(store: &ChatStore, settings: AgentSettings) -> Result<AgentSettings, String> {
@@ -28,6 +29,8 @@ async fn save(store: &ChatStore, settings: AgentSettings) -> Result<AgentSetting
 #[derive(Serialize)]
 pub(crate) struct AgentSettingsView {
     max_iterations: u32,
+    max_search_pages: Option<u32>,
+    max_context_sources: Option<u32>,
     default_max_iterations: u32,
 }
 
@@ -35,6 +38,8 @@ impl From<AgentSettings> for AgentSettingsView {
     fn from(settings: AgentSettings) -> Self {
         Self {
             max_iterations: settings.max_iterations,
+            max_search_pages: settings.max_search_pages,
+            max_context_sources: settings.max_context_sources,
             default_max_iterations: AgentSettings::default().max_iterations,
         }
     }
@@ -73,26 +78,52 @@ mod tests {
         let view = AgentSettingsView::from(load(&store).await.unwrap());
         assert_eq!(
             serde_json::to_value(view).unwrap(),
-            serde_json::json!({"max_iterations":6,"default_max_iterations":10})
+            serde_json::json!({"max_iterations":6,"default_max_iterations":10,"max_search_pages":null,"max_context_sources":null})
         );
+        let budgets = AgentSettings {
+            max_search_pages: Some(3),
+            max_context_sources: Some(8),
+            ..AgentSettings::default()
+        };
         for n in [1, 21, 300, u32::MAX] {
-            save(&store, AgentSettings { max_iterations: n })
-                .await
-                .unwrap();
+            let settings = AgentSettings {
+                max_iterations: n,
+                ..budgets
+            };
+            save(&store, settings).await.unwrap();
             let reopened = ChatStore::new(data.path().into());
-            assert_eq!(load(&reopened).await.unwrap().max_iterations, n);
+            assert_eq!(load(&reopened).await.unwrap(), settings);
         }
-        assert!(save(&store, AgentSettings { max_iterations: 0 })
-            .await
-            .is_err());
+        for invalid in [
+            AgentSettings {
+                max_iterations: 0,
+                ..budgets
+            },
+            AgentSettings {
+                max_search_pages: Some(0),
+                ..budgets
+            },
+            AgentSettings {
+                max_context_sources: Some(0),
+                ..budgets
+            },
+        ] {
+            assert!(save(&store, invalid).await.is_err());
+        }
         assert!(for_review(&store, Some(0)).await.is_err());
         assert_eq!(
-            for_review(&store, Some(512)).await.unwrap().max_iterations,
-            512
+            for_review(&store, Some(512)).await.unwrap(),
+            AgentSettings {
+                max_iterations: 512,
+                ..budgets
+            }
         );
         assert_eq!(
-            for_review(&store, None).await.unwrap().max_iterations,
-            u32::MAX
+            for_review(&store, None).await.unwrap(),
+            AgentSettings {
+                max_iterations: u32::MAX,
+                ..budgets
+            }
         );
     }
 }

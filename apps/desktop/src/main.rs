@@ -159,6 +159,7 @@ async fn chat_send(
         if let Some(id) = request_id.as_deref().filter(|id| id.len() <= 64) {
             let _ = app.emit("agent-run-progress", serde_json::json!({
                 "request_id": id, "iteration": run.iterations, "max_iterations": run.max_iterations,
+                "max_search_pages": run.max_search_pages, "max_context_sources": run.max_context_sources,
                 "tool_calls": run.tool_calls, "phase": phase
             }));
         }

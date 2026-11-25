@@ -76,21 +76,20 @@ fn script(decisions: Vec<Result<Decision, String>>, pages: Vec<Result<Page, Stri
     }
 }
 
+fn iterations(max_iterations: u32) -> AgentSettings {
+    AgentSettings {
+        max_iterations,
+        ..AgentSettings::default()
+    }
+}
+
 #[tokio::test]
 async fn continues_collecting_sources_until_the_configured_budget_runs_out() {
     let limit = 300;
     let decisions = (0..limit).map(|_| Ok(Decision::ReadNext {})).collect();
     let pages = (0..limit).map(|id| page(&[id, id + 1], true)).collect();
     let tools = script(decisions, pages);
-    let outcome = run_research(
-        &tools,
-        AgentSettings {
-            max_iterations: limit,
-        },
-        true,
-    )
-    .await
-    .unwrap();
+    let outcome = run_research(&tools, iterations(limit), true).await.unwrap();
     assert_eq!(outcome.run.stop_reason, StopReason::IterationLimit);
     assert_eq!(outcome.run.iterations, limit);
     assert_eq!(outcome.run.tool_calls, limit);
@@ -106,6 +105,93 @@ fn budget_wire_format_rejects_nonpositive_or_unrepresentable_counts() {
             serde_json::from_str::<AgentSettings>(&format!(r#"{{"max_iterations":{input}}}"#));
         assert!(settings.map_or(true, |s| s.validate().is_err()), "{input}");
     }
+    for field in ["max_search_pages", "max_context_sources"] {
+        for input in ["0", "-1", "2.5", "4294967296"] {
+            let json = format!(r#"{{"max_iterations":10,"{field}":{input}}}"#);
+            let settings = serde_json::from_str::<AgentSettings>(&json);
+            assert!(settings.map_or(true, |s| s.validate().is_err()), "{json}");
+        }
+    }
+}
+
+#[test]
+fn old_budgets_and_run_receipts_load_without_optional_limits() {
+    let settings: AgentSettings = serde_json::from_str(r#"{"max_iterations":7}"#).unwrap();
+    assert_eq!(settings, iterations(7));
+    let run: AgentRun = serde_json::from_str(
+        r#"{"iterations":2,"max_iterations":7,"tool_calls":1,"stop_reason":"completed"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (run.max_search_pages, run.max_context_sources),
+        (None, None)
+    );
+    let chat = AgentRun::single_decision(AgentSettings {
+        max_search_pages: Some(2),
+        max_context_sources: Some(3),
+        ..settings
+    });
+    assert_eq!(
+        (chat.max_search_pages, chat.max_context_sources),
+        (None, None)
+    );
+}
+
+#[tokio::test]
+async fn page_budget_allows_a_final_summary_and_retains_all_doi_in_the_receipt() {
+    let tools = script(
+        vec![
+            Ok(Decision::ReadNext {}),
+            Ok(Decision::Finish {
+                summary: "见 [2]".into(),
+            }),
+        ],
+        vec![page(&[4, 9], true)],
+    );
+    let settings = AgentSettings {
+        max_search_pages: Some(1),
+        max_context_sources: Some(1),
+        ..iterations(2)
+    };
+    let result = run_research(&tools, settings, true).await.unwrap();
+    assert_eq!(
+        *tools.observations.lock().unwrap(),
+        [(1, 0, true), (2, 2, false)]
+    );
+    assert_eq!(*tools.fetches.lock().unwrap(), [0]);
+    assert_eq!(result.run.stop_reason, StopReason::Completed);
+    assert_eq!(
+        result.source_urls,
+        ["https://doi.org/10.1234/4", "https://doi.org/10.1234/9"]
+    );
+    assert!(result.answer.contains("[1] 题名 4") && result.answer.contains("[2] 题名 9"));
+    let saved = serde_json::to_value(result.run).unwrap();
+    assert_eq!(saved["max_search_pages"], 1);
+    assert_eq!(saved["max_context_sources"], 1);
+}
+
+#[tokio::test]
+async fn read_past_the_last_allowed_page_distinguishes_budget_from_exhausted_evidence() {
+    for (has_more, reason) in [
+        (true, StopReason::SearchPageLimit),
+        (false, StopReason::EvidenceExhausted),
+    ] {
+        let tools = script(
+            vec![Ok(Decision::ReadNext {}), Ok(Decision::ReadNext {})],
+            vec![page(&[4], has_more)],
+        );
+        let settings = AgentSettings {
+            max_search_pages: Some(1),
+            ..iterations(3)
+        };
+        let result = run_research(&tools, settings, true).await.unwrap();
+        assert_eq!(
+            *tools.observations.lock().unwrap(),
+            [(1, 0, true), (2, 1, false)]
+        );
+        assert_eq!(*tools.fetches.lock().unwrap(), [0]);
+        assert_eq!(result.run.stop_reason, reason);
+    }
 }
 
 #[tokio::test]
@@ -120,9 +206,7 @@ async fn observes_real_pages_and_stops_on_the_model_final_even_at_the_limit() {
         ],
         vec![page(&[1], true), page(&[1, 2], false)],
     );
-    let result = run_research(&script, AgentSettings { max_iterations: 3 }, true)
-        .await
-        .unwrap();
+    let result = run_research(&script, iterations(3), true).await.unwrap();
     assert_eq!(
         *script.observations.lock().unwrap(),
         [(1, 0, true), (2, 1, true), (3, 2, false)]
@@ -166,9 +250,7 @@ async fn final_summary_requires_at_least_one_citation_and_rejects_any_unobserved
 #[tokio::test]
 async fn budget_one_never_requests_a_second_decision_and_returns_observed_doi() {
     let script = script(vec![Ok(Decision::ReadNext {})], vec![page(&[3], true)]);
-    let result = run_research(&script, AgentSettings { max_iterations: 1 }, true)
-        .await
-        .unwrap();
+    let result = run_research(&script, iterations(1), true).await.unwrap();
     assert_eq!(result.run.stop_reason, StopReason::IterationLimit);
     assert_eq!(result.run.iterations, 1);
     assert!(result.answer.contains("10.1234/3"));
@@ -247,11 +329,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
         );
         assert!(!result.answer.contains("捏造总结"));
     }
-    assert!(run_research(
-        &Script::default(),
-        AgentSettings { max_iterations: 0 },
-        true
-    )
-    .await
-    .is_err());
+    assert!(run_research(&Script::default(), iterations(0), true)
+        .await
+        .is_err());
 }

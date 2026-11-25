@@ -60,7 +60,7 @@ function mockTransport() {
   const transcripts = new Map();
   window.shellCalls = [];
   const defaultPreferences = {
-    agent:{max_iterations:10},
+    agent:{max_iterations:10, max_search_pages:null, max_context_sources:null},
     literature:{rows:5, sort:"relevance", work_type:"all", from_year:null, to_year:null},
     report:{format:"markdown", include_questions:true, include_evidence:true},
   };
@@ -779,26 +779,34 @@ async function checkFirstRun() {
   const review = window.chatRequests.shift();
   check(review?.question === input.value && review.requestId !== first.requestId && review.maxIterations === 8,
     "changing the budget starts a distinct request");
-  const event = {request_id:review.requestId, iteration:2, max_iterations:8, tool_calls:1, phase:"thinking"};
+  const event = {request_id:review.requestId, iteration:2, max_iterations:8, max_search_pages:2,
+    max_context_sources:3, tool_calls:1, phase:"thinking"};
   window.emitAgentProgress({...event, request_id:"another-session"});
   check(!log.querySelector(".agent-run-progress"), "ignore unrelated requests in the active window");
   window.emitAgentProgress(event);
-  check(log.querySelector(".agent-run-progress")?.textContent.includes("2 / 8"), "show the current request's live iterations");
+  const progress = log.querySelector(".agent-run-progress");
+  check(progress?.textContent.includes("模型决策 2 / 8 轮") && progress.textContent.includes("检索请求 1 / 2 页") &&
+    progress.textContent.includes("每轮上下文最多 3 条书目"), "show live iterations, requested pages and the per-decision source limit");
   window.emitAgentProgress({...event, phase:"searching", tool_calls:2});
   check(log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "render actual tool progress");
   window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"});
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
     answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
-    source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,tool_calls:2,stop_reason:"evidence_exhausted"}});
+    source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,
+      max_search_pages:2,max_context_sources:3,tool_calls:2,stop_reason:"search_page_limit"}});
   await new Promise(resolve => setTimeout(resolve, 0));
   const receipt = log.querySelector(".agent-run-receipt");
   const replay = [...log.querySelectorAll(".chat-turn")].find(row => row.querySelector(".chat-user").textContent === "上次结果");
   check(replay?.querySelector(".turn-meta").textContent === "历史调研回执" && !replay.querySelector(".agent-run-receipt,.doi-source"),
     "a replay with no sources is a historical receipt without a new run or invented citations");
   check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("2 / 8") &&
-    receipt.textContent.includes("可用书目已读完") && receipt.closest(".chat-turn").querySelectorAll(".doi-source").length === 1 &&
+    receipt.textContent.includes("达到检索页数上限") && receipt.textContent.includes("检索请求 2 / 2 页") &&
+    receipt.textContent.includes("每轮上下文最多 3 条书目") && receipt.closest(".chat-turn").querySelectorAll(".doi-source").length === 1 &&
     receipt.closest(".chat-turn").querySelector(".doi-source").textContent.endsWith("/verified"),
     "the completed turn replaces transient progress and only verified sources become links");
+  const old = window.KagentRun.receipt({iterations:2, max_iterations:8, tool_calls:2, stop_reason:"evidence_exhausted"});
+  check(old.textContent.includes("可用书目已读完") && old.textContent.includes("工具调用 2 次") &&
+    !old.textContent.includes("每轮上下文") && !old.textContent.includes("检索请求"), "older receipts keep their recorded totals");
   window.emitAgentProgress(event);
   check(!log.querySelector(".agent-run-progress"), "ignore progress delivered after completion");
   sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
@@ -1000,19 +1008,34 @@ async function checkResearchSettings() {
   document.querySelector('[data-library="settings"]').click();
   type("settings-search", "迭代");
   document.querySelector('#settings-search-results [data-result-tab="agent"]').click(); await settle();
-  expect(el("agent-iterations").value === "6", "preserve the existing user's saved budget");
+  expect(el("agent-iterations").value === "6" && !el("agent-search-pages").value && !el("agent-context-sources").value,
+    "preserve legacy iterations and leave optional budgets unset");
   for (const value of ["", "0", "-1", "4294967296", "1.5"]) {
     type("agent-iterations", value); el("agent-save").click(); await settle();
   }
   expect(!window.researchCalls.some(c => c.name === "save_agent_settings"), "reject invalid decision limits");
   document.querySelector('[data-agent-budget="10"]').click();
   expect(el("agent-iterations").value === "10", "a preset fills the editable budget");
+  for (const id of ["agent-search-pages", "agent-context-sources"]) {
+    for (const value of ["0", "-1", "1.5", "4294967296"]) {
+      type(id, value); el("agent-save").click(); await settle();
+    }
+    type(id, "");
+  }
+  expect(!window.researchCalls.some(c => c.name === "save_agent_settings"), "reject invalid optional limits before saving");
   type("agent-iterations", "4294967295");
+  type("agent-search-pages", "4"); type("agent-context-sources", "7");
   el("agent-save").click(); await settle();
-  expect(window.researchCalls.at(-1)?.settings?.max_iterations === 4294967295 &&
-    el("review-max-iterations").placeholder === "4294967295", "save a custom budget above 20 and show it in the composer");
+  const limits = window.researchCalls.at(-1)?.settings;
+  expect(limits?.max_iterations === 4294967295 && limits.max_search_pages === 4 && limits.max_context_sources === 7 &&
+    el("review-max-iterations").placeholder === "4294967295", "save separate decision, page and source limits");
+  type("agent-search-pages", "");
+  el("agent-save").click(); await settle();
+  const cleared = window.researchCalls.at(-1)?.settings;
+  expect(cleared.max_search_pages === null && cleared.max_context_sources === 7, "clear one optional budget independently");
   el("agent-reset").click(); await settle();
-  expect(el("agent-iterations").value === "10" && el("review-max-iterations").placeholder === "10",
+  expect(el("agent-iterations").value === "10" && el("review-max-iterations").placeholder === "10" &&
+    !el("agent-search-pages").value && !el("agent-context-sources").value,
     "restore the current research default in settings and composer");
   type("settings-search", "年份");
   const result = document.querySelector('#settings-search-results [data-result-tab="literature"]');

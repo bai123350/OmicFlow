@@ -10,11 +10,19 @@ mod tests;
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
     pub max_iterations: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_search_pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_sources: Option<u32>,
 }
 
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { max_iterations: 10 }
+        Self {
+            max_iterations: 10,
+            max_search_pages: None,
+            max_context_sources: None,
+        }
     }
 }
 
@@ -22,6 +30,12 @@ impl AgentSettings {
     pub fn validate(self) -> Result<Self, String> {
         if self.max_iterations == 0 {
             return Err("每次任务的最大迭代次数须为正整数。".into());
+        }
+        if self.max_search_pages == Some(0) {
+            return Err("每次调研的检索页数上限须为正整数。".into());
+        }
+        if self.max_context_sources == Some(0) {
+            return Err("每轮模型可见的来源数上限须为正整数。".into());
         }
         Ok(self)
     }
@@ -32,6 +46,7 @@ impl AgentSettings {
 pub enum StopReason {
     Completed,
     IterationLimit,
+    SearchPageLimit,
     EvidenceExhausted,
     ToolError,
     ModelError,
@@ -42,6 +57,10 @@ pub enum StopReason {
 pub struct AgentRun {
     pub iterations: u32,
     pub max_iterations: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_search_pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_sources: Option<u32>,
     pub tool_calls: u32,
     pub stop_reason: StopReason,
 }
@@ -51,6 +70,8 @@ impl AgentRun {
         Self {
             iterations: 1,
             max_iterations: settings.max_iterations,
+            max_search_pages: None,
+            max_context_sources: None,
             tool_calls: 0,
             stop_reason: StopReason::Completed,
         }
@@ -132,8 +153,11 @@ pub async fn run_research(
     settings: AgentSettings,
     uses_model: bool,
 ) -> Result<ResearchOutcome, String> {
+    let settings = settings.validate()?;
     let mut run = AgentRun {
-        max_iterations: settings.validate()?.max_iterations,
+        max_iterations: settings.max_iterations,
+        max_search_pages: settings.max_search_pages,
+        max_context_sources: settings.max_context_sources,
         iterations: 0,
         tool_calls: 0,
         stop_reason: StopReason::LocalOnly,
@@ -142,6 +166,9 @@ pub async fn run_research(
     let mut seen_dois = HashSet::new();
     let mut has_more = true;
     let (reason, message) = loop {
+        let page_limit_reached = run
+            .max_search_pages
+            .is_some_and(|limit| run.tool_calls >= limit);
         if uses_model {
             if run.iterations == run.max_iterations {
                 break (
@@ -150,7 +177,10 @@ pub async fn run_research(
                 );
             }
             run.iterations += 1;
-            match tools.decide(&run, &sources, has_more).await {
+            match tools
+                .decide(&run, &sources, has_more && !page_limit_reached)
+                .await
+            {
                 Ok(Decision::ReadNext {}) => (),
                 Ok(Decision::Finish { summary }) => {
                     if sources.is_empty() || summary.trim().is_empty() || summary.len() > 8192 {
@@ -183,6 +213,12 @@ pub async fn run_research(
         }
         if !has_more {
             break (StopReason::EvidenceExhausted, "本次可用书目已读完。".into());
+        }
+        if page_limit_reached {
+            break (
+                StopReason::SearchPageLimit,
+                "已达到本次检索页数上限，已取得的书目见下方。".into(),
+            );
         }
         let page_index = run.tool_calls;
         run.tool_calls += 1;

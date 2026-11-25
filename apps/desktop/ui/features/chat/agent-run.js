@@ -4,6 +4,7 @@
   const reasons = {
     completed:"已完成",
     iteration_limit:"达到迭代上限",
+    search_page_limit:"达到检索页数上限",
     evidence_exhausted:"可用书目已读完",
     tool_error:"检索工具出错",
     model_error:"模型决策出错",
@@ -14,8 +15,13 @@
   let subscribed = false;
   let listening;
 
-  function details(iterations, maxIterations, toolCalls) {
-    return `模型决策 ${iterations} / ${maxIterations} 轮 · 工具调用 ${toolCalls} 次`;
+  function details(iterations, run) {
+    const calls = run.max_search_pages == null
+      ? `工具调用 ${run.tool_calls} 次`
+      : `检索请求 ${run.tool_calls} / ${run.max_search_pages} 页`;
+    const parts = [`模型决策 ${iterations} / ${run.max_iterations} 轮`, calls];
+    if (run.max_context_sources != null) parts.push(`每轮上下文最多 ${run.max_context_sources} 条书目`);
+    return parts.join(" · ");
   }
   function progress({payload}) {
     if (!active || payload?.request_id !== active.id || !Object.hasOwn(phases, payload.phase)) return;
@@ -28,7 +34,7 @@
       line.setAttribute("role", "status");
       active.row.append(line);
     }
-    line.textContent = phases[payload.phase] + " · " + details(payload.iteration, payload.max_iterations, payload.tool_calls);
+    line.textContent = phases[payload.phase] + " · " + details(payload.iteration, payload);
     if (following) log.scrollTop = log.scrollHeight;
   }
   function listen() {
@@ -61,7 +67,7 @@
       line.className = "agent-run-receipt";
       const label = document.createElement("strong");
       label.textContent = reasons[run.stop_reason] || run.stop_reason;
-      line.append(label, document.createTextNode(details(run.iterations, run.max_iterations, run.tool_calls)));
+      line.append(label, document.createTextNode(details(run.iterations, run)));
       return line;
     },
   };

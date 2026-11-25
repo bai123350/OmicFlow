@@ -106,17 +106,25 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             let reason = match run.stop_reason {
                 StopReason::Completed => "已完成",
                 StopReason::IterationLimit => "达到迭代上限",
+                StopReason::SearchPageLimit => "达到书目检索页数上限",
                 StopReason::EvidenceExhausted => "没有更多可用书目",
                 StopReason::ToolError => "工具调用失败",
                 StopReason::ModelError => "模型决策失败",
                 StopReason::LocalOnly => "本地模式",
             };
-            writeln!(
+            write!(
                 body,
-                "Agent 决策 {}/{} 轮 · 工具调用 {} 次 · {reason}\n",
+                "Agent 决策 {}/{} 轮 · 工具调用 {} 次 · {reason}",
                 run.iterations, run.max_iterations, run.tool_calls
             )
             .unwrap();
+            if let Some(pages) = run.max_search_pages {
+                write!(body, " · 最多检索 {pages} 页").unwrap();
+            }
+            if let Some(sources) = run.max_context_sources {
+                write!(body, " · 每轮模型最多可见 {sources} 条书目").unwrap();
+            }
+            body.push_str("\n\n");
         }
         if settings.include_questions {
             writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
@@ -253,9 +261,11 @@ mod tests {
             source_urls: vec!["https://doi.org/10.1234/seen".into()],
             agent_run: Some(AgentRun {
                 iterations: 2,
-                max_iterations: 2,
+                max_iterations: 10,
+                max_search_pages: Some(1),
+                max_context_sources: Some(3),
                 tool_calls: 1,
-                stop_reason: StopReason::IterationLimit,
+                stop_reason: StopReason::SearchPageLimit,
             }),
             request_id: None,
             evidence: vec![],
@@ -269,7 +279,7 @@ mod tests {
                     ..ReportSettings::default()
                 },
             );
-            assert!(report.contains("Agent 决策 2/2 轮 · 工具调用 1 次 · 达到迭代上限"));
+            assert!(report.contains("Agent 决策 2/10 轮 · 工具调用 1 次 · 达到书目检索页数上限 · 最多检索 1 页 · 每轮模型最多可见 3 条书目"));
             if format == Format::Markdown {
                 assert!(report.contains("<https://doi.org/10.1234/seen>"));
                 assert!(!report.contains("<https://doi.org/10.1234/invented>"));

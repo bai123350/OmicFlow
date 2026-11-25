@@ -21,6 +21,8 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
             run: AgentRun {
                 iterations: 2,
                 max_iterations: 3,
+                max_search_pages: Some(1),
+                max_context_sources: Some(2),
                 tool_calls: 1,
                 stop_reason: StopReason::Completed,
             },
@@ -49,7 +51,15 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
         .contains("在运行"));
     drop(active);
     let turn = respond(&agent, question, Some(REQUEST_ID)).await.unwrap();
-    assert_eq!(turn.agent_run.unwrap().iterations, 2);
+    let run = turn.agent_run.unwrap();
+    assert_eq!(
+        (
+            run.iterations,
+            run.max_search_pages,
+            run.max_context_sources
+        ),
+        (2, Some(1), Some(2))
+    );
     assert_eq!(reopened.load().await.unwrap().1.history().len(), 1);
     agent.console.project = Some("project B");
     assert!(respond(&agent, question, Some(REQUEST_ID))
