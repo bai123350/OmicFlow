@@ -419,3 +419,7 @@ main {
   .overview, .overview > span { gap: 4px; }
   #local-node summary .resource-state { max-width: 6em; }
 }
+@media (max-width: 720px) and (max-height: 670px) {
+  #fleet-workspace { padding-block: 0; }
+  .terminal-context, #local-directory { padding-block: 0; line-height: 1.3; }
+}

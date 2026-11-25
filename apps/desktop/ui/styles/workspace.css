@@ -47,6 +47,9 @@ button:disabled { cursor: default; color: #9594a3; }
 @media (max-height: 570px) {
   body { grid-template-rows: auto minmax(0, 1fr) 62%; }
 }
+@media (max-width: 720px) and (max-height: 670px) {
+  body { grid-template-rows: auto minmax(0, 1fr) 61%; }
+}
 
 body[data-view="workspace"] {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
