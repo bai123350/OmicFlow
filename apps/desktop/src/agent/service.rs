@@ -17,6 +17,7 @@ pub struct DesktopAgent<'a> {
     pub fleet: &'a FleetMonitor,
     pub routes: &'a Dispatcher,
     pub model_selection: Option<&'a models::ModelSelection>,
+    pub console: crate::servers::local_console::Scope<'a>,
 }
 
 #[cfg(test)]
@@ -36,7 +37,7 @@ impl AgentServices for DesktopAgent<'_> {
         memory::handle(question, self.store).await
     }
     async fn local_research(&self, question: &str) -> Result<Option<ChatTurn>, String> {
-        local::handle(question, self.store).await
+        local::handle(question, self.store, self.console).await
     }
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
         if diagnosis::is_diagnosis(question) {

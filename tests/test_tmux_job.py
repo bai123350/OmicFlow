@@ -131,6 +131,42 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual(result["phase"], "failed")
         self.assertNotIn("mean=", result["output"])
         self.assertIn("metrics.csv", result["output"])
+        [terminal] = self.terminals(dict(self.env, KAGENT_RECENT_OPERATIONS=operation))
+        self.assertEqual(terminal["exit_code"], result["exit_code"])
+        self.assertIn("[stderr]", terminal["screen"])
+        self.assertIn("kagent_metrics.py", terminal["command"])
+
+    def test_completed_terminal_uses_named_receipt_after_tmux_exit(self):
+        for i in range(80):
+            (self.work / f"file-{i:02}.dat").touch()
+        binding = json.loads(self.catalog("preflight", "directory", self.work).stdout)["binding"]
+        self.catalog("dispatch", self.op, "directory", self.work, binding)
+        self.follow()
+        self.assert_job_closed()
+        # Legacy clients still list only live panes. New clients request specific
+        # operations; there need not be a running tmux server to read a receipt.
+        self.tmux("kill-session", "-t", "=" + self.control, check=True)
+        self.assertEqual(self.terminals(self.env), [])
+        env = dict(self.env, KAGENT_RECENT_OPERATIONS=f"absent,{self.op},{self.op}")
+        [row] = self.terminals(env)
+        self.assertEqual(row["exit_code"], 0)
+        self.assertEqual((row["operation_id"], row["session"], row["workdir"]),
+                         (self.op, self.session, str(self.work)))
+        self.assertIn("ls -la -- .", row["command"])
+        self.assertIn("file-79.dat", row["screen"])
+        self.assertNotIn("file-00.dat", row["screen"])
+        self.assertIn("[stdout] …", row["screen"])
+        receipt = Path(self.env["KAGENT_STATE_DIR"]) / self.op / "receipt.json"
+        data = json.loads(receipt.read_text())
+        data["request_hash"] = "mismatch"
+        receipt.write_text(json.dumps(data))
+        self.assertEqual(self.terminals(env), [])
+        for invalid in ("../outside", "op," * 8 + "op"):
+            result = subprocess.run([sys.executable, str(HELPER), "terminals"],
+                                    env=dict(env, KAGENT_RECENT_OPERATIONS=invalid),
+                                    capture_output=True, timeout=TIMEOUT)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
 
     def test_preflight_and_catalog_dispatch_are_bound_to_directory_and_kind(self):
         bindings = {}

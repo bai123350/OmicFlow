@@ -22,7 +22,8 @@ function text(element, value) {
 }
 
 function updateLayout() {
-  const health = Array.from(grid.children, node => node.dataset.health);
+  const health = Array.from(panels.values()).filter(node => !node.local)
+    .map(node => node.root.dataset.health);
   document.querySelector("#empty").hidden = health.length > 0;
   text(document.querySelector("#total"), String(health.length));
   text(document.querySelector("#healthy"), String(health.filter(state => state === "ok").length));
@@ -159,14 +160,19 @@ function renderScreen(panel, job) {
   const {screen, directory, command} = panel;
   const previous = panel.shownId;
   const changedJob = previous !== job.operation_id;
+  const finished = Number.isInteger(job.exit_code);
+  text(panel.state, finished ? `已结束 · 退出码 ${job.exit_code}` : "运行中");
+  panel.root.dataset.state = finished ? (job.exit_code === 0 ? "completed" : "failed") : "live";
+  panel.state.title = panel.state.textContent;
   const selection = window.getSelection();
   // Leave copied/selected output intact until the user releases the selection.
   if (!changedJob && selection && !selection.isCollapsed && screen.contains(selection.anchorNode)) return;
   text(directory, job.workdir);
+  directory.title = job.workdir;
   text(command, job.command);
   text(panel.fullCommand, job.command);
   command.title = job.command;
-  const body = job.screen || "等待终端输出…";
+  const body = job.screen || (finished ? "作业没有输出。" : "等待终端输出…");
   if (changedJob || screen.textContent !== body) {
     const followBottom = changedJob || screen.scrollHeight - screen.clientHeight - screen.scrollTop < 8;
     const top = screen.scrollTop;
@@ -185,20 +191,24 @@ function renderJobs(panel, jobs) {
   if (!jobs.length) {
     // The most recent successful screen remains readable after tmux exits.
     panel.picker.hidden = true;
+    panel.selectedId = null;
+    panel.root.dataset.state = "idle";
     text(panel.state, panel.shownId ? "空闲 · 保留上次画面" : "空闲");
     if (!panel.shownId) text(panel.screen, "当前没有运行中的 Kagent 作业。");
     return;
   }
-  const active = jobs.find(job => job.operation_id === select.value) || jobs[0];
+  const selected = jobs.find(job => job.operation_id === panel.selectedId);
+  if (!selected) panel.selectedId = null;
+  const active = selected || jobs.find(job => !Number.isInteger(job.exit_code)) || jobs[0];
+  const label = job => Number.isInteger(job.exit_code) ? `${job.session} · 退出 ${job.exit_code}` : job.session;
   const changed = select.options.length !== jobs.length || jobs.some((job, i) =>
-    select.options[i]?.value !== job.operation_id || select.options[i]?.text !== job.session
+    select.options[i]?.value !== job.operation_id || select.options[i]?.text !== label(job)
   );
   if (changed) {
-    select.replaceChildren(...jobs.map(job => new Option(job.session, job.operation_id)));
+    select.replaceChildren(...jobs.map(job => new Option(label(job), job.operation_id)));
   }
   select.value = active.operation_id;
   panel.picker.hidden = false;
-  text(panel.state, `在线 · ${jobs.length} 个作业`);
   renderScreen(panel, active);
 }
 
@@ -214,7 +224,6 @@ async function refresh(panel) {
     });
     if (panels.get(panel.host) !== panel) return;
     renderJobs(panel, jobs);
-    panel.root.dataset.state = jobs.length ? "live" : "idle";
     panel.failure.hidden = true;
     text(panel.time, `终端快照 ${formatTime.format(new Date())}`);
   } catch (error) {
@@ -270,6 +279,7 @@ function addHost(host, helper) {
   text(panel.state, "正在读取终端");
   panel.refresh.onclick = () => refresh(panel);
   panel.select.onchange = () => {
+    panel.selectedId = panel.select.value;
     const job = panel.jobs.find(item => item.operation_id === panel.select.value);
     if (job) renderScreen(panel, job);
   };

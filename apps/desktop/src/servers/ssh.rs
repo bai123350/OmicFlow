@@ -19,6 +19,7 @@ pub struct Terminal {
     workdir: String,
     command: String,
     screen: String,
+    exit_code: Option<u8>,
 }
 
 pub(crate) fn validate_host(host: &str) -> Result<(), String> {
@@ -131,13 +132,31 @@ pub async fn read_counters(host: &str) -> Result<Counters, String> {
     parse_counters(std::str::from_utf8(&data).map_err(|_| "Linux 探针返回了无效文本")?)
 }
 
-pub async fn read(host: &str, helper: &str) -> Result<Vec<Terminal>, String> {
-    let data = read_ssh(
-        host,
-        &helper_command(helper, "terminals", &[])?,
-        8 * 1024 * 1024,
-    )
-    .await?;
+fn terminal_command(helper: &str, recent: &[String]) -> Result<String, String> {
+    let command = helper_command(helper, "terminals", &[])?;
+    if recent.is_empty() {
+        return Ok(command);
+    }
+    if recent.len() > 8
+        || recent.iter().any(|id| {
+            id.len() > 64
+                || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    {
+        return Err("远端操作编号格式无效".into());
+    }
+    // Older helpers ignore this optional hint and still accept the original argument list.
+    Ok(format!(
+        "KAGENT_RECENT_OPERATIONS='{}' {command}",
+        recent.join(",")
+    ))
+}
+
+pub async fn read(host: &str, helper: &str, recent: &[String]) -> Result<Vec<Terminal>, String> {
+    let data = read_ssh(host, &terminal_command(helper, recent)?, 8 * 1024 * 1024).await?;
     serde_json::from_slice(&data)
         .map_err(|_| "远端返回的终端列表格式无效，请检查辅助程序版本".into())
 }
@@ -310,6 +329,28 @@ pub async fn job_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_history_hint_preserves_the_legacy_command_and_accepts_only_operation_ids() {
+        let command = terminal_command("ab c.py", &["x-y_2".into(), "old".into()]).unwrap();
+        assert_eq!(
+            command,
+            "KAGENT_RECENT_OPERATIONS='x-y_2,old' python3 -B -- 'ab c.py' terminals"
+        );
+        assert_eq!(
+            terminal_command("h", &[]).unwrap(),
+            "python3 -B -- 'h' terminals"
+        );
+        for invalid in ["", "bad'id", "-opt", "a,b", "../x"] {
+            assert!(terminal_command("h", &[invalid.into()]).is_err());
+        }
+        assert!(terminal_command("h", &vec!["x".into(); 9]).is_err());
+        let old = r#"{"operation_id":"a","session":"kagent-a","workdir":"/p","command":"ls","screen":"done"}"#;
+        assert_eq!(
+            serde_json::from_str::<Terminal>(old).unwrap().exit_code,
+            None
+        );
+    }
 
     #[test]
     fn event_page_belongs_to_requested_job_and_cursors() {

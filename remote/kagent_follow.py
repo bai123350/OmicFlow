@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from kagent_terminal import printable
+from kagent_terminal import command_line, printable
 
 
 def _emit(event):
@@ -82,18 +82,7 @@ def _session_available(job_dir):
     return probe.returncode == 0
 
 
-def status(job_dir):
-    """Fetch a bounded display tail. Only a validated receipt can close a job."""
-    result = {"operation_id": job_dir.name, "phase": "unknown", "exit_code": None, "output": ""}
-    if not (job_dir / "request.json").exists():
-        return result
-    receipt = _receipt(job_dir)
-    if receipt is None:
-        if (job_dir / "launched.json").exists() and _session_available(job_dir):
-            result["phase"] = "running"
-        else:
-            # The worker publishes the receipt just before the tmux pane exits.
-            receipt = _receipt(job_dir)
+def _output_tail(job_dir, receipt):
     parts = []
     for name in ("stderr", "stdout"):
         try:
@@ -112,7 +101,37 @@ def status(job_dir):
             if raw:
                 text = printable(raw.decode("utf-8", errors="replace"), "\n\t")
                 parts.append(f"[{name}] " + ("… " if size > tail_size else "") + text)
-    result["output"] = "\n".join(parts)
+    return "\n".join(parts)
+
+
+def completed_terminal(job_dir):
+    """Recover a closed desktop-dispatched pane from its bound receipt and log tails."""
+    if not (job_dir / "receipt.json").exists():
+        return None
+    request = _request(job_dir)
+    if request.get("kind") not in ("directory", "disk", "metrics_summary"):
+        return None
+    receipt = _receipt(job_dir, request)
+    if receipt is None:
+        return None
+    return {"operation_id": job_dir.name, "session": "kagent-" + job_dir.name,
+            "workdir": request["workdir"], "command": command_line(request["argv"]),
+            "screen": _output_tail(job_dir, receipt), "exit_code": receipt["exit_code"]}
+
+
+def status(job_dir):
+    """Fetch a bounded display tail. Only a validated receipt can close a job."""
+    result = {"operation_id": job_dir.name, "phase": "unknown", "exit_code": None, "output": ""}
+    if not (job_dir / "request.json").exists():
+        return result
+    receipt = _receipt(job_dir)
+    if receipt is None:
+        if (job_dir / "launched.json").exists() and _session_available(job_dir):
+            result["phase"] = "running"
+        else:
+            # The worker publishes the receipt just before the tmux pane exits.
+            receipt = _receipt(job_dir)
+    result["output"] = _output_tail(job_dir, receipt)
     if receipt is not None:
         result["exit_code"] = receipt["exit_code"]
         result["phase"] = "succeeded" if receipt["exit_code"] == 0 else "failed"

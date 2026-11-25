@@ -568,7 +568,8 @@
     try {
       if (draftRequest?.question !== draft) draftRequest = {question: draft, requestId: crypto.randomUUID()};
       const modelSelection = selectedModel ?? {provider:"local", model:null};
-      const turn = await invoke("chat_send", {...draftRequest, modelSelection});
+      const projectPath = history.state?.project?.path ?? null;
+      const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath});
       turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
       draftRequest = undefined;
       pending.replaceWith(renderTurn(turn));

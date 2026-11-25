@@ -18,13 +18,22 @@ use models::{
     picker::{ModelMenu, ModelPicker},
     ModelSelection,
 };
-use servers::{ssh, windows};
+use servers::{local_console, ssh, windows};
 use storage::{chat::ChatStore, evidence, jobs::Job};
 use tauri::{Manager, State};
 
 #[tauri::command]
-async fn terminal_snapshot(host: String, helper: String) -> Result<Vec<ssh::Terminal>, String> {
-    ssh::read(&host, &helper).await
+async fn terminal_snapshot(
+    host: String,
+    helper: String,
+    store: State<'_, ChatStore>,
+) -> Result<Vec<ssh::Terminal>, String> {
+    // Live tmux panes are still readable if the local task history is unavailable.
+    let recent = store
+        .terminal_operations(host.clone(), helper.clone())
+        .await
+        .unwrap_or_default();
+    ssh::read(&host, &helper, &recent).await
 }
 
 #[tauri::command]
@@ -121,6 +130,8 @@ async fn chat_send(
     question: String,
     request_id: Option<String>,
     model_selection: Option<ModelSelection>,
+    project_path: Option<String>,
+    console: State<'_, local_console::LocalConsole>,
     store: State<'_, ChatStore>,
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
@@ -130,6 +141,10 @@ async fn chat_send(
         fleet: &fleet,
         routes: &routes,
         model_selection: model_selection.as_ref(),
+        console: local_console::Scope {
+            console: &console,
+            project: project_path.as_deref(),
+        },
     };
     respond(&agent, &question, request_id.as_deref()).await
 }
@@ -139,6 +154,7 @@ fn main() {
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
         .manage(ModelPicker::default())
+        .manage(local_console::LocalConsole::default())
         .setup(|app| {
             let directory = match std::env::var_os("KAGENT_DATA_DIR") {
                 Some(path) => {
@@ -172,6 +188,8 @@ fn main() {
             projects::project_list,
             projects::picker::select_project_folder,
             terminal_snapshot,
+            local_console::local_console_snapshot,
+            local_console::local_console_run,
             watch_resources,
             watch_local_resources,
             resource_snapshot,

@@ -47,7 +47,6 @@ button:disabled { cursor: default; color: #9594a3; }
 @media (max-height: 570px) {
   body { grid-template-rows: auto minmax(0, 1fr) 62%; }
 }
-body:has(#panels:empty) { grid-template-rows: auto auto minmax(0, 1fr); }
 
 body[data-view="home"] > :is(.appbar, #fleet-workspace, #chat-dock) { display: none; }
 #project-page {

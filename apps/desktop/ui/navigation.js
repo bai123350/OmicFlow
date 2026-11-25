@@ -13,6 +13,7 @@
     document.title = atHome ? "Kagent · 项目首页" : "Kagent · 科研工作台";
     home.hidden = !atHome;
     if (atHome) {
+      document.dispatchEvent(new Event("kagent:workspace-left"));
       home.contentWindow?.dispatchEvent(new Event("kagent:home-shown"));
       home.focus();
     } else {

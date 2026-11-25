@@ -15,6 +15,10 @@ async fn invalid_search_never_falls_through_to_a_model_or_a_server_job() {
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     for question in ["检索文献：", "在本机检索文献：图学习，再训练模型"] {
         assert!(respond(&agent, question, None)
@@ -40,6 +44,10 @@ async fn followups_on_local_research_keep_file_names_on_the_right_host() {
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     assert!(respond(&agent, "任务结果", None)
         .await
@@ -68,6 +76,10 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     let question = "在 /srv/project 先执行目录巡检，再检查磁盘用量";
     let first = respond(&agent, question, Some(REQUEST_ID)).await.unwrap();
@@ -82,6 +94,10 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     let retry = respond(&next, question, Some(REQUEST_ID)).await.unwrap();
     assert_eq!(retry.answer, first.answer);
@@ -166,6 +182,10 @@ async fn explicit_task_reports_survive_reopen_and_keep_the_latest_literature_tas
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     let list = respond(&agent, "任务列表", None).await.unwrap();
     assert_eq!(list.action, Action::JobReport);
@@ -225,6 +245,10 @@ async fn explicit_preferences_route_locally_even_when_their_text_mentions_operat
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     let value = "文献报告解释“执行目录巡检”";
     let question = format!("记住 node-a 的 /papers 的偏好：{value}");
@@ -270,6 +294,10 @@ async fn ambiguous_second_step_never_submits_the_valid_first_step() {
         fleet: &fleet,
         routes: &routes,
         model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
     };
     let question = "在 /srv/papers 先执行目录巡检，再根据情况操作";
     assert!(respond(&agent, question, None).await.is_err());

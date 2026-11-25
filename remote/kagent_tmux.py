@@ -174,8 +174,7 @@ def start(operation_id, workdir, argv=None, *, kind=None, expected=None):
     return {"operation_id": operation_id, "session": session, "reused": False}
 
 
-def terminals():
-    root = state_root()
+def live_terminals(root):
     panes = tmux_query("list-panes", "-a", "-F", "#{session_name}:#{pane_id}")
     if panes.returncode:
         if no_server(panes):
@@ -207,6 +206,33 @@ def terminals():
         result.append({"operation_id": operation, "session": session, "workdir": request["workdir"],
                        "command": command_line(request["argv"]), "screen": screen})
     return sorted(result, key=lambda job: job["operation_id"])
+
+
+def terminals():
+    root = state_root()
+    live = live_terminals(root)
+    hints = os.environ.get("KAGENT_RECENT_OPERATIONS", "")
+    if not hints:
+        return live
+    operations = hints.split(",")
+    if len(operations) > 8:
+        raise ValueError("too many terminal operations")
+    from kagent_follow import completed_terminal
+    seen = {row["operation_id"] for row in live}
+    for operation in operations:
+        check_id(operation)
+        if operation in seen:
+            continue
+        seen.add(operation)
+        try:
+            row = completed_terminal(root / operation)
+        except (OSError, ValueError, KeyError, TypeError):
+            # Damaged historical evidence cannot establish an exit status.
+            # It must not hide valid receipts or live panes on this host.
+            continue
+        if row is not None:
+            live.append(row)
+    return live
 
 
 def catalog_job(kind):

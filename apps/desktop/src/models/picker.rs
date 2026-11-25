@@ -216,6 +216,10 @@ mod tests {
             fleet: &fleet,
             routes: &routes,
             model_selection: Some(&local),
+            console: crate::servers::local_console::Scope {
+                console: &Default::default(),
+                project: None,
+            },
         };
         let error = respond(&agent, "解释一下负载均值的原理", None)
             .await

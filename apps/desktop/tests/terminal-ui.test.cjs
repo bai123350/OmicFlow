@@ -42,7 +42,20 @@ function mockTransport() {
     (firstRun ? {provider:"local", model:null} : {provider:"deepseek", model:"deepseek-chat"});
   const projects = JSON.parse(sessionStorage.getItem("fixture.projects") || "[]");
   window.projectCalls = [];
+  const transcripts = new Map();
+  window.shellCalls = [];
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "local_console_snapshot") return Promise.resolve(transcripts.get(args.projectPath) || []);
+    if (name === "local_console_run") {
+      window.shellCalls.push(args);
+      const entries = transcripts.get(args.projectPath) || [];
+      const directory = args.projectPath ?? "C:\\work";
+      entries.push({id:entries.length + 1, source:"powershell", state:"succeeded",
+        command:args.action === "list" ? "Get-ChildItem" : "Get-Location",
+        output:args.action === "list" ? "<em>论文.pdf</em>" : directory});
+      transcripts.set(args.projectPath, entries);
+      return Promise.resolve();
+    }
     if (name === "project_list") return Promise.resolve([...projects]);
     if (name === "select_project_folder") return Promise.resolve(window.chosenFolder ?? null);
     if (name === "project_create" || name === "project_open") {
@@ -197,7 +210,10 @@ async function exercise() {
           "every registered host should receive an equal-sized card");
       }
     };
-    equalCards([a, b]);
+    const workstation = document.querySelector("#local-terminal");
+    check(workstation === document.querySelector("#panels").firstElementChild &&
+      workstation.querySelector("#local-output"), "local command output is pinned before remote terminals");
+    equalCards([workstation, a, b]);
     check(!panel("本机") && window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
       !local.querySelector(".remove") && document.querySelector("#total").textContent === "2",
       "old duplicate opt-in records produce one pinned local node, distinct from the two SSH servers");
@@ -275,12 +291,15 @@ async function exercise() {
       "summary and pending host");
     const boxA = a.getBoundingClientRect();
     const boxB = b.getBoundingClientRect();
-    equalCards([a, b]);
-    check(Math.abs(boxA.top - boxB.top) <= 1 && boxA.right <= boxB.left &&
+    equalCards([workstation, a, b]);
+    const localBox = workstation.getBoundingClientRect();
+    check(Math.abs(localBox.top - boxA.top) <= 1 && localBox.right <= boxA.left &&
+      Math.abs(boxA.top - boxB.top) <= 1 && boxA.right <= boxB.left &&
       boxA.left >= 0 && boxB.right <= innerWidth + 1,
-      "two servers should share a visible row even at the minimum window width");
+      "local and two remote terminals share a visible row even at the minimum window width");
     const longCommand = {...job("x", "<strong>literal log</strong>"), command: "ls -la " + "very-long-project-name/".repeat(12)};
-    next("node-b").resolve([longCommand, job("y", "job two")]);
+    const completed = {...job("finished", "calculation failed"), exit_code:3};
+    next("node-b").resolve([longCommand, job("y", "job two"), completed]);
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "<strong>literal log</strong>" && !b.querySelector(".screen strong"), "untrusted terminal text");
     for (const host of [a, b]) {
@@ -302,12 +321,21 @@ async function exercise() {
         `each SSH card should expose a terminal line (${bottom-top}px visible on ${host.getAttribute("aria-label")})`);
     }
     const details = b.querySelector(".resources");
+    const context = b.querySelector(".terminal-context");
+    check(!details.open && context.getBoundingClientRect().height > 0 &&
+      context.querySelector(".command code").textContent === longCommand.command &&
+      context.querySelector(".directory").textContent === longCommand.workdir,
+      "the running command and its working directory are visible without opening host details");
     details.querySelector("summary").click();
-    check(details.open && details.querySelector(".full-command").textContent === longCommand.command &&
-      details.querySelector(".directory").textContent === longCommand.workdir, "compact cards retain the full command and directory");
+    check(details.open && details.querySelector(".full-command").textContent === longCommand.command,
+      "host details retain the full command on compact cards");
     checkWorkspace("inspecting a server");
     details.querySelector("summary").click();
     check(a.querySelector(".refresh").disabled, "slow host remains pending while second host displays output");
+    b.querySelector("select").value = "finished";
+    b.querySelector("select").dispatchEvent(new Event("change"));
+    check(b.querySelector(".state").textContent.includes("退出码 3") &&
+      b.querySelector(".screen").textContent === "calculation failed", "a short finished task retains its output and exit code");
     b.querySelector("select").value = "y";
     b.querySelector("select").dispatchEvent(new Event("change"));
     check(b.querySelector(".screen").textContent === "job two", "select own job");
@@ -320,7 +348,8 @@ async function exercise() {
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "job two" && b.dataset.state === "idle", "show last screen on exit");
     a.querySelector(".remove").click();
-    check(b.getBoundingClientRect().width > boxB.width * 1.75, "the last server expands when its peer is removed");
+    equalCards([workstation, b]);
+    check(b.getBoundingClientRect().width > boxB.width * 1.45, "local and the last server expand equally when a peer is removed");
     document.querySelector("#add").click();
     const composer = document.querySelector("#chat-question");
     composer.focus();
@@ -455,6 +484,15 @@ async function checkProjectHome() {
   check(!sel("project-dialog").open && document.body.dataset.view === "workspace" &&
     workspace("workspace-project-name").title === folder && workspace("chat-question").value === "保留科研草稿",
     "creating a project enters the workspace without replacing the draft");
+  const terminal = workspace("local-output");
+  check(workspace("local-directory").textContent === folder &&
+    terminal.textContent.includes("Get-Location") && terminal.textContent.includes(folder),
+    "project entry displays the real local command and its returned working directory");
+  workspace("local-list").click();
+  await settle();
+  check(window.shellCalls.at(-1).projectPath === folder && window.shellCalls.at(-1).action === "list" &&
+    terminal.textContent.includes("<em>论文.pdf</em>") && !terminal.querySelector("em"),
+    "local directory listing runs only in the selected project and renders literal output");
   const catalogButtons = [...document.querySelectorAll("[data-local-catalog]")];
   check(catalogButtons.length === 2 && catalogButtons.every(button =>
     button.dataset.draft === '在本机的 "' + folder + '" 整理文献目录') && !window.chatRequests.length,
@@ -483,6 +521,8 @@ async function checkProjectHome() {
   check(workspace("workspace-project-name").title === window.chosenFolder &&
     window.resourceCalls.filter(call => call.name === "watch_local_resources").length === 1,
     "switching folders updates the active project without restarting monitoring");
+  check(terminal.textContent.includes(window.chosenFolder) && !terminal.textContent.includes("论文.pdf"),
+    "the new project does not inherit the previous local transcript");
   await backToHome();
   const recent = [...sel("project-list").querySelectorAll("button")];
   check(recent.length === 2 && recent[1].title === folder, "reopened folders appear once in most-recent order");
@@ -490,6 +530,9 @@ async function checkProjectHome() {
   await settle();
   check(document.body.dataset.view === "workspace" && workspace("workspace-project-name").title === folder,
     "choosing a recent project validates the directory and restores its research template");
+  check(terminal.textContent.includes("论文.pdf") &&
+    window.shellCalls.filter(call => call.projectPath === folder && call.action === "location").length === 1,
+    "going back restores earlier command output without executing the command again");
   await traverse("back", "home", "#/projects");
   home = await projectDocument();
   sel("workspace-tab").click();

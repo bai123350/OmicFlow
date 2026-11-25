@@ -1,3 +1,4 @@
+use crate::servers::local_console::{Scope, Source};
 use crate::storage::chat::ChatStore;
 use kagent_core::{
     agent::research::{parse, LocalResearch},
@@ -159,8 +160,12 @@ fn catalog(directory: &Path) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn>, String> {
-    handle_with(question, store, |query| async move {
+pub async fn handle(
+    question: &str,
+    store: &ChatStore,
+    scope: Scope<'_>,
+) -> Result<Option<ChatTurn>, String> {
+    handle_with(question, store, scope, |query| async move {
         super::crossref::search(&query).await
     })
     .await
@@ -169,6 +174,7 @@ pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn
 async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
     question: &str,
     store: &ChatStore,
+    scope: Scope<'_>,
     search: impl FnOnce(String) -> F,
 ) -> Result<Option<ChatTurn>, String> {
     let Some(action) = parse(question) else {
@@ -181,24 +187,29 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
             if crate::models::contains_provider_key(&query) {
                 return Err(SEARCH_USAGE.into());
             }
-            let answer = search(query).await?;
-            conversation.record_literature_search(question, answer)
+            let operation =
+                scope.start(Source::Research, &format!("Crossref · 检索书目「{query}」"))?;
+            let answer = search(query).await;
+            operation.finish(answer.as_deref().map_err(String::as_str));
+            conversation.record_literature_search(question, answer?)
         }
         LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
+            let operation =
+                scope.start(Source::Research, &format!("文献目录盘点 · {directory}"))?;
             #[cfg(windows)]
             let answer = {
                 tauri::async_runtime::spawn_blocking(move || catalog(Path::new(&directory)))
                     .await
                     .map_err(|_| "本机资料目录读取中断".to_string())?
-                    .unwrap_or_else(|reason| reason)
             };
             #[cfg(not(windows))]
             let answer = {
                 let _ = directory;
-                "本机资料目录工具需要 Windows 桌面。".into()
+                Err("本机资料目录工具需要 Windows 桌面。".to_owned())
             };
-            conversation.record_research(question, answer)
+            operation.finish(answer.as_deref().map_err(String::as_str));
+            conversation.record_research(question, answer.unwrap_or_else(|reason| reason))
         }
     };
     store.save(revision, conversation).await?;
@@ -208,7 +219,15 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::servers::local_console::LocalConsole;
     use kagent_core::chat::Action;
+
+    fn research_scope(console: &LocalConsole) -> Scope<'_> {
+        Scope {
+            console,
+            project: None,
+        }
+    }
 
     #[tokio::test]
     async fn search_can_retry_then_restore_without_sending_or_reusing_other_research() {
@@ -218,21 +237,38 @@ mod tests {
         history.record_research("整理本机目录", "private-filename.pdf".into());
         store.save(revision, history).await.unwrap();
         let question = "请在本机检索文献：图神经网络";
-        let failed = handle_with(question, &store, |query| async move {
-            assert_eq!(query, "图神经网络");
-            Err("检索超时".into())
-        })
+        let console = LocalConsole::default();
+        let failed = handle_with(
+            question,
+            &store,
+            research_scope(&console),
+            |query| async move {
+                assert_eq!(query, "图神经网络");
+                Err("检索超时".into())
+            },
+        )
         .await;
         assert_eq!(failed.unwrap_err(), "检索超时");
         assert_eq!(store.load().await.unwrap().1.history().len(), 1);
-        let result = handle_with(question, &store, |query| async move {
-            assert_eq!(query, "图神经网络");
-            Ok("示例引用\nDOI https://doi.org/10.1000/abc".into())
-        })
+        let result = handle_with(
+            question,
+            &store,
+            research_scope(&console),
+            |query| async move {
+                assert_eq!(query, "图神经网络");
+                Ok("示例引用\nDOI https://doi.org/10.1000/abc".into())
+            },
+        )
         .await
         .unwrap()
         .unwrap();
         assert_eq!(result.action, Action::LiteratureSearch);
+        let transcript = serde_json::to_value(console.snapshot(None)).unwrap();
+        assert_eq!(transcript[0]["source"], "research");
+        assert_eq!(transcript[0]["state"], "failed");
+        assert_eq!(transcript[0]["output"], "检索超时");
+        assert_eq!(transcript[1]["state"], "succeeded");
+        assert_eq!(transcript[1]["output"], result.answer);
         assert_eq!(result.mode, "local");
         assert!(result.request_id.is_none());
         let reopened = ChatStore::new(data.path().into());
@@ -255,10 +291,16 @@ mod tests {
     async fn late_search_after_chat_clear_does_not_restore_a_deleted_conversation() {
         let data = tempfile::tempdir().unwrap();
         let store = ChatStore::new(data.path().into());
-        let result = handle_with("检索文献: case/control studies", &store, |_| async {
-            store.clear().await.unwrap();
-            Ok("late citation".into())
-        })
+        let console = LocalConsole::default();
+        let result = handle_with(
+            "检索文献: case/control studies",
+            &store,
+            research_scope(&console),
+            |_| async {
+                store.clear().await.unwrap();
+                Ok("late citation".into())
+            },
+        )
         .await;
         assert!(result.unwrap_err().contains("对话已更新"));
         assert!(store.load().await.unwrap().1.history().is_empty());
@@ -306,7 +348,11 @@ mod tests {
         fs::write(papers.path().join("project-source.ris"), "private abstract").unwrap();
         let store = ChatStore::new(data.path().into());
         let q = format!("在本机的 \"{}\" 整理文献目录", papers.path().display());
-        let receipt = handle(&q, &store).await.unwrap().unwrap();
+        let console = LocalConsole::default();
+        let receipt = handle(&q, &store, research_scope(&console))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(
             receipt.answer.contains("project-source.ris")
                 && !receipt.answer.contains("private abstract")
@@ -318,7 +364,10 @@ mod tests {
             .model_context(&Default::default())
             .to_string()
             .contains("project-source"));
-        let rejected = handle("在本机执行训练", &store).await.unwrap().unwrap();
+        let rejected = handle("在本机执行训练", &store, research_scope(&console))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(rejected.answer.contains("计算任务需要分配给远端服务器"));
         assert!(store.jobs(false).await.unwrap().is_empty());
     }

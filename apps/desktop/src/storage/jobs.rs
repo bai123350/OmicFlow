@@ -100,6 +100,33 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 }
 
 impl ChatStore {
+    pub async fn terminal_operations(
+        &self,
+        host: String,
+        helper: String,
+    ) -> Result<Vec<String>, String> {
+        self.run(move |conn| {
+            // Index the retained v5 jobs on first use, including pre-existing installations.
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS jobs_terminal_host ON jobs(host,helper)
+                WHERE state IN ('starting','running','unknown') OR exit_code IS NOT NULL",
+            )
+            .map_err(db_error)?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT operation FROM jobs WHERE host=?1 AND helper=?2
+                 AND (state IN ('starting','running','unknown') OR exit_code IS NOT NULL)
+                 ORDER BY rowid DESC LIMIT 8",
+                )
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map(params![host, helper], |r| r.get(0))
+                .map_err(db_error)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+        })
+        .await
+    }
+
     pub async fn reject(&self, operation: String, reason: String) -> Result<(), String> {
         self.run(move |conn| {
             // A second observer may have seen no receipt while dispatch was in flight.

@@ -1,5 +1,35 @@
 use super::*;
 
+#[tokio::test]
+async fn terminal_operations_are_bounded_and_bound_to_host_and_helper() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    store.run(|conn| {
+        for n in 0..13 {
+            let (host, helper, state) = match n {
+                10 => ("other", "helper", "running"),
+                11 => ("node-a", "other", "running"),
+                12 => ("node-a", "helper", "waiting"),
+                _ => ("node-a", "helper", "starting"),
+            };
+            conn.execute(
+                "INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,fingerprint,reason,state)
+                 VALUES (?1,?1,?2,?3,'/lab','\"directory\"','binding','test',?4)",
+                params![format!("op{n}"), host, helper, state],
+            ).map_err(db_error)?;
+        }
+        Ok(())
+    }).await.unwrap();
+    let recent = store
+        .terminal_operations("node-a".into(), "helper".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        recent,
+        (2..10).rev().map(|n| format!("op{n}")).collect::<Vec<_>>()
+    );
+}
+
 async fn submit(store: &ChatStore, id: &str) -> ChatTurn {
     let (rev, mut c) = store.load().await.unwrap();
     let hosts = ["node-a".to_owned(), "node-b".to_owned()];
