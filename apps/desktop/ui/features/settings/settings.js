@@ -19,6 +19,7 @@
   let catalog;
   let catalogRequest = 0;
   let loadingProviders = false;
+  let retryDiscovery = false;
   let keyRequest = 0;
   let busy = false;
   let keyStatus;
@@ -75,7 +76,8 @@
   function updateControls() {
     const editingDisabled = busy || loadingProviders;
     providerSelect.disabled = editingDisabled || !catalog?.providers?.length;
-    get("settings-add-model").disabled = editingDisabled || !provider() || get("chat-model-toggle").disabled;
+    get("settings-add-model").disabled = editingDisabled || !provider() || window.KagentModels.saving;
+    get("settings-refresh-models").disabled = editingDisabled || window.KagentModels.saving;
     modelInput.disabled = endpointInput.disabled = editingDisabled;
     keyInput.disabled = get("settings-save-key").disabled = editingDisabled || !keyStatus?.supported;
     get("settings-remove-key").disabled = editingDisabled || !keyStatus?.stored;
@@ -153,28 +155,39 @@
   }
   function stripTrailingSlash(url) { return url.replace(/\/+$/, ""); }
 
-  async function loadProviders(preserveInput = false) {
+  async function loadProviders(preserveInput = false, refresh = false) {
     const request = ++catalogRequest;
     const previous = providerSelect.value;
     loadingProviders = true;
     updateControls();
     message("settings-catalog-error", "");
+    message("settings-discovery-status", refresh ? "正在向已配置的服务查询模型目录…" : "");
     get("settings-retry").hidden = true;
     try {
-      const result = await invoke("chat_model_catalog", {refresh:false});
+      const result = await invoke("chat_model_catalog", {refresh});
+      if (refresh) document.dispatchEvent(new Event("kagent:model-directory-refreshed"));
       if (request !== catalogRequest) return;
+      if (!result.providers?.length) throw Error("服务商列表为空。");
       catalog = result;
-      if (!catalog.providers?.length) throw Error("服务商列表为空。");
       providerSelect.replaceChildren(...catalog.providers.map(entry => new Option(entry.label, entry.id)));
       const preferred = [previous, catalog.selected?.provider, "openai"].find(id => catalog.providers.some(p => p.id === id));
       if (preferred) providerSelect.value = preferred;
       showProvider(preserveInput && previous === providerSelect.value);
+      if (refresh) {
+        const count = catalog.options.filter(option => option.model).length;
+        message("settings-discovery-status", `目录已刷新，当前有 ${count} 个可选模型。`);
+      }
+      message("settings-catalog-error", (catalog.notices || []).join(" · "));
     } catch (err) {
       if (request !== catalogRequest) return;
-      catalog = null;
-      providerSelect.replaceChildren();
-      get("settings-provider-details").hidden = true;
-      message("settings-catalog-error", `读取服务商失败 · ${err}`);
+      if (!preserveInput) {
+        catalog = null;
+        providerSelect.replaceChildren();
+        get("settings-provider-details").hidden = true;
+      }
+      retryDiscovery = refresh;
+      message("settings-discovery-status", "");
+      message("settings-catalog-error", `${refresh ? "刷新模型目录" : "读取服务商"}失败 · ${err}`);
       get("settings-retry").hidden = false;
     }
     loadingProviders = false;
@@ -194,7 +207,9 @@
       readKeyStatus(entry);
     }
   });
-  get("settings-retry").addEventListener("click", () => loadProviders());
+  get("settings-retry").addEventListener("click", () => loadProviders(Boolean(catalog), retryDiscovery));
+  get("settings-refresh-models").addEventListener("click", () => loadProviders(true, true));
+  document.addEventListener("kagent:model-saving", updateControls);
   async function changeKey(remove) {
     if (busy || loadingProviders || !keyStatus?.supported) return;
     const target = keyTarget(provider());
@@ -222,17 +237,16 @@
   get("settings-model-form").addEventListener("submit", async event => {
     event.preventDefault();
     const entry = provider();
-    if (busy || loadingProviders || !entry || get("chat-model-toggle").disabled) return;
+    if (busy || loadingProviders || !entry || window.KagentModels.saving) return;
     const selection = {provider:entry.id, model:modelInput.value.trim()};
     if (entry.custom_endpoint) selection.base_url = endpointInput.value.trim();
     busy = true;
     updateControls();
     try {
-      const active = await invoke("chat_add_model", {selection});
-      document.dispatchEvent(new CustomEvent("kagent:model-configured", {detail:active}));
+      const active = await window.KagentModels.configure(selection);
       if (dialog.open && currentTab === "models") {
         await loadProviders(true);
-        feedback(`当前模型已设为 ${active.model}。`);
+        feedback(`新提交的任务将使用 ${active.model}。`);
       }
     } catch (err) {
       feedback(`保存模型失败 · ${err}`, true);
@@ -393,10 +407,4 @@
     if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   });
   get("library-servers").addEventListener("click", () => { dialog.close(); get("add").click(); });
-  for (const link of dialog.querySelectorAll("[data-settings-library]")) {
-    link.addEventListener("click", () => {
-      dialog.close();
-      document.querySelector(`[data-library="${link.dataset.settingsLibrary}"]`).click();
-    });
-  }
 })();

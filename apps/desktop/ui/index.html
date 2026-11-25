@@ -15,6 +15,7 @@
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/agent-run.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
+  <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
   <script src="features/settings/memory.js" defer></script>
@@ -200,7 +201,10 @@
       </section>
       <section data-settings-section="models" data-search-terms="OpenAI Anthropic Claude Gemini DeepSeek 通义千问 Qwen Kimi 智谱 GLM OpenRouter Ollama 自定义兼容接口" aria-labelledby="models-title" hidden>
         <h2 id="models-title">模型与服务</h2>
-        <p class="section-intro">选择服务商，填写账号可用的模型 ID。保存后即可在科研对话中使用。</p>
+        <p class="section-intro">保存的模型从下一次提交起生效。进行中的调研继续使用提交时选定的模型。</p>
+        <div class="setting-row"><div><strong>模型目录</strong><p>查询已配置服务的模型，并同步到对话框。</p></div>
+          <button id="settings-refresh-models" type="button">刷新模型目录</button></div>
+        <p id="settings-discovery-status" role="status" hidden></p>
         <h3>服务配置</h3>
         <label class="setting-row" for="settings-provider"><strong>服务商</strong><select id="settings-provider" disabled></select></label>
         <p id="settings-catalog-error" role="alert" hidden></p>
@@ -255,11 +259,18 @@
         <h3>本机</h3>
         <div class="setting-row"><div><strong>Windows 本机</strong><p>负责文献调研与目录整理，桌面运行期间保持监测。</p></div></div>
       </section>
-      <section data-settings-section="extensions" data-search-terms="MCP Skills 技能包 清单" aria-labelledby="extensions-title" hidden>
+      <section data-settings-section="extensions" data-search-terms="MCP Skills 技能包 清单 热更新 重新加载 自动刷新" aria-labelledby="extensions-title" hidden>
         <h2 id="extensions-title">项目扩展</h2>
-        <p class="section-intro">查看当前项目声明的服务和技能包。</p>
-        <div class="setting-row"><div><strong>MCP 服务</strong><p class="settings-path">.mcp.json</p></div><button type="button" data-settings-library="mcp">查看清单</button></div>
-        <div class="setting-row"><div><strong>Skills</strong><p class="settings-path">.agents/skills/</p></div><button type="button" data-settings-library="skills">查看清单</button></div>
+        <p class="section-intro settings-path" id="extensions-project"></p>
+        <div class="setting-row"><div><label for="extensions-auto">自动刷新扩展清单</label><p>在项目工作台每 5 秒检查配置，侧栏同步显示变更。</p></div>
+          <input type="checkbox" id="extensions-auto" checked></div>
+        <p id="extensions-save-error" role="alert" hidden></p>
+        <div class="setting-row"><span id="extensions-checked"></span><button type="button" id="extensions-refresh">重新加载清单</button></div>
+        <h3>MCP 服务</h3><p class="settings-path">.mcp.json</p>
+        <p id="extensions-mcp-error" role="alert" hidden></p><ul id="extensions-mcp-list" class="extension-items"></ul>
+        <h3>Skills</h3><p class="settings-path">.agents/skills/</p>
+        <p id="extensions-skills-error" role="alert" hidden></p><ul id="extensions-skills-list" class="extension-items"></ul>
+        <p class="section-intro">清单用于查看项目配置。MCP 连接与技能执行尚未接入。</p>
       </section>
       <p id="settings-preference-error" role="alert" hidden></p>
     </div>

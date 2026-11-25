@@ -62,7 +62,6 @@
   let refreshingModels = false;
   let discoveredModels = false;
   let nextCatalog = 0;
-  let appliedCatalog = 0;
   let selectionVersion = 0;
 
   function element(tag, className, content) {
@@ -524,8 +523,7 @@
     }
     try {
       const catalog = await invoke("chat_model_catalog", {refresh});
-      if (sequence < appliedCatalog) return;
-      appliedCatalog = sequence;
+      if (sequence !== nextCatalog) return;
       modelOptions = catalog.options;
       for (const entry of catalog.providers || []) providerNames[entry.id] = entry.label;
       // A discovery response may arrive after the user has saved a new selection.
@@ -569,18 +567,32 @@
     window.KagentSettings.open("models");
   });
   modelRefresh.addEventListener("click", () => loadModelCatalog(true));
-  modelList.addEventListener("click", async event => {
-    const button = event.target.closest("button");
-    if (!button || savingModel) return;
-    const selection = optionSelection(button);
+  async function persistModel(command, selection) {
+    if (savingModel) throw Error("模型选择正在保存。");
     savingModel = true;
     selectionVersion++;
+    document.dispatchEvent(new Event("kagent:model-saving"));
     modelMessage(modelError, "");
     modelMessage(modelStatus, "正在切换模型…");
     controls();
     renderModelSelection();
     try {
-      selectedModel = await invoke("chat_set_model", {selection});
+      selectedModel = await invoke(command, {selection});
+      selectionVersion++;
+      return selectedModel;
+    } finally {
+      savingModel = false;
+      modelMessage(modelStatus, refreshingModels ? "正在刷新模型列表…" : "");
+      renderModelSelection();
+      controls();
+      document.dispatchEvent(new Event("kagent:model-saving"));
+    }
+  }
+  modelList.addEventListener("click", async event => {
+    const button = event.target.closest("button");
+    if (!button || savingModel) return;
+    try {
+      await persistModel("chat_set_model", optionSelection(button));
       if (!modelPicker.hidden) {
         setModelPickerOpen(false);
         question.focus({preventScroll:true});
@@ -588,20 +600,24 @@
     } catch (reason) {
       modelMessage(modelError, `切换模型失败 · ${reason}`);
       if (modelPicker.hidden) showError(modelError.textContent);
-    } finally {
-      savingModel = false;
-      modelMessage(modelStatus, refreshingModels ? "正在刷新模型列表…" : "");
-      renderModelSelection();
-      controls();
     }
   });
 
   const modelTools = modelToggle.parentElement;
-  document.addEventListener("kagent:model-configured", event => {
-    selectedModel = event.detail;
-    selectionVersion++;
-    discoveredModels = false;
-    renderModelSelection();
+  window.KagentModels = {
+    get saving() { return savingModel; },
+    async configure(selection) {
+      const previous = selectedModel;
+      const saved = await persistModel("chat_add_model", selection);
+      if (["custom", "ollama"].includes(saved.provider) &&
+        (saved.provider !== previous?.provider || saved.base_url !== previous?.base_url)) discoveredModels = false;
+      loadModelCatalog(false);
+      return saved;
+    },
+  };
+  document.addEventListener("kagent:model-directory-refreshed", () => {
+    discoveredModels = true;
+    modelMessage(modelError, "");
     loadModelCatalog(false);
   });
   document.addEventListener("kagent:model-credentials-changed", () => {

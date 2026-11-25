@@ -13,7 +13,6 @@
   let sessionsError = "";
   let inventory;
   let sessionVersion = 0;
-  let inventoryVersion = 0;
   let selecting = false;
   let selectionError = "";
 
@@ -63,25 +62,20 @@
     if (dialog.open && section === "sessions") render();
   }
 
-  async function readInventory() {
-    const version = ++inventoryVersion;
-    try {
-      const data = await invoke("project_extensions", {projectPath:project?.path ?? null});
-      if (version !== inventoryVersion) return;
-      inventory = data;
-    } catch (err) {
-      if (version !== inventoryVersion) return;
-      inventory = {skills:[], mcp:[], skills_error:String(err), mcp_error:String(err)};
-    }
+  document.addEventListener("kagent:extension-inventory", event => {
+    inventory = event.detail;
     for (const kind of ["mcp","skills"]) {
-      get(`sidebar-${kind}-count`).textContent = inventory[`${kind}_error`] ? "!" : String(inventory[kind].length);
+      const group = inventory?.[kind];
+      const count = get(`sidebar-${kind}-count`);
+      count.textContent = group?.error ? "!" : String(group?.names?.length ?? "—");
+      count.title = group?.error || "";
       const preview = get(`sidebar-${kind}-preview`);
-      preview.textContent = inventory[kind].slice(0, 2).join(" · ");
+      preview.textContent = group?.names?.slice(0, 2).join(" · ") || "";
       preview.title = preview.textContent;
       preview.hidden = !preview.textContent;
     }
     if (dialog.open && (section === "mcp" || section === "skills")) render();
-  }
+  });
 
   async function select(id) {
     const active = sessions.find(item => item.active);
@@ -149,13 +143,14 @@
     }
     const isMcp = kind === "mcp";
     body.append(node("p", isMcp ? "项目配置 · .mcp.json" : "项目技能目录 · .agents/skills/", "library-summary"));
-    if (!inventory) { body.append(node("p","正在读取项目目录…")); return; }
-    const issue = inventory[`${kind}_error`];
-    for (const name of inventory[kind]) body.append(node("div",name,"library-item"));
+    const group = inventory?.[kind];
+    const issue = group?.error;
+    for (const name of group?.names || []) body.append(node("div",name,"library-item"));
     if (issue) body.append(node("p",issue,"library-summary"));
-    else if (!inventory[kind].length) body.append(node("p", isMcp ? "当前项目没有配置 MCP 服务。" : "当前项目没有发现技能包。"));
+    else if (!group?.names) body.append(node("p","正在读取项目目录…"));
+    else if (!group.names.length) body.append(node("p", isMcp ? "当前项目没有配置 MCP 服务。" : "当前项目没有发现技能包。"));
     else body.append(node("p", isMcp ? "此处列出已配置的服务。MCP 客户端尚未接入。" : "此处列出已发现的技能包。当前版本仅展示清单。", "library-summary"));
-    body.append(button("刷新清单", readInventory, "library-action"));
+    body.append(button("刷新清单", window.KagentExtensions.refresh, "library-action"));
   }
 
   function render() {
@@ -173,7 +168,7 @@
     render();
     if (!dialog.open) dialog.showModal();
     if (kind === "sessions") readSessions();
-    else if (project) readInventory();
+    else if (project && get("extensions-auto").checked) window.KagentExtensions.refresh();
   }
 
   for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) {
@@ -185,21 +180,14 @@
   });
   document.addEventListener("kagent:project-opened", event => {
     project = event.detail;
-    inventory = null;
     selectionError = "";
-    for (const kind of ["mcp","skills"]) {
-      get(`sidebar-${kind}-count`).textContent = "—";
-      get(`sidebar-${kind}-preview`).hidden = true;
-    }
     if (dialog.open) dialog.close();
     readSessions();
-    readInventory();
   });
   document.addEventListener("kagent:history-updated", () => {
     if (document.body.dataset.view === "workspace") readSessions();
   });
   document.addEventListener("kagent:workspace-left", () => {
-    inventoryVersion++;
     sessionVersion++;
     if (dialog.open) dialog.close();
   });

@@ -51,6 +51,8 @@ function mockTransport() {
   window.addedModels = [];
   window.modelReads = [];
   window.modelWrites = [];
+  let directoryFetched = false;
+  let directoryNotices = [];
   let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
     (firstRun ? {provider:"local", model:null} : {provider:"deepseek", model:"deepseek-chat"});
   const projects = JSON.parse(sessionStorage.getItem("fixture.projects") || "[]");
@@ -99,7 +101,7 @@ function mockTransport() {
     }
     if (name === "project_extensions") {
       window.extensionQueries.push(args.projectPath);
-      return Promise.resolve(window.extensions);
+      return window.extensionRead ? window.extensionRead(args.projectPath) : Promise.resolve(window.extensions);
     }
     if (name === "chat_sessions") {
       sessions.set(activeSession, window.turns);
@@ -152,8 +154,13 @@ function mockTransport() {
     }
     if (name === "chat_model_catalog") {
       window.modelReads.push(args.refresh);
-      const options = modelOptions.filter(m => args.refresh || m.provider === "local" || m.provider === selectedModel.provider);
-      const catalog = {selected:selectedModel, options, notices:[], providers:providers.map(p => ({...p, has_key:p.has_key || savedKeys.has(p.id)}))};
+      if (args.refresh) {
+        if (window.discoveryFailure) return Promise.reject(window.discoveryFailure);
+        directoryFetched = true;
+        directoryNotices = window.discoveryNotices || [];
+      }
+      const options = modelOptions.filter(m => directoryFetched || m.provider === "local" || m.provider === selectedModel.provider);
+      const catalog = {selected:selectedModel, options, notices:directoryNotices, providers:providers.map(p => ({...p, has_key:p.has_key || savedKeys.has(p.id)}))};
       if (window.delaySettingsCatalog && !args.refresh) {
         window.delaySettingsCatalog = false;
         return new Promise(resolve => { window.resumeSettingsCatalog = () => resolve(catalog); });
@@ -274,6 +281,8 @@ async function exercise() {
     const home = await projectDocument();
     check(document.body.dataset.view === "home" && home.querySelector("#project-list .project-row"),
       "the next launch starts on the project home with its saved folders");
+    check(!document.getElementById("extensions-auto").checked && !window.extensionQueries.length,
+      "reopen retains the opt-out and performs no extension reads on the project home");
     home.querySelector("#workspace-tab").click();
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -830,8 +839,9 @@ async function checkSidebar() {
   const oldInventory = window.extensions;
   window.extensions = {skills:["paper-review"], mcp:[], skills_error:null, mcp_error:"MCP 配置读取失败"};
   await open("mcp");
-  check(body.textContent.includes(window.extensions.mcp_error) && !body.textContent.includes("lab-index"),
-    "a broken MCP file shows the current diagnostic instead of a stale service");
+  check(body.textContent.includes(window.extensions.mcp_error) && body.textContent.includes("lab-index") &&
+    body.textContent.includes("上次成功") && select("#sidebar-mcp-count").textContent === "!",
+    "a broken MCP file marks the last known inventory and displays its diagnostic");
   close();
   await open("skills");
   check(body.textContent.includes("paper-review") && !body.textContent.includes(window.extensions.mcp_error),
@@ -846,6 +856,46 @@ async function checkSidebar() {
     await settle();
     check(select("#workspace-settings").open, "open the full settings view");
   };
+  await openSettings();
+  select('[data-settings-tab="extensions"]').click(); await settle();
+  const refresh = select("#extensions-refresh");
+  const automatic = select("#extensions-auto");
+  check(automatic.checked && select("#extensions-project").textContent === projectPath &&
+    select("#extensions-skills-list").textContent.includes(".agents/skills/paper-review/SKILL.md") &&
+    select("#extensions-mcp-list").textContent.includes("lab-index") &&
+    select("#extensions-mcp-error").hidden, "settings inventory recovers and shows source paths");
+  window.extensions = {...oldInventory, mcp:["hot-added"]};
+  const autoDeadline = Date.now() + 7500;
+  while (!select("#sidebar-mcp-preview").textContent.includes("hot-added") && Date.now() < autoDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
+    select("#sidebar-mcp-preview").textContent.includes("hot-added") &&
+    select("#extensions-checked").textContent.includes("最近检查"), "periodic scan updates both views without reopening");
+  automatic.click();
+  check(localStorage.getItem("kagent.preferences.extensionAutoRefresh") === "off", "persist the refresh preference");
+  window.extensions = {...oldInventory, mcp:[], mcp_error:"配置损坏", skills:["new-skill"]};
+  refresh.click(); await settle();
+  check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
+    select("#extensions-mcp-error").textContent.includes("上次成功") &&
+    select("#extensions-skills-list").textContent.includes("new-skill"), "manual refresh isolates configuration errors");
+  const original = history.state.project;
+  let finishOld;
+  window.extensionRead = () => new Promise(resolve => {finishOld = resolve;});
+  refresh.click();
+  const beforeSwitch = window.extensionQueries.length;
+  select("#settings-back").click();
+  select("#projects-back").click();
+  window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
+  check(window.extensionQueries.length === beforeSwitch && !select("#sidebar-mcp-preview").textContent,
+    "changing projects clears the prior inventory while its read is pending");
+  window.extensionRead = null;
+  window.extensions = {...oldInventory, mcp:["other-project"]};
+  finishOld(oldInventory); await settle();
+  check(window.extensionQueries.length === beforeSwitch + 1 &&
+    select("#sidebar-mcp-preview").textContent === "other-project", "discard stale reads before scanning the new project once");
+  window.extensions = oldInventory;
+  window.KagentNavigation.openWorkspace(original); await settle();
   await openSettings();
   select('[data-settings-tab="servers"]').click();
   select("#library-servers").click();
@@ -967,6 +1017,11 @@ async function checkModelSettings() {
   const enter = new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true});
   draft.dispatchEvent(enter);
   check(!enter.defaultPrevented, "Ctrl+Enter preference leaves ordinary Enter available for a new line");
+  change("#chat-question", "调研文献：graph benchmarks");
+  select("#chat-form").requestSubmit();
+  await settle();
+  const running = window.chatRequests.at(-1);
+  check(running.question === draft.value && select("#chat-model-toggle").disabled, "start a review before editing model settings");
   select('[data-library="settings"]').click();
   select('[data-settings-tab="models"]').click();
   await settle();
@@ -993,16 +1048,39 @@ async function checkModelSettings() {
   await settle();
   change("#settings-endpoint", "https://models.example.test/v1");
   change("#settings-model-id", "lab/research-chat");
+  window.discoveryFailure = "fixture connection offline";
+  select("#settings-refresh-models").click();
+  await settle();
+  check(select("#settings-catalog-error").textContent.includes(window.discoveryFailure) &&
+    select("#settings-model-id").value === "lab/research-chat" && !select("#settings-retry").hidden,
+    "failed discovery preserves a model draft and presents a retry");
+  window.discoveryFailure = null;
+  window.discoveryNotices = ["示例服务目录暂不可用（HTTP 429）"];
+  select("#settings-retry").click();
+  await settle();
+  check(select("#settings-catalog-error").textContent.includes("429") &&
+    select("#settings-model-id").value === "lab/research-chat" && select("#settings-endpoint").value === "https://models.example.test/v1",
+    "settings distinguish discovery warnings and preserve the endpoint and model inputs");
   select("#settings-add-model").click();
   await settle();
   const selection = window.addedModels.at(-1);
   check(selection?.provider === "custom" && selection.model === "lab/research-chat" &&
     selection.base_url === "https://models.example.test/v1", "use the exact model and endpoint entered in settings");
+  check(running.modelSelection.provider !== "custom", "a settings save leaves the submitted model snapshot intact");
+  window.discoveryNotices = [];
+  select("#settings-refresh-models").click();
+  await settle();
+  check(select("#settings-catalog-error").hidden && select("#settings-discovery-status").textContent.includes("目录已刷新"),
+    "refresh for the saved endpoint clears old notices");
+  const remoteReads = window.modelReads.filter(Boolean).length;
+  running.complete({user:running.question, answer:"原模型的结果", action:"literature_search", mode:"model", evidence:[]});
+  await settle();
   select("#settings-back").click();
   check(select("#chat-model-toggle").textContent.includes("lab/research-chat"),
     "saving a connection immediately updates the active research model");
   select("#chat-model-toggle").click();
   await settle();
+  check(window.modelReads.filter(Boolean).length === remoteReads, "opening the composer reuses discovery from settings");
   change("#chat-model-search", "research-chat");
   const match = select('#chat-model-picker [data-model="lab/research-chat"]');
   check(match && match.getBoundingClientRect().height > 0, "custom models are searchable from the composer");
