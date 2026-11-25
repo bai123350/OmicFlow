@@ -17,6 +17,8 @@ async fn chat_controls_and_trace_reopen_the_same_plan_without_dispatching() {
         .insert(1, ("node-a".into(), "remote/helper.py".into()));
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(temp.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -135,6 +137,8 @@ async fn chat_answers_only_the_current_plan_question_and_replays_its_receipt() {
         .unwrap();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(data.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &FleetMonitor::new(),
@@ -176,6 +180,8 @@ async fn chat_creates_and_recovers_one_research_plan_before_remote_nodes_are_onl
     let console = Default::default();
     let mut agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(data.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -261,6 +267,8 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
     let reopened = ChatStore::new(data.path().into());
     let mut agent = DesktopAgent {
         max_iterations: Some(3),
+        projects: &crate::projects::ProjectStore::new(data.path().into()),
+        session_id: None,
         progress: Some(&|_, _| panic!("unexpected model or tool request")),
         store: &reopened,
         fleet: &FleetMonitor::new(),
@@ -315,6 +323,8 @@ async fn invalid_search_never_falls_through_to_a_model_or_a_server_job() {
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(data.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -350,6 +360,8 @@ async fn followups_on_local_research_keep_file_names_on_the_right_host() {
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(tmp.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -384,6 +396,8 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(directory.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -404,6 +418,8 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
     let routes = Dispatcher::default();
     let next = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(directory.path().into()),
+        session_id: None,
         progress: None,
         store: &reopened,
         fleet: &fleet,
@@ -494,6 +510,8 @@ async fn explicit_task_reports_survive_reopen_and_keep_the_latest_literature_tas
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(data.path().into()),
+        session_id: None,
         progress: None,
         store: &reopened,
         fleet: &fleet,
@@ -565,6 +583,8 @@ async fn explicit_preferences_route_locally_even_when_their_text_mentions_operat
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(directory.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,
@@ -616,6 +636,8 @@ async fn ambiguous_second_step_never_submits_the_valid_first_step() {
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
         max_iterations: None,
+        projects: &crate::projects::ProjectStore::new(directory.path().into()),
+        session_id: None,
         progress: None,
         store: &store,
         fleet: &fleet,

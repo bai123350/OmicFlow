@@ -187,6 +187,8 @@ async fn chat_send(
         max_iterations,
         progress: Some(&progress),
         store: &store,
+        projects: &app.state::<projects::ProjectStore>(),
+        session_id,
         fleet: &fleet,
         routes: &routes,
         model_selection: model_selection.as_ref(),

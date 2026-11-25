@@ -1,6 +1,30 @@
 //! Chat commands for browsing remote task receipts across clients.
 pub const PAGE_SIZE: usize = 8;
 
+#[derive(Debug, PartialEq)]
+pub enum ExportTarget<'a> {
+    Latest,
+    Task(&'a str),
+}
+
+/// Only an explicit composer command may write a project file.
+pub fn parse_export(question: &str) -> Option<Result<ExportTarget<'_>, &'static str>> {
+    let rest = question.trim().strip_prefix("导出研究报告")?;
+    if rest.is_empty() {
+        return Some(Ok(ExportTarget::Latest));
+    }
+    if !rest.starts_with(char::is_whitespace) && !rest.starts_with([':', '：']) {
+        return None;
+    }
+    let arg = rest.trim();
+    let id = arg.strip_prefix([':', '：']).unwrap_or(arg).trim();
+    Some(if super::runtime::valid_id(id) {
+        Ok(ExportTarget::Task(id))
+    } else {
+        Err("请输入「导出研究报告」或「导出研究报告 任务编号」。可从研究计划回执复制完整编号。")
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     None,
@@ -102,6 +126,31 @@ pub fn parse(question: &str) -> Option<Query<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_standalone_export_or_one_complete_task_id_can_write() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            parse_export(" 导出研究报告 "),
+            Some(Ok(ExportTarget::Latest))
+        );
+        for sep in [" ", "：", ": ", " ： "] {
+            let question = format!("导出研究报告{sep}{id}");
+            assert_eq!(parse_export(&question), Some(Ok(ExportTarget::Task(id))));
+        }
+        for question in [
+            "如何导出研究报告",
+            "导出研究报告需要多久？",
+            "导出研究报告？",
+        ] {
+            assert!(parse_export(question).is_none());
+        }
+        for tail in ["：", " /tmp/export.md", " abc", "：另一个项目"] {
+            assert!(parse_export(&format!("导出研究报告{tail}"))
+                .unwrap()
+                .is_err());
+        }
+    }
 
     #[test]
     fn parses_explicit_commands_and_keeps_regular_questions_available() {

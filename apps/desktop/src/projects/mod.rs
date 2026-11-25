@@ -32,6 +32,13 @@ impl ProjectStore {
         Self { directory }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_project(&self, parent: &Path, name: &str) -> String {
+        self.register(parent.to_str().unwrap(), Some(name))
+            .unwrap()
+            .path
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         fs::create_dir_all(&self.directory).map_err(|e| format!("无法打开应用数据目录：{e}"))?;
         let db = Connection::open(self.directory.join("projects.sqlite3")).map_err(db_error)?;

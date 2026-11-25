@@ -117,6 +117,9 @@ async function chat(question) {
   await fill("#chat-question",question);
   await until(()=>evaluate("!document.querySelector('#chat-send').disabled"),"composer");
   await click("#chat-send");
+  // Identical commands can legitimately address different plans as the conversation advances.
+  // Wait for this submission to finish before looking up its persisted answer.
+  await until(()=>evaluate("document.querySelector('#chat-question').value === ''"),"chat submission");
   return until(async()=> (await invoke("chat_history")).findLast(t=>t.user===question),"chat receipt");
 }
 async function verifyIntervention() {

@@ -110,6 +110,8 @@ impl ChatStore {
             if targets.is_empty() || topic.trim().is_empty() || goal.trim().is_empty() || project.trim().is_empty() {
                 return Err("跨节点计划缺少检索主题、科研项目或远端实验目录。".into());
             }
+            let mut conversation = conversation;
+            conversation.remember_project_plan(&project,id);
             jobs::insert_turn(&tx, revision, &conversation, &turn, id)?;
             tx.execute(
                 "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",

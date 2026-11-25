@@ -1,6 +1,6 @@
 # 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.5.0 的 v5 基础库有 **17 张应用表**，比 0.4 多一张用于跨节点实验比较的 `metric_artifacts`。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.5.1 的 v5 基础库有 **18 张应用表**，其中 `research_report_exports` 记录对话中的报告交付。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
 
 ## 表与读写责任
 
@@ -18,7 +18,8 @@
 
 | 表 | 键与主要字段 | 写入、读取与生命周期 |
 |---|---|---|
-| `conversation` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`revision`、`body` | 会话写入者通过期望版本更新 JSON。保存最近 16 轮、关注主机、指标与最近任务。清空时写入 `{}` 并增加版本，阻止迟到回复覆盖。 |
+| `conversation` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`revision`、`body` | 会话写入者通过期望版本更新 JSON。保存最近 16 轮、关注主机、指标、最近任务及本会话各项目最近创建的科研计划编号。清空时写入 `{}` 并增加版本，阻止迟到回复覆盖。 |
+| `research_report_exports` | 主键 `request_id`，绑定 `session_id, project, task_id, question`，记录 `pending_markdown, sha256, byte_count` | 写文件前保存选定计划的报告正文。交付成功后清掉待写正文并保存摘要，和聊天回执一起提交。相同请求重放时按摘要核对磁盘文件。清空会话会删除该会话的导出绑定，已交付的项目文件可继续使用。[建表 SQL](../../../apps/desktop/src/storage/sql/report_exports.sql) · [交付事务](../../../apps/desktop/src/storage/report_exports.rs) |
 | `job_requests` | `id TEXT PRIMARY KEY`，`turn` 可空 | 调度器保存原始分配回复。相同请求编号和用户原文可重读已有回执。清空对话时保留编号，将回复置空，防止旧请求重新派发。 |
 | `workflow_contracts` | `id TEXT PRIMARY KEY` 对应请求编号，`hosts` 为 JSON 主机名单，`step_count >= 1` | 调度器对已绑定的作业批次写入范围，后续按主机名单核对每一步的回执。 |
 | `workflow_steps` | 主键 `(request_id, ordinal)`，`ordinal >= 1`，`batch_id` 唯一 | 保存一个请求的步骤顺序与内部批次编号。第一步使用请求编号，后续步骤使用 `请求编号/序号`。 |

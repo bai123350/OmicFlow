@@ -250,6 +250,31 @@ pub(crate) type ResearchSnapshot = (
     BTreeMap<String, kagent_core::agent::comparison::BoundExperiment>,
 );
 
+pub(super) fn snapshot(tx: &Connection, id: &str) -> Result<Option<ResearchSnapshot>, String> {
+    let Some(plan) = mixed::read_plan(tx, id)? else {
+        return Ok(None);
+    };
+    let mut decision = decision::read(tx, id)?;
+    if let Some(view) = decision.as_mut() {
+        view.checkpoint.reconcile(&plan.steps);
+    }
+    let controls = read(tx, id, &plan, decision.as_ref())?;
+    let mut logs = BTreeMap::new();
+    let mut stmt = tx
+        .prepare("SELECT operation FROM bound_research_jobs WHERE plan_id=?1")
+        .map_err(db)?;
+    for operation in stmt
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(db)?
+    {
+        let id = operation.map_err(db)?;
+        let evidence = evidence::read_cached(tx, &id)?;
+        logs.insert(id, evidence);
+    }
+    let artifacts = super::artifacts::read(tx, id)?;
+    Ok(Some((plan, decision, controls, logs, artifacts)))
+}
+
 impl ChatStore {
     pub(crate) async fn research_snapshot(
         &self,
@@ -257,28 +282,7 @@ impl ChatStore {
     ) -> Result<Option<ResearchSnapshot>, String> {
         self.run(move |mut conn| {
             let tx = conn.transaction().map_err(db)?;
-            let Some(plan) = mixed::read_plan(&tx, &id)? else {
-                return Ok(None);
-            };
-            let mut decision = decision::read(&tx, &id)?;
-            if let Some(view) = decision.as_mut() {
-                view.checkpoint.reconcile(&plan.steps);
-            }
-            let controls = read(&tx, &id, &plan, decision.as_ref())?;
-            let mut logs = BTreeMap::new();
-            let mut stmt = tx
-                .prepare("SELECT operation FROM bound_research_jobs WHERE plan_id=?1")
-                .map_err(db)?;
-            for operation in stmt
-                .query_map([&id], |r| r.get::<_, String>(0))
-                .map_err(db)?
-            {
-                let id = operation.map_err(db)?;
-                let evidence = evidence::read_cached(&tx, &id)?;
-                logs.insert(id, evidence);
-            }
-            let artifacts = super::artifacts::read(&tx, &id)?;
-            Ok(Some((plan, decision, controls, logs, artifacts)))
+            snapshot(&tx, &id)
         })
         .await
     }

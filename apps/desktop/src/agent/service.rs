@@ -25,6 +25,8 @@ pub struct DesktopAgent<'a> {
     pub max_iterations: Option<u32>,
     pub progress: Option<&'a (dyn Fn(&AgentRun, Phase) + Sync)>,
     pub store: &'a ChatStore,
+    pub projects: &'a crate::projects::ProjectStore,
+    pub session_id: Option<i64>,
     pub fleet: &'a FleetMonitor,
     pub routes: &'a Dispatcher,
     pub model_selection: Option<&'a models::ModelSelection>,
@@ -82,6 +84,23 @@ impl AgentServices for DesktopAgent<'_> {
             return dispatcher::report(question, self.store).await.map(Some);
         }
         Ok(None)
+    }
+    async fn export_report(
+        &self,
+        task: Option<&str>,
+        question: &str,
+        request: &str,
+    ) -> Result<ChatTurn, String> {
+        super::plans::export_chat(
+            self.store,
+            self.projects,
+            self.console.project,
+            task,
+            question,
+            request,
+            self.session_id,
+        )
+        .await
     }
     async fn submit_mixed(
         &self,

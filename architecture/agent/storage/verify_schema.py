@@ -68,7 +68,7 @@ class ResearchSchemaTest(unittest.TestCase):
         self.assertTrue(version_marker, "Review v5 setup against ChatStore migrations")
         apply_desktop_batches(self.db, schema)
         # ChatStore also installs these additive v5 structures on each older desktop database.
-        for filename in ("workflow_events.sql", "mixed.sql", "decision.sql", "control.sql", "metric_artifacts.sql"):
+        for filename in ("workflow_events.sql", "mixed.sql", "decision.sql", "control.sql", "metric_artifacts.sql", "report_exports.sql"):
             self.db.executescript((STORAGE / "sql" / filename).read_text(encoding="utf-8"))
         self.db.execute("PRAGMA user_version = 5")
 

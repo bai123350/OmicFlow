@@ -17,6 +17,7 @@
   const runView = window.KagentRun;
   const literaturePrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?(检索文献|调研文献)\s*[:：]\s*/u;
   const planPrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:跨节点研究|科研计划)\s*[:：]/u;
+  const exportPrefix = /^\s*导出研究报告(?:$|[\s:：])/u;
   const send = dock.querySelector("#chat-send");
   const templateToggle = dock.querySelector("#chat-templates-toggle");
   const templates = dock.querySelector("#chat-templates");
@@ -218,6 +219,7 @@
     const searching = Boolean(prefix);
     const review = prefix?.[1] === "调研文献";
     const plan = planPrefix.test(question.value);
+    const exporting = exportPrefix.test(question.value);
     const usesModel = selectedModel && selectedModel.provider !== "local";
     if (!review && !plan) reviewLimit.value = "";
     reviewBudget.hidden = !(review || plan) || !usesModel;
@@ -229,10 +231,14 @@
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
     const incomplete = searching && !question.value.slice(prefix[0].length).trim();
-    literatureHint.hidden = !searching && !plan;
-    literatureHint.textContent = plan ? (usesModel ? "所选模型将收到科研目标及证据摘要。文献关键词用于 Crossref 检索。" : "本机查书目，指定的服务器读取各自目录的指标。") : review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
-      "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
-    question.setAttribute("aria-describedby", searching || plan ? "composer-hint literature-hint" : "composer-hint");
+    literatureHint.hidden = !searching && !plan && !exporting;
+    if (exporting) {
+      literatureHint.textContent = "默认导出本会话在当前项目创建的最近一项科研计划。指定计划时，在命令后加空格和任务编号。";
+    } else {
+      literatureHint.textContent = plan ? (usesModel ? "所选模型将收到科研目标及证据摘要。文献关键词用于 Crossref 检索。" : "本机查书目，指定的服务器读取各自目录的指标。") : review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
+        "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
+    }
+    question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
     send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
@@ -663,7 +669,7 @@
   });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
-  starters.replaceChildren(...Array.from(templates.querySelectorAll("button"), button => button.cloneNode(true)));
+  starters.replaceChildren(...Array.from(templates.querySelectorAll("button:not([data-follow-up])"), button => button.cloneNode(true)));
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
@@ -733,8 +739,11 @@
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
-      const changedScope = (review || planPrefix.test(draft)) && draftRequest &&
-        (draftRequest.projectPath !== projectPath || !sameModel(draftRequest.modelSelection, modelSelection));
+      const research = review || planPrefix.test(draft);
+      const changedScope = draftRequest && (
+        ((research || exportPrefix.test(draft)) && draftRequest.projectPath !== projectPath) ||
+        (research && !sameModel(draftRequest.modelSelection, modelSelection))
+      );
       if (draftRequest?.question !== draft || draftRequest.maxIterations !== maxIterations || changedScope) {
         draftRequest = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }

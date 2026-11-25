@@ -360,6 +360,8 @@ mod tests {
         let routes = Dispatcher::default();
         let agent = DesktopAgent {
             max_iterations: None,
+            projects: &crate::projects::ProjectStore::new(dir.path().into()),
+            session_id: None,
             progress: None,
             store: &store,
             fleet: &fleet,

@@ -188,6 +188,71 @@ pub async fn chat_select_session(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn pending_exports_belong_to_one_session_even_for_the_same_project() {
+        use crate::storage::report_exports::{ExportRequest, ExportState};
+        let root = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(root.path().into());
+        let (revision, mut chat) = store.load().await.unwrap();
+        let turn = chat.record_research_plan("plan", "科研计划", "已登记".into());
+        store
+            .reserve_mixed(
+                revision,
+                chat,
+                turn,
+                "query".into(),
+                "project".into(),
+                vec![("node".into(), "/lab".into(), "tmux.py".into())],
+            )
+            .await
+            .unwrap();
+        let request = ExportRequest {
+            id: "first-export".into(),
+            project: "project".into(),
+            task: None,
+            question: "导出研究报告".into(),
+            expected_session: Some(1),
+        };
+        let render = |_| Ok("pinned report".to_owned());
+        store.prepare_report(request.clone(), render).await.unwrap();
+        let second = store.select(None, 1).await.unwrap();
+        let mut from_second = request.clone();
+        from_second.expected_session = Some(second);
+        assert!(store
+            .prepare_report(from_second.clone(), render)
+            .await
+            .err()
+            .unwrap()
+            .contains("其他会话"));
+        from_second.id = "second-export".into();
+        assert!(store
+            .prepare_report(from_second.clone(), render)
+            .await
+            .err()
+            .unwrap()
+            .contains("当前会话"));
+        from_second.task = Some("plan".into());
+        store
+            .prepare_report(from_second.clone(), render)
+            .await
+            .unwrap();
+        store.clear().await.unwrap();
+        assert!(store
+            .prepare_report(from_second, render)
+            .await
+            .err()
+            .unwrap()
+            .contains("清空"));
+        assert!(store
+            .finish_report(request.clone(), "0".repeat(64), "saved".into())
+            .await
+            .unwrap_err()
+            .contains("会话已切换"));
+        store.select(Some(1), second).await.unwrap();
+        assert!(
+            matches!(store.prepare_report(request,render).await.unwrap(),ExportState::Pending {markdown, ..} if markdown=="pinned report")
+        );
+    }
+    #[tokio::test]
     async fn switches_restore_live_context_and_conflicts_cannot_replace_it() {
         let root = tempfile::tempdir().unwrap();
         let store = ChatStore::new(root.path().into());

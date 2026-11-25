@@ -40,6 +40,12 @@ pub trait AgentServices: Sync {
         question: &str,
         plan: MixedPlan,
     ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
+    fn export_report(
+        &self,
+        task: Option<&str>,
+        question: &str,
+        request: &str,
+    ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
     fn answer_clarification(
         &self,
         task: &str,
@@ -86,6 +92,16 @@ pub async fn respond(
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
     let question = validate_question(question)?;
+    if let Some(target) = super::reports::parse_export(question) {
+        let task = match target? {
+            super::reports::ExportTarget::Latest => None,
+            super::reports::ExportTarget::Task(id) => Some(id),
+        };
+        let request = request_id
+            .filter(|id| valid_id(id))
+            .ok_or("导出报告需要有效的请求编号，请重新发送。")?;
+        return services.export_report(task, question, request).await;
+    }
     if let Some(command) = super::intervention::parse(question) {
         let command = command?;
         let id = request_id

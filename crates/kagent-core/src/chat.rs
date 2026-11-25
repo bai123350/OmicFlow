@@ -108,6 +108,8 @@ pub struct Conversation {
     // general dialogue rolls out of the model's history window.
     latest_task: Option<ChatTurn>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    project_plans: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     review_bindings: BTreeMap<String, String>,
 }
 
@@ -262,6 +264,17 @@ impl Conversation {
         })
     }
 
+    /// Persisted with this conversation so an export can still address its plan
+    /// after unrelated dialogue moves past the history window.
+    pub fn remember_project_plan(&mut self, project: &str, task: &str) {
+        self.project_plans
+            .insert(project.to_owned(), task.to_owned());
+    }
+
+    pub fn project_plan(&self, project: &str) -> Option<&str> {
+        self.project_plans.get(project).map(String::as_str)
+    }
+
     pub fn latest_task(&self) -> Option<&ChatTurn> {
         self.latest_task.as_ref().or_else(|| {
             self.turns
@@ -395,6 +408,7 @@ impl Conversation {
                     && matches!(crate::agent::memory::parse_named_command(&t.user), Ok(None))
                     && !crate::agent::memory::is_scoped_discussion(&t.user)
                     && crate::agent::reports::parse(&t.user).is_none()
+                    && crate::agent::reports::parse_export(&t.user).is_none()
                     && crate::agent::research::parse(&t.user).is_none()
             })
             .take(3)

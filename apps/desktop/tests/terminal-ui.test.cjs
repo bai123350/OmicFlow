@@ -201,7 +201,7 @@ function mockTransport() {
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
+      question: args.question, requestId: args.requestId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -673,9 +673,9 @@ async function checkFirstRun() {
     "the empty remote section presents its connection status without a hardware illustration");
 
   const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
-  const templates = [...document.querySelectorAll("#chat-templates button[data-draft]")];
+  const templates = [...document.querySelectorAll("#chat-templates button[data-draft]:not([data-follow-up])")];
   check(starters.some(button => /文献/.test(button.dataset.draft)) && starters.some(button => /实验/.test(button.dataset.draft)) &&
-    starters.some(button => button.dataset.draft === "任务列表") &&
+    starters.some(button => button.dataset.draft === "任务列表") && !starters.some(button => button.dataset.draft === "导出研究报告") &&
     starters.length === templates.length &&
     starters.every((button, index) => button.dataset.draft === templates[index].dataset.draft),
     "first-launch actions insert the same supported tasks as the composer examples");
@@ -1299,6 +1299,33 @@ async function exerciseChat() {
   log.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}));
   log.click();
   check(templates.hidden, "clicking the conversation closes task examples");
+  type("");
+  toggle.click();
+  const exportExample = templates.querySelector('button[data-draft="导出研究报告"]');
+  exportExample.click();
+  check(templates.hidden && input.value === "导出研究报告" && document.activeElement === input &&
+    !window.chatRequests.length && !sel("#literature-hint").hidden && sel("#literature-hint").textContent.includes("任务编号"),
+    "the report example fills an editable draft and explains the optional task ID");
+  enter();
+  const originalExport = window.chatRequests.shift();
+  originalExport.reject("导出失败");
+  await settle();
+  enter();
+  const repeatedExport = window.chatRequests.shift();
+  check(repeatedExport.question === originalExport.question && repeatedExport.requestId === originalExport.requestId,
+    "retrying report delivery in the same project reuses its request ID");
+  repeatedExport.reject("导出失败");
+  await settle();
+  const originalWorkspace = history.state;
+  const otherProject = "C:\\other-project";
+  history.replaceState({...originalWorkspace, project:{path:otherProject}}, "");
+  enter();
+  const otherExport = window.chatRequests.shift();
+  check(otherExport.projectPath === otherProject && otherExport.requestId !== originalExport.requestId,
+    "export from a different project gets a new delivery identity");
+  otherExport.reject("没有科研计划");
+  await settle();
+  history.replaceState(originalWorkspace, "");
   type("哪台内存最多？");
   input.dispatchEvent(new CompositionEvent("compositionstart"));
   check(!enter().defaultPrevented && !window.chatRequests.length, "IME enter must not send");

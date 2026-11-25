@@ -1,7 +1,11 @@
 use super::service::DesktopAgent;
 use crate::{
     models::{self, catalog::ModelProvider, picker::ModelPicker, ModelSelection},
-    storage::{chat::ChatStore, control::ControlView, decision::DecisionView},
+    storage::{
+        chat::ChatStore,
+        control::{ControlView, ResearchSnapshot},
+        decision::DecisionView,
+    },
 };
 use kagent_core::{
     agent::comparison::{self, MetricComparison},
@@ -11,6 +15,7 @@ use kagent_core::{
 use serde::Serialize;
 
 mod delivery;
+pub(super) use delivery::export_chat;
 
 pub(super) async fn submit(
     agent: &DesktopAgent<'_>,
@@ -111,11 +116,11 @@ pub(crate) struct PlanView {
 }
 
 async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
-    let Some((plan, decision, control, logs, captures)) =
-        store.research_snapshot(id.into()).await?
-    else {
-        return Ok(None);
-    };
+    Ok(store.research_snapshot(id.into()).await?.map(view))
+}
+
+fn view((plan, decision, control, logs, captures): ResearchSnapshot) -> PlanView {
+    let id = &plan.id;
     let collected = mixed::phase(&plan.steps);
     let mut phase = collected;
     let (receipts, anchors) = mixed::report_with_sources(id, &plan.topic, &plan.steps);
@@ -227,7 +232,7 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
     let receipt_start = report.len();
     let prefix_lines = report.matches('\n').count();
     report.push_str(&receipts);
-    Ok(Some(PlanView {
+    PlanView {
         report_sources: anchors
             .into_iter()
             .map(|(line, ordinal)| (line + prefix_lines, ordinal))
@@ -245,7 +250,7 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         decision,
         control,
         provenance,
-    }))
+    }
 }
 
 pub(super) fn validate_control(text: &str) -> Result<(), String> {

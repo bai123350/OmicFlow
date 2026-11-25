@@ -4,6 +4,7 @@ use crate::projects::{
     report::{literal, Format},
     ProjectStore,
 };
+use crate::storage::report_exports::{ExportRequest, ExportState};
 use std::fmt::Write;
 
 /// Treat all external evidence (including titles, log excerpts and paths) as literal Markdown.
@@ -130,10 +131,50 @@ pub(super) async fn export(
     projects.deliver(project, markdown(&plan)?).await
 }
 
+pub(in crate::agent) async fn export_chat(
+    store: &ChatStore,
+    projects: &ProjectStore,
+    project: Option<&str>,
+    task: Option<&str>,
+    question: &str,
+    request: &str,
+    expected_session: Option<i64>,
+) -> Result<kagent_core::chat::ChatTurn, String> {
+    let project = project
+        .ok_or("请先打开科研项目，再导出研究报告。")?
+        .to_owned();
+    let request = ExportRequest {
+        expected_session,
+        id: request.into(),
+        project: project.clone(),
+        task: task.map(str::to_owned),
+        question: question.into(),
+    };
+    match store
+        .prepare_report(request.clone(), |snapshot| markdown(&super::view(snapshot)))
+        .await?
+    {
+        ExportState::Pending { task, markdown } => {
+            let file = projects.deliver(project, markdown).await?;
+            let answer = format!(
+                "研究报告已保存。\n任务编号：{task}\n文件：{}\nSHA-256：{}",
+                file.path, file.sha256
+            );
+            store.finish_report(request, file.sha256, answer).await
+        }
+        ExportState::Delivered { turn, digest, size } => {
+            projects.verify_delivery(project, digest, size).await?;
+            Ok(turn)
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[tokio::test]
     async fn partial_report_preserves_missing_evidence_and_requires_the_bound_project() {
         let tmp = tempfile::tempdir().unwrap();

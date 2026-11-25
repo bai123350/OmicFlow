@@ -70,16 +70,38 @@ export async function verifyComparisons(harness) {
     return {path:savedPath,sha256};
   }
 
+  function assertChatDelivery(turn, taskId, report) {
+    assert.equal(turn.action, "job_report");
+    for (const value of [taskId, report.path, report.sha256]) {
+      assert.ok(turn.answer.includes(value), "chat delivery is missing " + value);
+    }
+  }
+
+  const latest = "导出研究报告";
   const matched = await run("比较测试集口径", "comparable");
+  const latestTurn = await chat(latest);
+  assert.equal(fs.readdirSync(reports).length, 1, "chat must save the first snapshot before the panel opens");
   const first = await exportFromPanel(matched, "matched.png");
+  assertChatDelivery(latestTurn, matched.task_id, first);
+  // Keep a native request with a known ID, as if the frontend lost its acknowledgement.
+  const retry = {question:latest, projectPath:project, requestId:crypto.randomUUID()};
+  const original = await invoke("chat_send", retry);
+  assertChatDelivery(original, matched.task_id, first);
   harness.changeSplit();
   assert.deepEqual((await read(matched.task_id)).comparisons, matched.comparisons);
   const mismatch = await run("复核节点 B 更新的划分", "incompatible");
   const second = await exportFromPanel(mismatch, "different-split.png");
   assert.notEqual(first.path, second.path);
+  const newestTurn = await chat(latest);
+  assertChatDelivery(newestTurn, mismatch.task_id, second);
+  const explicitTurn = await chat(latest + " " + matched.task_id);
+  assertChatDelivery(explicitTurn, matched.task_id, first);
   assert.deepEqual(mismatch.comparisons[0].rows.map(r => r.split), ["held-out test","validation"]);
   assert.deepEqual(matched.comparisons[0].rows.map(r => r.split), ["held-out test","held-out test"]);
   await harness.restart();
+  const historyBeforeReplay = await invoke("chat_history");
+  assert.deepEqual(await invoke("chat_send", retry), original);
+  assert.deepEqual(await invoke("chat_history"), historyBeforeReplay, "retry must not duplicate a chat turn");
   assert.deepEqual((await read(matched.task_id)).comparisons, matched.comparisons);
   assert.deepEqual((await read(mismatch.task_id)).comparisons, mismatch.comparisons);
   assert.deepEqual(await exportFromPanel(matched),first);
@@ -93,6 +115,8 @@ export async function verifyComparisons(harness) {
   const record = {
     matched:{id:matched.task_id,comparison:matched.comparisons[0],report:first},
     mismatch:{id:mismatch.task_id,comparison:mismatch.comparisons[0],report:second},
+    chatDelivery:{latest:latestTurn.answer, afterNewPlan:newestTurn.answer,
+      explicit:explicitTurn.answer, replayedRequest:retry.requestId, turnCount:historyBeforeReplay.length},
     remote,
   };
   fs.writeFileSync(file("comparison-acceptance.json"), JSON.stringify(record,null,2));
