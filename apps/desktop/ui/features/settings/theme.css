@@ -1,0 +1,45 @@
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7fa;
+  --panel: #ffffff;
+  --raised: #f0eff4;
+  --line: #d9d8e0;
+  --text: #23212a;
+  --dim: #605d6c;
+  --accent: #62458c;
+  --cyan: #26704f;
+  --amber: #8c4a15;
+  scrollbar-color: #bbb7c5 transparent;
+
+  body:has(#project-home) { background: radial-gradient(ellipse at 18% -28%, #ede7f6, transparent 53%), var(--bg); }
+  #project-new { background: linear-gradient(110deg, #f0eaf8, #faf8fc); border-color: #cbbbdc; }
+  #project-new:hover:enabled { background: #eee6f7; }
+  #project-dialog, #project-form input, .project-action { background: var(--panel); border-color: var(--line); }
+  #workspace-tab, .project-action small, #project-manual, #project-dialog label { color: var(--dim); }
+  #project-error, #project-form-error { color: #a63739; }
+  .action-icon, #job-count, #total, .sidebar-count { background: #e8e4ee; color: var(--accent); }
+  #workspace-sidebar, .appbar, .settings-rail { background: #f1f0f4; }
+  .appbar, main { --mint: #247051; }
+  .appbar h1, .sidebar-link, .wordmark, #settings-back, [data-settings-tab] { color: var(--text); }
+  .sidebar-icon, .task-icon, .settings-content h3, .model-empty { color: var(--dim); }
+  #fleet-workspace, #chat-jobs, .receipt-output, .evidence-lines { background: var(--bg); }
+  #chat-dock, #workspace-settings, #chat-form, #workspace-library,
+  #connection, #chat-templates, #chat-model-picker, #chat-model-picker header,
+  #local-terminal, .host-panel, .local-details { background: var(--panel); border-color: var(--line); }
+  .settings-rail, .chat-bar, .sidebar-extensions, .sidebar-bottom, .resources, .terminal-bar, .model-group { border-color: var(--line); }
+  .settings-preview, .terminal-pane, .settings-content input, .settings-content select, #chat-model-search,
+  #connection input, #library-body .library-item, .starter-actions button { background: #faf9fc; color: var(--text); border-color: var(--line); }
+  .terminal-bar, .jobs select, .chat-user { background: var(--raised); color: var(--text); border-color: var(--line); }
+  .screen, .command code, .metric-value { color: var(--text); }
+  #local-directory, .terminal-context, .terminal-label, .speaker.agent, .library-action { color: var(--accent); }
+  .tools button, .metric-label, .metric-value small, #connection label, #composer-hint, #chat-templates-toggle,
+  #chat-model-notices, #chat-model-status, #chat-question::placeholder { color: var(--dim); }
+  #workspace-settings [data-settings-tab][aria-current="page"], #sidebar-session-list button[aria-current="true"],
+  .sidebar-link[aria-expanded="true"], .model-option[aria-pressed="true"] { background: #e9e1f1; color: #4b365f; }
+  button:hover:enabled, a.sidebar-link:hover, #sidebar-session-list button:hover, .resources summary:hover,
+  #chat-templates button:hover, .model-option:focus-visible, #library-body button.library-item:hover,
+  #chat-model-toggle[aria-expanded="true"], #chat-templates-toggle[aria-expanded="true"] { background: #e9e7ee; color: var(--text); }
+  #chat-form:focus-within { border-color: #957caf; }
+  #chat-send:disabled { background: #e5e3e9; color: #827c8d; }
+  #chat-send:hover:enabled { background: #3064bb; color: white; }
+}

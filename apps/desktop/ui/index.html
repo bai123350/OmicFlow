@@ -4,14 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kagent · 项目首页</title>
+  <script src="features/settings/theme.js"></script>
   <link rel="stylesheet" href="styles/workspace.css">
   <link rel="stylesheet" href="features/chat/chat.css">
   <link rel="stylesheet" href="features/fleet/fleet.css">
   <link rel="stylesheet" href="features/sidebar/sidebar.css">
+  <link rel="stylesheet" href="features/settings/settings.css">
+  <link rel="stylesheet" href="features/settings/theme.css">
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
+  <script src="features/settings/settings.js" defer></script>
   <script src="navigation.js" defer></script>
 </head>
 <body data-view="home">
@@ -38,7 +42,7 @@
       </div>
     </div>
     <div class="sidebar-bottom">
-      <button class="sidebar-link" type="button" data-library="settings" aria-haspopup="dialog" aria-controls="workspace-library" title="设置">
+      <button class="sidebar-link" type="button" data-library="settings" aria-haspopup="dialog" aria-controls="workspace-settings" title="设置 (Ctrl+,)">
         <span class="sidebar-icon nav-settings" aria-hidden="true">⚙︎</span><span class="sidebar-label">设置</span>
       </button>
       <a class="sidebar-link" id="projects-back" href="#/projects" aria-label="返回项目首页" title="返回项目首页">
@@ -77,6 +81,99 @@
       <button id="library-close" type="button" aria-label="关闭面板" title="关闭">×</button>
     </header>
     <div id="library-body"></div>
+  </dialog>
+  <dialog id="workspace-settings" aria-labelledby="settings-heading">
+    <aside class="settings-rail">
+      <button id="settings-back" type="button"><span aria-hidden="true">←</span> 返回工作台</button>
+      <h2 id="settings-heading">设置</h2>
+      <nav aria-label="设置分类">
+        <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
+        <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
+        <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
+        <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
+        <button type="button" data-settings-tab="extensions"><span aria-hidden="true">⊞</span>项目扩展</button>
+      </nav>
+    </aside>
+    <div class="settings-content">
+      <section data-settings-section="general" aria-labelledby="general-title">
+        <h2 id="general-title">常规</h2>
+        <h3>科研对话</h3>
+        <div class="setting-row">
+          <div><label for="settings-send-key">发送消息</label><p>选择对话框的发送快捷键。</p></div>
+          <select id="settings-send-key"><option value="enter">Enter 发送</option><option value="ctrl-enter">Ctrl + Enter 发送</option></select>
+        </div>
+        <div class="setting-row">
+          <div><strong>当前模型</strong><p id="settings-current-model"></p></div>
+          <button type="button" id="library-model">选择模型</button>
+        </div>
+        <h3>工作目录</h3>
+        <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
+      </section>
+      <section data-settings-section="models" aria-labelledby="models-title" hidden>
+        <h2 id="models-title">模型与服务</h2>
+        <p class="section-intro">选择服务商，填写账号可用的模型 ID。保存后即可在科研对话中使用。</p>
+        <h3>服务配置</h3>
+        <label class="setting-row" for="settings-provider"><strong>服务商</strong><select id="settings-provider" disabled></select></label>
+        <p id="settings-catalog-error" role="alert" hidden></p>
+        <button id="settings-retry" type="button" hidden>重新读取</button>
+        <div id="settings-provider-details" hidden>
+          <div class="setting-row">
+            <div><strong>服务地址</strong><p id="settings-fixed-endpoint" class="settings-path"></p></div>
+          </div>
+          <div id="settings-url-field" hidden><label for="settings-endpoint">基础 URL</label>
+            <input type="url" id="settings-endpoint" form="settings-model-form" list="settings-saved-endpoints" placeholder="https://your-server.example/v1" spellcheck="false">
+            <datalist id="settings-saved-endpoints"></datalist>
+          </div>
+          <form id="settings-key-form" autocomplete="off">
+            <label for="settings-key">API 密钥</label>
+            <p id="settings-key-status" class="setting-note"></p>
+            <div class="settings-input-line" id="settings-key-entry" hidden>
+              <input type="password" id="settings-key" placeholder="输入新密钥" autocomplete="new-password" spellcheck="false" required>
+              <button id="settings-save-key" type="submit">保存密钥</button>
+              <button id="settings-remove-key" type="button" hidden>移除密钥</button>
+            </div>
+          </form>
+          <form id="settings-model-form" autocomplete="off">
+            <label for="settings-model-id">模型 ID</label>
+            <input id="settings-model-id" list="settings-suggested-models" required spellcheck="false" placeholder="填写服务商提供的模型 ID">
+            <datalist id="settings-suggested-models"></datalist>
+            <button type="submit" class="settings-primary" id="settings-add-model">保存并使用模型</button>
+          </form>
+        </div>
+        <p id="settings-model-feedback" role="status" hidden></p>
+      </section>
+      <section data-settings-section="appearance" aria-labelledby="appearance-title" hidden>
+        <h2 id="appearance-title">外观</h2>
+        <h3>界面</h3>
+        <div class="setting-row">
+          <label for="settings-theme">颜色主题</label>
+          <select id="settings-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="system">跟随系统</option></select>
+        </div>
+        <h3>文字大小</h3>
+        <div class="setting-row"><div><label for="settings-chat-size">对话字号</label><p>用于消息正文和输入框。</p></div>
+          <select id="settings-chat-size"><option value="14">14 px</option><option value="15" selected>15 px</option><option value="17">17 px</option><option value="19">19 px</option></select>
+        </div>
+        <div class="setting-row"><div><label for="settings-terminal-size">终端字号</label><p>用于本机 PowerShell 和远端 tmux 输出。</p></div>
+          <select id="settings-terminal-size"><option value="auto">自动</option><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option></select>
+        </div>
+        <div class="settings-preview" aria-label="字号预览"><p>科研对话预览</p><code>$ tmux list-sessions</code></div>
+      </section>
+      <section data-settings-section="servers" aria-labelledby="servers-title" hidden>
+        <h2 id="servers-title">服务器</h2>
+        <h3>计算节点</h3>
+        <div class="setting-row"><div><strong>远端服务器</strong><p>通过 SSH 接入，作业在各服务器的 tmux 中运行。</p></div><button type="button" id="library-servers">添加服务器</button></div>
+        <ul id="settings-hosts" aria-label="已配置远端服务器"></ul>
+        <h3>本机</h3>
+        <div class="setting-row"><div><strong>Windows 本机</strong><p>负责文献调研与目录整理，桌面运行期间保持监测。</p></div></div>
+      </section>
+      <section data-settings-section="extensions" aria-labelledby="extensions-title" hidden>
+        <h2 id="extensions-title">项目扩展</h2>
+        <p class="section-intro">查看当前项目声明的服务和技能包。</p>
+        <div class="setting-row"><div><strong>MCP 服务</strong><p class="settings-path">.mcp.json</p></div><button type="button" data-settings-library="mcp">查看清单</button></div>
+        <div class="setting-row"><div><strong>Skills</strong><p class="settings-path">.agents/skills/</p></div><button type="button" data-settings-library="skills">查看清单</button></div>
+      </section>
+      <p id="settings-preference-error" role="alert" hidden></p>
+    </div>
   </dialog>
   <main id="fleet-workspace" aria-label="本机和服务器终端">
     <header class="fleet-heading">
@@ -176,10 +273,12 @@
                 </button>
                 <section id="chat-model-picker" aria-label="选择对话模型" hidden>
                   <header><strong>选择模型</strong><button type="button" id="chat-model-refresh">刷新列表</button></header>
+                  <input type="search" id="chat-model-search" aria-label="搜索模型或服务商" placeholder="搜索模型或服务商" autocomplete="off">
                   <p id="chat-model-status" role="status" hidden></p>
                   <p id="chat-model-error" role="alert" hidden></p>
                   <div id="chat-model-options"></div>
                   <p id="chat-model-notices" hidden></p>
+                  <button type="button" id="chat-model-settings">配置模型服务…</button>
                 </section>
               </div>
               <button type="submit" id="chat-send" aria-label="发送消息" title="发送消息（Enter）" disabled><span aria-hidden="true">↑</span></button>

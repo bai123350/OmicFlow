@@ -1,11 +1,14 @@
 //! Providers propose read-only plans; the local chat core owns execution.
-mod catalog;
+pub(crate) mod catalog;
 pub(crate) mod picker;
+mod provider;
+pub(crate) use catalog::Keys as CredentialSnapshot;
 pub use catalog::{
     default_selection, discover_catalog, initial_catalog, validate_selection, ModelCatalog,
     ModelSelection,
 };
 use kagent_core::chat::{Action, Plan};
+use provider::Provider;
 use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,6 +16,19 @@ use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+pub(crate) fn supports_saved_key(id: &str) -> bool {
+    Provider::ALL.iter().any(|p| p.id() == id && p.needs_key())
+}
+
+pub(crate) fn credential_endpoint(id: &str, base: &str) -> Result<String, String> {
+    let provider = Provider::ALL
+        .into_iter()
+        .find(|provider| provider.id() == id && provider.base_env().is_some())
+        .ok_or("此供应商使用固定 API 地址")?;
+    Ok(provider.base_url(Some(base))?.to_string())
+}
+
 pub(crate) fn contains_provider_key(text: &str) -> bool {
     catalog::Keys::read().contains_key(text)
 }
@@ -24,97 +40,11 @@ list_hosts 列出已登记主机；inspect_host 查询单台主机（host 取登
 只有 clarify、unsupported、discuss 可用 message 给出简短中文回复。没有实际观测数据，不得编造指标、主机、运行结果或声称已经执行命令。删除、重启、执行命令、部署等变更请求选 unsupported。缺少明确参照时选 clarify。
 示例：“哪台机器可用内存最多？”输出 {"action":"rank_hosts","metric":"memory_available","order":"max"}。“怎样比较两种算法的效果？”可用 discuss 讨论数据划分、评价指标和重复实验。不要声称已检索文献、查阅本机论文或已启动训练、仿真。仅输出 JSON。"#;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Provider {
-    DeepSeek,
-    Anthropic,
-}
-
-impl Provider {
-    fn name(self) -> &'static str {
-        match self {
-            Self::DeepSeek => "DeepSeek",
-            Self::Anthropic => "Anthropic",
-        }
-    }
-
-    fn authenticate(
-        self,
-        request: reqwest::RequestBuilder,
-        key: &str,
-    ) -> Result<reqwest::RequestBuilder, String> {
-        match self {
-            Self::DeepSeek => Ok(request.bearer_auth(key)),
-            Self::Anthropic => {
-                let mut header = reqwest::header::HeaderValue::from_str(key)
-                    .map_err(|_| "ANTHROPIC_API_KEY 格式无效")?;
-                header.set_sensitive(true);
-                Ok(request
-                    .header("x-api-key", header)
-                    .header("anthropic-version", "2023-06-01"))
-            }
-        }
-    }
-
-    fn endpoint(self) -> &'static str {
-        match self {
-            Self::DeepSeek => "https://api.deepseek.com/chat/completions",
-            Self::Anthropic => "https://api.anthropic.com/v1/messages",
-        }
-    }
-}
-
 struct Settings<'a> {
     provider: Provider,
     model: &'a str,
     key: &'a str,
-    other_key: &'a str,
-}
-
-fn settings<'a>(
-    selection: &str,
-    model: &'a str,
-    deepseek_key: &'a str,
-    anthropic_key: &'a str,
-) -> Result<Option<Settings<'a>>, String> {
-    let selection = selection.trim();
-    let (provider, key, other_key, key_name) = match selection {
-        "local" => return Ok(None),
-        "" | "deepseek" => (
-            Provider::DeepSeek,
-            deepseek_key,
-            anthropic_key,
-            "DEEPSEEK_API_KEY",
-        ),
-        "anthropic" => (
-            Provider::Anthropic,
-            anthropic_key,
-            deepseek_key,
-            "ANTHROPIC_API_KEY",
-        ),
-        _ => return Err("KAGENT_CHAT_PROVIDER 仅支持 local、deepseek 或 anthropic".into()),
-    };
-    if model.is_empty() && selection.is_empty() {
-        return Ok(None);
-    }
-    let key = key.trim();
-    let model = model.trim();
-    validate_key(key, key_name)?;
-    if model.is_empty() {
-        return Err(format!(
-            "请在输入框选择 {} 的模型，或设置 KAGENT_CHAT_MODEL 作为默认值。",
-            provider.name()
-        ));
-    }
-    if model.len() > 128 || model.chars().any(char::is_control) {
-        return Err("KAGENT_CHAT_MODEL 格式无效".into());
-    }
-    Ok(Some(Settings {
-        provider,
-        key,
-        model,
-        other_key: other_key.trim(),
-    }))
+    base_url: Option<&'a str>,
 }
 
 fn validate_key(key: &str, name: &str) -> Result<(), String> {
@@ -134,48 +64,59 @@ fn transport() -> reqwest::ClientBuilder {
         .timeout(Duration::from_secs(30))
 }
 
-fn contains_secret(value: &Value, secret: &str) -> bool {
+fn contains_secret(value: &Value, keys: &catalog::Keys) -> bool {
     match value {
-        Value::String(s) => s.contains(secret),
-        Value::Array(elements) => elements.iter().any(|v| contains_secret(v, secret)),
+        Value::String(s) => keys.contains_key(s),
+        Value::Array(elements) => elements.iter().any(|v| contains_secret(v, keys)),
         Value::Object(fields) => fields
             .iter()
-            .any(|(k, v)| k.contains(secret) || contains_secret(v, secret)),
+            .any(|(k, v)| keys.contains_key(k) || contains_secret(v, keys)),
         _ => false,
     }
 }
 
-fn request_body(question: &str, context: Value, settings: &Settings<'_>) -> Result<Value, String> {
+fn request_body(
+    question: &str,
+    context: Value,
+    settings: &Settings<'_>,
+    keys: &catalog::Keys,
+) -> Result<Value, String> {
     if question.trim().is_empty() || question.len() > 8192 {
         return Err("模型问题为空或超过 8 KiB".into());
     }
     let model = settings.model;
-    if [settings.key, settings.other_key].iter().any(|&key| {
-        !key.is_empty()
-            && (question.contains(key) || model.contains(key) || contains_secret(&context, key))
-    }) {
+    if keys.contains_key(question) || keys.contains_key(model) || contains_secret(&context, keys) {
         return Err("对话中包含模型凭据，请移除后再发送".into());
     }
     let input = json!({ "question": question, "context": context }).to_string();
     let body = match settings.provider {
-        Provider::DeepSeek => json!({
-            "model": model,
-            "stream": false,
-            "thinking": { "type": "disabled" },
-            "response_format": { "type": "json_object" },
-            "max_tokens": 1024,
-            "messages": [
-                { "role": "system", "content": SYSTEM },
-                { "role": "user", "content": input }
-            ]
-        }),
+        Provider::Local => return Err("本地模式无需模型调用".into()),
         Provider::Anthropic => json!({
-            "model": model,
-            "stream": false,
-            "max_tokens": 1024,
-            "system": SYSTEM,
+            "model": model, "stream": false, "max_tokens": 1024, "system": SYSTEM,
             "messages": [{"role":"user", "content": input}]
         }),
+        provider => {
+            let mut body = json!({
+                "model": model, "stream": false,
+                "messages": [
+                    {"role":"system", "content": SYSTEM},
+                    {"role":"user", "content": input}
+                ]
+            });
+            if provider == Provider::DeepSeek {
+                body["thinking"] = json!({ "type": "disabled" });
+                body["response_format"] = json!({ "type": "json_object" });
+            }
+            // OpenAI reasoning models count hidden reasoning in this budget.
+            if provider == Provider::OpenAI {
+                body["max_completion_tokens"] = json!(4096);
+            } else if provider == Provider::DeepSeek {
+                body["max_tokens"] = json!(1024);
+            } else {
+                body["max_tokens"] = json!(4096);
+            }
+            body
+        }
     };
     if body.to_string().len() > MAX_REQUEST_BYTES {
         return Err("模型上下文超过 32 KiB".into());
@@ -247,8 +188,9 @@ fn anthropic_text(body: &[u8]) -> Result<String, String> {
 
 fn decode(provider: Provider, body: &[u8]) -> Result<Plan, String> {
     let content = match provider {
-        Provider::DeepSeek => completion_text(body)?,
+        Provider::Local => return Err("本地模式无需模型调用".into()),
         Provider::Anthropic => anthropic_text(body)?,
+        _ => completion_text(body)?,
     };
     if content.trim().is_empty() {
         return Err("模型返回了空内容，请重试".into());
@@ -318,12 +260,15 @@ pub async fn propose(
     let Some(settings) = keys.for_selection(selected)? else {
         return Ok(None);
     };
-    let body = request_body(question, context, &settings)?;
-    let client = transport()
-        .https_only(true)
-        .build()
-        .map_err(|_| "无法初始化模型连接")?;
-    request(&client, settings.provider.endpoint(), &settings, body)
+    let endpoint = settings.provider.completion_url(settings.base_url)?;
+    let body = request_body(question, context, &settings, &keys)?;
+    let builder = if endpoint.scheme() == "http" {
+        transport().no_proxy()
+    } else {
+        transport().https_only(true)
+    };
+    let client = builder.build().map_err(|_| "无法初始化模型连接")?;
+    request(&client, endpoint.as_str(), &settings, body)
         .await
         .map(Some)
 }
@@ -337,12 +282,6 @@ mod tests {
 
     const TEST_KEY: &str = "unit-test-placeholder";
     const SECOND_KEY: &str = "other-provider-placeholder";
-
-    fn configured(name: &str) -> Settings<'static> {
-        settings(name, "test-model", TEST_KEY, SECOND_KEY)
-            .unwrap()
-            .unwrap()
-    }
 
     fn anthropic_reply(content: Value, stop: &str) -> Value {
         json!({"type":"message","role":"assistant","content":content,"stop_reason":stop})
@@ -395,38 +334,23 @@ mod tests {
 
     #[test]
     fn settings_and_payload_fail_before_network_access() {
-        assert!(settings("", "", "", SECOND_KEY).unwrap().is_none());
-        assert!(settings("", "", TEST_KEY, SECOND_KEY).unwrap().is_none());
-        assert!(settings("deepseek", "", TEST_KEY, "")
-            .err()
-            .unwrap()
-            .contains("输入框选择"));
-        assert!(settings("local", "test-model", TEST_KEY, SECOND_KEY)
-            .unwrap()
-            .is_none());
-        assert!(configured("").provider == Provider::DeepSeek);
-        assert!(configured("deepseek").provider == Provider::DeepSeek);
-        assert!(configured("anthropic").provider == Provider::Anthropic);
-        assert!(settings("typo", "test-model", TEST_KEY, SECOND_KEY).is_err());
-        assert!(settings("", "test-model", "", SECOND_KEY).is_err());
-        assert!(settings("anthropic", "test-model", TEST_KEY, "").is_err());
-        assert!(settings("deepseek", "", "", "").is_err());
-        assert!(settings("", " ", TEST_KEY, "").is_err());
-        assert!(settings("", "test-model", "bad\nkey", "").is_err());
-        let config = configured("anthropic");
-        assert!(request_body(TEST_KEY, json!({}), &config).is_err());
-        assert!(request_body(SECOND_KEY, json!({}), &config).is_err());
-        let escaped = r#"unit-"quoted"\test"#;
-        let config = settings("deepseek", "test-model", TEST_KEY, escaped)
-            .unwrap()
-            .unwrap();
-        assert!(request_body("ok", json!({"notes": [escaped]}), &config).is_err());
+        let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+        let selected =
+            serde_json::from_value(json!({"provider":"anthropic","model":"test-model"})).unwrap();
+        let config = keys.for_selection(&selected).unwrap().unwrap();
+        for key in [TEST_KEY, SECOND_KEY] {
+            assert!(request_body(key, json!({}), &config, &keys).is_err());
+            assert!(request_body("ok", json!({"notes": [key]}), &config, &keys).is_err());
+        }
         assert!(request_body(
             "请帮忙",
             json!({"test": "x".repeat(MAX_REQUEST_BYTES)}),
-            &config
+            &config,
+            &keys
         )
         .is_err());
+        assert!(validate_key("", "API_KEY").is_err());
+        assert!(validate_key("bad\nkey", "API_KEY").is_err());
     }
 
     /// A loopback service captures the actual request, then replies exactly once.
@@ -436,10 +360,8 @@ mod tests {
         response: String,
     ) -> (String, thread::JoinHandle<(String, Value)>) {
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let path = reqwest::Url::parse(provider.endpoint())
-            .unwrap()
-            .path()
-            .to_owned();
+        let base = provider.base_env().map(|_| "http://127.0.0.1/v1");
+        let path = provider.completion_url(base).unwrap().path().to_owned();
         let endpoint = format!("http://{}{path}", server.local_addr().unwrap());
         let status = status.to_owned();
         let handle = thread::spawn(move || {
@@ -474,7 +396,7 @@ mod tests {
         )
         .unwrap();
         let deepseek = keys.for_selection(&selected).unwrap().unwrap();
-        let body = request_body("列出主机", json!({"hosts":["node-a"]}), &deepseek).unwrap();
+        let body = request_body("列出主机", json!({"hosts":["node-a"]}), &deepseek, &keys).unwrap();
         let client = transport().no_proxy().build().unwrap();
         let (url, witness) = mock(
             Provider::DeepSeek,
@@ -517,6 +439,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compatible_chat_posts_only_supported_parameters_to_each_service() {
+        let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+        let client = transport().no_proxy().build().unwrap();
+        for provider in Provider::ALL {
+            if matches!(provider, Provider::DeepSeek | Provider::Anthropic) {
+                continue;
+            }
+            let config = Settings {
+                provider,
+                model: "chosen-model",
+                key: if provider.needs_key() { TEST_KEY } else { "" },
+                base_url: provider.base_env().map(|_| "http://127.0.0.1/v1"),
+            };
+            let body = request_body("研究方法", json!({}), &config, &keys).unwrap();
+            let (url, witness) = mock(
+                provider,
+                "200 OK",
+                reply(r#"{"action":"discuss","message":"采用独立测试集"}"#, "stop").to_string(),
+            );
+            let result = request(&client, &url, &config, body).await.unwrap();
+            assert_eq!(result.action, Action::Discuss);
+            let (headers, sent) = witness.join().unwrap();
+            let path = provider.completion_url(config.base_url).unwrap();
+            assert!(headers.starts_with(&format!("POST {} HTTP/1.1", path.path())));
+            assert_eq!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer"),
+                provider.needs_key()
+            );
+            assert_eq!(sent["model"], "chosen-model");
+            assert_eq!(sent["messages"][0]["role"], "system");
+            assert_eq!(sent["messages"][1]["role"], "user");
+            assert_eq!(
+                sent.get("max_completion_tokens").is_some(),
+                provider == Provider::OpenAI
+            );
+            assert!(sent.get("thinking").is_none());
+            assert!(!sent.to_string().contains(TEST_KEY));
+        }
+    }
+
+    #[test]
+    fn explicit_bases_are_scoped_and_fixed_providers_reject_endpoint_overrides() {
+        for invalid in [
+            "http://example.org/v1",
+            "file:///v1",
+            "https://me:secret@example.org/v1",
+            "https://example.org/v1?token=value",
+            "https://example.org/v1#fragment",
+            " https://example.org/v1",
+            "https://example.org\\incorrect",
+        ] {
+            assert!(Provider::Custom.base_url(Some(invalid)).is_err());
+        }
+        assert!(Provider::OpenAI
+            .base_url(Some("https://example.org/"))
+            .is_err());
+        assert_eq!(
+            Provider::Custom
+                .completion_url(Some("https://example.org/nested/v1"))
+                .unwrap()
+                .as_str(),
+            "https://example.org/nested/v1/chat/completions"
+        );
+        assert_eq!(
+            Provider::Ollama
+                .models_url(Some("http://127.0.0.1:11434/v1/"))
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:11434/v1/models"
+        );
+        assert!(Provider::Custom
+            .base_url(Some("http://[::1]:8080/v1"))
+            .is_ok());
+        for provider in Provider::ALL {
+            assert_eq!(serde_json::to_value(provider).unwrap(), provider.id());
+            assert_eq!(
+                supports_saved_key(provider.id()),
+                provider.base_env().is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn anthropic_loopback_sends_only_its_credential_and_accepts_a_complete_text_plan() {
         let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
         let selected: ModelSelection =
@@ -524,7 +531,7 @@ mod tests {
                 .unwrap();
         let config = keys.for_selection(&selected).unwrap().unwrap();
         let context = json!({"hosts": ["node-a"]});
-        let body = request_body("列出主机", context.clone(), &config).unwrap();
+        let body = request_body("列出主机", context.clone(), &config, &keys).unwrap();
         let client = transport().no_proxy().build().unwrap();
         let text =
             json!([{"type":"text","text":"{\"action\":"},{"type":"text","text":"\"list_hosts\"}"}]);

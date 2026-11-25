@@ -4,7 +4,9 @@
 
 ## 表与读写责任
 
-工作台首次访问会话列表时，在会话库按需增加第 11 张表 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。多个会话共用服务器作业与回执，此时「清空记录」只清当前会话的文本和上下文。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
+工作台首次访问会话列表时，在会话库按需增加 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。多个会话共用服务器作业与回执，此时「清空记录」只清当前会话的文本和上下文。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
+
+读取模型设置时还会按需增加 `desktop_model_catalog(selection TEXT PRIMARY KEY)`。每条 JSON 记录包含手动添加的供应商、模型 ID，以及自定义连接的规范化基础地址。「保存并使用模型」在同一事务内登记模型并更新 `chat_model_preference`。两个功能均启用后，会话库合计 12 张表。模型密钥单独存入 Windows 凭据管理器。[模型设置读写](../../../apps/desktop/src/models/picker.rs)
 
 服务器终端首次读取历史作业时会按需建立 `jobs_terminal_host` 索引，兼容既有 v5 数据库。终端按主机和辅助程序路径查找最近八个已启动或已有退出码的操作，以便找回轮询间隔内已经退出的 tmux 作业。
 

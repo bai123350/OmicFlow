@@ -44,7 +44,16 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 ## 多模型接入
 
-点击对话输入框右下角、发送箭头左侧的模型名，可切换本地模式或具体的云端模型。使用 DeepSeek 或 Anthropic 时，在启动应用的环境中分别设置 `DEEPSEEK_API_KEY` 或 `ANTHROPIC_API_KEY`。首次打开菜单或点击“刷新列表”时，Rust 向已配置的供应商查询模型 ID 和显示名称。目录读取失败会在菜单中给出原因，本地模式仍可选择。[DeepSeek 模型目录](https://api-docs.deepseek.com/api/list-models/) · [Anthropic 模型目录](https://platform.claude.com/docs/en/api/models/list)
+在「设置 → 模型与服务」选择供应商，保存密钥，填写账户可用的文本对话模型 ID，然后点击「保存并使用模型」。对话输入框右下角可按服务商、模型名称或地址搜索和切换。首次打开菜单或刷新时查询已配置的模型目录；服务未开放模型列表时，可在设置里手填 ID。Anthropic 使用 Messages，其他连接使用 OpenAI 兼容的 Chat Completions。模型须能按提示返回有效的 JSON 科研提案。图像、语音、向量及只提供 Responses API 的模型不在此协议范围内。[Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)
+
+| 连接 | 也可通过启动环境提供的凭据 |
+|---|---|
+| OpenAI、Anthropic、Google Gemini | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` |
+| DeepSeek、通义千问、Kimi、智谱 GLM | `DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`、`MOONSHOT_API_KEY`、`ZHIPUAI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY`，模型 ID 保留服务商前缀 |
+| 远端 Ollama、自定义兼容服务 | `KAGENT_OLLAMA_API_KEY` 或 `KAGENT_CUSTOM_API_KEY`，分别与匹配的 `KAGENT_OLLAMA_BASE_URL` 或 `KAGENT_CUSTOM_BASE_URL` 配对 |
+
+使用自托管或其他兼容服务时，输入完整的 API 基础地址，例如 `https://models.example.org/v1/`。通过 SSH 转发访问远端推理时也可显式设置 `http://127.0.0.1:端口/v1/`。Windows 凭据管理器按内置供应商或自定义部署的完整基础地址保存密钥，优先使用已保存的凭据。不同基础地址可分别使用同名模型。无鉴权的自托管服务可以直接保存模型。[Ollama 兼容接口](https://docs.ollama.com/api/openai-compatibility) · [OpenRouter API](https://openrouter.ai/docs/api/reference/overview)
 
 选择成功后，SQLite 保存供应商与模型 ID，重开应用或清空对话后继续使用。首次使用时可通过 `KAGENT_CHAT_PROVIDER` 和 `KAGENT_CHAT_MODEL` 指定默认值，已有用户手动保存的选择优先。云端讨论按发送时确认的模型调用，服务器采样、任务派发和回执查询由本机处理。[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion) · [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)
 

@@ -1,0 +1,315 @@
+"use strict";
+
+(() => {
+  const get = id => document.getElementById(id);
+  const dialog = get("workspace-settings");
+  const opener = document.querySelector('[data-library="settings"]');
+  const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+  const tabButtons = [...dialog.querySelectorAll("[data-settings-tab]")];
+  const content = dialog.querySelector(".settings-content");
+  const root = document.documentElement;
+  const providerSelect = get("settings-provider");
+  const modelInput = get("settings-model-id");
+  const endpointInput = get("settings-endpoint");
+  const keyInput = get("settings-key");
+  let currentTab = "general";
+  let catalog;
+  let catalogRequest = 0;
+  let loadingProviders = false;
+  let keyRequest = 0;
+  let busy = false;
+  let keyStatus;
+
+  function message(id, text) {
+    get(id).textContent = text;
+    get(id).hidden = !text;
+  }
+  function feedback(text, error = false) {
+    get("settings-model-feedback").dataset.error = String(error);
+    message("settings-model-feedback", text);
+  }
+
+  function applyPreferences() {
+    const theme = get("settings-theme").value;
+    window.dispatchEvent(new CustomEvent("kagent:theme", {detail:theme}));
+    get("project-page").contentWindow?.dispatchEvent(new CustomEvent("kagent:theme", {detail:theme}));
+    const sendKey = get("settings-send-key").value;
+    root.dataset.sendKey = sendKey;
+    get("composer-hint").textContent = sendKey === "enter" ? "Shift + Enter 换行" : "Ctrl + Enter 发送";
+    get("chat-send").title = sendKey === "enter" ? "发送消息（Enter）" : "发送消息（Ctrl + Enter）";
+    root.style.setProperty("--settings-chat-size", get("settings-chat-size").value + "px");
+    const terminalSize = get("settings-terminal-size").value;
+    if (terminalSize === "auto") {
+      delete root.dataset.terminalSize;
+      root.style.removeProperty("--settings-terminal-size");
+    } else {
+      root.dataset.terminalSize = terminalSize;
+      root.style.setProperty("--settings-terminal-size", terminalSize + "px");
+    }
+  }
+  for (const id of ["settings-theme", "settings-send-key", "settings-chat-size", "settings-terminal-size"]) {
+    const control = get(id);
+    const storageKey = `kagent.preferences.${id}`;
+    try {
+      const value = localStorage.getItem(storageKey);
+      if ([...control.options].some(option => option.value === value)) control.value = value;
+    } catch { /* The current window can still apply preferences. */ }
+    control.addEventListener("change", () => {
+      applyPreferences();
+      try {
+        localStorage.setItem(storageKey, control.value);
+        message("settings-preference-error", "");
+      } catch {
+        message("settings-preference-error", "设置已应用到当前窗口，保存到本机失败。");
+      }
+    });
+  }
+  applyPreferences();
+
+  function provider() {
+    return catalog?.providers.find(entry => entry.id === providerSelect.value);
+  }
+  function updateControls() {
+    const editingDisabled = busy || loadingProviders;
+    providerSelect.disabled = editingDisabled || !catalog?.providers?.length;
+    get("settings-add-model").disabled = editingDisabled || !provider() || get("chat-model-toggle").disabled;
+    modelInput.disabled = endpointInput.disabled = editingDisabled;
+    keyInput.disabled = get("settings-save-key").disabled = editingDisabled || !keyStatus?.supported;
+    get("settings-remove-key").disabled = editingDisabled || !keyStatus?.stored;
+    get("library-model").disabled = get("chat-model-toggle").disabled;
+  }
+  function credentialsDescription(entry) {
+    if (entry.custom_endpoint) return "此地址可单独保存密钥，免鉴权服务可以留空。";
+    if (!entry.key_env) return "此服务无需配置密钥。";
+    return `环境变量 ${entry.key_env} · ${entry.has_key ? "已检测到凭据" : "尚未检测到凭据"}`;
+  }
+  function keyTarget(entry) {
+    if (!entry.custom_endpoint) return {provider:entry.id};
+    const baseUrl = endpointInput.value.trim();
+    try {
+      const url = new URL(baseUrl);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+      return {provider:entry.id, baseUrl};
+    } catch { return null; }
+  }
+  async function readKeyStatus(entry) {
+    const request = ++keyRequest;
+    keyStatus = null;
+    get("settings-key-entry").hidden = get("settings-remove-key").hidden = true;
+    const hint = get("settings-key-status");
+    hint.textContent = credentialsDescription(entry);
+    updateControls();
+    const target = keyTarget(entry);
+    if (!target) {
+      hint.textContent = "填写基础 URL 后可设置此地址的密钥。";
+      return;
+    }
+    try {
+      const result = await invoke("model_key_status", target);
+      if (request !== keyRequest) return;
+      keyStatus = result;
+      get("settings-key-entry").hidden = !result.supported;
+      get("settings-remove-key").hidden = !result.stored;
+      if (result.supported) {
+        hint.textContent = result.stored ? "Windows 凭据管理器中已保存密钥。" : entry.custom_endpoint ? credentialsDescription(entry) :
+          `${credentialsDescription(entry)}。也可以将密钥保存到 Windows 凭据管理器。`;
+      }
+    } catch {
+      if (request !== keyRequest) return;
+      hint.textContent = entry.custom_endpoint ? "请检查基础 URL，确认后可读取此地址的凭据状态。" : hint.textContent + " · 无法读取系统凭据状态";
+    }
+    updateControls();
+  }
+
+  function showProvider(preserveInput = false) {
+    const entry = provider();
+    get("settings-provider-details").hidden = !entry;
+    if (!entry) return;
+    get("settings-url-field").hidden = !entry.custom_endpoint;
+    endpointInput.required = entry.custom_endpoint;
+    const chosen = catalog.selected?.provider === entry.id ? catalog.selected : null;
+    const suggestions = catalog.options.filter(option => option.provider === entry.id);
+    if (!preserveInput) {
+      modelInput.value = chosen?.model || "";
+      endpointInput.value = chosen?.base_url || entry.base_url || "";
+    }
+    get("settings-fixed-endpoint").textContent = entry.custom_endpoint
+      ? "填写自托管服务器的兼容 API 地址。回环地址可用于到远端服务器的 SSH 转发。"
+      : entry.base_url;
+    const endpoints = new Set(suggestions.map(option => option.base_url).filter(Boolean));
+    get("settings-saved-endpoints").replaceChildren(...[...endpoints].map(url => new Option(url, url)));
+    showModelSuggestions(entry);
+    readKeyStatus(entry);
+  }
+  function showModelSuggestions(entry) {
+    const address = stripTrailingSlash(endpointInput.value.trim());
+    const models = catalog.options.filter(option => option.provider === entry.id &&
+      (!entry.custom_endpoint || !address || stripTrailingSlash(option.base_url || "") === address));
+    const ids = new Set(models.map(option => option.model).filter(Boolean));
+    get("settings-suggested-models").replaceChildren(...[...ids].map(id => new Option(id, id)));
+  }
+  function stripTrailingSlash(url) { return url.replace(/\/+$/, ""); }
+
+  async function loadProviders(preserveInput = false) {
+    const request = ++catalogRequest;
+    const previous = providerSelect.value;
+    loadingProviders = true;
+    updateControls();
+    message("settings-catalog-error", "");
+    get("settings-retry").hidden = true;
+    try {
+      const result = await invoke("chat_model_catalog", {refresh:false});
+      if (request !== catalogRequest) return;
+      catalog = result;
+      if (!catalog.providers?.length) throw Error("服务商列表为空。");
+      providerSelect.replaceChildren(...catalog.providers.map(entry => new Option(entry.label, entry.id)));
+      const preferred = [previous, catalog.selected?.provider, "openai"].find(id => catalog.providers.some(p => p.id === id));
+      if (preferred) providerSelect.value = preferred;
+      showProvider(preserveInput && previous === providerSelect.value);
+    } catch (err) {
+      if (request !== catalogRequest) return;
+      catalog = null;
+      providerSelect.replaceChildren();
+      get("settings-provider-details").hidden = true;
+      message("settings-catalog-error", `读取服务商失败 · ${err}`);
+      get("settings-retry").hidden = false;
+    }
+    loadingProviders = false;
+    updateControls();
+  }
+  providerSelect.addEventListener("change", () => {
+    keyInput.value = "";
+    feedback("");
+    showProvider();
+  });
+  endpointInput.addEventListener("input", () => {
+    keyInput.value = "";
+    feedback("");
+    const entry = provider();
+    if (entry?.custom_endpoint) {
+      showModelSuggestions(entry);
+      readKeyStatus(entry);
+    }
+  });
+  get("settings-retry").addEventListener("click", () => loadProviders());
+  async function changeKey(remove) {
+    if (busy || loadingProviders || !keyStatus?.supported) return;
+    const target = keyTarget(provider());
+    if (!target) return;
+    busy = true;
+    updateControls();
+    try {
+      if (remove) await invoke("model_remove_key", target);
+      else await invoke("model_save_key", {...target, key:keyInput.value.trim()});
+      keyInput.value = "";
+      document.dispatchEvent(new Event("kagent:model-credentials-changed"));
+      if (dialog.open && currentTab === "models") {
+        await loadProviders(true);
+        feedback(remove ? "已移除保存的密钥。" : "密钥已保存到 Windows 凭据管理器。");
+      }
+    } catch {
+      feedback(remove ? "移除失败，请重试。" : "保存失败，请检查密钥并重试。", true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+  get("settings-key-form").addEventListener("submit", event => { event.preventDefault(); changeKey(false); });
+  get("settings-remove-key").addEventListener("click", () => changeKey(true));
+  get("settings-model-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const entry = provider();
+    if (busy || loadingProviders || !entry || get("chat-model-toggle").disabled) return;
+    const selection = {provider:entry.id, model:modelInput.value.trim()};
+    if (entry.custom_endpoint) selection.base_url = endpointInput.value.trim();
+    busy = true;
+    updateControls();
+    try {
+      const active = await invoke("chat_add_model", {selection});
+      document.dispatchEvent(new CustomEvent("kagent:model-configured", {detail:active}));
+      if (dialog.open && currentTab === "models") {
+        await loadProviders(true);
+        feedback(`当前模型已设为 ${active.model}。`);
+      }
+    } catch (err) {
+      feedback(`保存模型失败 · ${err}`, true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  });
+
+  function showTab(tab) {
+    keyInput.value = "";
+    feedback("");
+    currentTab = tab;
+    for (const item of tabButtons) {
+      if (item.dataset.settingsTab === tab) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
+    for (const section of dialog.querySelectorAll("[data-settings-section]")) {
+      section.hidden = section.dataset.settingsSection !== tab;
+    }
+    content.scrollTop = 0;
+    if (tab === "models") loadProviders();
+    if (tab === "general") {
+      const project = history.state?.project;
+      get("settings-current-model").textContent = get("chat-model-name").textContent;
+      get("settings-project-name").textContent = project?.name || "当前项目";
+      get("settings-project-path").textContent = project?.path || "尚未选择项目目录";
+      updateControls();
+    }
+    if (tab === "servers") {
+      const names = [...document.querySelectorAll(".host-panel .host-name")].map(el => el.textContent);
+      get("settings-hosts").replaceChildren(...(names.length ? names : ["尚未配置远端服务器"]).map(name => {
+        const item = document.createElement("li");
+        item.textContent = name;
+        return item;
+      }));
+    }
+  }
+  function open(tab = "general") {
+    showTab(tab);
+    if (!dialog.open) dialog.showModal();
+    opener.setAttribute("aria-expanded", "true");
+    tabButtons.find(button => button.dataset.settingsTab === tab).focus({preventScroll:true});
+  }
+  window.KagentSettings = {open};
+  new MutationObserver(() => {
+    if (dialog.open) {
+      updateControls();
+      get("settings-current-model").textContent = get("chat-model-name").textContent;
+    }
+  }).observe(get("chat-model-toggle"), {attributes:true, attributeFilter:["disabled", "aria-label"]});
+  for (const button of tabButtons) button.addEventListener("click", () => showTab(button.dataset.settingsTab));
+  opener.addEventListener("click", () => open());
+  get("settings-back").addEventListener("click", () => dialog.close());
+  document.addEventListener("kagent:workspace-left", () => { if (dialog.open) dialog.close(); });
+  dialog.addEventListener("close", () => {
+    keyInput.value = "";
+    loadingProviders = false;
+    catalogRequest++;
+    keyRequest++;
+    opener.setAttribute("aria-expanded", "false");
+  });
+  document.addEventListener("keydown", event => {
+    if (event.ctrlKey && event.key === "," && !event.repeat && !event.isComposing &&
+        document.body.dataset.view === "workspace" && !document.querySelector("dialog[open]")) {
+      event.preventDefault();
+      open();
+    }
+  });
+  get("library-model").addEventListener("click", () => {
+    dialog.close();
+    const toggle = get("chat-model-toggle");
+    toggle.focus();
+    if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+  });
+  get("library-servers").addEventListener("click", () => { dialog.close(); get("add").click(); });
+  for (const link of dialog.querySelectorAll("[data-settings-library]")) {
+    link.addEventListener("click", () => {
+      dialog.close();
+      document.querySelector(`[data-library="${link.dataset.settingsLibrary}"]`).click();
+    });
+  }
+})();

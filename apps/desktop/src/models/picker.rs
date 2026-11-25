@@ -1,3 +1,4 @@
+use super::catalog::{Keys, ModelOption, ModelProvider, ProviderView};
 use super::{ModelCatalog, ModelSelection};
 use crate::storage::chat::ChatStore;
 use rusqlite::OptionalExtension;
@@ -14,6 +15,7 @@ pub struct ModelPicker {
 #[derive(Serialize)]
 pub struct ModelMenu {
     pub selected: Option<ModelSelection>,
+    pub providers: Vec<ProviderView>,
     #[serde(flatten)]
     pub catalog: ModelCatalog,
 }
@@ -28,6 +30,25 @@ impl Default for ModelPicker {
 }
 
 impl ChatStore {
+    async fn added_models(&self) -> Result<Vec<ModelSelection>, String> {
+        self.run(|conn| {
+            conn.execute_batch(ADDED_MODELS)
+                .map_err(|e| e.to_string())?;
+            let mut query = conn
+                .prepare("SELECT selection FROM desktop_model_catalog ORDER BY rowid")
+                .map_err(|e| e.to_string())?;
+            let rows = query
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.map(|row| {
+                serde_json::from_str(&row.map_err(|e| e.to_string())?)
+                    .map_err(|_| "已保存的模型配置格式无效。".to_owned())
+            })
+            .collect()
+        })
+        .await
+    }
+
     async fn saved_model(&self) -> Result<Option<ModelSelection>, String> {
         self.run(|conn| {
             let value: Option<String> = conn
@@ -48,15 +69,29 @@ impl ChatStore {
         .await
     }
 
-    async fn save_model(&self, selection: ModelSelection) -> Result<ModelSelection, String> {
-        self.run(move |conn| {
+    async fn save_model(
+        &self,
+        selection: ModelSelection,
+        add_to_catalog: bool,
+    ) -> Result<ModelSelection, String> {
+        self.run(move |mut conn| {
             let value = serde_json::to_string(&selection).map_err(|e| e.to_string())?;
-            conn.execute(
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            if add_to_catalog {
+                tx.execute_batch(ADDED_MODELS).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO desktop_model_catalog(selection) VALUES(?1)",
+                    [&value],
+                )
+                .map_err(|e| format!("保存模型配置失败：{e}"))?;
+            }
+            tx.execute(
                 "INSERT INTO chat_model_preference(id,selection) VALUES(1,?1)
                 ON CONFLICT(id) DO UPDATE SET selection=excluded.selection",
                 [value],
             )
             .map_err(|e| format!("保存模型选择失败：{e}"))?;
+            tx.commit().map_err(|e| e.to_string())?;
             Ok(selection)
         })
         .await
@@ -79,11 +114,30 @@ impl ChatStore {
     }
 }
 
+const ADDED_MODELS: &str =
+    "CREATE TABLE IF NOT EXISTS desktop_model_catalog (selection TEXT PRIMARY KEY NOT NULL)";
+
+fn include_model(catalog: &mut ModelCatalog, selection: &ModelSelection) {
+    if let Some(label) = &selection.model {
+        if !catalog
+            .options
+            .iter()
+            .any(|item| &item.selection == selection)
+        {
+            catalog.options.push(ModelOption {
+                selection: selection.clone(),
+                label: label.clone(),
+            });
+        }
+    }
+}
+
 impl ModelPicker {
     pub async fn menu(&self, store: &ChatStore, refresh: bool) -> Result<ModelMenu, String> {
         if refresh {
             if let Ok(_guard) = self.refreshing.try_lock() {
-                let updated = super::discover_catalog().await;
+                let active = store.saved_model().await.ok().flatten();
+                let updated = super::discover_catalog(active.as_ref()).await;
                 *self.catalog.lock().expect("model catalog poisoned") = updated;
             } else {
                 // Share the result of the discovery already in progress.
@@ -91,12 +145,24 @@ impl ModelPicker {
             }
         }
         let mut catalog = self.catalog.lock().expect("model catalog poisoned").clone();
+        let keys = Keys::read();
+        catalog
+            .options
+            .retain(|item| keys.for_selection(&item.selection).is_ok());
+        for saved in store.added_models().await? {
+            if keys.for_selection(&saved).is_ok() {
+                include_model(&mut catalog, &saved);
+            }
+        }
         let current = store.model_for_turn(None).await.and_then(|selection| {
-            super::validate_selection(&selection)?;
+            keys.for_selection(&selection)?;
             Ok(selection)
         });
         let selected = match current {
-            Ok(selection) => Some(selection),
+            Ok(selection) => {
+                include_model(&mut catalog, &selection);
+                Some(selection)
+            }
             Err(reason) => {
                 if !catalog.notices.contains(&reason) {
                     catalog.notices.push(reason);
@@ -104,7 +170,11 @@ impl ModelPicker {
                 None
             }
         };
-        Ok(ModelMenu { selected, catalog })
+        Ok(ModelMenu {
+            providers: keys.providers(selected.as_ref()),
+            selected,
+            catalog,
+        })
     }
 
     pub async fn select(
@@ -120,10 +190,34 @@ impl ModelPicker {
             .options
             .iter()
             .any(|option| option.selection == selection);
-        if !known {
+        if !known
+            && !store.added_models().await?.contains(&selection)
+            && store.saved_model().await?.as_ref() != Some(&selection)
+        {
             return Err("模型不在可选列表中，请刷新后重试。".into());
         }
-        store.save_model(selection).await
+        store.save_model(selection, false).await
+    }
+
+    pub async fn add(
+        &self,
+        store: &ChatStore,
+        mut selection: ModelSelection,
+    ) -> Result<ModelSelection, String> {
+        if selection.provider == ModelProvider::Local {
+            return Err("请为模型选择一个服务商。".into());
+        }
+        let keys = Keys::read();
+        keys.for_selection(&selection)?;
+        if selection.provider.base_env().is_some() {
+            selection.base_url = Some(
+                selection
+                    .provider
+                    .base_url(selection.base_url.as_deref())?
+                    .to_string(),
+            );
+        }
+        store.save_model(selection, true).await
     }
 }
 
@@ -136,6 +230,50 @@ mod tests {
     fn cloud() -> ModelSelection {
         serde_json::from_value(serde_json::json!({"provider":"anthropic","model":"fixture-chat"}))
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn manual_models_persist_independently_for_each_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        let picker = ModelPicker::default();
+        let at = |base: &str| ModelSelection {
+            model: Some("research-model:v2".into()),
+            provider: ModelProvider::Custom,
+            base_url: Some(base.into()),
+        };
+        let first = picker
+            .add(&store, at("https://alpha.example/v1"))
+            .await
+            .unwrap();
+        assert_eq!(first.base_url.as_deref(), Some("https://alpha.example/v1/"));
+        picker.add(&store, first.clone()).await.unwrap();
+        let second = picker
+            .add(&store, at("https://beta.example/v1"))
+            .await
+            .unwrap();
+        assert!(store.model_for_turn(Some(&first)).await.is_err());
+        assert!(picker
+            .add(&store, at("https://user:password@example.org/v1"))
+            .await
+            .is_err());
+        let reopened = ChatStore::new(dir.path().into());
+        let picker = ModelPicker::default();
+        let menu = picker.menu(&reopened, false).await.unwrap();
+        assert_eq!(menu.selected, Some(second));
+        assert_eq!(
+            menu.catalog
+                .options
+                .iter()
+                .filter(|o| o.selection.provider == ModelProvider::Custom
+                    && o.selection.model.as_deref() == Some("research-model:v2"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            picker.select(&reopened, first.clone()).await.unwrap(),
+            first
+        );
     }
 
     #[tokio::test]
@@ -207,7 +345,7 @@ mod tests {
     async fn stale_composer_never_sends_to_a_different_model_and_local_tools_still_work() {
         let dir = tempfile::tempdir().unwrap();
         let store = ChatStore::new(dir.path().into());
-        store.save_model(cloud()).await.unwrap();
+        store.save_model(cloud(), false).await.unwrap();
         let local = ModelSelection::local();
         let fleet = FleetMonitor::new();
         let routes = Dispatcher::default();
@@ -228,7 +366,7 @@ mod tests {
         assert!(store.load().await.unwrap().1.history().is_empty());
         let turn = respond(&agent, "有哪些服务器？", None).await.unwrap();
         assert_eq!(turn.mode, "local");
-        store.save_model(local.clone()).await.unwrap();
+        store.save_model(local.clone(), false).await.unwrap();
         assert_eq!(
             respond(&agent, "解释一下负载均值的原理", None)
                 .await

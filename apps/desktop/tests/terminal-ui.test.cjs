@@ -41,6 +41,14 @@ function mockTransport() {
     {provider:"deepseek", model:"deepseek-chat", label:"DeepSeek Chat"},
     {provider:"anthropic", model:"claude-sonnet-fixture", label:"Claude Sonnet " + "long-model-id-".repeat(6)},
   ];
+  const savedKeys = new Set();
+  const providers = [
+    {id:"deepseek", label:"DeepSeek", key_env:"DEEPSEEK_API_KEY", has_key:true, base_url:"https://api.deepseek.com", custom_endpoint:false},
+    {id:"anthropic", label:"Anthropic", key_env:"ANTHROPIC_API_KEY", has_key:true, base_url:"https://api.anthropic.com/v1", custom_endpoint:false},
+    {id:"openai", label:"OpenAI", key_env:"OPENAI_API_KEY", has_key:false, base_url:"https://api.openai.com/v1", custom_endpoint:false},
+    {id:"custom", label:"自定义兼容服务", key_env:"KAGENT_CUSTOM_API_KEY", has_key:false, base_url:null, custom_endpoint:true},
+  ];
+  window.addedModels = [];
   window.modelReads = [];
   window.modelWrites = [];
   let selectedModel = JSON.parse(sessionStorage.getItem("fixture.savedModel")) ||
@@ -106,7 +114,11 @@ function mockTransport() {
     if (name === "chat_model_catalog") {
       window.modelReads.push(args.refresh);
       const options = modelOptions.filter(m => args.refresh || m.provider === "local" || m.provider === selectedModel.provider);
-      const catalog = {selected:selectedModel, options, notices:[]};
+      const catalog = {selected:selectedModel, options, notices:[], providers:providers.map(p => ({...p, has_key:p.has_key || savedKeys.has(p.id)}))};
+      if (window.delaySettingsCatalog && !args.refresh) {
+        window.delaySettingsCatalog = false;
+        return new Promise(resolve => { window.resumeSettingsCatalog = () => resolve(catalog); });
+      }
       if (!firstRun && !args.refresh && !sessionStorage.getItem("fixture.testReopen")) {
         return new Promise(resolve => { window.finishInitialCatalog = () => resolve(catalog); });
       }
@@ -115,6 +127,21 @@ function mockTransport() {
         return new Promise(resolve => { window.finishRefresh = () => resolve(catalog); });
       }
       return Promise.resolve(catalog);
+    }
+    if (name === "model_key_status" || name === "model_save_key" || name === "model_remove_key") {
+      const target = args.baseUrl ? args.provider + "/" + args.baseUrl : args.provider;
+      const supported = args.provider !== "local" && (args.provider !== "custom" || Boolean(args.baseUrl));
+      if (name === "model_key_status") return Promise.resolve({supported, stored:savedKeys.has(target)});
+      if (!supported) return Promise.reject("需要服务地址");
+      if (name === "model_save_key") savedKeys.add(target); else savedKeys.delete(target);
+      return Promise.resolve();
+    }
+    if (name === "chat_add_model") {
+      selectedModel = {...args.selection};
+      window.addedModels.push(selectedModel);
+      modelOptions.push({...selectedModel, label:selectedModel.model});
+      sessionStorage.setItem("fixture.savedModel", JSON.stringify(selectedModel));
+      return Promise.resolve(selectedModel);
     }
     if (name === "chat_set_model") return new Promise((resolve, reject) => {
       window.modelWrites.push({selection:args.selection, reject, save() {
@@ -222,6 +249,7 @@ async function exercise() {
       links[0].click();
       await Promise.resolve();
       check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
+      await checkModelSettings();
       const pending = takeResource("watch_local_resources");
       window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
       pending.resolve(32);
@@ -713,14 +741,21 @@ async function checkSidebar() {
   const draft = select("#chat-question");
   draft.value = "接着核对实验";
   draft.dispatchEvent(new Event("input", {bubbles:true}));
-  await open("settings");
+  const openSettings = async () => {
+    button("settings").click();
+    await settle();
+    check(select("#workspace-settings").open, "open the full settings view");
+  };
+  await openSettings();
+  select('[data-settings-tab="servers"]').click();
   select("#library-servers").click();
-  check(!dialog.open && !select("#connection").hidden, "settings opens the SSH connection form");
+  check(!select("#workspace-settings").open && !select("#connection").hidden, "settings opens the SSH connection form");
   select("#cancel").click();
-  await open("settings");
+  await openSettings();
+  select('[data-settings-tab="general"]').click();
   select("#library-model").click();
   await settle();
-  check(!dialog.open && !select("#chat-model-picker").hidden && draft.value === "接着核对实验",
+  check(!select("#workspace-settings").open && !select("#chat-model-picker").hidden && draft.value === "接着核对实验",
     "settings opens the existing model picker and preserves the research draft");
   select("#chat-model-toggle").click();
   await open("sessions");
@@ -747,6 +782,74 @@ async function checkSidebar() {
     "returning to a session restores the original conversation and draft");
   close();
   checkWorkspace("returning from sidebar navigation");
+}
+
+async function checkModelSettings() {
+  const select = selector => document.querySelector(selector);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (value, message) => { if (!value) throw Error(message); };
+  const change = (selector, value) => {
+    const control = select(selector);
+    control.value = value;
+    control.dispatchEvent(new Event("input", {bubbles:true}));
+    control.dispatchEvent(new Event("change", {bubbles:true}));
+  };
+  select('[data-library="settings"]').click();
+  select('[data-settings-tab="appearance"]').click();
+  change("#settings-theme", "light");
+  check(document.documentElement.dataset.theme === "light", "appearance updates the window immediately");
+  change("#settings-chat-size", "19");
+  check(getComputedStyle(select("#chat-question")).fontSize === "19px", "appearance updates the research composer font");
+  select('[data-settings-tab="general"]').click();
+  change("#settings-send-key", "ctrl-enter");
+  select("#settings-back").click();
+  const draft = select("#chat-question");
+  const enter = new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true});
+  draft.dispatchEvent(enter);
+  check(!enter.defaultPrevented, "Ctrl+Enter preference leaves ordinary Enter available for a new line");
+  select('[data-library="settings"]').click();
+  select('[data-settings-tab="models"]').click();
+  await settle();
+  change("#settings-provider", "openai");
+  await settle();
+  const demoKey = "fixture-ui-password";
+  check(select("#settings-key").type === "password", "provider key entry is masked");
+  change("#settings-key", demoKey);
+  select("#settings-save-key").click();
+  await settle();
+  check(!select("#settings-key").value &&
+    !Array.from({length:localStorage.length}, (_, i) => localStorage.getItem(localStorage.key(i))).some(value => value.includes(demoKey)),
+    "the credential is cleared after saving and is never persisted in web storage");
+  check(!select("#settings-remove-key").disabled && !select("#settings-remove-key").hidden, "a saved Windows key can be removed");
+  select("#settings-remove-key").click();
+  await settle();
+  window.delaySettingsCatalog = true;
+  select('[data-settings-tab="models"]').click();
+  check(select("#settings-provider").disabled && select("#settings-endpoint").disabled && select("#settings-add-model").disabled,
+    "the previous connection cannot be edited or saved while its replacement catalog loads");
+  window.resumeSettingsCatalog();
+  await settle();
+  change("#settings-provider", "custom");
+  await settle();
+  change("#settings-endpoint", "https://models.example.test/v1");
+  change("#settings-model-id", "lab/research-chat");
+  select("#settings-add-model").click();
+  await settle();
+  const selection = window.addedModels.at(-1);
+  check(selection?.provider === "custom" && selection.model === "lab/research-chat" &&
+    selection.base_url === "https://models.example.test/v1", "use the exact model and endpoint entered in settings");
+  select("#settings-back").click();
+  check(select("#chat-model-toggle").textContent.includes("lab/research-chat"),
+    "saving a connection immediately updates the active research model");
+  select("#chat-model-toggle").click();
+  await settle();
+  change("#chat-model-search", "research-chat");
+  const match = select('#chat-model-picker [data-model="lab/research-chat"]');
+  check(match && match.getBoundingClientRect().height > 0, "custom models are searchable from the composer");
+  change("#chat-model-search", "definitely-no-matching-model");
+  const previous = select('#chat-model-picker [data-model="lab/research-chat"]');
+  check(!previous || previous.getBoundingClientRect().height === 0, "model search filters unmatched items");
+  select("#chat-model-toggle").click();
 }
 
 async function exerciseChat() {
@@ -1010,7 +1113,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

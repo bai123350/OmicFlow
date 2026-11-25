@@ -1,3 +1,4 @@
+use crate::models::CredentialSnapshot;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -50,14 +51,14 @@ fn linked(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn displayable(name: &str) -> bool {
+fn displayable(name: &str, credentials: &CredentialSnapshot) -> bool {
     !name.trim().is_empty()
         && name.len() <= 255
         && !name.chars().any(char::is_control)
-        && !crate::models::contains_provider_key(name)
+        && !credentials.contains_key(name)
 }
 
-fn skill_names(root: &Path) -> Result<Vec<String>, String> {
+fn skill_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
     let agents = root.join(".agents");
     if metadata(&agents)?.is_none() {
         return Ok(Vec::new());
@@ -78,7 +79,9 @@ fn skill_names(root: &Path) -> Result<Vec<String>, String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !displayable(&name) || !kagent_core::agent::research::valid_folder_name(&name) {
+        if !displayable(&name, credentials)
+            || !kagent_core::agent::research::valid_folder_name(&name)
+        {
             continue;
         }
         let folder = entry.path();
@@ -100,7 +103,7 @@ struct McpFile {
     servers: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
 }
 
-fn mcp_names(root: &Path) -> Result<Vec<String>, String> {
+fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
     let path = root.join(".mcp.json");
     let Some(initial) = metadata(&path)? else {
         return Ok(Vec::new());
@@ -156,7 +159,7 @@ fn mcp_names(root: &Path) -> Result<Vec<String>, String> {
     Ok(config
         .servers
         .into_keys()
-        .filter(|name| displayable(name))
+        .filter(|name| displayable(name, credentials))
         .collect())
 }
 
@@ -171,11 +174,12 @@ fn discover(project: Option<&str>) -> Result<Extensions, String> {
     let root = Path::new(project);
     let _root = guard_directory(root)?;
     let mut found = Extensions::default();
-    match skill_names(root) {
+    let credentials = CredentialSnapshot::read();
+    match skill_names(root, &credentials) {
         Ok(names) => found.skills = names,
         Err(error) => found.skills_error = Some(error),
     }
-    match mcp_names(root) {
+    match mcp_names(root, &credentials) {
         Ok(names) => found.mcp = names,
         Err(error) => found.mcp_error = Some(error),
     }

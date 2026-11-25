@@ -6,7 +6,9 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 
 启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。左侧「返回项目首页」可回到最近项目，草稿和服务器监测持续保留。远端任务使用需求中指定的 Linux 工作目录。
 
-工作台左侧的「会话」可新建、切换科研对话或跳到当前会话的某条消息。已保存的会话在重启后可继续，各项目共用会话列表与服务器任务回执。MCP 和 Skills 则跟随当前项目，分别展示 `.mcp.json` 中声明的服务名和 `.agents/skills/<名称>/SKILL.md` 对应的技能包名，目前仅支持清单发现。「设置」进入实际的模型选择和服务器连接界面。
+工作台左侧的「会话」可新建、切换科研对话或跳到当前会话的某条消息。已保存的会话在重启后可继续，各项目共用会话列表与服务器任务回执。MCP 和 Skills 跟随当前项目，分别展示 `.mcp.json` 中声明的服务名和 `.agents/skills/<名称>/SKILL.md` 对应的技能包名，目前支持清单发现。
+
+在工作台左下角打开「设置」，或按 `Ctrl + ,`。可以调整发送快捷键、主题、对话与终端字号，也可以管理模型服务、接入 SSH 服务器、查看项目扩展。「模型与服务」内置 OpenAI、Anthropic、Gemini、DeepSeek、通义千问、Kimi、智谱 GLM 和 OpenRouter，并支持远端 Ollama 或其他 OpenAI Chat Completions 兼容服务。选服务商、输入密钥和模型 ID，点击「保存并使用模型」后即可回到对话。输入框右下角也可搜索和切换模型。Windows 凭据管理器保存密钥，SQLite 保存模型选择。[模型配置与兼容范围](agent.md#多模型接入)
 
 工作台上方从左到右显示 Windows 本机命令行和各台服务器的 tmux 终端。本机进入项目时会显示 PowerShell 查询到的实际目录，点击「列文件」可查看文件名，对话触发的文献工具也会在同一栏显示操作和结果。远端栏直接展示当前作业的命令、目录和输出，可用作业下拉框回看最近的退出码和输出末尾。已有服务器需同步更新本仓库的 `remote/` 辅助程序以启用已结束作业回看。
 
@@ -20,6 +22,7 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 | 会话上下文、选机、资源采样和输出协议 | [核心库](crates/kagent-core/src/) |
 | 对话如何调用模型、工具、调度器和任务回执 | [桌面 Agent](apps/desktop/src/agent/) |
 | 供应商协议和模型选择 | [模型适配器](apps/desktop/src/models/) |
+| 桌面设置、外观偏好与模型凭据 | [设置界面](apps/desktop/ui/features/settings/) · [Windows 凭据存储](apps/desktop/src/model_credentials.rs) |
 | 本机文献目录、Crossref 检索和 DOI | [科研工具](apps/desktop/src/research/) |
 | 项目首页、创建本机文件夹、恢复最近项目 | [独立首页](apps/desktop/ui/projects.html) · [页面交互](apps/desktop/ui/features/projects/) · [项目登记](apps/desktop/src/projects/) |
 | 主机采样、SSH 和远端 tmux 通信 | [桌面主机适配器](apps/desktop/src/servers/) |

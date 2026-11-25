@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod agent;
+mod model_credentials;
 mod models;
 mod projects;
 mod research;
@@ -128,6 +129,15 @@ async fn chat_set_model(
 }
 
 #[tauri::command]
+async fn chat_add_model(
+    selection: ModelSelection,
+    picker: State<'_, ModelPicker>,
+    store: State<'_, ChatStore>,
+) -> Result<ModelSelection, String> {
+    picker.add(&store, selection).await
+}
+
+#[tauri::command]
 async fn chat_send(
     question: String,
     request_id: Option<String>,
@@ -205,6 +215,10 @@ fn main() {
             storage::sessions::chat_select_session,
             chat_model_catalog,
             chat_set_model,
+            chat_add_model,
+            model_credentials::model_key_status,
+            model_credentials::model_save_key,
+            model_credentials::model_remove_key,
             chat_send,
             chat_clear,
             chat_jobs,

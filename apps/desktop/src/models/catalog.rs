@@ -1,22 +1,21 @@
 //! Discover provider-owned model IDs. Credentials stay behind the desktop IPC boundary.
-use super::{settings, transport, validate_key, Provider, Settings};
+pub use super::provider::Provider as ModelProvider;
+use super::{transport, validate_key, Provider, Settings};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, env, time::Duration};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelProvider {
-    Local,
-    DeepSeek,
-    Anthropic,
-}
-
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    sync::Arc,
+    time::Duration,
+};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
     pub provider: ModelProvider,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
 }
 
 impl ModelSelection {
@@ -24,15 +23,14 @@ impl ModelSelection {
         Self {
             provider: ModelProvider::Local,
             model: None,
+            base_url: None,
         }
     }
 
     fn cloud(provider: Provider, model: &str) -> Self {
         Self {
-            provider: match provider {
-                Provider::DeepSeek => ModelProvider::DeepSeek,
-                Provider::Anthropic => ModelProvider::Anthropic,
-            },
+            provider,
+            base_url: None,
             model: Some(model.to_owned()),
         }
     }
@@ -51,36 +49,129 @@ pub struct ModelCatalog {
     pub notices: Vec<String>,
 }
 
-pub(super) struct Keys {
-    deepseek: String,
-    anthropic: String,
+#[derive(Serialize)]
+pub struct ProviderView {
+    id: Provider,
+    label: &'static str,
+    key_env: &'static str,
+    has_key: bool,
+    base_url: Option<String>,
+    custom_endpoint: bool,
+}
+
+pub(crate) struct Keys {
+    active: HashMap<Provider, String>,
+    shadowed: Vec<String>,
+    endpoints: HashMap<String, String>,
 }
 
 impl Keys {
-    pub(super) fn read() -> Self {
-        Self::new(
-            &env::var("DEEPSEEK_API_KEY").unwrap_or_default(),
-            &env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
-        )
+    pub(crate) fn read() -> Self {
+        let mut keys = Self::from_sources(|provider| {
+            let saved = if provider.base_env().is_none() {
+                crate::model_credentials::saved_key(provider.id())
+            } else {
+                None
+            };
+            (saved, env::var(provider.key_env()).ok())
+        });
+        keys.endpoints = crate::model_credentials::endpoint_keys();
+        keys
     }
 
+    fn from_sources(read: impl Fn(Provider) -> (Option<String>, Option<String>)) -> Self {
+        let mut active = HashMap::new();
+        let mut shadowed = Vec::new();
+        for provider in Provider::ALL {
+            let (saved, env) = read(provider);
+            let env = env.unwrap_or_default().trim().to_owned();
+            let key = match saved {
+                Some(value) => {
+                    if !env.is_empty() && env != value {
+                        shadowed.push(env);
+                    }
+                    value
+                }
+                None => env,
+            };
+            active.insert(provider, key);
+        }
+        Self {
+            active,
+            shadowed,
+            endpoints: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn new(deepseek: &str, anthropic: &str) -> Self {
         Self {
-            deepseek: deepseek.trim().into(),
-            anthropic: anthropic.trim().into(),
+            active: HashMap::from([
+                (Provider::DeepSeek, deepseek.trim().into()),
+                (Provider::Anthropic, anthropic.trim().into()),
+            ]),
+            shadowed: Vec::new(),
+            endpoints: HashMap::new(),
         }
     }
 
-    fn key(&self, provider: Provider) -> Result<&str, String> {
-        let (key, name) = match provider {
-            Provider::DeepSeek => (&self.deepseek, "DEEPSEEK_API_KEY"),
-            Provider::Anthropic => (&self.anthropic, "ANTHROPIC_API_KEY"),
-        };
-        if key.is_empty() {
-            return Err(format!("启用 {} 需要设置 {name}。", provider.name()));
+    fn key(&self, provider: Provider, base_url: Option<&str>) -> Result<&str, String> {
+        let key = self.active.get(&provider).map(String::as_str).unwrap_or("");
+        if let Some(base_env) = provider.base_env() {
+            // A user-edited address never inherits credentials for a different deployment.
+            let destination = provider.base_url(base_url)?;
+            if let Some(saved) = self
+                .endpoints
+                .get(&format!("{}/{destination}", provider.id()))
+            {
+                validate_key(saved, provider.key_env())?;
+                return Ok(saved);
+            }
+            let approved = env::var(base_env)
+                .ok()
+                .and_then(|s| provider.base_url(Some(&s)).ok());
+            if approved.as_ref() != Some(&destination) || key.is_empty() {
+                return Ok("");
+            }
+        } else if key.is_empty() {
+            return Err(format!(
+                "请在设置中配置 {} 的 API 密钥，或设置 {}。",
+                provider.name(),
+                provider.key_env()
+            ));
         }
-        validate_key(key, name)?;
+        validate_key(key, provider.key_env())?;
         Ok(key)
+    }
+
+    fn safe_base(&self, provider: Provider, input: Option<&str>) -> Result<String, String> {
+        if input.is_some_and(|s| self.contains_key(s)) {
+            return Err("服务地址不能包含凭据。".into());
+        }
+        let base = provider.base_url(input)?.to_string();
+        if self.contains_key(&base) {
+            return Err("服务地址不能包含凭据。".into());
+        }
+        Ok(base)
+    }
+
+    pub(super) fn providers(&self, selected: Option<&ModelSelection>) -> Vec<ProviderView> {
+        Provider::ALL
+            .into_iter()
+            .map(|id| {
+                let base = selected
+                    .filter(|s| s.provider == id && id.base_env().is_some())
+                    .and_then(|s| s.base_url.as_deref());
+                ProviderView {
+                    id,
+                    label: id.name(),
+                    key_env: id.key_env(),
+                    has_key: self.key(id, base).is_ok_and(|key| !key.is_empty()),
+                    base_url: self.safe_base(id, base).ok(),
+                    custom_endpoint: id.base_env().is_some(),
+                }
+            })
+            .collect()
     }
 
     fn safe_text(&self, s: &str) -> bool {
@@ -91,9 +182,11 @@ impl Keys {
             && !self.contains_key(s)
     }
 
-    pub(super) fn contains_key(&self, text: &str) -> bool {
-        [&self.deepseek, &self.anthropic]
-            .iter()
+    pub(crate) fn contains_key(&self, text: &str) -> bool {
+        self.active
+            .values()
+            .chain(self.shadowed.iter())
+            .chain(self.endpoints.values())
             .any(|key| !key.is_empty() && text.contains(key.as_str()))
     }
 
@@ -101,27 +194,26 @@ impl Keys {
         &'a self,
         selected: &'a ModelSelection,
     ) -> Result<Option<Settings<'a>>, String> {
-        let provider = match selected.provider {
-            ModelProvider::Local if selected.model.is_none() => return Ok(None),
-            ModelProvider::Local => return Err("本地模式不需要云端模型 ID".into()),
-            ModelProvider::DeepSeek => Provider::DeepSeek,
-            ModelProvider::Anthropic => Provider::Anthropic,
-        };
+        let provider = selected.provider;
+        if provider == Provider::Local {
+            return if selected.model.is_none() && selected.base_url.is_none() {
+                Ok(None)
+            } else {
+                Err("本地模式无需模型 ID 或服务地址。".into())
+            };
+        }
+        self.safe_base(provider, selected.base_url.as_deref())?;
         let model = selected
             .model
             .as_deref()
             .filter(|m| self.safe_text(m))
             .ok_or("模型 ID 无效")?;
-        let key = self.key(provider)?;
-        let other_key = match provider {
-            Provider::DeepSeek => &self.anthropic,
-            Provider::Anthropic => &self.deepseek,
-        };
+        let key = self.key(provider, selected.base_url.as_deref())?;
         Ok(Some(Settings {
             provider,
             model,
             key,
-            other_key,
+            base_url: selected.base_url.as_deref(),
         }))
     }
 
@@ -132,13 +224,24 @@ impl Keys {
             Err(env::VarError::NotUnicode(_)) => return Err("KAGENT_CHAT_PROVIDER 格式无效".into()),
         };
         let model = env::var("KAGENT_CHAT_MODEL").unwrap_or_default();
-        let Some(config) = settings(&selection, &model, &self.deepseek, &self.anthropic)? else {
+        let name = selection.trim();
+        if name == "local" || (name.is_empty() && model.is_empty()) {
             return Ok(ModelSelection::local());
-        };
-        if !self.safe_text(config.model) {
-            return Err("KAGENT_CHAT_MODEL 格式无效".into());
         }
-        Ok(ModelSelection::cloud(config.provider, config.model))
+        let provider = if name.is_empty() {
+            Provider::DeepSeek
+        } else {
+            Provider::ALL
+                .into_iter()
+                .find(|id| id.id() == name)
+                .ok_or("未知的 KAGENT_CHAT_PROVIDER，请在设置中选择供应商。")?
+        };
+        let mut choice = ModelSelection::cloud(provider, model.trim());
+        if provider.base_env().is_some() {
+            choice.base_url = Some(self.safe_base(provider, None)?);
+        }
+        self.for_selection(&choice)?;
+        Ok(choice)
     }
 }
 
@@ -158,11 +261,6 @@ fn fallback(keys: &Keys) -> ModelCatalog {
         }],
         notices: Vec::new(),
     };
-    for provider in [Provider::DeepSeek, Provider::Anthropic] {
-        if let Err(reason) = keys.key(provider) {
-            catalog.notices.push(reason);
-        }
-    }
     if let Ok(selection) = keys.configured_default() {
         if let Some(label) = selection.model.clone() {
             catalog.options.push(ModelOption { selection, label });
@@ -188,11 +286,18 @@ struct Entry {
     id: String,
     #[serde(alias = "display_name")]
     name: Option<String>,
+    #[serde(flatten)]
+    modalities: Modalities,
+    architecture: Option<Modalities>,
+}
+
+#[derive(Deserialize)]
+struct Modalities {
     input_modalities: Option<Vec<String>>,
     output_modalities: Option<Vec<String>>,
 }
 
-impl Entry {
+impl Modalities {
     fn accepts_text_chat(&self) -> bool {
         [&self.input_modalities, &self.output_modalities]
             .into_iter()
@@ -206,8 +311,14 @@ async fn list(
     provider: Provider,
     endpoint: &str,
     keys: &Keys,
+    base_url: Option<&str>,
 ) -> Result<Vec<ModelOption>, String> {
-    let key = keys.key(provider)?;
+    let key = keys.key(provider, base_url)?;
+    let selected_base = if provider.base_env().is_some() {
+        Some(keys.safe_base(provider, base_url)?)
+    } else {
+        None
+    };
     let mut result = Vec::new();
     let mut seen_cursors = HashSet::new();
     let mut after = None::<String>;
@@ -228,8 +339,8 @@ async fn list(
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| "响应中断")? {
-            if chunk.len() > 512 * 1024 - bytes.len() {
-                return Err("单页模型目录超过 512 KiB".into());
+            if chunk.len() > 4 * 1024 * 1024 - bytes.len() {
+                return Err("单页模型目录超过 4 MiB".into());
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -238,17 +349,24 @@ async fn list(
             return Err("模型目录超过 1024 项".into());
         }
         for entry in page.data {
-            if !keys.safe_text(&entry.id) || !entry.accepts_text_chat() {
+            if !keys.safe_text(&entry.id)
+                || !entry.modalities.accepts_text_chat()
+                || entry
+                    .architecture
+                    .as_ref()
+                    .is_some_and(|a| !a.accepts_text_chat())
+            {
                 continue;
             }
-            let selection = ModelSelection::cloud(provider, &entry.id);
+            let mut selection = ModelSelection::cloud(provider, &entry.id);
+            selection.base_url = selected_base.clone();
             let label = entry
                 .name
                 .filter(|name| keys.safe_text(name))
                 .unwrap_or(entry.id);
             result.push(ModelOption { selection, label });
         }
-        if provider == Provider::DeepSeek || !page.has_more {
+        if provider != Provider::Anthropic || !page.has_more {
             return Ok(result);
         }
         let cursor = page
@@ -263,31 +381,50 @@ async fn list(
 }
 
 /// No chat text or machine identifiers are sent during discovery.
-pub async fn discover_catalog() -> ModelCatalog {
-    let keys = Keys::read();
+pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog {
+    let keys = Arc::new(Keys::read());
     let mut catalog = fallback(&keys);
-    let Ok(client) = transport().https_only(true).build() else {
+    let (Ok(client), Ok(tunnel)) = (
+        transport().https_only(true).build(),
+        transport().no_proxy().build(),
+    ) else {
         catalog.notices.push("无法初始化模型目录连接".into());
         return catalog;
     };
-    let query = |provider, endpoint| {
-        tokio::time::timeout(
-            Duration::from_secs(12),
-            list(&client, provider, endpoint, &keys),
-        )
-    };
-    let (deepseek, anthropic) = tokio::join!(
-        query(Provider::DeepSeek, "https://api.deepseek.com/models"),
-        query(Provider::Anthropic, "https://api.anthropic.com/v1/models")
-    );
-    for (provider, result) in [
-        (Provider::DeepSeek, deepseek),
-        (Provider::Anthropic, anthropic),
-    ] {
-        if keys.key(provider).is_err() {
+    let mut queries = tokio::task::JoinSet::new();
+    for provider in Provider::ALL {
+        let base = selected
+            .filter(|s| s.provider == provider && provider.base_env().is_some())
+            .and_then(|s| s.base_url.as_deref());
+        if keys.key(provider, base).is_err() || keys.safe_base(provider, base).is_err() {
             continue;
-        } // fallback already explains this credential.
-        match result.unwrap_or_else(|_| Err("读取超时".into())) {
+        }
+        let Ok(endpoint) = provider.models_url(base) else {
+            continue;
+        };
+        let client = if endpoint.scheme() == "http" {
+            &tunnel
+        } else {
+            &client
+        }
+        .clone();
+        let keys = keys.clone();
+        let base = base.map(str::to_owned);
+        queries.spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(12),
+                list(&client, provider, endpoint.as_str(), &keys, base.as_deref()),
+            )
+            .await
+            .unwrap_or_else(|_| Err("读取超时".into()));
+            (provider, result)
+        });
+    }
+    while let Some(query) = queries.join_next().await {
+        let Ok((provider, result)) = query else {
+            continue;
+        };
+        match result {
             Ok(options) if options.is_empty() => catalog
                 .notices
                 .push(format!("{} 当前没有返回可用模型。", provider.name())),
@@ -309,6 +446,9 @@ pub async fn discover_catalog() -> ModelCatalog {
                 .push(format!("读取 {} 模型列表失败：{reason}", provider.name())),
         }
     }
+    catalog.options[1..].sort_by(|a, b| {
+        (a.selection.provider.id(), &a.label).cmp(&(b.selection.provider.id(), &b.label))
+    });
     catalog
 }
 
@@ -320,10 +460,68 @@ mod tests {
     use std::thread;
 
     fn test_keys() -> Keys {
-        Keys {
-            deepseek: "deepseek-test-secret".into(),
-            anthropic: "anthropic-test-secret".into(),
-        }
+        Keys::new("deepseek-test-secret", "anthropic-test-secret")
+    }
+
+    #[test]
+    fn saved_key_takes_precedence_while_both_sources_remain_redacted() {
+        let keys = Keys::from_sources(|id| {
+            if id == Provider::OpenAI {
+                (Some("stored-secret".into()), Some("old-env-secret".into()))
+            } else {
+                (None, None)
+            }
+        });
+        assert_eq!(keys.key(Provider::OpenAI, None).unwrap(), "stored-secret");
+        assert!(!keys.safe_text("leaked old-env-secret"));
+        assert!(!keys.safe_text("leaked stored-secret"));
+        let ui = serde_json::to_string(&keys.providers(None)).unwrap();
+        assert!(!ui.contains("stored-secret") && !ui.contains("old-env-secret"));
+    }
+
+    #[test]
+    fn manual_endpoint_cannot_receive_keys_from_another_service() {
+        let mut keys = Keys::from_sources(|id| (None, Some(format!("test-{}-secret", id.id()))));
+        let manual = ModelSelection {
+            provider: Provider::Custom,
+            model: Some("lab-v1".into()),
+            base_url: Some("https://test-manual-deployment.invalid/v1".into()),
+        };
+        assert_eq!(keys.for_selection(&manual).unwrap().unwrap().key, "");
+        keys.endpoints.insert(
+            "custom/https://test-manual-deployment.invalid/v1/".into(),
+            "private-deployment-token".into(),
+        );
+        assert_eq!(
+            keys.for_selection(&manual).unwrap().unwrap().key,
+            "private-deployment-token"
+        );
+        assert_eq!(
+            keys.key(
+                Provider::Custom,
+                Some("https://test-manual-deployment.invalid/other")
+            )
+            .unwrap(),
+            ""
+        );
+        assert_eq!(
+            keys.key(Provider::Ollama, manual.base_url.as_deref())
+                .unwrap(),
+            ""
+        );
+        assert!(keys.contains_key("text with private-deployment-token"));
+        assert!(keys
+            .for_selection(&ModelSelection {
+                provider: Provider::OpenAI,
+                ..manual.clone()
+            })
+            .is_err());
+        assert!(keys
+            .for_selection(&ModelSelection {
+                base_url: Some("https://fixture.example/test-openai-secret/".into()),
+                ..manual
+            })
+            .is_err());
     }
 
     fn mock_pages(
@@ -352,10 +550,7 @@ mod tests {
 
     #[test]
     fn local_choice_requires_no_key_and_cloud_choice_validates_its_own_key_and_model() {
-        let keys = Keys {
-            deepseek: String::new(),
-            anthropic: "anthropic-test-secret".into(),
-        };
+        let keys = Keys::new("", "anthropic-test-secret");
         assert!(keys
             .for_selection(&ModelSelection::local())
             .unwrap()
@@ -363,6 +558,7 @@ mod tests {
         assert!(keys
             .for_selection(&ModelSelection {
                 provider: ModelProvider::Local,
+                base_url: None,
                 model: Some("test".into())
             })
             .is_err());
@@ -394,11 +590,11 @@ mod tests {
             ),
             (
                 200,
-                serde_json::json!({"data":[{"id":"second","display_name":keys.deepseek},{"id":keys.anthropic}],"has_more":false}),
+                serde_json::json!({"data":[{"id":"second","display_name":keys.active[&Provider::DeepSeek]},{"id":keys.active[&Provider::Anthropic]}],"has_more":false}),
             ),
         ]);
         let client = transport().no_proxy().build().unwrap();
-        let choices = list(&client, Provider::Anthropic, &url, &keys)
+        let choices = list(&client, Provider::Anthropic, &url, &keys, None)
             .await
             .unwrap();
         assert_eq!(choices.len(), 2);
@@ -417,8 +613,33 @@ mod tests {
             assert!(call
                 .to_ascii_lowercase()
                 .contains("x-api-key: anthropic-test-secret"));
-            assert!(!call.contains(&keys.deepseek));
+            assert!(!call.contains(&keys.active[&Provider::DeepSeek]));
         }
+    }
+
+    #[tokio::test]
+    async fn self_hosted_catalog_uses_only_its_endpoint_key_and_pins_the_address() {
+        let (url, witness) = mock_pages(vec![(
+            200,
+            serde_json::json!({
+                "data":[{"id":"research-llm:release"}]
+            }),
+        )]);
+        let base = url.strip_suffix("models").unwrap();
+        let mut keys = test_keys();
+        keys.endpoints
+            .insert(format!("custom/{base}"), "deployment-test-token".into());
+        let client = transport().no_proxy().build().unwrap();
+        let models = list(&client, Provider::Custom, &url, &keys, Some(base))
+            .await
+            .unwrap();
+        assert_eq!(models[0].selection.base_url.as_deref(), Some(base));
+        let calls = witness.join().unwrap();
+        let request = calls[0].to_ascii_lowercase();
+        assert!(request.contains("authorization: bearer deployment-test-token"));
+        assert!(
+            !request.contains("deepseek-test-secret") && !request.contains("anthropic-test-secret")
+        );
     }
 
     #[tokio::test]
@@ -430,9 +651,10 @@ mod tests {
             serde_json::json!({"data":[
                 {"id":"model-a","name":"Model A","input_modalities":["text","image"],"output_modalities":["text"]},
                 {"id":"unavailable-input","input_modalities":["image"]},
+                {"id":"embedding-only","architecture":{"input_modalities":["text"],"output_modalities":["embeddings"]}},
                 {"id":"unavailable-output","output_modalities":["audio"]}]}),
         )]);
-        let choices = list(&client, Provider::DeepSeek, &url, &keys)
+        let choices = list(&client, Provider::DeepSeek, &url, &keys, None)
             .await
             .unwrap();
         assert_eq!(choices[0].label, "Model A");
@@ -441,9 +663,12 @@ mod tests {
         assert!(calls[0]
             .to_ascii_lowercase()
             .contains("authorization: bearer deepseek-test-secret"));
-        assert!(!calls[0].contains(&keys.anthropic));
-        let (url, witness) = mock_pages(vec![(403, serde_json::json!({"message":keys.deepseek}))]);
-        let error = list(&client, Provider::DeepSeek, &url, &keys)
+        assert!(!calls[0].contains(&keys.active[&Provider::Anthropic]));
+        let (url, witness) = mock_pages(vec![(
+            403,
+            serde_json::json!({"message":keys.active[&Provider::DeepSeek]}),
+        )]);
+        let error = list(&client, Provider::DeepSeek, &url, &keys, None)
             .await
             .err()
             .unwrap();

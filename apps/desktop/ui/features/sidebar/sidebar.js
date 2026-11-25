@@ -6,7 +6,7 @@
   const dialog = get("workspace-library");
   const body = get("library-body");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
-  const titles = {sessions:"会话 · Sessions", mcp:"MCP 服务", skills:"Skills", settings:"工作台设置"};
+  const titles = {sessions:"会话 · Sessions", mcp:"MCP 服务", skills:"Skills"};
   let project;
   let section;
   let sessions = [];
@@ -158,49 +158,30 @@
     body.append(button("刷新清单", readInventory, "library-action"));
   }
 
-  function showSettings() {
-    const model = button(`选择模型 · ${get("chat-model-name").textContent}`, () => {
-      dialog.close();
-      const toggle = get("chat-model-toggle");
-      toggle.focus();
-      if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-    });
-    model.id = "library-model";
-    model.disabled = get("chat-model-toggle").disabled;
-    const servers = button(`添加服务器 · 已配置 ${get("total").textContent} 台`, () => {
-      dialog.close();
-      get("add").click();
-    });
-    servers.id = "library-servers";
-    body.append(model, servers);
-    if (project) body.append(node("p", `项目目录　${project.path}`, "library-summary"));
-  }
-
   function render() {
     body.replaceChildren();
     if (section === "sessions") showSessions();
-    else if (section === "settings") showSettings();
     else showExtensions(section);
   }
 
   function open(kind) {
     section = kind;
     get("library-heading").textContent = titles[kind];
-    for (const el of sidebar.querySelectorAll("[data-library]")) {
+    for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) {
       el.setAttribute("aria-expanded", String(el.dataset.library === kind));
     }
     render();
     if (!dialog.open) dialog.showModal();
     if (kind === "sessions") readSessions();
-    else if (kind !== "settings" && project) readInventory();
+    else if (project) readInventory();
   }
 
-  for (const el of sidebar.querySelectorAll("[data-library]")) {
+  for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) {
     el.addEventListener("click", () => { selectionError = ""; open(el.dataset.library); });
   }
   get("library-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
-    for (const el of sidebar.querySelectorAll("[data-library]")) el.setAttribute("aria-expanded", "false");
+    for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) el.setAttribute("aria-expanded", "false");
   });
   document.addEventListener("kagent:project-opened", event => {
     project = event.detail;

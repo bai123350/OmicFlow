@@ -15,6 +15,7 @@
   const templates = dock.querySelector("#chat-templates");
   const modelToggle = dock.querySelector("#chat-model-toggle");
   const modelPicker = dock.querySelector("#chat-model-picker");
+  const modelSearch = dock.querySelector("#chat-model-search");
   const modelList = dock.querySelector("#chat-model-options");
   const modelRefresh = dock.querySelector("#chat-model-refresh");
   const modelError = dock.querySelector("#chat-model-error");
@@ -405,9 +406,14 @@
     templateToggle.setAttribute("aria-expanded", String(open));
   }
 
-  const providerNames = {local:"本地", deepseek:"DeepSeek", anthropic:"Anthropic"};
+  let providerNames = {local:"本地", deepseek:"DeepSeek", anthropic:"Anthropic"};
   function sameModel(a, b) {
-    return a && b && a.provider === b.provider && a.model === b.model;
+    return a && b && a.provider === b.provider && a.model === b.model && (a.base_url || "") === (b.base_url || "");
+  }
+  function optionSelection(button) {
+    const selection = {provider:button.dataset.provider, model:button.dataset.model || null};
+    if (button.dataset.endpoint) selection.base_url = button.dataset.endpoint;
+    return selection;
   }
 
   function modelMessage(node, message) {
@@ -425,7 +431,7 @@
     modelToggle.setAttribute("aria-label", description);
     modelToggle.title = description;
     for (const button of modelList.querySelectorAll("button")) {
-      const selected = button.dataset.provider === selectedModel?.provider && button.dataset.model === (selectedModel?.model || "");
+      const selected = sameModel(optionSelection(button), selectedModel);
       button.setAttribute("aria-pressed", String(selected));
       button.setAttribute("aria-disabled", String(savingModel));
     }
@@ -433,10 +439,13 @@
   }
 
   function renderModelList() {
-    const focused = modelList.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const focused = modelList.contains(document.activeElement) ? optionSelection(document.activeElement) : null;
     const groups = [];
-    for (const [provider, name] of Object.entries(providerNames)) {
-      const options = modelOptions.filter(option => option.provider === provider);
+    const query = modelSearch.value.trim().toLowerCase();
+    for (const provider of new Set(modelOptions.map(option => option.provider))) {
+      const name = providerNames[provider] || provider;
+      const options = modelOptions.filter(option => option.provider === provider &&
+        [option.model, option.label, provider, name, option.base_url].join(" ").toLowerCase().includes(query));
       if (!options.length) continue;
       const group = element("div", "model-group", "");
       group.append(element("h3", "", name));
@@ -445,16 +454,21 @@
         button.type = "button";
         button.dataset.provider = provider;
         button.dataset.model = option.model || "";
-        button.title = option.model || option.label;
+        if (option.base_url) {
+          button.dataset.endpoint = option.base_url;
+          button.append(element("small", "model-endpoint", option.base_url));
+        }
+        button.title = [option.model || option.label, option.base_url].filter(Boolean).join(" · ");
         group.append(button);
       }
       groups.push(group);
     }
     modelList.replaceChildren(...groups);
+    if (query && !groups.length) modelList.append(element("p", "model-empty", "没有匹配的模型。"));
     renderModelSelection();
     if (focused && !modelPicker.hidden) {
       const replacement = Array.from(modelList.querySelectorAll("button")).find(button =>
-        button.dataset.provider === focused.provider && button.dataset.model === focused.model);
+        sameModel(optionSelection(button), focused));
       (replacement || modelToggle).focus({preventScroll:true});
     }
   }
@@ -474,6 +488,7 @@
       if (sequence < appliedCatalog) return;
       appliedCatalog = sequence;
       modelOptions = catalog.options;
+      for (const entry of catalog.providers || []) providerNames[entry.id] = entry.label;
       // A discovery response may arrive after the user has saved a new selection.
       if (version === selectionVersion && !savingModel) selectedModel = catalog.selected;
       modelMessage(modelNotices, catalog.notices.join("\n"));
@@ -497,15 +512,28 @@
     modelToggle.setAttribute("aria-expanded", String(open));
     if (!open) return;
     setTemplatesOpen(false);
+    modelSearch.value = "";
+    renderModelList();
+    modelSearch.focus({preventScroll:true});
     if (!discoveredModels) loadModelCatalog(true);
   }
 
   modelToggle.addEventListener("click", () => setModelPickerOpen(modelPicker.hidden));
+  modelSearch.addEventListener("input", renderModelList);
+  modelSearch.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && modelSearch.value.trim()) modelList.querySelector(".model-option")?.click();
+  });
+  dock.querySelector("#chat-model-settings").addEventListener("click", () => {
+    setModelPickerOpen(false);
+    window.KagentSettings.open("models");
+  });
   modelRefresh.addEventListener("click", () => loadModelCatalog(true));
   modelList.addEventListener("click", async event => {
     const button = event.target.closest("button");
     if (!button || savingModel) return;
-    const selection = {provider:button.dataset.provider, model:button.dataset.model || null};
+    const selection = optionSelection(button);
     savingModel = true;
     selectionVersion++;
     modelMessage(modelError, "");
@@ -530,12 +558,24 @@
   });
 
   const modelTools = modelToggle.parentElement;
+  document.addEventListener("kagent:model-configured", event => {
+    selectedModel = event.detail;
+    selectionVersion++;
+    discoveredModels = false;
+    renderModelSelection();
+    loadModelCatalog(false);
+  });
+  document.addEventListener("kagent:model-credentials-changed", () => {
+    discoveredModels = false;
+    loadModelCatalog(false);
+  });
   modelTools.addEventListener("keydown", event => {
     if (event.key === "Escape" && !modelPicker.hidden) {
       event.preventDefault();
       setModelPickerOpen(false);
       modelToggle.focus();
-    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) &&
+      !(event.target === modelSearch && ["Home", "End"].includes(event.key))) {
       event.preventDefault();
       if (modelPicker.hidden) setModelPickerOpen(true);
       const options = Array.from(modelList.querySelectorAll("button"));
@@ -593,6 +633,7 @@
   question.addEventListener("compositionend", () => { composing = false; });
   question.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || composing || event.keyCode === 229) return;
+    if (document.documentElement.dataset.sendKey === "ctrl-enter" && !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     if (!send.disabled && !event.repeat) form.requestSubmit();
   });

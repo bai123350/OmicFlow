@@ -1,3 +1,4 @@
+use crate::models::CredentialSnapshot;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Mutex};
 use tauri::State;
@@ -51,6 +52,7 @@ impl<'a> Scope<'a> {
         if self.project.is_some_and(|path| path.len() > 2048) {
             return Err("项目路径过长。".into());
         }
+        let credentials = CredentialSnapshot::read();
         let mut history = self.console.0.lock().expect("local console poisoned");
         if history.entries.len() == MAX_ENTRIES {
             let index = history
@@ -65,7 +67,7 @@ impl<'a> Scope<'a> {
         history.entries.push_back(Entry {
             id,
             project: self.project.map(str::to_owned),
-            command: display_text(command).into(),
+            command: display_text(command, &credentials).into(),
             source,
             state: Status::Running,
             output: String::new(),
@@ -73,12 +75,13 @@ impl<'a> Scope<'a> {
         Ok(Activity {
             console: self.console,
             id,
+            credentials,
         })
     }
 }
 
-fn display_text(text: &str) -> &str {
-    if crate::models::contains_provider_key(text) {
+fn display_text<'a>(text: &'a str, credentials: &CredentialSnapshot) -> &'a str {
+    if credentials.contains_key(text) {
         "〔已隐藏凭据〕"
     } else {
         text
@@ -88,6 +91,7 @@ fn display_text(text: &str) -> &str {
 pub struct Activity<'a> {
     console: &'a LocalConsole,
     id: u64,
+    credentials: CredentialSnapshot,
 }
 
 impl Activity<'_> {
@@ -99,7 +103,7 @@ impl Activity<'_> {
     }
 
     fn append(&self, text: &str) {
-        let text = display_text(text);
+        let text = display_text(text, &self.credentials);
         self.update(|entry| {
             if text.is_empty() || entry.output.len() > MAX_OUTPUT {
                 return;
