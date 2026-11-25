@@ -5,6 +5,100 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn chat_controls_and_trace_reopen_the_same_plan_without_dispatching() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    let fleet = FleetMonitor::new();
+    let routes = Dispatcher::default();
+    routes
+        .subscriptions
+        .lock()
+        .unwrap()
+        .insert(1, ("node-a".into(), "remote/helper.py".into()));
+    let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        fleet: &fleet,
+        routes: &routes,
+        model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: Some("study"),
+        },
+    };
+    respond(
+        &agent,
+        "科研计划：比较实验；文献：graph learning；指标：accuracy；node-a /lab/a",
+        Some(REQUEST_ID),
+    )
+    .await
+    .unwrap();
+    let pause = format!("暂停任务 {REQUEST_ID} 0");
+    let change = "00000000-0000-4000-8000-000000000002";
+    let receipt = respond(&agent, &pause, Some(change)).await.unwrap();
+    assert!(receipt.answer.contains("已暂停"));
+    assert_eq!(
+        respond(&agent, &pause, Some(change)).await.unwrap().answer,
+        receipt.answer
+    );
+    assert!(store.mixed_pending().await.unwrap().is_empty());
+    let stale = format!("补充要求 {REQUEST_ID} 0：指标：F1");
+    let supplement = "00000000-0000-4000-8000-000000000003";
+    assert!(respond(&agent, &stale, Some(supplement)).await.is_err());
+    respond(
+        &agent,
+        &format!("补充要求 {REQUEST_ID} 1：指标：F1"),
+        Some(supplement),
+    )
+    .await
+    .unwrap();
+    let reopened = ChatStore::new(temp.path().into());
+    let agent = DesktopAgent {
+        store: &reopened,
+        ..agent
+    };
+    let trace = respond(&agent, &format!("任务溯源 {REQUEST_ID} 第2步"), None)
+        .await
+        .unwrap();
+    assert!(
+        trace.answer.contains("已暂停")
+            && trace.answer.contains("node-a · /lab/a")
+            && trace.answer.contains("待核验 · 必需数值列 · F1")
+    );
+    assert!(!trace.answer.contains("步骤 1"));
+    assert!(
+        respond(&agent, &format!("任务溯源 {REQUEST_ID} 第19步"), None)
+            .await
+            .is_err()
+    );
+    respond(
+        &agent,
+        &format!("恢复任务 {REQUEST_ID}"),
+        Some("00000000-0000-4000-8000-000000000004"),
+    )
+    .await
+    .unwrap();
+    assert!(!reopened.mixed_pending().await.unwrap().is_empty());
+    respond(
+        &agent,
+        &format!("取消任务 {REQUEST_ID}"),
+        Some("00000000-0000-4000-8000-000000000005"),
+    )
+    .await
+    .unwrap();
+    let result = respond(&agent, &format!("任务结果 {REQUEST_ID}"), None)
+        .await
+        .unwrap();
+    assert!(
+        result.answer.contains("当前任务 · 已取消")
+            && result.answer.contains("已确认取消")
+            && result.answer.contains("补充要求")
+    );
+    assert!(reopened.jobs(false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn chat_answers_only_the_current_plan_question_and_replays_its_receipt() {
     use kagent_core::agent::decision::{Proposal, Slot};
     const REPLY: &str = "00000000-0000-4000-8000-000000000002";

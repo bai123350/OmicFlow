@@ -1,4 +1,5 @@
 pub(crate) mod chat;
+pub(crate) mod control;
 pub(crate) mod decision;
 pub(crate) mod evidence;
 pub(crate) mod jobs;

@@ -72,6 +72,7 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
         "citation_count":source_urls(&claim.steps).len(),
         "approved":claim.state.approved,
         "answers":claim.state.answers,
+        "requirements":claim.requirements,
         "round":claim.state.rounds,
         "limit":claim.state.limit,
         "feedback":claim.state.detail,

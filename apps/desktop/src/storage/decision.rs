@@ -1,10 +1,6 @@
 //! Durable, task-scoped model calls. SQLite commits a charged round before the
 //! provider sees the request; a response must match the lease and its evidence.
-use super::{
-    chat::ChatStore,
-    jobs,
-    mixed::{self, MixedPlan},
-};
+use super::{chat::ChatStore, jobs, mixed};
 use crate::models::{catalog::ModelProvider, ModelSelection};
 use kagent_core::{
     agent::{
@@ -29,6 +25,7 @@ pub(crate) struct DecisionClaim {
     pub id: String,
     pub goal: String,
     pub topic: String,
+    pub requirements: Vec<String>,
     pub steps: Vec<MixedStep>,
     pub state: Checkpoint,
     pub selection: ModelSelection,
@@ -79,7 +76,7 @@ pub(super) fn create(
     Ok(())
 }
 
-fn read(conn: &Connection, id: &str) -> Result<Option<DecisionView>, String> {
+pub(super) fn read(conn: &Connection, id: &str) -> Result<Option<DecisionView>, String> {
     let row: Option<(i64, String, String, bool)> = conn.query_row(
         "SELECT revision,model,checkpoint,lease IS NOT NULL FROM research_decisions WHERE plan_id=?1",
         [id],
@@ -98,7 +95,7 @@ fn read(conn: &Connection, id: &str) -> Result<Option<DecisionView>, String> {
 
 // Every caller holds an immediate write transaction. Changing the revision
 // invalidates previous commands and tokens, including an outstanding model call.
-fn save(conn: &Connection, id: &str, view: &mut DecisionView) -> Result<(), String> {
+pub(super) fn save(conn: &Connection, id: &str, view: &mut DecisionView) -> Result<(), String> {
     conn.execute("UPDATE research_decisions SET revision=revision+1,model=?2,checkpoint=?3,lease=NULL,expires=0,dirty=1 WHERE plan_id=?1",
                  params![id,json(&view.model)?,json(&view.checkpoint)?]).map_err(db)?;
     view.revision += 1;
@@ -119,6 +116,7 @@ fn record_answer(
     expected: i64,
     answer: &str,
 ) -> Result<DecisionView, String> {
+    super::control::require_active(conn, id)?;
     let mut view = read(conn, id)?.ok_or("此研究计划尚未启用模型决策。")?;
     check_revision(view.revision, expected)?;
     if view.model.provider == ModelProvider::Local {
@@ -130,10 +128,11 @@ fn record_answer(
 }
 
 impl ChatStore {
+    #[cfg(test)]
     pub(crate) async fn mixed_plan_with_decision(
         &self,
         id: String,
-    ) -> Result<Option<(MixedPlan, Option<DecisionView>)>, String> {
+    ) -> Result<Option<(mixed::MixedPlan, Option<DecisionView>)>, String> {
         self.run(move |mut conn| {
             let tx = conn.transaction().map_err(db)?;
             let Some(plan) = mixed::read_plan(&tx, &id)? else {
@@ -165,8 +164,13 @@ impl ChatStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
+            super::control::require_active(&tx, &id)?;
             let plan = mixed::read_plan(&tx, &id)?.ok_or("找不到研究计划。")?;
-            let view = match read(&tx, &id)? {
+            let saved = read(&tx, &id)?;
+            if super::control::sealed("active", &plan, saved.as_ref()) {
+                return Err("已验收的任务已封存。".into());
+            }
+            let view = match saved {
                 Some(mut view) => {
                     check_revision(view.revision, expected)?;
                     if view.model != model || view.checkpoint.status == DecisionStatus::ModelError {
@@ -263,7 +267,8 @@ impl ChatStore {
 }
 
 const DUE: &str = "SELECT plan_id FROM research_decisions
-    WHERE json_extract(model,'$.provider')<>'local' AND (
+    WHERE plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')
+    AND json_extract(model,'$.provider')<>'local' AND (
         json_extract(checkpoint,'$.status')='ready' OR
         (lease IS NOT NULL AND expires<=unixepoch()) OR
         (dirty=1 AND json_extract(checkpoint,'$.status') IN ('waiting_evidence','completed'))
@@ -303,8 +308,10 @@ impl ChatStore {
                     params![id, json(&view.checkpoint)?],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 ).map_err(db)?;
+                let requirements = super::control::requirements(&tx, &id)?;
                 tx.commit().map_err(db)?;
                 return Ok(Some(DecisionClaim {
+                    requirements,
                     id, goal: plan.goal, topic: plan.topic,
                     evidence: evidence_key(&plan.steps), steps: plan.steps,
                     state: view.checkpoint, selection: view.model, revision, token,

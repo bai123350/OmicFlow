@@ -37,28 +37,32 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS desktop_research_settings (
     section TEXT PRIMARY KEY, settings TEXT NOT NULL
 )";
 
+pub(super) fn read<T: DeserializeOwned + Default>(
+    conn: &rusqlite::Connection,
+    section: &str,
+) -> Result<T, String> {
+    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT settings FROM desktop_research_settings WHERE section=?1",
+            [section],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match saved {
+        Some(value) => serde_json::from_str(&value)
+            .map_err(|_| "科研设置格式无效，可恢复此页默认设置。".into()),
+        None => Ok(T::default()),
+    }
+}
+
 impl ChatStore {
     pub(crate) async fn read_research_setting<T>(&self, section: &'static str) -> Result<T, String>
     where
         T: DeserializeOwned + Default + Send + 'static,
     {
-        self.run(move |conn| {
-            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
-            let saved: Option<String> = conn
-                .query_row(
-                    "SELECT settings FROM desktop_research_settings WHERE section=?1",
-                    [section],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            match saved {
-                Some(value) => serde_json::from_str(&value)
-                    .map_err(|_| "科研设置格式无效，可恢复此页默认设置。".into()),
-                None => Ok(T::default()),
-            }
-        })
-        .await
+        self.run(move |conn| read(&conn, section)).await
     }
 
     pub(crate) async fn write_research_setting<T>(

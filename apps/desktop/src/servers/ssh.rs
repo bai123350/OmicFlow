@@ -201,6 +201,56 @@ fn valid_binding(binding: &str) -> bool {
 
 pub struct SshTmux;
 
+pub async fn cancel(intent: &PersistedIntent<'_>) -> Result<(String, Option<i32>, String), String> {
+    if intent.kind != JobKind::MetricsSummary || !valid_binding(intent.fingerprint) {
+        return Err("缺少已绑定的研究作业，无法确认取消。".into());
+    }
+    let command = helper_command(
+        intent.operation.helper,
+        "cancel",
+        &[
+            intent.operation.id,
+            kind_arg(intent.kind),
+            intent.workdir,
+            intent.fingerprint,
+        ],
+    )?;
+    let data = read_ssh(intent.operation.host, &command, 32 * 1024).await?;
+    cancellation_result(&data, intent)
+}
+
+fn cancellation_result(
+    bytes: &[u8],
+    intent: &PersistedIntent<'_>,
+) -> Result<(String, Option<i32>, String), String> {
+    #[derive(Deserialize)]
+    struct Confirmation {
+        operation_id: String,
+        kind: String,
+        workdir: String,
+        binding: String,
+        phase: String,
+        exit_code: Option<i32>,
+        output: String,
+    }
+    let reply: Confirmation = serde_json::from_slice(bytes).map_err(|_| "取消回执格式无效。")?;
+    if reply.operation_id != intent.operation.id
+        || reply.workdir != intent.workdir
+        || reply.kind != kind_arg(intent.kind)
+        || reply.binding != intent.fingerprint
+    {
+        return Err("取消回执与原操作或目录绑定不符。".into());
+    }
+    let terminal = match (reply.phase.as_str(), reply.exit_code) {
+        ("pending", None) => return Err("已请求远端停止，等待原作业的终态回执。".into()),
+        ("fenced", None) | ("cancelled", Some(137 | 143)) => "cancelled",
+        ("succeeded", Some(0)) => "succeeded",
+        ("failed", Some(1..=255)) => "failed",
+        _ => return Err("取消回执的作业状态与退出码不一致。".into()),
+    };
+    Ok((terminal.into(), reply.exit_code, reply.output))
+}
+
 impl JobBackend for SshTmux {
     async fn dispatch(&self, intent: &PersistedIntent<'_>) -> Result<Receipt, DispatchError> {
         let operation = intent.operation;
@@ -379,6 +429,45 @@ mod tests {
         );
         for host in ["", "-oProxyCommand=x", "host with space", "a;b"] {
             assert!(ssh_args(host, "helper.py").is_err());
+        }
+    }
+
+    #[test]
+    fn cancellation_checks_the_original_binding_and_distinguishes_terminal_proof() {
+        let fingerprint = "a".repeat(64);
+        let intent = PersistedIntent {
+            operation: OperationRef {
+                id: "original",
+                host: "node-a",
+                helper: "helper.py",
+            },
+            kind: JobKind::MetricsSummary,
+            workdir: "/lab",
+            fingerprint: &fingerprint,
+        };
+        let mut response = serde_json::json!({"operation_id":"original", "kind":"metrics_summary",
+            "workdir":"/lab", "binding":fingerprint, "phase":"pending","exit_code":null, "output":""});
+        for (phase, code, state) in [
+            ("pending", None, None),
+            ("cancelled", Some(0), None),
+            ("fenced", Some(1), None),
+            ("cancelled", Some(143), Some("cancelled")),
+            ("fenced", None, Some("cancelled")),
+            ("succeeded", Some(0), Some("succeeded")),
+            ("failed", Some(1), Some("failed")),
+        ] {
+            response["phase"] = serde_json::json!(phase);
+            response["exit_code"] = serde_json::json!(code);
+            let reply = cancellation_result(&serde_json::to_vec(&response).unwrap(), &intent).ok();
+            assert_eq!(reply.as_ref().map(|r| r.0.as_str()), state);
+            if let Some((_, verified, _)) = reply {
+                assert_eq!(verified, code);
+            }
+        }
+        for field in ["operation_id", "kind", "workdir", "binding"] {
+            let mut mismatch = response.clone();
+            mismatch[field] = serde_json::json!("other");
+            assert!(cancellation_result(&serde_json::to_vec(&mismatch).unwrap(), &intent).is_err());
         }
     }
 

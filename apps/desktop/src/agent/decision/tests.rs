@@ -125,6 +125,16 @@ async fn clarification_switch_and_failed_artifact_preserve_evidence_and_rounds()
         .decision_select_model(ID.into(), answered.revision, model("planner-b"), 10)
         .await
         .unwrap();
+    reopened
+        .intervene(
+            ID.into(),
+            Some(0),
+            kagent_core::agent::intervention::ControlAction::Supplement,
+            "Report the original units".into(),
+            "00000000-0000-4000-8000-000000000099".into(),
+        )
+        .await
+        .unwrap();
     let remote = Witness::returning(json!({"action":"plan","steps":[2]}));
     run_one(&reopened, &remote).await;
     {
@@ -132,6 +142,10 @@ async fn clarification_switch_and_failed_artifact_preserve_evidence_and_rounds()
         assert_eq!(req[0].0, model("planner-b"));
         assert_eq!(req[0].1["answers"]["metric_definition"], "Macro-average");
         assert_eq!(req[0].1["citation_count"], 1);
+        assert_eq!(
+            req[0].1["requirements"],
+            json!(["Report the original units"])
+        );
     }
     assert!(reopened.decision_claim().await.unwrap().is_none());
     reopened

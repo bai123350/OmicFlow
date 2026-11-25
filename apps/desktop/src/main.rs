@@ -278,6 +278,7 @@ fn main() {
             chat_jobs,
             list_task_runs,
             agent::plans::research_plan,
+            agent::plans::control_research_plan,
             agent::plans::select_research_model,
             agent::plans::answer_research_question,
             agent::dispatcher::reports::task_replay,

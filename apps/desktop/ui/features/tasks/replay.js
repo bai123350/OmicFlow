@@ -7,6 +7,11 @@
   const summary = get("task-history-summary");
   const previous = get("task-history-prev");
   const next = get("task-history-next");
+  const composer = get("chat-form");
+  function fitAboveComposer() {
+    if (dialog.open) dialog.style.setProperty("--task-composer-top", composer.getBoundingClientRect().top + "px");
+  }
+  const layout = new ResizeObserver(fitAboveComposer);
   let task = null;
   let mixed = false;
   let timer;
@@ -64,9 +69,11 @@
   function showPlan(data) {
     summary.textContent = [data.goal || data.topic, data.phase + " · " + data.task_id, data.project].join("\n");
     window.OmicFlowDecisions.show(data, () => load(true));
+    window.OmicFlowIntervention.show(data, () => load(true));
+    window.OmicFlowProvenance.show(data);
     const labels = {literature:"本机书目检索", metrics:"远端实验指标", join:"汇总研究证据"};
     const states = {waiting:"等待", queued:"已排队", starting:"正在启动", running:"运行中",
-      unknown:"待核对", succeeded:"已完成", failed:"失败", blocked:"受阻"};
+      unknown:"待核对", succeeded:"已完成", failed:"失败", blocked:"受阻", cancelled:"已取消"};
     const timeline = element("ol", "");
     timeline.className = "task-timeline";
     for (const step of data.steps) {
@@ -77,7 +84,8 @@
       if (step.reason) row.append(element("small", step.reason));
       timeline.append(row);
     }
-    items.append(timeline, element("h3", "研究回执"), window.KagentChat.literatureAnswer(data.report, new Set(data.source_urls)));
+    items.append(timeline, element("h3", "研究回执"), window.KagentChat.literatureAnswer(
+      data.report, new Set(data.source_urls), window.OmicFlowProvenance.reportLinks(data)));
   }
 
   async function load(background = false) {
@@ -104,8 +112,8 @@
         const managed = data.decision && data.decision.model.provider !== "local";
         const deciding = managed && ["ready","thinking","waiting_evidence","needs_clarification"].includes(data.decision.status);
         const running = data.steps.some(step => (!managed || data.decision.approved.includes(step.ordinal)) &&
-          !["succeeded","failed","blocked"].includes(step.state));
-        if (deciding || running) {
+          !["succeeded","failed","blocked","cancelled"].includes(step.state));
+        if (data.control?.state === "cancelling" || (data.control?.state !== "cancelled" && (deciding || running))) {
           timer = setTimeout(() => { if (dialog.open) load(true); }, 4000);
         }
         return;
@@ -123,14 +131,24 @@
     }
   }
 
-  function openTask(id, isPlan = false) {
+  function hidePlan() {
     window.OmicFlowDecisions.hide();
+    window.OmicFlowIntervention.hide();
+    window.OmicFlowProvenance.hide();
+  }
+  function openTask(id, isPlan = false) {
+    hidePlan();
     if (dialog.open && !task) listPage = page;
     else if (!dialog.open) listPage = 1;
     task = id;
     mixed = isPlan;
     page = id ? 1 : listPage;
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      dialog.show();
+      layout.observe(composer);
+      window.addEventListener("resize", fitAboveComposer);
+      fitAboveComposer();
+    }
     load();
   }
 
@@ -140,8 +158,19 @@
   previous.addEventListener("click", () => { page--; load(); });
   next.addEventListener("click", () => { page++; load(); });
   get("task-history-close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", () => { if (!dialog.open) { ++request; clearTimeout(timer); window.OmicFlowDecisions.hide(); } });
+  dialog.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); dialog.close(); }
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    ++request;
+    clearTimeout(timer);
+    layout.disconnect();
+    window.removeEventListener("resize", fitAboveComposer);
+    hidePlan();
+  });
   function leave() { if (dialog.open) dialog.close(); }
+  document.addEventListener("kagent:task-receipt", () => { if (dialog.open && mixed) load(true); });
   document.addEventListener("kagent:workspace-left", leave);
   document.addEventListener("kagent:project-opened", leave);
   window.OmicFlowTasks = {open:openTask};

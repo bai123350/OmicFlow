@@ -354,6 +354,16 @@ impl Checkpoint {
         }
     }
 
+    pub fn supplement(&mut self) {
+        self.last_stall = None;
+        self.question = None;
+        if self.status == DecisionStatus::WaitingEvidence {
+            self.detail = "已记录补充要求，等待已放行步骤的证据。".into();
+        } else {
+            self.ready("研究要求已更新，请按新要求复核原有证据。");
+        }
+    }
+
     pub fn model_error(&mut self, message: String) {
         if self.status == DecisionStatus::Thinking {
             self.status = DecisionStatus::ModelError;

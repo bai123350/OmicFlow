@@ -32,70 +32,82 @@ fn cursor_json(cursor: &StreamCursor) -> Result<String, String> {
     serde_json::to_string(cursor).map_err(|e| e.to_string())
 }
 
+/// Read only from the caller's snapshot so evidence and the report share a revision.
+pub(super) fn read_cached(
+    conn: &rusqlite::Connection,
+    operation: &str,
+) -> Result<JobEvidence, String> {
+    let (state, code, reason): (String, Option<i32>, String) = conn
+        .query_row(
+            "SELECT state,exit_code,detail FROM jobs WHERE operation=?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("作业不存在，或其记录已清空。")?;
+    let (status, detail, dropped) = conn
+        .query_row(
+            "SELECT status,detail,dropped FROM job_log_progress WHERE operation=?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .unwrap_or_else(|| ("pending".into(), String::new(), 0));
+    let findings = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT stream,start_offset,end_offset,kind,excerpt
+                    FROM job_findings WHERE operation=?1 ORDER BY id",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([&operation], |row| {
+                Ok(Finding {
+                    stream: row.get(0)?,
+                    offset: row.get(1)?,
+                    end: row.get(2)?,
+                    kind: row.get(3)?,
+                    text: row.get(4)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?
+    };
+
+    if matches!(state.as_str(), "blocked" | "failed") && code.is_none() && findings.is_empty() {
+        return Ok(JobEvidence {
+            status: "unavailable".into(),
+            detail: reason,
+            dropped,
+            findings,
+        });
+    }
+    Ok(JobEvidence {
+        status,
+        detail,
+        dropped,
+        findings,
+    })
+}
+
 impl ChatStore {
     pub async fn job_evidence(&self, operation: String) -> Result<JobEvidence, String> {
         self.run(move |mut conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db_error)?;
-            let job: Option<(String, Option<i32>, String)> = tx
-                .query_row(
-                    "SELECT state,exit_code,detail FROM jobs WHERE operation=?1",
-                    [&operation],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()
-                .map_err(db_error)?;
-            let (state, code, reason) = job.ok_or("作业不存在，或其记录已清空。")?;
-            // A pre-dispatch rejection has no remote logs to observe.
-            if state == "blocked" || (state == "failed" && code.is_none()) {
-                return Ok(JobEvidence {
-                    status: "unavailable".into(),
-                    detail: format!("作业未启动。{reason}"),
-                    findings: Vec::new(),
-                    dropped: 0,
-                });
-            }
             tx.execute(
-                "INSERT OR IGNORE INTO job_log_progress(operation) VALUES (?1)",
+                "INSERT OR IGNORE INTO job_log_progress(operation)
+                        SELECT operation FROM jobs WHERE operation=?1",
                 [&operation],
             )
             .map_err(db_error)?;
-            let (status, detail, dropped) = tx
-                .query_row(
-                    "SELECT status,detail,dropped FROM job_log_progress WHERE operation=?1",
-                    [&operation],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(db_error)?;
-            let findings = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT stream,start_offset,end_offset,kind,excerpt
-                    FROM job_findings WHERE operation=?1 ORDER BY id",
-                    )
-                    .map_err(db_error)?;
-                let rows = stmt
-                    .query_map([&operation], |row| {
-                        Ok(Finding {
-                            stream: row.get(0)?,
-                            offset: row.get(1)?,
-                            end: row.get(2)?,
-                            kind: row.get(3)?,
-                            text: row.get(4)?,
-                        })
-                    })
-                    .map_err(db_error)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(db_error)?
-            };
+            let evidence = read_cached(&tx, &operation)?;
             tx.commit().map_err(db_error)?;
-            Ok(JobEvidence {
-                status,
-                detail,
-                dropped,
-                findings,
-            })
+            Ok(evidence)
         })
         .await
     }

@@ -1,7 +1,7 @@
 use super::service::DesktopAgent;
 use crate::{
     models::{self, catalog::ModelProvider, picker::ModelPicker, ModelSelection},
-    storage::{chat::ChatStore, decision::DecisionView},
+    storage::{chat::ChatStore, control::ControlView, decision::DecisionView},
 };
 use kagent_core::{
     agent::mixed::{self, MixedPlan, MixedStep},
@@ -96,17 +96,21 @@ pub(crate) struct PlanView {
     phase: &'static str,
     steps: Vec<MixedStep>,
     report: String,
+    report_sources: std::collections::BTreeMap<usize, usize>,
     source_urls: Vec<String>,
     decision: Option<DecisionView>,
+    control: ControlView,
+    provenance: Vec<super::provenance::StepProvenance>,
 }
 
 async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
-    let Some((plan, decision)) = store.mixed_plan_with_decision(id.into()).await? else {
+    let Some((plan, decision, control, logs)) = store.research_snapshot(id.into()).await? else {
         return Ok(None);
     };
     let collected = mixed::phase(&plan.steps);
     let mut phase = collected;
-    let mut report = mixed::report(id, &plan.topic, &plan.steps);
+    let (mut report, anchors) = mixed::report_with_sources(id, &plan.topic, &plan.steps);
+    let original_breaks = report.matches('\n').count();
     if let Some(d) = decision
         .as_ref()
         .filter(|d| d.model.provider != ModelProvider::Local)
@@ -118,8 +122,13 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         } else {
             state.status.label()
         };
+        let label = if control.state == "active" {
+            "科研决策"
+        } else {
+            "最近决策"
+        };
         let mut overview = format!(
-            "科研目标 · {}\n科研决策 · {phase}\n模型 {} · 已用 {} / {} 轮",
+            "科研目标 · {}\n{label} · {phase}\n模型 {} · 已用 {} / {} 轮",
             plan.goal,
             d.model.model.as_deref().unwrap_or_default(),
             state.rounds,
@@ -128,7 +137,11 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         if !state.detail.is_empty() && state.question.is_none() {
             overview.push_str(&format!("\n{}", state.detail));
         }
-        if let Some(question) = &state.question {
+        if let Some(question) = state
+            .question
+            .as_ref()
+            .filter(|_| control.state == "active")
+        {
             overview.push_str(&format!(
                 "\n待澄清 · {}\n在「研究计划」回答，或发送「回答澄清 {id} {}：你的回答」。",
                 question.question, d.revision
@@ -173,7 +186,42 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
             report = format!("{contract}\n\n{report}");
         }
     }
+    let required = decision
+        .as_ref()
+        .map_or(&[][..], |d| d.checkpoint.required_metrics.as_slice());
+    let provenance = super::provenance::build(&plan.steps, required, logs);
+    let control_label = match control.state.as_str() {
+        "paused" => Some("已暂停"),
+        "cancelling" => Some("取消待确认"),
+        "cancelled" => Some("已取消"),
+        _ => None,
+    };
+    if let Some(label) = control_label {
+        phase = label;
+    }
+    if !control.events.is_empty() {
+        let mut history = format!("任务干预 · 控制修订 {}\n", control.revision);
+        for event in &control.events {
+            let label = match event.action.as_str() {
+                "pause" => "暂停任务",
+                "resume" => "恢复任务",
+                "cancel" => "请求取消",
+                "supplement" => "补充要求",
+                "cancel_confirmed" => "已确认取消",
+                other => other,
+            };
+            history.push_str(&format!("#{} {label} {}\n", event.revision, event.text));
+        }
+        report = format!("当前任务 · {phase}\n{history}\n{report}");
+    }
     Ok(Some(PlanView {
+        report_sources: {
+            let prefix = report.matches('\n').count() - original_breaks;
+            anchors
+                .into_iter()
+                .map(|(line, ordinal)| (line + prefix, ordinal))
+                .collect()
+        },
         phase,
         report,
         source_urls: mixed::source_urls(&plan.steps),
@@ -183,7 +231,44 @@ async fn read(store: &ChatStore, id: &str) -> Result<Option<PlanView>, String> {
         project: plan.project,
         steps: plan.steps,
         decision,
+        control,
+        provenance,
     }))
+}
+
+pub(super) fn validate_control(text: &str) -> Result<(), String> {
+    if models::contains_provider_key(text) {
+        return Err("补充要求含有模型凭据，请移除后再提交。".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn control_research_plan(
+    task_id: String,
+    expected_revision: i64,
+    action: kagent_core::agent::intervention::ControlAction,
+    text: String,
+    request_id: String,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<ControlView, String> {
+    validate_control(&text)?;
+    store
+        .intervene(task_id, Some(expected_revision), action, text, request_id)
+        .await
+}
+
+pub(super) async fn trace(
+    store: &ChatStore,
+    id: &str,
+    step: Option<usize>,
+) -> Result<(String, Vec<String>), String> {
+    let plan = read(store, id).await?.ok_or("找不到该研究计划。")?;
+    let (evidence, sources) = super::provenance::trace(&plan.provenance, step)?;
+    Ok((
+        format!("任务溯源 · {id}\n当前状态 · {}\n\n{evidence}", plan.phase),
+        sources,
+    ))
 }
 
 #[tauri::command]

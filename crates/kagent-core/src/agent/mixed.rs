@@ -6,7 +6,8 @@ use std::{collections::HashSet, net::IpAddr};
 
 mod report;
 pub use report::{
-    has_evidence, phase, report, source_urls, verified_complete, verified_metric_labels,
+    has_evidence, phase, report, report_with_sources, source_urls, verified_complete,
+    verified_metric_labels,
 };
 #[cfg(test)]
 mod tests;
@@ -102,14 +103,7 @@ fn parse_arguments(arguments: &str, has_goal: bool) -> Result<MixedPlan, String>
             .and_then(|clause| clause.strip_prefix("指标"))
             .and_then(|tail| tail.trim_start().strip_prefix([':', '：']))
         {
-            for field in names.split([',', '，', '、']).map(str::trim) {
-                if field.is_empty() || field.chars().count() > 100 || required_metrics.len() >= 16 {
-                    return Err("请填写 1 至 16 个实验指标列名，以逗号分隔。".into());
-                }
-                if !required_metrics.iter().any(|name| name == field) {
-                    required_metrics.push(field.to_owned());
-                }
-            }
+            required_metrics = metric_names(names)?;
             clauses.next();
         }
     }
@@ -151,6 +145,22 @@ fn parse_arguments(arguments: &str, has_goal: bool) -> Result<MixedPlan, String>
         required_metrics,
         targets,
     })
+}
+
+pub(super) fn metric_names(names: &str) -> Result<Vec<String>, String> {
+    let mut metrics = Vec::new();
+    for field in names.split([',', '，', '、']).map(str::trim) {
+        if field.is_empty() || field.chars().count() > 100 || field.chars().any(char::is_control) {
+            return Err("请填写 1 至 16 个实验指标列名，以逗号分隔。".into());
+        }
+        if !metrics.iter().any(|name| name == field) {
+            if metrics.len() == 16 {
+                return Err("每项任务最多指定 16 个实验指标列名。".into());
+            }
+            metrics.push(field.to_owned());
+        }
+    }
+    Ok(metrics)
 }
 
 fn remote_host(alias: &str) -> bool {

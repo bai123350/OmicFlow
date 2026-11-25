@@ -214,6 +214,7 @@ impl ChatStore {
                 "SELECT s.*,p.topic,p.project FROM mixed_steps s JOIN mixed_plans p ON s.plan_id=p.id
                  WHERE s.kind<>'join' AND s.operation IS NULL AND s.state IN ('waiting','running')
                    AND s.next_poll<=unixepoch()
+                   AND s.plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')
                    AND (s.plan_id,s.ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps)
                    ORDER BY s.next_poll,s.rowid LIMIT 32",
             ).map_err(db_error)?;
@@ -240,6 +241,7 @@ impl ChatStore {
             conn.query_row(
                 "UPDATE mixed_steps SET state='running',lease=lower(hex(randomblob(16))),next_poll=unixepoch()+60
                  WHERE plan_id=?1 AND ordinal=?2 AND kind='literature' AND state IN ('waiting','running')
+                   AND plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')
                    AND next_poll<=unixepoch() AND (plan_id,ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps) RETURNING lease",
                 params![id, ordinal], |row| row.get(0),
             ).optional().map_err(db_error)
@@ -276,7 +278,8 @@ impl ChatStore {
         self.run(move |conn| {
             conn.execute(
                 "UPDATE mixed_steps SET reason=?1,next_poll=unixepoch()+15 WHERE plan_id=?2 AND ordinal=?3
-                 AND kind='metrics' AND operation IS NULL AND state='waiting'",
+                 AND kind='metrics' AND operation IS NULL AND state='waiting'
+                 AND plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')",
                 params![reason, id, ordinal],
             ).map_err(db_error)?;
             Ok(())
@@ -294,6 +297,7 @@ impl ChatStore {
             let branch: Option<(String, String, String)> = tx.query_row(
                 "UPDATE mixed_steps SET operation=lower(hex(randomblob(16))),reason=?1
                  WHERE plan_id=?2 AND ordinal=?3 AND kind='metrics' AND state='waiting' AND operation IS NULL
+                   AND plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')
                    AND host=?4 AND helper=?5 AND (plan_id,ordinal) IN (SELECT plan_id,ordinal FROM eligible_mixed_steps)
                    RETURNING operation,child_id,workdir",
                 params![binding.reason, id, ordinal, binding.host, binding.helper],

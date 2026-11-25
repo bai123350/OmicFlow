@@ -17,6 +17,7 @@
   let decision;
   let operation = 0;
   let busy = false;
+  let stopped = false;
   let saved = "";
   let questionKey = "";
   let optionList = "";
@@ -28,10 +29,10 @@
   function enable() {
     const retry = decision?.status === "model_error" && select.value === saved;
     save.textContent = retry ? "重试此模型" : "应用到此任务";
-    select.disabled = busy;
-    save.disabled = busy || !select.value || (!retry && select.value === saved);
-    field.disabled = busy;
-    send.disabled = busy || !field.value.trim();
+    select.disabled = busy || stopped;
+    save.disabled = busy || stopped || !select.value || (!retry && select.value === saved);
+    field.disabled = busy || stopped;
+    send.disabled = busy || stopped || !field.value.trim();
   }
   function hide() {
     ++operation;
@@ -47,6 +48,7 @@
     task = plan.task_id;
     refresh = reload;
     decision = plan.decision;
+    stopped = Boolean(plan.control && (plan.control.sealed || plan.control.state !== "active"));
     revision = decision?.revision || 0;
     const current = decision?.model || {provider:"local", model:null};
     const actual = modelKey(current);
@@ -74,7 +76,7 @@
     const nextQuestion = question ? JSON.stringify([revision, question.slot, question.question]) : "";
     if (nextQuestion !== questionKey) field.value = "";
     questionKey = nextQuestion;
-    answerForm.hidden = !question;
+    answerForm.hidden = !question || stopped;
     get("plan-question").textContent = question ? question.question : "";
     panel.hidden = false;
     enable();

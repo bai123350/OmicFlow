@@ -111,7 +111,7 @@ pub(super) fn insert_turn(
     Ok(())
 }
 
-fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
+pub(super) fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
     let kind = serde_json::from_str(&row.get::<_, String>("kind")?).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
     })?;
@@ -181,7 +181,8 @@ impl ChatStore {
             // A second observer may have seen no receipt while dispatch was in flight.
             conn.execute(
                 "UPDATE jobs SET state='failed', detail=?1, version=version+1
-                WHERE operation=?2 AND state IN ('starting','unknown')",
+                WHERE operation=?2 AND state IN ('starting','unknown')
+                AND operation NOT IN (SELECT operation FROM inactive_control_jobs WHERE state='cancelling')",
                 params![reason, operation],
             )
             .map_err(db_error)?;
@@ -310,6 +311,7 @@ impl ChatStore {
             let sql = if due_only {
                 "SELECT *,0 AS finding_count FROM parented_jobs WHERE state IN ('queued','starting','running','unknown') AND next_poll <= unixepoch()
                  AND (state<>'queued' OR operation IN (SELECT operation FROM claimable_jobs))
+                 AND operation NOT IN (SELECT operation FROM inactive_control_jobs c WHERE c.state IN ('cancelling','cancelled') OR parented_jobs.state='queued')
                  ORDER BY next_poll,seq LIMIT 32"
             } else {
                 "WITH visible AS (SELECT coalesce(parent_plan_id,task_id) AS visible_id,max(seq) AS newest
@@ -332,7 +334,8 @@ impl ChatStore {
             Ok(conn
                 .execute(
                     "UPDATE jobs SET state='starting',version=version+1,next_poll=unixepoch()+2
-             WHERE operation=?1 AND operation IN (SELECT operation FROM claimable_jobs)",
+             WHERE operation=?1 AND operation IN (SELECT operation FROM claimable_jobs)
+             AND operation NOT IN (SELECT operation FROM inactive_control_jobs)",
                     [operation],
                 )
                 .map_err(db_error)?
@@ -354,7 +357,8 @@ impl ChatStore {
             conn.execute(
                 "UPDATE jobs SET state=?1,detail=?2,output=COALESCE(?3,output),exit_code=?4,
                 version=version+1,next_poll=unixepoch()+?5 WHERE operation=?6 AND version=?7
-                AND state IN ('starting','running','unknown')",
+                AND state IN ('starting','running','unknown')
+                AND operation NOT IN (SELECT operation FROM inactive_control_jobs WHERE state='cancelling')",
                 params![
                     state,
                     detail,

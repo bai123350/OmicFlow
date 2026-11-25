@@ -294,7 +294,7 @@
     return null;
   }
 
-  function literatureAnswer(answer, verifiedUrls) {
+  function literatureAnswer(answer, verifiedUrls, decorateLine) {
     const body = element("div", "chat-body", "");
     const notice = element("p", "doi-notice", "");
     notice.setAttribute("role", "alert");
@@ -303,7 +303,7 @@
       if (index) body.append("\n");
       const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
       if (!doi) {
-        body.append(/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line);
+        body.append(decorateLine?.(line,index) ?? (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
         continue;
       }
       const button = element("button", "doi-source", doi);
@@ -748,6 +748,7 @@
       question.value = "";
       reviewLimit.value = "";
       document.dispatchEvent(new Event("kagent:history-updated"));
+      if (turn.action === "job_report") document.dispatchEvent(new Event("kagent:task-receipt"));
       refreshJobs();
       log.scrollTop = log.scrollHeight;
     } catch (reason) {

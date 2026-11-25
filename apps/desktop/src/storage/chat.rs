@@ -123,6 +123,7 @@ impl ChatStore {
             super::workflow_history::initialize(&mut conn)?;
             super::mixed::initialize(&mut conn)?;
             super::decision::initialize(&mut conn)?;
+            super::control::initialize(&mut conn)?;
             work(conn)
         })
         .await

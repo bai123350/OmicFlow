@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -53,6 +54,41 @@ def read_json(path):
 
 
 @contextmanager
+def start_lock(root):
+    with (root / ".start.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def cancellation_file(root, operation):
+    return root / (operation + ".cancel.json")
+
+
+def run_catalog(job_dir, request, cwd, out, err):
+    """Only this worker signals the foreground process it actually spawned."""
+    marker = cancellation_file(job_dir.parent, request["operation_id"])
+    with start_lock(job_dir.parent):
+        if marker.exists():
+            write_json(job_dir / "not-started.json", {"request_hash": request["request_hash"]})
+            return None, False
+        child = subprocess.Popen(request["argv"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+    with child:
+        while True:
+            try:
+                return child.wait(timeout=0.2), False
+            except subprocess.TimeoutExpired:
+                if marker.exists():
+                    child.terminate()
+                    try:
+                        code = child.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        code = child.wait()
+                    # A natural completion racing the signal keeps its real outcome.
+                    return code, code in (-signal.SIGTERM, -signal.SIGKILL)
+
+
+@contextmanager
 def bound_directory(path):
     # Read identity from the opened directory, not from a second resolution of
     # the input path. The worker can enter this exact inode using fchdir.
@@ -79,6 +115,7 @@ def worker(job_dir):
     request = read_json(job_dir / "request.json")
     # Even a second invocation of the internal entry point cannot start the job twice.
     (job_dir / "worker.claim").touch(mode=0o600, exist_ok=False)
+    cancelled = False
     with (job_dir / "stdout.log").open("ab") as out, (job_dir / "stderr.log").open("ab") as err, PaneDisplay(job_dir, request):
         try:
             cwd = request["workdir"]
@@ -88,11 +125,13 @@ def worker(job_dir):
                         raise ValueError("server or directory binding changed before execution")
                     os.fchdir(fd)
                 cwd = None  # The worker process now holds the verified directory as its cwd.
-            completed = subprocess.run(
-                request["argv"], cwd=cwd, stdin=subprocess.DEVNULL,
-                stdout=out, stderr=err, check=False,
-            )
-            status = completed.returncode
+            if "kind" in request:
+                status, cancelled = run_catalog(job_dir, request, cwd, out, err)
+                if status is None:
+                    return
+            else:
+                status = subprocess.run(request["argv"], cwd=cwd, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=err, check=False).returncode
         except (OSError, ValueError) as exc:
             err.write(f"Cannot start job: {exc}\n".encode("utf-8", errors="replace"))
             status = 127 if isinstance(exc, FileNotFoundError) else 126
@@ -105,6 +144,7 @@ def worker(job_dir):
         "operation_id": request["operation_id"],
         "request_hash": request["request_hash"],
         "exit_code": status if status >= 0 else 128 - status,
+        "cancelled": cancelled,
         "stdout_size": stdout_size,
         "stderr_size": stderr_size,
     })
@@ -121,8 +161,10 @@ def start(operation_id, workdir, argv=None, *, kind=None, expected=None):
     session = "kagent-" + operation_id
     # Keep duplicate starts from observing the gap between mkdir and request publication.
     # This lock is held for tmux startup only, never for the lifetime of the command.
-    with (root / ".start.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with start_lock(root):
+        if cancellation_file(root, operation_id).exists():
+            # May race a dispatch whose SSH client timed out. The ID is sealed.
+            raise ValueError("operation has a cancellation record; query the original receipt")
         if kind is not None:
             if job_dir.exists():
                 # A prior start may have run even when its reply never arrived.
@@ -172,6 +214,54 @@ def start(operation_id, workdir, argv=None, *, kind=None, expected=None):
             "operation_id": operation_id, "session": session, "pane_id": launched.stdout.strip(),
         })
     return {"operation_id": operation_id, "session": session, "reused": False}
+
+
+def session_present(operation):
+    probe = tmux_query("list-sessions", "-F", "#{session_name}")
+    if probe.returncode:
+        if no_server(probe):
+            return False
+        raise ValueError("cannot verify the private tmux server")
+    return ("kagent-" + operation).encode() in probe.stdout.splitlines()
+
+
+def cancel(operation, kind, workdir, binding):
+    from kagent_follow import _request, status
+    root = state_root()
+    job_dir = root / operation
+    marker = cancellation_file(root, operation)
+    expected = {"operation_id": operation, "kind": kind, "workdir": workdir, "binding": binding}
+    reply = dict(expected, phase="pending", exit_code=None, output="")
+    if kind != "metrics_summary" or not re.fullmatch("[a-f0-9]{64}", binding):
+        raise ValueError("invalid research cancellation binding")
+    with start_lock(root):
+        recorded_marker = read_json(marker) if marker.exists() else None
+        if recorded_marker is not None and any(recorded_marker.get(k) != v for k, v in expected.items()):
+            raise ValueError("cancellation belongs to a different request")
+        if not job_dir.exists():
+            if recorded_marker and recorded_marker["registered"]:
+                return reply  # A previously observed request has gone missing. Its outcome is unknown.
+            with bound_directory(workdir) as (_, _, actual):
+                if binding != actual or session_present(operation):
+                    raise ValueError("cannot confirm the original host, directory and inactive session")
+            if recorded_marker is None:
+                write_json(marker, dict(expected, registered=False))
+            return dict(reply, phase="fenced")
+        request = _request(job_dir)
+        if (request.get("kind"), request.get("requested_workdir"), request.get("binding")) != (kind, workdir, binding):
+            raise ValueError("operation belongs to a different research binding")
+        observation = status(job_dir)
+        if observation["phase"] in ("succeeded", "failed", "cancelled"):
+            if observation["phase"] == "cancelled" and session_present(operation):
+                return reply
+            return dict(reply, **{k: observation[k] for k in ("phase", "exit_code", "output")})
+        if recorded_marker is None:
+            write_json(marker, dict(expected, registered=True))
+        skipped = job_dir / "not-started.json"
+        if skipped.exists() and read_json(skipped).get("request_hash") == request["request_hash"] and not session_present(operation):
+            return dict(reply, phase="fenced")
+        # A missing receipt or vanished session alone cannot confirm a stop.
+        return reply
 
 
 def live_terminals(root):
@@ -269,6 +359,8 @@ def main(args):
         reply = start(check_id(args[1]), args[3], kind=args[2], expected=args[4])
         reply.setdefault("result", "accepted")
         print(json.dumps(reply), flush=True)
+    elif len(args) == 5 and args[0] == "cancel":
+        print(json.dumps(cancel(check_id(args[1]), *args[2:])), flush=True)
     elif len(args) == 2 and args[0] == "status":
         from kagent_follow import status
         print(json.dumps(status(state_root() / check_id(args[1]))), flush=True)
@@ -288,7 +380,7 @@ def main(args):
     elif len(args) == 2 and args[0] == "_worker":
         worker(Path(args[1]))
     else:
-        raise ValueError("usage: terminals | preflight KIND DIR | dispatch OP KIND DIR BINDING | status OP | "
+        raise ValueError("usage: terminals | preflight KIND DIR | dispatch/cancel OP KIND DIR BINDING | status OP | "
                          "start OP ABS_WORKDIR PROGRAM [ARG...] | follow OP [OUT_OFFSET ERR_OFFSET] | "
                          "events OP OUT_OFFSET ERR_OFFSET")
 

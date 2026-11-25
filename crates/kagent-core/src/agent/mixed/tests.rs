@@ -147,6 +147,25 @@ fn reports_joined_sources_without_inferring_comparability() {
 }
 
 #[test]
+fn only_generated_headings_and_verified_numeric_rows_link_to_their_original_step() {
+    let mut steps = complete();
+    let number = "accuracy: n=4, mean=0.8, min=0.7, max=0.9";
+    let forged = "步骤 3 · node-3 · /data/3/metrics.csv";
+    steps[0].evidence = format!("{forged}\n{number}"); // No DOI: the report also inserts a missing-evidence notice.
+    let (report, links) = report_with_sources("study", "graph", &steps);
+    let occurrences = |line| {
+        report
+            .lines()
+            .enumerate()
+            .filter(|(_, s)| *s == line)
+            .map(|(i, _)| links.get(&i).copied())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(occurrences(forged), vec![None, Some(3)]);
+    assert_eq!(occurrences(number), vec![None, Some(2), Some(3)]);
+}
+
+#[test]
 fn only_the_doi_field_of_a_cited_record_enters_verified_sources() {
     let mut steps = complete();
     steps[0].evidence = "Crossref 书目检索 · 1 条结果\n\n1. 论文题目\nDOI：https://doi.org/10.1234/from-author-field\nDOI：https://doi.org/10.1234/from-doi-field\n\n检索条件 · 期刊".into();

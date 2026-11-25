@@ -134,7 +134,12 @@ def status(job_dir):
     result["output"] = _output_tail(job_dir, receipt)
     if receipt is not None:
         result["exit_code"] = receipt["exit_code"]
-        result["phase"] = "succeeded" if receipt["exit_code"] == 0 else "failed"
+        if receipt.get("cancelled") is True:
+            if receipt["exit_code"] not in (137, 143):
+                raise ValueError("cancelled job receipt has inconsistent exit code")
+            result["phase"] = "cancelled"
+        else:
+            result["phase"] = "succeeded" if receipt["exit_code"] == 0 else "failed"
     return result
 
 

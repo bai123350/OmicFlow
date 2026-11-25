@@ -67,6 +67,14 @@ impl AgentServices for DesktopAgent<'_> {
         local::handle(question, self.store, self.console).await
     }
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
+        if let Some(query) = kagent_core::agent::intervention::trace_query(question) {
+            let (task, step) = query?;
+            let (revision, mut chat) = self.store.load().await?;
+            let (report, sources) = super::plans::trace(self.store, task, step).await?;
+            let turn = chat.record_plan_report(question, report, sources);
+            self.store.save(revision, chat).await?;
+            return Ok(Some(turn));
+        }
         if diagnosis::is_diagnosis(question) {
             return diagnosis::diagnose(question, self.store).await.map(Some);
         }
@@ -97,6 +105,24 @@ impl AgentServices for DesktopAgent<'_> {
                 task.into(),
                 revision,
                 answer.into(),
+                question.into(),
+                request.into(),
+            )
+            .await
+    }
+    async fn intervene(
+        &self,
+        command: kagent_core::agent::intervention::Intervention<'_>,
+        question: &str,
+        request: &str,
+    ) -> Result<ChatTurn, String> {
+        super::plans::validate_control(command.text)?;
+        self.store
+            .intervene_chat(
+                command.task.into(),
+                command.revision,
+                command.action,
+                command.text.into(),
                 question.into(),
                 request.into(),
             )

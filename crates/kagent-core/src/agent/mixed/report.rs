@@ -1,5 +1,5 @@
 use super::MixedStep;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 fn doi_urls(step: &MixedStep) -> impl Iterator<Item = &str> {
@@ -213,11 +213,24 @@ fn state_label(state: &str) -> &'static str {
 
 /// Report the original evidence for each bound step, even when another branch is offline.
 pub fn report(task_id: &str, query: &str, steps: &[MixedStep]) -> String {
+    report_with_sources(task_id, query, steps).0
+}
+
+/// Bind generated headings and verified numeric lines to their original branch
+/// while assembling the report. Free text cannot introduce a provenance link.
+pub fn report_with_sources(
+    task_id: &str,
+    query: &str,
+    steps: &[MixedStep],
+) -> (String, BTreeMap<usize, usize>) {
     let mut text = format!(
         "跨节点研究 · {task_id}\n{query}\n证据采集 · {}",
         phase(steps)
     );
+    let mut anchors = BTreeMap::new();
+    let mut line = text.matches('\n').count();
     for step in steps {
+        let start = text.len();
         match step.kind.as_str() {
             "literature" => {
                 write!(text, "\n\n步骤 {} · 本机书目 · Crossref", step.ordinal).unwrap()
@@ -240,11 +253,23 @@ pub fn report(task_id: &str, query: &str, steps: &[MixedStep]) -> String {
             }
             _ => continue,
         }
+        anchors.insert(line + 2, step.ordinal);
         write!(text, "\n{}", state_label(&step.state)).unwrap();
         if !step.reason.is_empty() {
             write!(text, " · {}", step.reason).unwrap();
         }
         if !step.evidence.is_empty() {
+            if let Some(fields) = verified_metric_labels(step) {
+                let evidence_line = line + text[start..].matches('\n').count() + 1;
+                for (n, row) in step.evidence.lines().enumerate() {
+                    if row
+                        .rsplit_once(": n=")
+                        .is_some_and(|(label, _)| fields.contains(label))
+                    {
+                        anchors.insert(evidence_line + n, step.ordinal);
+                    }
+                }
+            }
             write!(text, "\n{}", step.evidence.trim_end()).unwrap();
         }
         if step.state == "succeeded" && !has_evidence(step) {
@@ -254,9 +279,10 @@ pub fn report(task_id: &str, query: &str, steps: &[MixedStep]) -> String {
                 "\n待补证 · 核对原作业的完整指标输出和退出回执。"
             });
         }
+        line += text[start..].matches('\n').count();
     }
     if steps.iter().filter(|step| step.kind == "metrics").count() > 1 {
         text.push_str("\n\n跨机比较待核实。请先核对各实验的数据集、划分、指标单位和平均方式。");
     }
-    text
+    (text, anchors)
 }

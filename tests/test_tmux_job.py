@@ -26,6 +26,7 @@ class TmuxJobTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         base = Path(temporary.name)
         self.work = base / "papers and notes"
+        self.helper = HELPER
         self.work.mkdir()
         sockets = base / "sockets"
         sockets.mkdir(mode=0o700)
@@ -96,7 +97,7 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual(self.tmux("has-session", "-t", "=" + self.control).returncode, 0)
 
     def catalog(self, *args, check=True):
-        return subprocess.run([sys.executable, "-B", str(HELPER), *map(str, args)],
+        return subprocess.run([sys.executable, "-B", str(self.helper), *map(str, args)],
                               env=self.env, capture_output=True, text=True, timeout=TIMEOUT, check=check)
 
     def test_metrics_job_runs_on_experiment_data_and_closes_its_session(self):
@@ -118,6 +119,8 @@ class TmuxJobTest(unittest.TestCase):
         self.follow()
         result = json.loads(self.catalog("status", self.op).stdout)
         self.assertEqual((result["phase"], result["exit_code"]), ("succeeded", 0))
+        completed = json.loads(self.catalog("cancel", self.op, "metrics_summary", self.work, checked["binding"]).stdout)
+        self.assertEqual((completed["phase"], completed["output"]), ("succeeded", result["output"]))
         self.assertIn("accuracy: n=2, mean=0.75, min=0.5, max=1", result["output"])
         self.assertIn("loss: n=1, mean=0.25", result["output"])
         self.assertIn("run", result["output"])
@@ -135,6 +138,55 @@ class TmuxJobTest(unittest.TestCase):
         self.assertEqual(terminal["exit_code"], result["exit_code"])
         self.assertIn("[stderr]", terminal["screen"])
         self.assertIn("kagent_metrics.py", terminal["command"])
+
+    def test_cancel_fences_a_late_dispatch_without_creating_a_session(self):
+        (self.work / "metrics.csv").write_text("accuracy\n1\n", encoding="utf-8")
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+        args = [self.op, "metrics_summary", self.work, binding]
+        bad = self.catalog("cancel", *args[:-1], "a"*64, check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        first = json.loads(self.catalog("cancel", *args).stdout)
+        self.assertEqual((first["phase"], first["exit_code"]), ("fenced", None))
+        self.assertEqual(first, json.loads(self.catalog("cancel", *args).stdout))
+        self.assertNotEqual(self.catalog("dispatch", *args, check=False).returncode, 0)
+        self.assertFalse((Path(self.env["KAGENT_STATE_DIR"]) / self.op).exists())
+        self.assert_job_closed()
+
+    def test_cancel_stops_only_the_bound_foreground_job_and_retains_logs(self):
+        (self.work / "metrics.csv").write_text("accuracy\n1\n", encoding="utf-8")
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+        # Slow catalog fixture keeps the real tmux worker and on-disk protocol.
+        helper_dir = self.work.parent / "helper"
+        shutil.copytree(HELPER.parent, helper_dir)
+        self.helper = helper_dir / HELPER.name
+        (helper_dir / "kagent_metrics.py").write_text(
+            "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('calculating', flush=True)\ntime.sleep(120)\n", encoding="utf-8")
+        args = [self.op, "metrics_summary", self.work, binding]
+        self.catalog("dispatch", *args)
+        job_dir = Path(self.env["KAGENT_STATE_DIR"]) / self.op
+        deadline = time.monotonic() + TIMEOUT
+        while b"calculating" not in (job_dir / "stdout.log").read_bytes():
+            self.assertLess(time.monotonic(), deadline, "worker did not start")
+            time.sleep(.05)
+        self.assertNotEqual(self.catalog("cancel", *args[:-1], "0"*64, check=False).returncode, 0)
+        first = json.loads(self.catalog("cancel", *args).stdout)
+        self.assertEqual((first["phase"], first["exit_code"]), ("pending", None))
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            final = json.loads(self.catalog("cancel", *args).stdout)
+            if final["phase"] != "pending":
+                break
+            self.assertLess(time.monotonic(), deadline, "remote stop never confirmed")
+        self.assertEqual((final["phase"], final["exit_code"]), ("cancelled", 137))
+        self.assertIn("calculating", final["output"])
+        self.assertEqual(json.loads(self.catalog("cancel", *args).stdout), final)
+        self.assertEqual(json.loads(self.catalog("status", self.op).stdout)["phase"], "cancelled")
+        self.assert_job_closed()
+        (job_dir / "receipt.json").unlink()
+        self.assertEqual(json.loads(self.catalog("cancel", *args).stdout)["phase"], "pending")
+        job_dir.rename(job_dir.with_name(self.op + "-misplaced"))
+        self.assertEqual(json.loads(self.catalog("cancel", *args).stdout)["phase"], "pending")
 
     def test_completed_terminal_uses_named_receipt_after_tmux_exit(self):
         for i in range(80):

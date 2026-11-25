@@ -48,6 +48,12 @@ pub trait AgentServices: Sync {
         question: &str,
         request: &str,
     ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
+    fn intervene(
+        &self,
+        command: super::intervention::Intervention<'_>,
+        question: &str,
+        request: &str,
+    ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
     fn dispatch(
         &self,
         id: &str,
@@ -61,7 +67,7 @@ pub trait AgentServices: Sync {
     ) -> impl Future<Output = Result<Option<(Plan, AgentRun)>, String>> + Send;
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -80,6 +86,13 @@ pub async fn respond(
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
     let question = validate_question(question)?;
+    if let Some(command) = super::intervention::parse(question) {
+        let command = command?;
+        let id = request_id
+            .filter(|id| valid_id(id))
+            .ok_or("任务干预需要有效的请求编号，请重新发送。")?;
+        return services.intervene(command, question, id).await;
+    }
     if let Some(rest) = question
         .strip_prefix("回答澄清")
         .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))

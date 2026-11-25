@@ -282,28 +282,57 @@ async fn advance(
     }
 }
 
+async fn cancel_job(store: ChatStore, job: Job) -> Result<(), String> {
+    use kagent_core::agent::execution::{OperationRef, PersistedIntent};
+    let intent = PersistedIntent {
+        operation: OperationRef {
+            id: &job.operation,
+            host: &job.host,
+            helper: &job.helper,
+        },
+        kind: job.kind,
+        workdir: &job.workdir,
+        fingerprint: &job.fingerprint,
+    };
+    let outcome = ssh::cancel(&intent).await;
+    store.cancel_observation(job, outcome).await
+}
+
+async fn advance_due(store: &ChatStore) -> Result<(), String> {
+    let jobs = store.jobs(true).await?;
+    let cancelling = store.pending_cancellations().await?;
+    let mut pending = cancelling
+        .into_iter()
+        .map(|j| (true, j))
+        .chain(jobs.into_iter().map(|j| (false, j)));
+    let mut tasks = JoinSet::new();
+    loop {
+        while tasks.len() < 8 {
+            let Some((cancel, job)) = pending.next() else {
+                break;
+            };
+            let store = store.clone();
+            tasks.spawn(async move {
+                if cancel {
+                    cancel_job(store, job).await
+                } else {
+                    advance(store, job, &ssh::SshTmux).await
+                }
+            });
+        }
+        match tasks.join_next().await {
+            Some(Ok(Ok(()))) => (),
+            Some(Ok(Err(e))) => eprintln!("更新作业记录失败：{e}"),
+            Some(Err(e)) => eprintln!("作业观察中断：{e}"),
+            None => return Ok(()),
+        }
+    }
+}
+
 pub async fn run_worker(store: ChatStore) {
     loop {
-        match store.jobs(true).await {
-            Ok(jobs) => {
-                let mut tasks = JoinSet::new();
-                let mut pending = jobs.into_iter();
-                loop {
-                    while tasks.len() < 8 {
-                        let Some(job) = pending.next() else {
-                            break;
-                        };
-                        tasks.spawn(advance(store.clone(), job, &ssh::SshTmux));
-                    }
-                    match tasks.join_next().await {
-                        Some(Ok(Ok(()))) => (),
-                        Some(Ok(Err(e))) => eprintln!("更新作业记录失败：{e}"),
-                        Some(Err(e)) => eprintln!("作业观察中断：{e}"),
-                        None => break,
-                    }
-                }
-            }
-            Err(e) => eprintln!("读取作业队列失败：{e}"),
+        if let Err(e) = advance_due(&store).await {
+            eprintln!("读取作业队列失败：{e}");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

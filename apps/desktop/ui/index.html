@@ -16,6 +16,8 @@
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/agent-run.js" defer></script>
   <script src="features/tasks/decision.js" defer></script>
+  <script src="features/tasks/intervention.js" defer></script>
+  <script src="features/tasks/provenance.js" defer></script>
   <script src="features/tasks/replay.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
@@ -100,6 +102,30 @@
     </header>
     <div id="task-history-scroll">
       <p id="task-history-summary" role="status"></p>
+      <section id="plan-control" aria-labelledby="plan-control-title" hidden>
+        <header><h3 id="plan-control-title">任务控制</h3><strong id="plan-control-state" role="status"></strong></header>
+        <p id="plan-control-detail" hidden></p>
+        <div class="plan-actions">
+          <button type="button" id="plan-pause">暂停任务</button>
+          <button type="button" id="plan-resume" hidden>恢复任务</button>
+          <button type="button" id="plan-cancel" aria-expanded="false" aria-controls="plan-cancel-review">取消任务</button>
+        </div>
+        <div id="plan-cancel-review" hidden>
+          <p>取消后无法恢复。已启动的远端作业会按操作编号请求停止，已取得的证据可以继续查看。</p>
+          <button type="button" id="plan-cancel-confirm">确认取消任务</button>
+          <button type="button" id="plan-cancel-back">返回</button>
+        </div>
+        <details id="plan-note-box">
+          <summary>补充研究要求</summary>
+          <form id="plan-note-form">
+            <label for="plan-note">本任务新增的研究条件</label>
+            <textarea id="plan-note" rows="2" placeholder="指标：F1 或补充研究说明" required></textarea>
+            <button type="submit" id="plan-note-send">保存要求</button>
+          </form>
+        </details>
+        <details id="plan-audit" hidden><summary>干预记录</summary><ol id="plan-audit-events"></ol></details>
+        <p id="plan-control-error" role="alert" hidden></p>
+      </section>
       <section id="plan-decisions" hidden aria-labelledby="plan-decision-title">
         <header><h3 id="plan-decision-title">科研决策</h3><span id="plan-rounds"></span></header>
         <p id="plan-decision-state"></p>
@@ -118,6 +144,10 @@
         <p id="plan-decision-error" role="alert" hidden></p>
       </section>
       <div id="task-history-items"></div>
+      <section id="plan-sources" hidden aria-labelledby="plan-sources-title">
+        <h3 id="plan-sources-title">报告溯源</h3>
+        <div id="plan-source-items"></div>
+      </section>
     </div>
     <footer>
       <button id="task-history-back" type="button" hidden>返回列表</button>

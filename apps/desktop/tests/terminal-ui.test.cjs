@@ -205,7 +205,7 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
-    if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model"].includes(name)) {
+    if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model","control_research_plan"].includes(name)) {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
     if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
@@ -432,7 +432,7 @@ async function exercise() {
         }
       }
       check(bottom - top + 1 >= parseFloat(style.lineHeight),
-        `each SSH card should expose a terminal line (${bottom-top}px visible on ${host.getAttribute("aria-label")})`);
+        `each SSH card should expose a terminal line (${bottom-top}px visible on ${host.getAttribute("aria-label")}, viewport ${innerWidth}×${innerHeight}, screen top=${rect.top} height=${rect.height} client=${screen.clientHeight} scroll=${screen.scrollWidth}×${screen.scrollHeight}, terminal bottom=${host.getBoundingClientRect().bottom}, chat top=${document.querySelector("#chat-dock").getBoundingClientRect().top})`);
     }
     const details = b.querySelector(".resources");
     const context = b.querySelector(".terminal-context");
@@ -1391,18 +1391,35 @@ async function exerciseChat() {
   const planRead = window.replayReads.shift();
   check(planRead.name === "research_plan" && planRead.taskId === "research-one", "select mixed research by its parent identity");
   const validDoi = "https://doi.org/10.1234/paper";
+  const metricLine = "accuracy: n=2, mean=0.85, min=0.8, max=0.9";
   const planFixture = {goal:"比较图学习实验",topic:"图学习",phase:"等待澄清",task_id:"research-one",project:"project A",
+    control:{revision:0,state:"active",events:[]}, provenance:[{ordinal:2,kind:"metrics",host:"node-a",workdir:"/<img>",
+      operation:"op-a",exit_code:0,verified:false,checks:[{label:"缺少 F1",verified:false}],evidence:metricLine,
+      log_status:"tracking",dropped:2,findings:[{kind:"diagnostic",stream:"stderr",offset:1,end:9,excerpt:"<img>error"}]}],
     decision:{model:{provider:"custom",model:"planner"},revision:4,rounds:2,limit:9,status:"needs_clarification",
       approved:[1],detail:"请核对指标",question:{slot:"unit",question:"指标单位是什么？"}},steps:[
     {ordinal:1,kind:"literature",state:"succeeded",dependencies:[]},
     {ordinal:2,kind:"metrics",state:"waiting",host:"node-a",workdir:"/<img>",reason:"等待主机",dependencies:[]},
     {ordinal:3,kind:"join",state:"waiting",dependencies:[1,2]}
-  ],report:"书目\nDOI：" + validDoi + "\n实验日志\nDOI：https://doi.org/10.1234/untrusted",source_urls:[validDoi]};
+  ],report:"书目\nDOI：" + validDoi + "\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine +
+      "\nDOI：https://doi.org/10.1234/untrusted\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine,
+      report_sources:{2:2,3:2},source_urls:[validDoi]};
   planRead.resolve(planFixture);
   await settle();
   check(items.textContent.includes("依赖步骤 1、2") && items.textContent.includes("node-a") && !items.querySelector("img") &&
     items.querySelectorAll(".doi-source").length === 1 && sel("#task-history-next").hidden,
     "show bound branches and verified literature separately from untrusted metrics");
+  const metricSource = sel("#plan-source-2");
+  check(items.querySelectorAll(".plan-source-link").length === 2,
+    "copied step headings and identical numeric lines inside untrusted output are never report references");
+  [...items.querySelectorAll(".plan-source-link")].find(button => button.textContent === metricLine).click();
+  check(metricSource.open && metricSource.textContent.includes("op-a") && metricSource.textContent.includes("待核验 · 缺少 F1") &&
+    metricSource.textContent.includes("<img>error") && !metricSource.querySelector("img") && metricSource.textContent.includes("[1, 9)") &&
+    metricSource.textContent.includes("中段省略 2 条"), "a reported measurement opens its own receipt, original fields, log offsets and verification checklist");
+  input.focus();
+  const composeBox = input.getBoundingClientRect();
+  check(document.activeElement === input && historyDialog.getBoundingClientRect().bottom <= composeBox.top + 1,
+    "the open task inspector leaves the live chat composer interactive");
   const answerField = sel("#plan-answer");
   check(sel("#plan-rounds").textContent.includes("2 / 9") && sel("#plan-question").textContent === "指标单位是什么？",
     "show the persisted round budget and the current research question");
@@ -1419,6 +1436,56 @@ async function exerciseChat() {
   const answered = {...planFixture, decision:{...planFixture.decision,revision:5,status:"ready",question:null}};
   window.replayReads.shift().resolve(answered); await settle();
   check(sel("#plan-answer-form").hidden && answerField.value === "", "close the answered question after its receipt");
+  const pause = sel("#plan-pause");
+  async function readUpdatedPlan(request, plan) {
+    request.resolve(); await settle();
+    window.replayReads.shift().resolve(plan); await settle();
+  }
+  pause.click();
+  const pauseRequest = window.replayReads.shift();
+  check(pauseRequest.name === "control_research_plan" && pauseRequest.taskId === "research-one" &&
+    pauseRequest.expectedRevision === 0 && pauseRequest.action === "pause" && /^[\da-f-]{36}$/i.test(pauseRequest.requestId),
+    "pause uses the intervention revision, independently of model decisions");
+  const paused = {...answered,control:{state:"paused",revision:1,events:[{revision:1,action:"pause",text:"",at_ms:0}]}};
+  await readUpdatedPlan(pauseRequest,paused);
+  check(!sel("#plan-resume").hidden && pause.hidden && sel("#plan-control-state").textContent === "已暂停" && metricSource.open,
+    "a paused task retains expanded sources and offers resume");
+  const note = sel("#plan-note");
+  sel("#plan-note-box").open = true;
+  note.value = "仅使用测试集 <img>"; note.dispatchEvent(new Event("input"));
+  sel("#plan-note-form").requestSubmit();
+  const supplement = window.replayReads.shift();
+  check(supplement.expectedRevision === 1 && supplement.action === "supplement" && supplement.text === note.value,
+    "supplement carries the current task conditions");
+  supplement.reject("连接中断"); await settle();
+  window.replayReads.shift().resolve(paused); await settle();
+  check(!sel("#plan-control-error").hidden && note.value === supplement.text, "an ambiguous response preserves the editable note");
+  sel("#plan-note-form").requestSubmit();
+  const retryNote = window.replayReads.shift();
+  check(retryNote.requestId === supplement.requestId, "retrying an identical supplement reuses its mutation identity");
+  const withNote = {...answered,control:{state:"paused",revision:2,events:[...paused.control.events,
+    {revision:2,action:"supplement",text:supplement.text,at_ms:100}]}};
+  await readUpdatedPlan(retryNote,withNote);
+  check(sel("#plan-audit").textContent.includes(supplement.text) && !sel("#plan-audit").querySelector("img") && note.value === "",
+    "the persisted intervention ledger renders the exact supplied text safely");
+  sel("#plan-resume").click();
+  const resumed = {...withNote,control:{...withNote.control,state:"active",revision:3}};
+  const resume = window.replayReads.shift();
+  check(resume.action === "resume" && resume.expectedRevision === 2, "resume the same persisted plan revision");
+  await readUpdatedPlan(resume,resumed);
+  type("任务结果 research-one");
+  sel("#chat-send").click();
+  const ongoingChat = window.chatRequests.shift();
+  check(ongoingChat.question === "任务结果 research-one" && historyDialog.open,
+    "chat can send a task command while the research inspector stays open");
+  ongoingChat.complete({user:ongoingChat.question,answer:"实验待核验",action:"job_report",mode:"local",evidence:[]});
+  await settle();
+  const chatRefresh = window.replayReads.shift();
+  check(chatRefresh.name === "research_plan" && chatRefresh.taskId === "research-one", "a chat receipt refreshes the inspected plan immediately");
+  const jobsAfterChat = window.jobChecks.shift();
+  check(jobsAfterChat, "the task query also refreshes the live job list");
+  jobsAfterChat.resolve([task,peer,followup]);
+  chatRefresh.resolve(resumed); await settle();
   const taskModel = sel("#plan-model");
   taskModel.value = Array.from(taskModel.options).find(option => JSON.parse(option.value).provider === "local").value;
   taskModel.dispatchEvent(new Event("change"));
@@ -1426,6 +1493,25 @@ async function exerciseChat() {
   const switchModel = window.replayReads.shift();
   check(switchModel.name === "select_research_model" && switchModel.taskId === "research-one" &&
     switchModel.expectedRevision === 5 && switchModel.selection.provider === "local", "switch the selected task's model at its current revision");
+  sel("#plan-cancel").click();
+  check(!sel("#plan-cancel-review").hidden && !window.replayReads.length, "show the cancellation target before committing");
+  sel("#plan-cancel-confirm").click();
+  const cancel = window.replayReads.shift();
+  check(cancel.action === "cancel" && cancel.expectedRevision === 3, "cancel the current task only");
+  const cancelling = {...resumed,steps:resumed.steps.map(s => s.ordinal===2 ? {...s,state:"unknown",operation:"op-a"} : s),
+    control:{...resumed.control,revision:4,state:"cancelling"}};
+  await readUpdatedPlan(cancel,cancelling);
+  check(sel("#plan-control-state").textContent === "取消待确认" && sel("#plan-control-detail").textContent.includes("node-a · op-a") &&
+    sel("#plan-pause").hidden && sel("#plan-resume").hidden, "unconfirmed cancellation still shows the original node and operation");
+  sel("#task-history-reload").click();
+  window.replayReads.shift().resolve({...cancelling,control:{...cancelling.control,state:"cancelled",revision:5}}); await settle();
+  check(sel("#plan-control-state").textContent === "已取消" && !sel("#plan-audit").hidden && !sel("#plan-sources").hidden &&
+    sel("#plan-note-box").hidden, "confirmed cancellation keeps provenance and permits no new interventions");
+  window.OmicFlowTasks.open("archived-plan",true);
+  window.replayReads.shift().resolve({...answered,task_id:"archived-plan",control:{state:"active",revision:3,sealed:true,events:[]}});
+  await settle();
+  check(sel("#plan-pause").hidden && sel("#plan-cancel").hidden && sel("#plan-note-box").hidden && sel("#plan-model-save").disabled &&
+    sel("#plan-control-state").textContent === "已验收", "an accepted archived plan is read-only");
   sel("#task-history-back").click();
   switchModel.resolve(); await settle();
   window.replayReads.shift().resolve({tasks:[{id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1}],has_more:false});
@@ -1492,7 +1578,7 @@ async function exerciseChat() {
     "closing receipt does not cover conversation or input");
   sel("#chat-clear").click();
   sel("#chat-cancel-clear").click();
-  check(window.clearCount === 0 && log.querySelectorAll(".chat-turn").length === 3, "cancel clear preserves history");
+  check(window.clearCount === 0 && log.querySelectorAll(".chat-turn").length === 4, "cancel clear preserves history including the in-panel task query");
   sel("#chat-clear").click();
   sel("#chat-do-clear").click();
   await settle();

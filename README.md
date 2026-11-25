@@ -6,7 +6,7 @@ OmicFlow 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，�
 
 Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中发送 `跨节点研究：图神经网络评测；node-a /srv/exp-a；node-b /srv/exp-b`，本机会检索公开书目，两台已登记的 Linux 服务器分别汇总各自目录的 `metrics.csv`。从侧栏「任务」或对话回执打开计划，可查看 DOI、每台机器的原始统计、作业编号和退出码。关闭桌面后再次打开，可以用原编号继续查询。[桌面版快速开始](apps/desktop/WINDOWS.md)
 
-选择模型后，可在对话框发送 `科研计划：比较两组图分类实验；文献：graph classification benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b`。模型分轮选择步骤、询问实验口径，并根据已收到的证据申请结束。在「研究计划」里可以回答问题、查看剩余轮数或为该任务换模型。Rust 会逐台核验回执和必需指标列。[有界决策与验收](architecture/agent/loop/replay.md)
+选择模型后，可在对话框发送 `科研计划：比较两组图分类实验；文献：graph classification benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b`。模型分轮选择步骤、询问实验口径，并根据已收到的证据申请结束。在「研究计划」里可以回答问题、为该任务换模型、补充要求、暂停、恢复或取消。点击报告中的指标可回查绑定目录、原始回执、核验项及关键日志。取消时节点掉线会显示待确认，重开桌面后沿用原任务继续核对。[科研决策与回放](architecture/agent/loop/replay.md)
 
 启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。左侧「返回项目首页」可回到最近项目，草稿和服务器监测持续保留。远端任务使用需求中指定的 Linux 工作目录。
 
