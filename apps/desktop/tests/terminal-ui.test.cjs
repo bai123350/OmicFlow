@@ -100,6 +100,18 @@ function mockTransport() {
   }}};
 }
 
+async function projectDocument() {
+  const frame = document.querySelector("#project-page");
+  const deadline = Date.now() + 3000;
+  do {
+    const page = frame?.contentDocument;
+    if (page?.location.pathname === "/projects.html" &&
+        page.getElementById("project-list")?.getAttribute("aria-busy") === "false") return page;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  } while (Date.now() < deadline);
+  throw Error("Standalone projects.html did not load its recent folders");
+}
+
 function checkWorkspace(stage) {
   const bounds = selector => document.querySelector(selector).getBoundingClientRect();
   const dock = bounds("#chat-dock");
@@ -136,18 +148,22 @@ async function exercise() {
     status: "ok", last_success_ms: Date.now(), stale: false, consecutive_failures: 0, error: null,
     resources: {cpu_percent: 0, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: 3.5 * 2 ** 30, load_one: null},
   };
+  const restart = () => {
+    history.replaceState(null, "", location.pathname + location.search);
+    location.reload();
+  };
   try {
     if (!sessionStorage.getItem("fixture.seeded")) {
       await checkProjectHome();
       await checkFirstRun();
       sessionStorage.setItem("fixture.seeded", "true");
-      location.reload();
+      restart();
       return;
     }
-    await Promise.resolve();
-    check(document.body.dataset.view === "home" && document.querySelector("#project-list .project-row"),
+    const home = await projectDocument();
+    check(document.body.dataset.view === "home" && home.querySelector("#project-list .project-row"),
       "the next launch starts on the project home with its saved folders");
-    document.querySelector("#workspace-tab").click();
+    home.querySelector("#workspace-tab").click();
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
       check(window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
@@ -239,8 +255,14 @@ async function exercise() {
     check(originalWatchA.helper === "/opt/kagent/probe.py", "register the host-specific helper for task dispatch");
     takeResource("watch_resources", "node-b").resolve(7);
     await Promise.resolve();
+    document.getElementById("projects-back").click();
+    const activeHome = await projectDocument();
     takeResource("resource_snapshot", 7).resolve(sample);
     await Promise.resolve();
+    check(!window.released.includes(7) && b.dataset.health === "ok",
+      "a remote observation received on the separate home page updates the original subscription");
+    activeHome.getElementById("workspace-tab").click();
+    check(panel("node-b") === b && document.body.dataset.view === "workspace", "return reuses the same terminal panel");
     const restoredRecord = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:node-b"));
     check(restoredRecord.gap.from === window.previousSample && restoredRecord.gap.to === sample.last_success_ms &&
       b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
@@ -362,33 +384,60 @@ async function exercise() {
     check(window.released.includes(31), "closing the desktop releases the active local subscription");
     localStorage.setItem("kagent.terminals.hosts.v1", "{broken");
     sessionStorage.setItem("fixture.testReopen", "true");
-    location.reload();
+    restart();
   } catch (err) {
     await fetch("/report", {method: "POST", body: String(err.stack || err)});
   }
 }
 
 async function checkProjectHome() {
-  const sel = id => document.getElementById(id);
+  const workspace = id => document.getElementById(id);
+  let home = await projectDocument();
+  const sel = id => home.getElementById(id);
   const check = (value, label) => { if (!value) throw Error(label); };
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-  await settle();
+  async function backToHome() {
+    workspace("projects-back").click();
+    home = await projectDocument();
+  }
+  const frameBox = workspace("project-page").getBoundingClientRect();
   check(document.body.dataset.view === "home" && !sel("project-empty").hidden &&
-    sel("chat-dock").getBoundingClientRect().height >= innerHeight * .6 - 1 &&
-    window.resourceCalls.some(call => call.name === "watch_local_resources"), "home has a persistent composer and live monitoring");
+    !document.getElementById("project-new") && !home.getElementById("chat-dock") &&
+    frameBox.x <= 1 && frameBox.y <= 1 && Math.abs(frameBox.width - innerWidth) <= 1 &&
+    Math.abs(frameBox.height - innerHeight) <= 1 &&
+    !workspace("chat-dock").getClientRects().length && !workspace("fleet-workspace").getClientRects().length &&
+    window.resourceCalls.some(call => call.name === "watch_local_resources"),
+    "projects.html occupies the entire window on launch while monitoring continues in the background");
   for (const id of ["project-new", "project-open", "project-manual", "workspace-tab"]) {
     const button = sel(id);
     button.scrollIntoView({block:"nearest"});
     const rect = button.getBoundingClientRect();
-    check(rect.height > 0 && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+    check(rect.height > 0 && button.contains(home.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
       "home action must be reachable at this window size: " + id);
   }
   sel("project-open").click();
   await settle();
   check(!window.projectCalls.length && document.body.dataset.view === "home", "cancelling folder selection leaves home intact");
-  sel("chat-question").value = "保留科研草稿";
+  sel("workspace-tab").click();
+  checkWorkspace("entering the workspace without a project");
+  check(!workspace("project-page").getClientRects().length, "the project page leaves the workspace viewport");
+  workspace("chat-question").value = "保留科研草稿";
+  workspace("chat-question").dispatchEvent(new Event("input", {bubbles:true}));
+  const traverse = async (direction, expectedView, expectedHash) => {
+    history[direction]();
+    const deadline = Date.now() + 3000;
+    while (document.body.dataset.view !== expectedView && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    check(document.body.dataset.view === expectedView && location.hash === expectedHash,
+      "browser " + direction + " restores the " + expectedView + " page");
+  };
+  await traverse("back", "home", "#/projects");
+  await traverse("forward", "workspace", "#/workspace");
+  check(workspace("chat-question").value === "保留科研草稿", "history traversal preserves the live draft");
+  await backToHome();
   sel("project-new").click();
-  check(sel("project-dialog").open && document.activeElement === sel("project-name"), "new project focuses the project name");
+  check(sel("project-dialog").open && home.activeElement === sel("project-name"), "new project focuses the project name");
   sel("project-name").value = "论文 基线";
   window.chosenFolder = "C:\\Research";
   sel("project-browse").click();
@@ -404,14 +453,13 @@ async function checkProjectHome() {
   await settle();
   const folder = "C:\\Research\\论文 基线";
   check(!sel("project-dialog").open && document.body.dataset.view === "workspace" &&
-    sel("workspace-project-name").title === folder && sel("chat-question").value === "保留科研草稿",
+    workspace("workspace-project-name").title === folder && workspace("chat-question").value === "保留科研草稿",
     "creating a project enters the workspace without replacing the draft");
   const catalogButtons = [...document.querySelectorAll("[data-local-catalog]")];
   check(catalogButtons.length === 2 && catalogButtons.every(button =>
     button.dataset.draft === '在本机的 "' + folder + '" 整理文献目录') && !window.chatRequests.length,
     "the local research action uses the selected project and awaits an explicit send");
-  sel("projects-back").click();
-  await settle();
+  await backToHome();
   const row = sel("project-list").querySelector("button");
   check(row && row.title === folder && sel("project-empty").hidden, "home lists the selected folder");
   window.projectFailure = "文件夹已移动";
@@ -421,29 +469,34 @@ async function checkProjectHome() {
     "a missing recent folder reports the error without changing the workspace");
   window.projectFailure = null;
   sel("project-manual").click();
-  check(sel("project-name-field").hidden && document.activeElement === sel("project-path"),
+  check(sel("project-name-field").hidden && home.activeElement === sel("project-path"),
     "opening an existing folder takes a path without a new name");
   sel("project-path").value = folder;
   sel("project-submit").click();
   await settle();
   check(window.projectCalls.at(-1).name === "project_open" && window.projectCalls.at(-1).path === folder &&
     document.body.dataset.view === "workspace", "manual open validates and enters the selected folder");
-  sel("projects-back").click();
+  await backToHome();
   window.chosenFolder = "C:\\研究\\课题二";
   sel("project-open").click();
   await settle();
-  check(sel("workspace-project-name").title === window.chosenFolder &&
+  check(workspace("workspace-project-name").title === window.chosenFolder &&
     window.resourceCalls.filter(call => call.name === "watch_local_resources").length === 1,
     "switching folders updates the active project without restarting monitoring");
-  sel("projects-back").click();
-  await settle();
+  await backToHome();
   const recent = [...sel("project-list").querySelectorAll("button")];
   check(recent.length === 2 && recent[1].title === folder, "reopened folders appear once in most-recent order");
   recent[1].click();
   await settle();
-  check(document.body.dataset.view === "workspace" && sel("workspace-project-name").title === folder,
+  check(document.body.dataset.view === "workspace" && workspace("workspace-project-name").title === folder,
     "choosing a recent project validates the directory and restores its research template");
-  sel("chat-question").value = "";
+  await traverse("back", "home", "#/projects");
+  home = await projectDocument();
+  sel("workspace-tab").click();
+  check(workspace("workspace-project-name").title === window.chosenFolder,
+    "returning to a previous project's home resumes the project associated with that history entry");
+  workspace("chat-question").value = "";
+  workspace("chat-question").dispatchEvent(new Event("input", {bubbles:true}));
 }
 
 async function checkFirstRun() {
@@ -687,10 +740,13 @@ async function exerciseChat() {
   const retry = window.chatRequests.shift();
   check(retry.question === first.question && retry.requestId === first.requestId && /^[0-9a-f-]{36}$/i.test(first.requestId),
     "retry reuses the original valid request ID");
+  sel("#projects-back").click();
+  const home = await projectDocument();
   retry.complete({user: retry.question, answer: "<strong>node-b</strong>", mode:"model", evidence:[
     {host: "node-b", last_success_ms: 1700000000000, status: "采样成功", stale: true}
   ]});
   await settle();
+  home.getElementById("workspace-tab").click();
   check(log.querySelectorAll(".chat-turn").length === 2 && !input.value &&
     log.textContent.includes("模型回复") && log.textContent.includes("<strong>node-b</strong>") &&
     !log.querySelector("strong"), "multi-turn chat, literal model text and mode");
@@ -792,11 +848,11 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);
-      const mime = {".css": "text/css", ".js": "text/javascript"}[path.extname(file)];
+      const mime = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript"}[path.extname(file)];
       if (mime && file.startsWith(ui + path.sep) && fs.statSync(file, {throwIfNoEntry: false})?.isFile()) {
         res.setHeader("Content-Type", mime);
         res.end(fs.readFileSync(file));

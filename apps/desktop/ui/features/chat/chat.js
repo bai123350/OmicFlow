@@ -513,9 +513,9 @@
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
-      button.dataset.draft = `在本机的 "${project.path}" 整理文献目录`;
-      button.title = project.path;
-      button.replaceChildren(button.querySelector(".task-icon"), "整理此项目文献");
+      button.dataset.draft = `在本机的 "${project?.path ?? "C:\\papers"}" 整理文献目录`;
+      button.title = project?.path ?? "";
+      button.replaceChildren(button.querySelector(".task-icon"), project ? "整理此项目文献" : "整理本机文献");
     }
   });
   function insertExample(event) {

@@ -1,10 +1,13 @@
 "use strict";
 
 (() => {
+  if (window.parent === window) {
+    window.location.replace("./index.html#/projects");
+    return;
+  }
+
   const find = id => document.getElementById(id);
-  const home = find("project-home");
   const list = find("project-list");
-  const homeTab = find("projects-back");
   const workspaceTab = find("workspace-tab");
   const dialog = find("project-dialog");
   const form = find("project-form");
@@ -12,7 +15,7 @@
   const path = find("project-path");
   const browse = find("project-browse");
   const submit = find("project-submit");
-  const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+  const invoke = (command, args) => window.parent.KagentNavigation.invoke(command, args);
   let mode = "create";
   let busy = false;
   let listVersion = 0;
@@ -23,17 +26,9 @@
     box.hidden = !content;
   }
 
-  function setView(view) {
-    const atHome = view === "home";
-    document.body.dataset.view = view;
-    home.hidden = !atHome;
-    find("fleet-workspace").hidden = atHome;
-    homeTab.setAttribute("aria-pressed", String(atHome));
-    workspaceTab.setAttribute("aria-pressed", String(!atHome));
-  }
-
   function setBusy(value) {
     busy = value;
+    workspaceTab.disabled = value;
     for (const id of ["project-new", "project-open", "project-manual", "project-browse",
       "project-submit", "project-cancel", "project-name", "project-path"]) {
       find(id).disabled = value;
@@ -85,15 +80,9 @@
 
   function enter(project) {
     if (dialog.open) dialog.close();
-    const current = find("workspace-project-name");
-    current.textContent = project.name;
-    current.title = project.path;
-    current.hidden = false;
-    document.dispatchEvent(new CustomEvent("kagent:project-opened", {detail:project}));
-    setView("workspace");
-    if (document.activeElement === document.body || home.contains(document.activeElement)) {
-      find("chat-question").focus({preventScroll:true});
-    }
+    // A folder operation may finish after the user navigated back to a workspace.
+    if (window.frameElement.hidden) return;
+    window.parent.KagentNavigation.openWorkspace(project);
   }
 
   async function openRecent(directory, row) {
@@ -106,7 +95,7 @@
       message("project-error", `无法打开项目 · ${error}`);
     } finally {
       setBusy(false);
-      if (!home.hidden && document.activeElement === document.body) row.focus();
+      if (document.hasFocus() && document.activeElement === document.body) row.focus();
     }
   }
 
@@ -140,7 +129,7 @@
     } finally {
       setBusy(false);
       if (dialog.open) path.focus();
-      else if (!home.hidden && document.activeElement === document.body) find("project-open").focus();
+      else if (document.hasFocus() && document.activeElement === document.body) find("project-open").focus();
     }
   }
 
@@ -170,8 +159,10 @@
   browse.addEventListener("click", chooseFolder);
   find("project-cancel").addEventListener("click", () => dialog.close());
   dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
-  homeTab.addEventListener("click", () => { setView("home"); refresh(); });
-  workspaceTab.addEventListener("click", () => setView("workspace"));
-  setView("home");
+  workspaceTab.addEventListener("click", () => window.parent.KagentNavigation.openWorkspace());
+  window.addEventListener("kagent:home-shown", () => {
+    refresh();
+    find("project-heading").focus();
+  });
   refresh();
 })();

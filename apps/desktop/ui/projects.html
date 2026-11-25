@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目首页 · Kagent</title>
+  <link rel="stylesheet" href="styles/workspace.css">
+  <link rel="stylesheet" href="features/projects/home.css">
+  <script src="features/projects/home.js" defer></script>
+</head>
+<body>
+  <header class="home-header">
+    <span class="brand"><span class="brand-mark" aria-hidden="true">K</span>Kagent</span>
+    <button id="workspace-tab" type="button">进入工作台<span class="arrow" aria-hidden="true"></span></button>
+  </header>
+  <main id="project-home" aria-labelledby="project-heading">
+    <header class="project-intro">
+      <h1 id="project-heading" tabindex="-1">科研项目</h1>
+      <p>项目资料保存在本机文件夹，各项目共用科研对话和服务器。</p>
+    </header>
+    <div class="project-actions">
+      <button id="project-new" class="project-action" type="button" aria-haspopup="dialog">
+        <span class="action-icon" aria-hidden="true">＋</span>
+        <span><strong>新建项目</strong><small>选择位置，创建项目文件夹</small></span>
+        <span class="arrow" aria-hidden="true"></span>
+      </button>
+      <button id="project-open" class="project-action" type="button">
+        <span class="action-icon" aria-hidden="true"><i class="folder-icon"></i></span>
+        <span><strong>打开文件夹</strong><small>使用已有的研究资料</small></span>
+        <span class="arrow" aria-hidden="true"></span>
+      </button>
+    </div>
+    <p id="project-error" role="alert" hidden></p>
+    <section class="project-library" aria-labelledby="recent-projects-heading">
+      <header>
+        <h2 id="recent-projects-heading">最近项目</h2>
+        <button id="project-manual" type="button" aria-haspopup="dialog">输入文件夹路径</button>
+      </header>
+      <div id="project-list"></div>
+      <p id="project-empty" hidden><i class="folder-icon" aria-hidden="true"></i>还没有打开过项目</p>
+    </section>
+  </main>
+  <dialog id="project-dialog" aria-labelledby="project-form-title">
+    <form id="project-form">
+      <h2 id="project-form-title">新建项目</h2>
+      <label id="project-name-field">项目名称
+        <input id="project-name" name="project-name" autocomplete="off" placeholder="例如：材料表征实验" required>
+      </label>
+      <div class="project-path-field">
+        <label id="project-path-label" for="project-path">父文件夹</label>
+        <div class="project-path-controls">
+          <input id="project-path" name="project-path" autocomplete="off" spellcheck="false" placeholder="选择或输入绝对路径" required>
+          <button id="project-browse" type="button">浏览…</button>
+        </div>
+      </div>
+      <p id="project-form-error" role="alert" hidden></p>
+      <div class="project-form-actions">
+        <button id="project-cancel" type="button">取消</button>
+        <button id="project-submit" type="submit">创建项目</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
