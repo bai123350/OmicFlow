@@ -1,4 +1,4 @@
-# OmicFlow 0.5.1 桌面版快速开始
+# OmicFlow 0.6.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -52,7 +52,7 @@ node-b /srv/experiments/candidate
 
 ## 比较两台服务器的实验指标
 
-两台服务器需要使用 0.5.0 或 0.5.1 包内 `remote/` 的四个 Python 脚本。指标作业在绑定目录读取 `metrics.csv` 及同目录的可选清单 `experiment.json`。已有的实验目录只需按实际数据补充清单。每份清单的 `metrics_sha256` 必须由该机已经写完的 CSV 原始字节计算。
+将 0.6.0 包内 `remote/` 的四个 Python 脚本一并更新到两台服务器。在每个实验目录中准备指标文件 `metrics.csv`、划分文件 `split.csv` 和清单 `experiment.json`。第 2 版清单记录本机这两个 CSV 各自的 SHA-256。指标作业会在同一 tmux 中读取文件并核对摘要。
 
 想从头试一次，可以在两台 Linux 节点分别运行下面这段命令。第一台保留首行的 `A`，第二台改为 `B`。脚本用 Python 标准库在当前账号的家目录下新建演示目录，打印其绝对路径。
 
@@ -64,17 +64,25 @@ import sys
 import tempfile
 from pathlib import Path
 
-samples = {"A": ["0.75", "0.85"], "B": ["0.85", "0.95"]}
-values = samples[sys.argv[1]]
+node = sys.argv[1]
+values = {"A": ["0.75", "0.85"], "B": ["0.85", "0.95"], "B-changed": ["0.85", "0.95"]}[node]
 workdir = Path(tempfile.mkdtemp(prefix="omicflow-demo-", dir=Path.home()))
 csv = workdir / "metrics.csv"
 csv.write_bytes(("accuracy\n" + "\n".join(values) + "\n").encode("utf-8"))
+rows = ["specimen-01,test", "specimen-02,test", "specimen-03,test", "specimen-04,train"]
+if node == "B-changed":
+    rows[0] = "specimen-05,test"
+if node != "A":
+    rows.reverse()
+split_file = workdir / "split.csv"
+split_file.write_bytes(("sample_id,split\n" + "\n".join(rows) + "\n").encode("utf-8"))
 manifest = {
-    "schema_version": 1,
+    "schema_version": 2,
     "metrics_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+    "split_file_sha256": hashlib.sha256(split_file.read_bytes()).hexdigest(),
     "dataset": "graph-demo",
     "dataset_version": "1",
-    "split": "held-out test",
+    "split": "test",
     "metrics": {
         "accuracy": {
             "definition": "correct predictions / all predictions",
@@ -88,13 +96,19 @@ print(workdir)
 PY
 ```
 
-在对话框发送上一节的 `科研计划`，将 `node-a`、`node-b` 和目录替换为已登记的 SSH 别名及两台机器刚打印的路径，保留 `指标：accuracy`。打开回执上的「研究计划」，待两份成功回执到齐后，会看到两台主机各有 2 个观测，平均值分别为 0.8 和 0.9。点击节点名可回到原步骤，展开「实验口径与来源文件」可查看清单内容与两个文件的 SHA-256。
+在对话框发送上一节的 `科研计划`，将 `node-a`、`node-b` 和目录替换为已登记的 SSH 别名及两台机器刚打印的路径，保留 `指标：accuracy`。打开回执上的「研究计划」。两台主机各有 **2 次准确率观测**，均值分别为 **0.8** 和 **0.9**。两份划分文件行序相反，原文件摘要不同，但各自的 `test` 都包含同样的 **3 个样本**，应显示「样本集合一致」。展开「实验口径与来源文件」可查阅文件摘要和集合摘要。
+
+要验证同名划分也会有差异，可在 B 上将示例首行参数改为 `B-changed` 再运行一次，使用新打印的目录提交另一份科研计划。这次两边仍各有 3 个测试样本，但有一个编号变了。任务结果应显示「样本集合不同」。查看原计划仍可看到第一次采集的结果。
 
 | 面板状态 | 如何阅读 |
 |---|---|
-| 口径一致 | 各节点清单分别匹配各自的 CSV。数据集、版本、划分、指标定义、单位和聚合方式逐项相同。均值、最小值和最大值按节点并列。 |
-| 口径不同 | 已核验的清单在至少一项声明上有差异。面板指出差异字段，保留各节点自己的观测。 |
+| 口径一致 | 各节点的数据集、版本、划分名、指标定义、单位和聚合方式逐项相同。使用第 2 版清单时，还需各自的划分文件通过核验，且选中样本的集合一致。 |
+| 口径不同 | 已核验的声明有差异，或各节点已核验的样本集合不同。面板指出差异，保留每台主机自己的观测。 |
 | 证据不足 | 例如两个 SSH 别名实际指向同一个已绑定实验目录、某台作业尚未完成、原回执缺少清单、摘要不匹配，或必需指标缺少完整的数值统计。可从对应步骤查看原因。 |
+
+`split.csv` 使用 UTF-8（可带 BOM），表头为 `sample_id,split`，最多 8 MiB、100,000 条数据。每个编号在全文件中唯一。两列都区分大小写，须为 1 至 256 个可打印字符，无首尾空白。清单的 `split` 至少匹配一条记录。只对匹配该划分的编号计算集合摘要。原始编号留在服务器上。核验范围是文件中记录的归属，若要确认训练或评测代码实际使用了哪些样本，还需查看对应运行记录。
+
+两台都使用第 1 版清单时，仍按声明比较，旧报告可按原内容导出。混用两个版本，或第 2 版缺文件、含重复编号、文件与清单摘要不符时，样本集合显示待核验。修正实验目录后，以新任务采集新证据。
 
 指标文件最多 64 列、8 MiB。64 KiB 以内的完整汇总随作业回执保存，即使终端只显示一段输出，仍可在计划中查看所选列。若汇总因列名过长超出上限，可缩短列名、同步更新清单后提交新计划。独立目录可以产出字节相同的 CSV。工作台通过绑定目录指纹识别指向同一来源的别名。
 
@@ -138,4 +152,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.5.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.6.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。

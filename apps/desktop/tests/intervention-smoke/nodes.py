@@ -16,7 +16,19 @@ root = Path("/tmp") / fixture.name
 aliases = ("smoke-a", "smoke-b")
 
 
-def configure(helpers, comparison=False):
+def write_membership(work, host, manifest, changed=False):
+    identifiers = ["stage6-private-42", "stage6-private-α", "stage6-private-猫"]
+    if changed:
+        identifiers[1] = "stage6-private-β"
+    rows = [f"{sample},held-out test\n" for sample in identifiers] + ["stage6-private-train,train\n"]
+    if host == "smoke-b":
+        rows.reverse()
+    raw = ("sample_id,split\n" + "".join(rows)).encode("utf-8")
+    (work / "split.csv").write_bytes(raw)
+    manifest.update(schema_version=2, split_file_sha256=hashlib.sha256(raw).hexdigest())
+
+
+def configure(helpers, comparison=False, split=False):
     root.mkdir(mode=0o700)
     for host in aliases:
         data = root / host
@@ -37,6 +49,8 @@ def configure(helpers, comparison=False):
                 "split": "held-out test",
                 "metrics": {"accuracy": {"definition": "correct predictions / total", "unit": "fraction", "aggregation": "per run"}},
             }
+            if split:
+                write_membership(work, host, manifest)
             (work / "experiment.json").write_text(json.dumps(manifest))
         elif host == "smoke-b":
             (helper_dir / "kagent_metrics.py").rename(helper_dir / "fixture_metrics.py")
@@ -94,17 +108,21 @@ def transport(host):
     subprocess.run(args, env=env, check=True)
 
 
-if mode in ("setup", "setup-comparison"):
-    configure(Path(sys.argv[3]), comparison=mode == "setup-comparison")
-elif mode == "change-split":
-    manifest_path = root / "smoke-b" / "experiment" / "experiment.json"
+if mode in ("setup", "setup-comparison", "setup-split"):
+    configure(Path(sys.argv[3]), comparison=mode != "setup", split=mode == "setup-split")
+elif mode in ("change-split", "change-sample"):
+    work = root / "smoke-b" / "experiment"
+    manifest_path = work / "experiment.json"
     manifest = json.loads(manifest_path.read_bytes())
-    manifest["split"] = "validation"
+    if mode == "change-sample":
+        write_membership(work, "smoke-b", manifest, changed=True)
+    else:
+        manifest["split"] = "validation"
     manifest_path.write_text(json.dumps(manifest))
 elif mode == "source-digests":
     print(json.dumps({
         alias: [hashlib.sha256((root / alias / "experiment" / name).read_bytes()).hexdigest()
-                for name in ("metrics.csv", "experiment.json")]
+                for name in ("metrics.csv", "experiment.json", "split.csv") if (root / alias / "experiment" / name).exists()]
         for alias in aliases
     }))
 elif mode in ("audit","audit-comparison"):

@@ -32,12 +32,14 @@ fn capture(hash_character: &str) -> CapturedExperiment {
             dataset: "test-graphs".into(),
             dataset_version: "v2".into(),
             split: "test".into(),
+            split_file_sha256: None,
             metrics: BTreeMap::from([
                 ("accuracy".into(), definition("correct / total")),
                 ("F1".into(), definition("F1 score")),
             ]),
         }),
         issue: None,
+        split_evidence: None,
     }
 }
 
@@ -235,4 +237,212 @@ fn missing_receipts_columns_and_duplicate_bindings_block_comparison() {
     }
     assert!(compare(&steps, &[], &captures).is_empty());
     assert!(render(&[]).contains("未指定"));
+}
+
+fn add_split_proof(capture: &mut CapturedExperiment, file: &str, members: &str, count: u64) {
+    let manifest = capture.manifest.as_mut().unwrap();
+    manifest.schema_version = 2;
+    manifest.split_file_sha256 = Some(file.to_uppercase().repeat(64));
+    capture.split_evidence = Some(SplitEvidence {
+        file_sha256: Some(file.repeat(64)),
+        membership_sha256: Some(members.repeat(64)),
+        sample_count: Some(count),
+        issue: None,
+    });
+}
+
+#[test]
+fn distinct_split_files_can_verify_equal_members_without_changing_numeric_observations() {
+    let (steps, metrics, mut captures) = fixture();
+    add_split_proof(&mut captures.get_mut("job-2").unwrap().capture, "c", "a", 8);
+    add_split_proof(&mut captures.get_mut("job-3").unwrap().capture, "d", "A", 8);
+    let results = compare(&steps, &metrics, &captures);
+    assert!(results
+        .iter()
+        .all(|r| r.split_verification == SplitVerification::Verified
+            && r.status == ComparisonStatus::Comparable));
+    let rows = &results[0].rows;
+    assert_eq!(rows[0].sample_count, Some(8));
+    assert_eq!(rows[0].stats.unwrap().n, 4);
+    assert_ne!(rows[0].split_file_sha256, rows[1].split_file_sha256);
+    let report = render(&results);
+    assert!(report.contains("划分样本数 8") && report.contains("样本集合一致"));
+    assert_eq!(
+        serde_json::to_value(&results[0]).unwrap()["split_verification"],
+        "verified"
+    );
+
+    captures
+        .get_mut("job-3")
+        .unwrap()
+        .capture
+        .manifest
+        .as_mut()
+        .unwrap()
+        .split = "validation".into();
+    let result = compare(&steps, &metrics, &captures).remove(0);
+    assert_eq!(result.split_verification, SplitVerification::Verified);
+    assert_eq!(result.status, ComparisonStatus::Incompatible);
+    assert!(result.reasons.iter().any(|s| s.contains("数据划分")));
+}
+
+#[test]
+fn matching_declarations_do_not_make_different_memberships_or_counts_comparable() {
+    let (steps, metrics, mut captures) = fixture();
+    add_split_proof(&mut captures.get_mut("job-2").unwrap().capture, "c", "a", 8);
+    for (hash, count) in [("b", 8), ("a", 9)] {
+        add_split_proof(
+            &mut captures.get_mut("job-3").unwrap().capture,
+            "c",
+            hash,
+            count,
+        );
+        let result = compare(&steps, &metrics, &captures).remove(0);
+        assert_eq!(result.split_verification, SplitVerification::Different);
+        assert_eq!(result.status, ComparisonStatus::Incompatible);
+        assert!(result.reasons.iter().any(|s| s.contains("样本集合不同")));
+        assert_eq!(result.rows[1].sample_count, Some(count));
+        assert_eq!(result.rows[1].dataset, result.rows[0].dataset);
+    }
+}
+
+#[test]
+fn v2_requires_proof_from_each_independent_operation() {
+    let (steps, metrics, mut original) = fixture();
+    add_split_proof(&mut original.get_mut("job-2").unwrap().capture, "c", "a", 8);
+    let cases: [fn(&mut BoundExperiment); 7] = [
+        |_| {}, // v1
+        |b| b.capture.manifest = None,
+        |b| {
+            add_split_proof(&mut b.capture, "d", "a", 8);
+            b.capture.split_evidence = None;
+        },
+        |b| {
+            add_split_proof(&mut b.capture, "d", "a", 8);
+            b.capture.metrics_sha256 = "0".repeat(64);
+        },
+        |b| {
+            add_split_proof(&mut b.capture, "d", "a", 8);
+            b.fingerprint = "1".repeat(64);
+        },
+        |b| {
+            add_split_proof(&mut b.capture, "d", "a", 0);
+        },
+        |b| {
+            add_split_proof(&mut b.capture, "d", "a", 100_001);
+        },
+    ];
+    for change in cases {
+        let mut captures = original.clone();
+        change(captures.get_mut("job-3").unwrap());
+        let result = compare(&steps, &metrics, &captures).remove(0);
+        assert_eq!(result.split_verification, SplitVerification::Insufficient);
+        assert_eq!(result.status, ComparisonStatus::Insufficient);
+        assert!(result.rows.iter().all(|row| row.stats.is_some()));
+    }
+    let mut captures = original.clone();
+    captures.remove("job-3");
+    assert_eq!(
+        compare(&steps, &metrics, &captures)[0].split_verification,
+        SplitVerification::Insufficient
+    );
+    let mut stopped = steps;
+    stopped[1].exit_code = Some(1);
+    assert_eq!(
+        compare(&stopped, &metrics, &original)[0].split_verification,
+        SplitVerification::Insufficient
+    );
+}
+
+#[test]
+fn unreadable_or_mismatched_proofs_retain_verified_manifest_and_numeric_summary() {
+    let (steps, metrics, mut captures) = fixture();
+    add_split_proof(&mut captures.get_mut("job-2").unwrap().capture, "c", "a", 8);
+    for issue in [
+        None,
+        Some("split_missing"),
+        Some("split_invalid"),
+        Some("split_digest_mismatch"),
+        Some("unsafe text"),
+    ] {
+        let capture = &mut captures.get_mut("job-3").unwrap().capture;
+        add_split_proof(capture, "d", "a", 8);
+        let proof = capture.split_evidence.as_mut().unwrap();
+        proof.file_sha256 = Some("e".repeat(64));
+        proof.issue = issue.map(str::to_owned);
+        let result = compare(&steps, &metrics, &captures).remove(0);
+        let row = &result.rows[1];
+        assert_eq!(result.split_verification, SplitVerification::Insufficient);
+        assert_eq!(result.status, ComparisonStatus::Insufficient);
+        assert_eq!(row.dataset.as_deref(), Some("test-graphs"));
+        assert_eq!(row.stats.unwrap().n, 4);
+        assert_eq!(row.split_file_sha256, Some("e".repeat(64)));
+        assert!(row.membership_sha256.is_none() && row.sample_count.is_none());
+        assert!(!result.reasons.iter().any(|r| r.contains("unsafe text")));
+        let capture = &mut captures.get_mut("job-3").unwrap().capture;
+        capture.sanitize_for_storage();
+        let proof = capture.split_evidence.as_ref().unwrap();
+        assert!(proof.sample_count.is_none() && proof.membership_sha256.is_none());
+        assert!(capture.issue.is_none() && capture.manifest.is_some());
+    }
+}
+
+#[test]
+fn old_artifacts_roundtrip_and_new_optional_proof_cannot_break_the_metrics_record() {
+    let (steps, metrics, captures) = fixture();
+    let result = compare(&steps, &metrics, &captures).remove(0);
+    assert_eq!(
+        result.split_verification,
+        SplitVerification::DeclarationOnly
+    );
+    let old = capture("a");
+    let mut wire = serde_json::to_value(&old).unwrap();
+    assert!(
+        wire.get("split_evidence").is_none() && wire["manifest"].get("split_file_sha256").is_none()
+    );
+    assert_eq!(
+        serde_json::from_value::<CapturedExperiment>(wire.clone()).unwrap(),
+        old
+    );
+    for value in [serde_json::Value::Null, "a".repeat(64).into()] {
+        wire["manifest"]["split_file_sha256"] = value;
+        assert!(serde_json::from_value::<CapturedExperiment>(wire.clone())
+            .unwrap()
+            .checked_manifest()
+            .is_err());
+    }
+    wire["manifest"]["schema_version"] = 2.into();
+    for value in [
+        serde_json::Value::Null,
+        "g".repeat(64).into(),
+        "a".repeat(63).into(),
+    ] {
+        wire["manifest"]["split_file_sha256"] = value;
+        assert!(serde_json::from_value::<CapturedExperiment>(wire.clone())
+            .unwrap()
+            .checked_manifest()
+            .is_err());
+    }
+    wire["manifest"]
+        .as_object_mut()
+        .unwrap()
+        .remove("split_file_sha256");
+    assert!(serde_json::from_value::<CapturedExperiment>(wire.clone())
+        .unwrap()
+        .checked_manifest()
+        .is_err());
+    wire["manifest"]["split_file_sha256"] = "c".repeat(64).into();
+    for invalid in [
+        serde_json::json!(42),
+        serde_json::json!({"unexpected": "unknown field"}),
+        serde_json::json!({"file_sha256":"c".repeat(64), "membership_sha256":"private value", "sample_count":3}),
+        serde_json::json!({"file_sha256":"c".repeat(64), "membership_sha256":"a".repeat(64), "sample_count":100_001}),
+    ] {
+        wire["split_evidence"] = invalid;
+        let saved = serde_json::from_value::<CapturedExperiment>(wire.clone()).unwrap();
+        assert!(saved.checked_manifest().is_ok());
+        let proof = saved.split_evidence.unwrap();
+        assert_eq!(proof.issue.as_deref(), Some("split_invalid"));
+        assert!(proof.sample_count.is_none() && proof.membership_sha256.is_none());
+    }
 }

@@ -1,4 +1,7 @@
-use super::{comparison::MetricComparison, read, ChatStore, PlanView};
+use super::{
+    comparison::{MetricComparison, SplitVerification},
+    read, ChatStore, PlanView,
+};
 use crate::projects::{
     delivery::ReportFile,
     report::{literal, Format},
@@ -30,6 +33,15 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
     for reason in &c.reasons {
         writeln!(body, "- {}", table_cell(reason)).unwrap();
     }
+    if c.split_verification != SplitVerification::DeclarationOnly {
+        writeln!(
+            body,
+            "\n**划分文件核验 · {}**\n",
+            c.split_verification.label()
+        )
+        .unwrap();
+        body.push_str("核对对象是各节点 split.csv 中属于所选划分的样本编号集合。下表中的观测数来自指标文件，可与划分样本数不同。\n");
+    }
     body.push_str("\n| 步骤 | 节点 | 观测数 | 均值 | 最小值 | 最大值 | 单位 |\n|---|---|---:|---:|---:|---:|---|\n");
     for row in &c.rows {
         let host = table_cell(&row.host);
@@ -58,10 +70,15 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
             ("汇总方式", &row.aggregation),
             ("metrics.csv SHA-256", &row.metrics_sha256),
             ("experiment.json SHA-256", &row.manifest_sha256),
+            ("split.csv SHA-256", &row.split_file_sha256),
+            ("样本集合 SHA-256", &row.membership_sha256),
         ] {
             if let Some(value) = value {
                 lines.push(format!("{label} · {value}"));
             }
+        }
+        if let Some(count) = row.sample_count {
+            lines.push(format!("划分样本数 · {count}"));
         }
         evidence_block(body, &lines.join("\n"));
     }

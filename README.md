@@ -8,7 +8,7 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 
 选择模型后，可在对话框发送 `科研计划：比较两组图分类实验；文献：graph classification benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b`。模型分轮选择步骤、询问实验口径，并根据已收到的证据申请结束。在「研究计划」里可以回答问题、为该任务换模型、补充要求、暂停、恢复或取消。点击报告中的指标可回查绑定目录、原始回执、核验项及关键日志。取消时节点掉线会显示待确认，重开桌面后沿用原任务继续核对。[科研决策与回放](architecture/agent/loop/replay.md)
 
-在各节点的 `metrics.csv` 旁放置 `experiment.json`，工作台会核对文件摘要，并列展示观测数、均值、范围及实验口径的差异。0.5.1 支持直接在项目对话中发送 `导出研究报告`，将本会话在当前项目创建的最近一项科研计划保存为 Markdown。指定计划时发送 `导出研究报告 <任务编号>`。对话返回项目 `reports/` 下的文件路径和 SHA-256。部分结果也可以先保存一版。[双节点示例与导出说明](apps/desktop/WINDOWS.md#比较两台服务器的实验指标)
+两台服务器都把划分写成 `test` 时，0.6.0 可以进一步核对这个划分包含哪些样本。在各节点的 `metrics.csv` 旁准备 `split.csv` 和第 2 版 `experiment.json`。节点就地计算样本集合摘要，工作台展示两边的集合是否一致，以及各自的观测数、均值和范围。发送 `导出研究报告` 可将本会话在当前项目创建的最近计划保存为 Markdown，指定计划可用 `导出研究报告 <任务编号>`。对话返回项目 `reports/` 下的文件路径和 SHA-256。部分结果也可先保存一版。[双节点示例与导出说明](apps/desktop/WINDOWS.md#比较两台服务器的实验指标)
 
 启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。左侧「返回项目首页」可回到最近项目，草稿和服务器监测持续保留。远端任务使用需求中指定的 Linux 工作目录。
 
@@ -59,6 +59,7 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 | 桌面多窗口尺寸与交互 | `node --test apps/desktop/tests/terminal-ui.test.cjs` |
 | Linux 上的 tmux 生命周期与输出 | `python3 tests/test_tmux_job.py -v` |
 | Windows 桌面、两台隔离 Linux 测试节点与报告落盘 | `node apps/desktop/tests/intervention-smoke/desktop.mjs <解压后的 OmicFlow.exe> --comparison` |
+| 同名划分的样本核验、报告和重启回放 | `node apps/desktop/tests/intervention-smoke/desktop.mjs <解压后的 OmicFlow.exe> --split` |
 
 Rust 集成用例随所属 crate 维护，远端辅助程序的黑盒测试在根目录的 [tests/](tests/) 下。运行 Windows、WSL 和 tmux 联调的完整命令见[项目指南的验证说明](agent.md#git-提交约定)。
 

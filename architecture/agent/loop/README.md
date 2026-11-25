@@ -8,7 +8,7 @@
 
 | 已能运行 | 要补的能力 |
 |---|---|
-| 跨节点科研计划固定目标、检索词、主机目录与必需指标列。模型按预算选择步骤、提问或申请验收。Rust 核对实验清单与本次 CSV，按指标比较各节点声明的口径。项目报告保存观测、差异及来源。[研究计划](../../../apps/desktop/src/agent/plans.rs) · [实验比较](../../../crates/kagent-core/src/agent/comparison.rs) | 扩展可选实验方法，依据原始预测、样本分组及代码版本检验实验执行与声明的一致性。 |
+| 跨节点科研计划固定目标、检索词、主机目录与必需指标列。模型按预算选择步骤、提问或申请验收。Rust 核对实验清单与本次指标 CSV，按指标比较各节点声明的口径。有第 2 版清单时，另核实各自划分文件中选定的样本集合。项目报告保存观测、差异及来源。[研究计划](../../../apps/desktop/src/agent/plans.rs) · [实验比较](../../../crates/kagent-core/src/agent/comparison.rs) | 扩展可选实验方法，依据原始预测、样本分组及代码版本检验实验执行与声明的一致性。 |
 | 常驻对话中的迭代调研由 Rust 逐轮请求模型、读取书目、合并 DOI 并交付回执。一般模型讨论请求一次提案。[共享驱动](../../../crates/kagent-core/src/agent/runtime.rs) · [书目循环](../../../crates/kagent-core/src/agent/research_loop.rs) | 持久化中间步骤，在桌面重启后接续尚未完成的调研，并将实验步骤与书目证据相联。 |
 | 原有线性远端工作流支持最多 8 个顺序步骤，共用目标主机集合与工作目录。前一步全部主机验收后才放行下一步。[计划与验收](../../../crates/kagent-core/src/agent/workflow.rs) | 将显式工作流与未来经验证的模型计划对接。 |
 | SQLite 在同一事务中保存作业状态和事件。重开桌面后，可在侧栏「任务」查看每一步的主机、操作编号和退出码。后台按原编号读取远端回执和关键输出。[作业存储](../../../apps/desktop/src/storage/jobs.rs) · [回放核对](../../../apps/desktop/src/storage/workflow_history.rs) · [输出采集](../../../apps/desktop/src/storage/evidence.rs) | 将操作进一步关联到计划修订、模型轮次、科研证据及最终报告。 |

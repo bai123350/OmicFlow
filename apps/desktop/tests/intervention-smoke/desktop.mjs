@@ -10,8 +10,10 @@ import {setTimeout as delay} from "node:timers/promises";
 import {verifyComparisons} from "./comparisons.mjs";
 
 const exe = fs.realpathSync(process.argv[2]);
-const comparison = process.argv.slice(3).includes("--comparison");
-const helpers = fs.realpathSync(process.argv.slice(3).find(arg => arg !== "--comparison") || path.join(path.dirname(exe), "remote"));
+const args = process.argv.slice(3);
+const split = args.includes("--split");
+const comparison = split || args.includes("--comparison");
+const helpers = fs.realpathSync(args.find(arg => !["--comparison","--split"].includes(arg)) || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const run = "omicflow-smoke-" + crypto.randomUUID().replaceAll("-", "");
 const root = path.resolve("target", run);
@@ -23,7 +25,8 @@ const linux = s => wsl("wslpath","-a",s.replaceAll("\\","/"));
 const bridge = linux(path.join(scripts,"nodes.py"));
 const fixture = linux(root);
 execFileSync("rustc",[path.join(scripts,"ssh.rs"),"-o",path.join(root,"ssh.exe")],{windowsHide:true});
-wsl("python3","-B",bridge,comparison ? "setup-comparison" : "setup",fixture,linux(helpers));
+const setup = split ? "setup-split" : comparison ? "setup-comparison" : "setup";
+wsl("python3","-B",bridge,setup,fixture,linux(helpers));
 const env = {...process.env,KAGENT_DATA_DIR:root,WEBVIEW2_USER_DATA_FOLDER:path.join(root,"webview"),
   OMICFLOW_SMOKE_FIXTURE:fixture,OMICFLOW_SMOKE_BRIDGE:bridge,KAGENT_TEST_WSL_DISTRO:distro};
 const oldPath=env.Path || env.PATH;
@@ -195,8 +198,8 @@ try {
     await until(()=>evaluate("document.querySelector('#connection').hidden"),"register "+host);
   }
   if (comparison) {
-    await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches,
-      changeSplit: () => wsl("python3","-B",bridge,"change-split",fixture),
+    await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, split,
+      changeSplit: () => wsl("python3","-B",bridge,split ? "change-sample" : "change-split",fixture),
       sourceDigests: () => JSON.parse(wsl("python3", "-B", bridge, "source-digests", fixture)),
       audit: () => JSON.parse(wsl("python3","-B",bridge,"audit-comparison",fixture)),
       restart: async () => { await close(); await workspace(); },

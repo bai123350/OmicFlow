@@ -192,6 +192,128 @@ class TmuxJobTest(unittest.TestCase):
         cancelled = json.loads(self.catalog("cancel", self.op, "metrics_summary", self.work, binding).stdout)
         self.assertEqual(cancelled["experiment"], first)
 
+    def test_v2_split_capture_is_bound_to_the_run_and_keeps_ids_on_the_node(self):
+        metrics = b"accuracy\n0.8\n"
+        (self.work / "metrics.csv").write_bytes(metrics)
+        split = self.work / "split.csv"
+        manifest = dict(schema_version=2, dataset="graphs", dataset_version="2", split="test",
+                        metrics_sha256=hashlib.sha256(metrics).hexdigest(),
+                        metrics={"accuracy": dict(definition="correct/total", unit="fraction", aggregation="micro")})
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+
+        def measure(label):
+            op = self.op + label
+            (self.work / "experiment.json").write_text(json.dumps(manifest))
+            self.catalog("dispatch", op, "metrics_summary", self.work, binding)
+            self.catalog("follow", op)
+            receipt = json.loads(self.catalog("status", op).stdout)
+            self.assertEqual((receipt["phase"], receipt["exit_code"]), ("succeeded", 0))
+            self.assertIn("accuracy: n=1, mean=0.8", receipt["experiment"]["summary"])
+            job = Path(self.env["KAGENT_STATE_DIR"]) / op
+            logs = (job / "stdout.log").read_text() + (job / "stderr.log").read_text()
+            private_ids = ("alpha", "样本,一", "private-training-row")
+            for private_id in private_ids:
+                self.assertNotIn(private_id, json.dumps(receipt, ensure_ascii=False))
+                self.assertNotIn(private_id, logs)
+            return receipt["experiment"]["capture"]
+
+        original = 'sample_id,split\r\n"样本,一",test\r\nprivate-training-row,train\r\nalpha,test\r\n'.encode("utf-8-sig")
+        split.write_bytes(original)
+        manifest["split_file_sha256"] = hashlib.sha256(original).hexdigest().upper()
+        first = measure("")
+        member_hash = "c20175fe3416cb73e8d4b59266b4d9013eb007a42a6e908ca1497bbf35bb8895"
+        self.assertEqual(first["split_evidence"], dict(file_sha256=manifest["split_file_sha256"].lower(),
+                         membership_sha256=member_hash, sample_count=2, issue=None))
+        reordered = 'sample_id,split\nalpha,test\n"样本,一",test\n'.encode()
+        split.write_bytes(reordered)
+        stale = measure("-stale")["split_evidence"]
+        self.assertEqual(stale, dict(file_sha256=hashlib.sha256(reordered).hexdigest(),
+                         membership_sha256=None, sample_count=None, issue="split_digest_mismatch"))
+        manifest["split_file_sha256"] = stale["file_sha256"]
+        same = measure("-same")["split_evidence"]
+        self.assertEqual((same["membership_sha256"], same["sample_count"]), (member_hash, 2))
+        self.assertNotEqual(first["split_evidence"]["file_sha256"], same["file_sha256"])
+
+        changed = reordered.replace(b"alpha", b"ALPHA")
+        split.write_bytes(changed)
+        manifest["split_file_sha256"] = hashlib.sha256(changed).hexdigest()
+        different = measure("-different")["split_evidence"]
+        self.assertEqual((different["issue"], different["sample_count"]), (None, 2))
+        self.assertNotEqual(different["membership_sha256"], member_hash)
+        for action in [("status", self.op), ("cancel", self.op, "metrics_summary", self.work, binding)]:
+            self.assertEqual(json.loads(self.catalog(*action).stdout)["experiment"]["capture"], first)
+
+        duplicate = b"sample_id,split\nprivate-training-row,test\nprivate-training-row,train\n"
+        split.write_bytes(duplicate)
+        manifest["split_file_sha256"] = hashlib.sha256(duplicate).hexdigest()
+        invalid_rows = measure("-duplicate")["split_evidence"]
+        self.assertEqual(invalid_rows, dict(file_sha256=manifest["split_file_sha256"],
+                         membership_sha256=None, sample_count=None, issue="split_invalid"))
+
+        split.unlink()
+        missing = dict(file_sha256=None, membership_sha256=None, sample_count=None, issue="split_missing")
+        self.assertEqual(measure("-missing")["split_evidence"], missing)
+        invalid = dict(missing, issue="split_invalid")
+        split.symlink_to(self.work / "metrics.csv")
+        self.assertEqual(measure("-link")["split_evidence"], invalid)
+        split.unlink()
+        os.mkfifo(split)
+        self.assertEqual(measure("-fifo")["split_evidence"], invalid)
+        split.unlink()
+        with split.open("wb") as out:
+            out.truncate(8 * 1024 * 1024 + 1)
+        self.assertEqual(measure("-oversize")["split_evidence"], invalid)
+        self.assert_job_closed()
+
+    def test_split_validation_bounds_rows_and_requires_unique_ids_across_groups(self):
+        with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            import kagent_metrics
+        header = b"sample_id,split\n"
+        for body in (b"", b"a", b"a,test,xx", b",test", b"a,",
+                     b"a,test\na,train", b"a,test\n\n", b"a,train", b"a,Test",
+                     b"a, test", b"a\t,test", b"x"*257+b",test", b"a,\xff"):
+            with self.subTest(body=body), self.assertRaises((ValueError, UnicodeError)):
+                kagent_metrics.split_membership(header + body, "test")
+        for malformed in (b"split,sample_id\ntest,a", b"sample_id,split,extra\na,test,1"):
+            with self.assertRaises(ValueError):
+                kagent_metrics.split_membership(malformed, "test")
+        rows = b"".join(f"{i},test\n".encode() for i in range(100_000))
+        self.assertEqual(kagent_metrics.split_membership(header + rows, "test")[1], 100_000)
+        with self.assertRaises(ValueError):
+            kagent_metrics.split_membership(header + rows + b"last,test\n", "test")
+
+        # Stale metrics and older manifests must never trigger the additional source read.
+        definition = dict(definition="accuracy", unit="ratio", aggregation="micro")
+        manifest = dict(schema_version=1, metrics_sha256=hashlib.sha256(b"metrics").hexdigest(),
+                        dataset="data", dataset_version="1", split="test", metrics={"acc": definition})
+        for candidate, issue in (
+            (manifest, None),
+            (dict(manifest, schema_version=2), "manifest_invalid"),
+            (dict(manifest, schema_version=2, split_file_sha256="x"*64), "manifest_invalid"),
+            (dict(manifest, schema_version=2, split_file_sha256="a"*64, metrics_sha256="b"*64), "metrics_digest_mismatch"),
+        ):
+            with patch.object(kagent_metrics, "read_evidence_file", return_value=json.dumps(candidate).encode()) as read:
+                result = kagent_metrics.capture_experiment(b"metrics")
+            read.assert_called_once_with("experiment.json", kagent_metrics.MAX_MANIFEST)
+            self.assertEqual(result["issue"], issue)
+            self.assertNotIn("split_evidence", result)
+
+    def test_evidence_replacement_during_read_is_rejected(self):
+        with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            import kagent_metrics
+        original = self.work / "split.csv"
+        replacement = self.work / "replacement.csv"
+        original.write_bytes(b"sample_id,split\na,test\n")
+        replacement.write_bytes(b"sample_id,split\nb,test\n")
+        stat_path = os.stat
+
+        def replace_before_stat(path, **kwargs):
+            os.replace(replacement, original)
+            return stat_path(path, **kwargs)
+
+        with patch.object(os, "stat", side_effect=replace_before_stat), self.assertRaises(ValueError):
+            kagent_metrics.read_evidence_file(original, kagent_metrics.MAX_BYTES)
+
     def test_complete_metric_receipt_survives_a_truncated_terminal_tail(self):
         names = [f"accuracy_on_fold_{i:02d}" for i in range(64)]
         csv = self.work / "metrics.csv"

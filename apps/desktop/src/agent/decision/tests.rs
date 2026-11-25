@@ -34,7 +34,7 @@ impl DecisionProvider for Witness {
         assert_eq!(context["topic"], TOPIC);
         assert_eq!(
             context["comparisons"],
-            json!([{"metric":"accuracy","status":"insufficient"}])
+            json!([{"metric":"accuracy","status":"insufficient","split_verification":"declaration_only"}])
         );
         let sent = context.to_string();
         for private in [
@@ -88,6 +88,87 @@ async fn run_one(store: &ChatStore, provider: &Witness) {
         .unwrap()
         .expect("new research decision");
     assert!(evaluate(store, claim, provider).await.unwrap());
+}
+
+#[tokio::test]
+async fn model_receives_split_verdict_without_experiment_records() {
+    use kagent_core::agent::comparison::BoundExperiment;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    reserve(&store, 10).await;
+    let mut claim = store.decision_claim().await.unwrap().unwrap();
+    let template = claim
+        .steps
+        .iter()
+        .find(|s| s.kind == "metrics")
+        .unwrap()
+        .clone();
+    claim.steps.clear();
+    let membership = "c".repeat(64);
+    for (index, character) in ["a", "b"].into_iter().enumerate() {
+        let mut step = template.clone();
+        let op = format!("private-job-{index}");
+        let digest = character.repeat(64);
+        step.ordinal = index + 2;
+        step.host = format!("private-host-{index}");
+        step.workdir = format!("{DIR}/{index}");
+        step.operation = Some(op.clone());
+        step.exit_code = Some(0);
+        step.state = "succeeded".into();
+        step.evidence = "metrics.csv · 2 行数据\naccuracy: n=2, mean=0.875, min=0.75, max=1".into();
+        claim.steps.push(step);
+        let capture = serde_json::from_value(json!({
+            "metrics_sha256":digest, "manifest_sha256":digest, "issue":null,
+            "manifest":{"schema_version":2,"metrics_sha256":digest,"split_file_sha256":digest,
+                "dataset":"private-dataset","dataset_version":"v1","split":"private-split",
+                "metrics":{"accuracy":{"definition":"private-method","unit":"fraction","aggregation":"mean"}}},
+            "split_evidence":{"file_sha256":digest,"membership_sha256":membership,"sample_count":237,"issue":null}
+        })).unwrap();
+        claim.captures.insert(
+            op,
+            BoundExperiment {
+                fingerprint: digest,
+                capture,
+            },
+        );
+    }
+    for (hash, status, verification) in [
+        (&membership, "comparable", "verified"),
+        (&"d".repeat(64), "incompatible", "different"),
+    ] {
+        claim
+            .captures
+            .get_mut("private-job-1")
+            .unwrap()
+            .capture
+            .split_evidence
+            .as_mut()
+            .unwrap()
+            .membership_sha256 = Some(hash.clone());
+        let context = evidence_context(&claim);
+        assert_eq!(
+            context["comparisons"],
+            json!([{
+                "metric":"accuracy", "status":status, "split_verification":verification
+            }])
+        );
+        let sent = context.to_string();
+        for private in [
+            DIR,
+            "private-",
+            "237",
+            "0.875",
+            &"a".repeat(64),
+            &"b".repeat(64),
+            hash,
+        ] {
+            assert!(
+                !sent.contains(private),
+                "private experiment data in model context: {private}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

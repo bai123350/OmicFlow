@@ -1423,11 +1423,18 @@ async function exerciseChat() {
   const metricLine = "accuracy: n=2, mean=0.85, min=0.8, max=0.9";
   const measured = {ordinal:2,host:"node-a",stats:{n:2,mean:0.85,min:0.8,max:0.9},unit:"fraction",
     dataset:"benchmark <img>",dataset_version:"v1",split:"held-out",definition:"correct/total",aggregation:"micro",
-    metrics_sha256:"a".repeat(64),manifest_sha256:"b".repeat(64)};
-  const peerMeasurement = {...measured,ordinal:3,host:"node-b",stats:{n:2,mean:0,min:0,max:0}};
-  const comparisons = [{metric:"accuracy",status:"comparable",reasons:[],rows:[measured,peerMeasurement]},
-    {metric:"F1",status:"incompatible",reasons:["聚合方式不同"],rows:[measured,{...peerMeasurement,aggregation:"macro"}]},
-    {metric:"recall",status:"insufficient",reasons:["步骤 3 缺少口径文件"],rows:[measured,{...peerMeasurement,stats:null}]}];
+    metrics_sha256:"a".repeat(64),manifest_sha256:"b".repeat(64),sample_count:17,
+    split_file_sha256:"c".repeat(64),membership_sha256:"d".repeat(64)};
+  const peerMeasurement = {...measured,ordinal:3,host:"node-b",stats:{n:2,mean:0,min:0,max:0},split_file_sha256:"e".repeat(64)};
+  const legacyMeasurement = {...peerMeasurement,sample_count:null,split_file_sha256:null,membership_sha256:null};
+  const comparisons = [{metric:"accuracy",status:"comparable",split_verification:"verified",reasons:[],rows:[measured,peerMeasurement]},
+    {metric:"F1",status:"incompatible",split_verification:"different",reasons:["聚合方式不同"],
+      rows:[measured,{...peerMeasurement,aggregation:"macro",membership_sha256:"f".repeat(64)}]},
+    {metric:"recall",status:"insufficient",split_verification:"insufficient",reasons:["步骤 3 缺少口径文件"],
+      rows:[measured,{...legacyMeasurement,stats:null}]},
+    {metric:"precision",status:"comparable",reasons:[],rows:[{...legacyMeasurement,ordinal:2,host:"node-a"},legacyMeasurement]},
+    {metric:"AUC",status:"insufficient",split_verification:"declaration_only",reasons:["尚无清单"],
+      rows:[{host:"node-a",ordinal:2,split:null},{host:"node-b",ordinal:3,split:null}]}];
   const planFixture = {goal:"比较图学习实验",topic:"图学习",phase:"等待澄清",task_id:"research-one",project:history.state.project.path,
     comparisons,
     control:{revision:0,state:"active",events:[]}, provenance:[{ordinal:2,kind:"metrics",host:"node-a",workdir:"/<img>",
@@ -1451,15 +1458,23 @@ async function exerciseChat() {
   const metricSource = sel("#plan-source-2");
   const comparison = sel("#plan-comparison");
   const metricCards = comparison.querySelectorAll("article");
-  check(!comparison.hidden && metricCards.length === 3 && metricCards[0].textContent.includes("口径一致") &&
+  check(!comparison.hidden && metricCards.length === 5 && metricCards[0].textContent.includes("口径一致") &&
     metricCards[1].textContent.includes("聚合方式不同") && metricCards[2].textContent.includes("步骤 3 缺少口径文件") &&
     metricCards[0].querySelectorAll("tbody tr")[1].cells[2].textContent === "0" &&
     metricCards[2].querySelectorAll("tbody tr")[1].cells[2].textContent === "—",
     "show all comparability outcomes and preserve measured zero separately from missing observations");
+  check([...metricCards].map(card => card.querySelector(".comparison-split").textContent).join(",") ===
+    "样本集合一致,样本集合不同,样本集合待核验,仅有划分声明,尚无划分记录" && !metricCards[3].querySelector("details").textContent.includes("划分样本数"),
+    "distinguish verified, changed, incomplete and legacy declaration-only memberships");
   const records = metricCards[0].querySelector("details");
   records.open = true;
   check(records.textContent.includes("a".repeat(64)) && records.textContent.includes("benchmark <img>") && !records.querySelector("img"),
     "allow inspection of verified dataset, split, metric definition and source file hashes as text");
+  const nodeRecords = [...records.querySelectorAll("dl")];
+  check(nodeRecords.every(row => row.textContent.includes("划分样本数17") && row.textContent.includes("样本集合 SHA-256" + "d".repeat(64))) &&
+    nodeRecords[0].textContent.includes("split.csv SHA-256" + "c".repeat(64)) &&
+    nodeRecords[1].textContent.includes("split.csv SHA-256" + "e".repeat(64)),
+    "display each source hash and its independently verified selected sample count and digest");
   metricCards[0].querySelectorAll(".plan-source-link")[1].click();
   check(sel("#plan-source-3").open && !metricSource.open, "link the second node to its own original evidence");
   const exportButton = sel("#plan-export");

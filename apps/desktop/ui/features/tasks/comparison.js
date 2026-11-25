@@ -4,8 +4,13 @@
   const panel = document.getElementById("plan-comparison");
   const items = document.getElementById("plan-comparison-items");
   const states = {comparable:"口径一致", incompatible:"口径不同", insufficient:"证据不足"};
+  const splitStates = {
+    declaration_only:"仅有划分声明", verified:"样本集合一致",
+    different:"样本集合不同", insufficient:"样本集合待核验"
+  };
   const metadata = [
     ["数据集","dataset"], ["数据版本","dataset_version"], ["划分","split"],
+    ["划分样本数","sample_count"], ["split.csv SHA-256","split_file_sha256"], ["样本集合 SHA-256","membership_sha256"],
     ["指标定义","definition"], ["单位","unit"], ["聚合方式","aggregation"],
     ["指标文件 SHA-256","metrics_sha256"], ["口径文件 SHA-256","manifest_sha256"]
   ];
@@ -52,7 +57,7 @@
       details.append(element("h5", row.host));
       const fields = document.createElement("dl");
       for (const [label, key] of metadata) {
-        if (row[key]) fields.append(element("dt", label), element("dd", row[key]));
+        if (row[key] != null && row[key] !== "") fields.append(element("dt", label), element("dd", row[key]));
       }
       details.append(fields.childElementCount ? fields : element("p", "尚无可核验的实验口径记录。"));
     }
@@ -65,7 +70,14 @@
     node.dataset.status = metric.status;
     const header = document.createElement("header");
     header.append(element("h4", metric.metric), element("strong", states[metric.status] ?? "待核验"));
-    node.append(header);
+    const splitState = metric.split_verification ?? "declaration_only";
+    const hasDeclaration = metric.rows.some(row => row.split);
+    const label = splitState === "declaration_only" && !hasDeclaration
+      ? "尚无划分记录" : splitStates[splitState] ?? splitStates.insufficient;
+    const split = element("p", label);
+    split.className = "comparison-split";
+    split.dataset.verification = splitState;
+    node.append(header, split);
     if (metric.reasons.length) {
       const reasons = document.createElement("ul");
       reasons.className = "comparison-reasons";

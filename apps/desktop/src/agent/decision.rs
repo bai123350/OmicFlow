@@ -41,7 +41,7 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
         &claim.captures,
     )
     .into_iter()
-    .map(|c| json!({"metric": c.metric, "status": c.status}))
+    .map(|c| json!({"metric": c.metric, "status": c.status, "split_verification": c.split_verification}))
     .collect::<Vec<_>>();
     let steps = claim
         .steps

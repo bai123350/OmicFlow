@@ -252,3 +252,5 @@ Windows 全量回归可在 PowerShell 设置 `$env:KAGENT_TEST_WSL_DISTRO='Ubunt
 第四阶段的原生联调可从仓库根目录运行 `node apps/desktop/tests/intervention-smoke/desktop.mjs <已解压的 OmicFlow.exe>`。准备好 Windows WebView2、Rust、Node.js 22 或更高版本，以及装有 Python 3 和 tmux 的 WSL Ubuntu。设置 `KAGENT_TEST_WSL_DISTRO` 可选用其他测试发行版。测试建立两个隔离节点，其中一个节点运行可重复停止的延时指标程序并输出一条警告。任务暂停时让节点上线，随后恢复；取消时让活动节点掉线，重启后补取退出回执并检查剩余 tmux 会话。验收记录与页面截图保存在输出的独立测试目录。
 
 第五阶段在同一命令末尾加 `--comparison`。验收先让两台节点使用相同的数据划分，再更改 B 的清单并提交新计划，核对前后两份判断、原任务回放、桌面重启、报告文件摘要与各节点实际作业数。使用包内配套的 `remote/` 脚本运行。[双节点实验用例](apps/desktop/tests/intervention-smoke/comparisons.mjs)
+
+第六阶段用 `--split` 验收第 2 版实验清单。两台主机在各自的指标作业里核对 `split.csv`，只回传文件摘要、清单指定划分的集合摘要、样本数或失败原因。示例先改变行序，再替换一个样本并保持数量不变。Rust 从原作业回执判断集合是否一致，提供给模型的比较信息限于指标名、口径状态和集合核验状态。桌面重开后可复查当时的样本数与摘要。[实验目录和复现步骤](apps/desktop/WINDOWS.md#比较两台服务器的实验指标)

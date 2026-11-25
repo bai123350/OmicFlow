@@ -28,10 +28,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
 }
 
 fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Complete numeric output travels with the metadata in the same successful
@@ -69,24 +66,7 @@ pub(super) fn save(
     let Some(mut c) = capture else {
         return Ok(());
     };
-    // Empty, invalid or unsupported metadata never invalidates the metrics job.
-    if c.manifest_sha256.as_ref().is_some_and(|s| !digest(s)) {
-        c.manifest_sha256 = None;
-    }
-    if let Some(m) = &c.manifest {
-        if m.validate().is_err() || c.manifest_sha256.is_none() {
-            c.manifest = None;
-            c.issue = Some("manifest_invalid".into());
-        } else if !m.metrics_sha256.eq_ignore_ascii_case(&c.metrics_sha256) {
-            c.issue = Some("metrics_digest_mismatch".into());
-        }
-    }
-    if !matches!(
-        c.issue.as_deref(),
-        None | Some("manifest_missing" | "manifest_invalid" | "metrics_digest_mismatch")
-    ) {
-        c.issue = Some("manifest_invalid".into());
-    }
+    c.sanitize_for_storage();
     let json = serde_json::to_string(&c).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO metric_artifacts(operation,request_id,host,helper,workdir,fingerprint,output,capture)

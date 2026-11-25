@@ -46,16 +46,27 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
     use kagent_core::agent::comparison::CapturedExperiment;
     use kagent_core::agent::execution::{CancelReceipt, MetricArtifactReceipt};
     let expected = "metrics.csv · 1 行数据\nscore: n=1, mean=0.8, min=0.8, max=0.8";
-    let capture = |host: &str| MetricArtifactReceipt {
+    let capture = |host: &str| {
+        MetricArtifactReceipt {
         workdir: "/lab".into(),
         binding: binding(host).fingerprint,
         summary: expected.into(),
         capture: CapturedExperiment {
             metrics_sha256: "a".repeat(64),
-            manifest_sha256: None,
-            manifest: None,
-            issue: Some("manifest_missing".into()),
+            manifest_sha256: (host == "node-a").then(|| "b".repeat(64)),
+            manifest: (host == "node-a").then(|| serde_json::from_value(serde_json::json!({
+                "schema_version": 2, "metrics_sha256": "A".repeat(64),
+                "dataset":"study", "dataset_version":"v1", "split":"test",
+                "split_file_sha256":"C".repeat(64),
+                "metrics":{"score":{"definition":"fraction correct", "unit":"fraction", "aggregation":"mean"}}
+            })).unwrap()),
+            issue: (host == "node-b").then(|| "manifest_missing".into()),
+            split_evidence: Some(kagent_core::agent::comparison::SplitEvidence {
+                file_sha256: Some("c".repeat(64)), membership_sha256: Some("d".repeat(64)),
+                sample_count: Some(5), issue: None,
+            }),
         },
+    }
     };
     let temp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(temp.path().into());
@@ -117,6 +128,11 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
     assert_eq!(control.state, "cancelled");
     assert_eq!(captures[&a].fingerprint, binding("node-a").fingerprint);
     assert_eq!(captures[&a].capture.metrics_sha256, "a".repeat(64));
+    assert_eq!(
+        captures[&a].capture.split_evidence,
+        capture("node-a").capture.split_evidence
+    );
+    assert!(captures[&b].capture.split_evidence.is_none());
     assert_eq!(
         captures[&b].capture.issue.as_deref(),
         Some("manifest_missing")

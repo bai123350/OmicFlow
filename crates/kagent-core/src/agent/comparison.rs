@@ -6,8 +6,10 @@ use std::{
     fmt::Write,
 };
 
+mod split;
 #[cfg(test)]
 mod tests;
+pub use split::{SplitEvidence, SplitVerification};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,12 @@ pub struct ExperimentManifest {
     pub dataset: String,
     pub dataset_version: String,
     pub split: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_declared_digest"
+    )]
+    pub split_file_sha256: Option<String>,
     pub metrics: BTreeMap<String, MetricDefinition>,
 }
 
@@ -39,10 +47,26 @@ fn digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// A missing key is valid only for v1. An explicit null or other invalid type is
+// retained as an invalid declaration so it cannot be mistaken for an omitted key.
+fn read_declared_digest<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Some(match value {
+        serde_json::Value::String(value) => value,
+        _ => String::new(),
+    }))
+}
+
 impl ExperimentManifest {
     pub fn validate(&self) -> Result<(), String> {
-        if self.schema_version != 1 {
-            return Err("experiment.json 的 schema_version 须为 1。".into());
+        match (self.schema_version, self.split_file_sha256.as_deref()) {
+            (1, None) => (),
+            (2, Some(hash)) if digest(hash) => (),
+            (1, _) => return Err("第 1 版清单不接受 split_file_sha256。".into()),
+            (2, _) => return Err("第 2 版清单需要有效的 split_file_sha256。".into()),
+            _ => return Err("experiment.json 的 schema_version 须为 1 或 2。".into()),
         }
         if !digest(&self.metrics_sha256) {
             return Err("experiment.json 的 metrics_sha256 无效。".into());
@@ -77,6 +101,12 @@ pub struct CapturedExperiment {
     pub manifest_sha256: Option<String>,
     pub manifest: Option<ExperimentManifest>,
     pub issue: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "split::read_evidence"
+    )]
+    pub split_evidence: Option<SplitEvidence>,
 }
 
 /// Retrieved only after the job, metric step and recorded artifact agree on their binding.
@@ -87,6 +117,37 @@ pub struct BoundExperiment {
 }
 
 impl CapturedExperiment {
+    /// Retain only recognized, bounded evidence tied to this metrics observation.
+    pub fn sanitize_for_storage(&mut self) {
+        if self.manifest_sha256.as_ref().is_some_and(|s| !digest(s)) {
+            self.manifest_sha256 = None;
+        }
+        if let Some(m) = &self.manifest {
+            if m.validate().is_err() || self.manifest_sha256.is_none() {
+                self.manifest = None;
+                self.issue = Some("manifest_invalid".into());
+            } else if !m.metrics_sha256.eq_ignore_ascii_case(&self.metrics_sha256) {
+                self.issue = Some("metrics_digest_mismatch".into());
+            }
+        }
+        if !matches!(
+            self.issue.as_deref(),
+            None | Some("manifest_missing" | "manifest_invalid" | "metrics_digest_mismatch")
+        ) {
+            self.issue = Some("manifest_invalid".into());
+        }
+        let declared = self
+            .manifest
+            .as_ref()
+            .filter(|m| self.issue.is_none() && m.schema_version == 2)
+            .and_then(|m| m.split_file_sha256.as_deref());
+        if let (Some(declared), Some(proof)) = (declared, &mut self.split_evidence) {
+            proof.sanitize(Some(declared));
+        } else {
+            self.split_evidence = None;
+        }
+    }
+
     fn checked_manifest(&self) -> Result<&ExperimentManifest, String> {
         if let Some(issue) = &self.issue {
             let reason = match issue.as_str() {
@@ -152,12 +213,16 @@ pub struct ComparisonRow {
     pub aggregation: Option<String>,
     pub metrics_sha256: Option<String>,
     pub manifest_sha256: Option<String>,
+    pub split_file_sha256: Option<String>,
+    pub membership_sha256: Option<String>,
+    pub sample_count: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct MetricComparison {
     pub metric: String,
     pub status: ComparisonStatus,
+    pub split_verification: SplitVerification,
     pub reasons: Vec<String>,
     pub rows: Vec<ComparisonRow>,
 }
@@ -167,6 +232,7 @@ struct Branch<'a> {
     columns: Option<BTreeMap<&'a str, MetricStats>>,
     binding: Option<&'a BoundExperiment>,
     manifest: Result<&'a ExperimentManifest, String>,
+    split: split::SplitObservation<'a>,
 }
 
 impl<'a> Branch<'a> {
@@ -188,6 +254,7 @@ impl<'a> Branch<'a> {
         } else {
             Err("尚无匹配节点和目录的成功作业回执。".into())
         };
+        let split = split::SplitObservation::read(manifest.as_ref().ok().copied(), binding);
         Self {
             step,
             columns: if succeeded {
@@ -197,6 +264,7 @@ impl<'a> Branch<'a> {
             },
             binding,
             manifest,
+            split,
         }
     }
 
@@ -244,6 +312,9 @@ impl<'a> Branch<'a> {
                 .and_then(|b| b.capture.manifest_sha256.as_ref())
                 .filter(|s| digest(s))
                 .cloned(),
+            split_file_sha256: self.split.file_sha256.map(str::to_owned),
+            membership_sha256: self.split.membership.map(|(hash, _)| hash.to_owned()),
+            sample_count: self.split.membership.map(|(_, n)| n),
         }
     }
 }
@@ -297,9 +368,18 @@ pub fn compare(
             }
         }
     }
+    let (split_verification, split_reasons) = split::compare(&branches, reasons.is_empty());
     required
         .iter()
-        .map(|metric| compare_metric(&branches, metric, reasons.clone()))
+        .map(|metric| {
+            compare_metric(
+                &branches,
+                metric,
+                reasons.clone(),
+                split_verification,
+                &split_reasons,
+            )
+        })
         .collect()
 }
 
@@ -307,12 +387,15 @@ fn compare_metric(
     branches: &[Branch<'_>],
     metric: &str,
     mut reasons: Vec<String>,
+    split_verification: SplitVerification,
+    split_reasons: &[String],
 ) -> MetricComparison {
     let rows: Vec<_> = branches
         .iter()
         .map(|branch| branch.row(metric, &mut reasons))
         .collect();
-    let insufficient = !reasons.is_empty();
+    let insufficient = !reasons.is_empty() || split_verification == SplitVerification::Insufficient;
+    reasons.extend_from_slice(split_reasons);
     let mut declared = rows.iter().filter(|row| row.definition.is_some());
     if let Some(first) = declared.next() {
         for next in declared {
@@ -352,6 +435,7 @@ fn compare_metric(
     MetricComparison {
         metric: metric.into(),
         status,
+        split_verification,
         reasons,
         rows,
     }
@@ -365,6 +449,11 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
     let mut sections = Vec::new();
     for comparison in comparisons {
         let mut section = format!("{} · {}", comparison.metric, comparison.status.label());
+        if comparison.split_verification != SplitVerification::DeclarationOnly
+            || comparison.rows.iter().any(|row| row.split.is_some())
+        {
+            write!(section, "\n{}", comparison.split_verification.label()).unwrap();
+        }
         for reason in &comparison.reasons {
             write!(section, "\n{reason}").unwrap();
         }
@@ -414,6 +503,12 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
             }
             if let Some(hash) = &row.manifest_sha256 {
                 write!(section, "\nexperiment.json SHA-256 {hash}").unwrap();
+            }
+            if let Some(hash) = &row.split_file_sha256 {
+                write!(section, "\nsplit.csv SHA-256 {hash}").unwrap();
+            }
+            if let (Some(n), Some(hash)) = (row.sample_count, &row.membership_sha256) {
+                write!(section, "\n划分样本数 {n} · 样本集合 SHA-256 {hash}").unwrap();
             }
         }
         sections.push(section);

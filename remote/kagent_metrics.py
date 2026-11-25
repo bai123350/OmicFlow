@@ -17,6 +17,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_COLUMNS = 64
 MAX_MANIFEST = 16 * 1024
 MAX_SUMMARY = 64 * 1024
+MAX_SPLIT_ROWS = 100_000
 MISSING = {"", "na", "n/a", "nan", "null"}
 
 
@@ -45,27 +46,91 @@ def valid_text(value, limit=256):
     return isinstance(value, str) and 0 < len(value) <= limit and value.strip() == value and value.isprintable()
 
 
+def valid_digest(value):
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdefABCDEF" for c in value))
+
+
+def read_evidence_file(name, limit):
+    # Both callers use a fixed filename in the worker's already bound cwd.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("invalid evidence file")
+        raw = source.read(limit + 1)
+        try:
+            after = os.stat(name, follow_symlinks=False)
+        except FileNotFoundError:
+            raise ValueError("evidence file removed during read") from None
+        if (len(raw) != before.st_size or not os.path.samestat(before, after)
+                or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise ValueError("evidence file changed during read")
+        return raw
+
+
+def split_membership(raw, split):
+    rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(rows, None) != ["sample_id", "split"]:
+        raise ValueError("invalid split header")
+    seen = set()
+    selected = []
+    for row in rows:
+        if len(seen) >= MAX_SPLIT_ROWS or len(row) != 2:
+            raise ValueError("invalid split row")
+        sample, group = row
+        if not valid_text(sample) or not valid_text(group) or sample in seen:
+            raise ValueError("invalid sample or split")
+        seen.add(sample)
+        if group == split:
+            selected.append(sample.encode("utf-8"))
+    if not selected:
+        raise ValueError("empty selected split")
+    # The digest is independent of CSV quoting, BOM, row order and other groups.
+    # Prefix lengths avoid collisions between concatenations such as [a, bc] and [ab, c].
+    membership = hashlib.sha256()
+    for sample in sorted(selected):
+        membership.update(len(sample).to_bytes(4, "big"))
+        membership.update(sample)
+    return membership.hexdigest(), len(selected)
+
+
+def capture_split(manifest):
+    evidence = dict(file_sha256=None, membership_sha256=None, sample_count=None, issue=None)
+    try:
+        raw = read_evidence_file("split.csv", MAX_BYTES)
+        evidence["file_sha256"] = hashlib.sha256(raw).hexdigest()
+        if manifest["split_file_sha256"].lower() == evidence["file_sha256"]:
+            evidence["membership_sha256"], evidence["sample_count"] = split_membership(raw, manifest["split"])
+        else:
+            evidence["issue"] = "split_digest_mismatch"
+    except FileNotFoundError:
+        evidence["issue"] = "split_missing"
+    except (OSError, ValueError, csv.Error):
+        evidence["issue"] = "split_invalid"
+    return evidence
+
+
 def capture_experiment(metrics):
     captured = dict(metrics_sha256=hashlib.sha256(metrics).hexdigest(),
                     manifest_sha256=None, manifest=None, issue=None)
     try:
-        fd = os.open("experiment.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            before = os.fstat(fd)
-            if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_MANIFEST:
-                raise ValueError("invalid manifest file")
-            raw = source.read(MAX_MANIFEST + 1)
-            if len(raw) != before.st_size or os.fstat(fd).st_mtime_ns != before.st_mtime_ns:
-                raise ValueError("manifest changed during read")
+        raw = read_evidence_file("experiment.json", MAX_MANIFEST)
         captured["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         manifest = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+        version = manifest.get("schema_version") if isinstance(manifest, dict) else None
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError("invalid manifest version")
         keys = {"schema_version", "metrics_sha256", "dataset", "dataset_version", "split", "metrics"}
-        if not isinstance(manifest, dict) or manifest.keys() != keys:
+        if version == 2:
+            keys.add("split_file_sha256")
+            if not valid_digest(manifest.get("split_file_sha256")):
+                raise ValueError("invalid split digest")
+        if manifest.keys() != keys:
             raise ValueError("invalid manifest fields")
         digest = manifest["metrics_sha256"]
-        if (type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
-                or not isinstance(digest, str) or len(digest) != 64
-                or any(c not in "0123456789abcdefABCDEF" for c in digest)
+        if (not valid_digest(digest)
                 or not all(valid_text(manifest[k]) for k in ("dataset", "dataset_version", "split"))):
             raise ValueError("invalid manifest data")
         fields = manifest["metrics"]
@@ -79,6 +144,8 @@ def capture_experiment(metrics):
         captured["manifest"] = manifest
         if digest.lower() != captured["metrics_sha256"]:
             captured["issue"] = "metrics_digest_mismatch"
+        elif version == 2:
+            captured["split_evidence"] = capture_split(manifest)
     except FileNotFoundError:
         captured["issue"] = "manifest_missing"
     except (OSError, ValueError, RecursionError):

@@ -2,7 +2,7 @@
 
 从报告里的“准确率 84%”反查，应能看到用了哪个字段、文件来自哪台服务器和哪个目录、由哪一次 tmux 作业取得。从某份输入数据正查，也应能找出哪些比较和报告受它影响。这两条查询决定了表之间的关系。
 
-桌面版 0.5.1 的 v5 会话基础库有 **18 张表**。科研计划、指标证据和报告交付分别由 `mixed_plans`、`metric_artifacts` 和 `research_report_exports` 关联到任务。候选 v6 另含 **15 张科研表**，合计 33 张。其中两张沿用 Local Deep Research 的论文与检索记录关系，一张采用 MLflow 的实验参数结构。候选科研表在临时库中验证。[现有表逐项说明](current.md) · [候选建表 SQL](schema.sql) · [迁移与文件管理](lifecycle.md)
+桌面版 0.6.0 的 v5 会话基础库有 **18 张表**。科研计划、指标证据和报告交付分别由 `mixed_plans`、`metric_artifacts` 和 `research_report_exports` 关联到任务。候选 v6 另含 **15 张科研表**，合计 33 张。其中两张沿用 Local Deep Research 的论文与检索记录关系，一张采用 MLflow 的实验参数结构。候选科研表在临时库中验证。[现有表逐项说明](current.md) · [候选建表 SQL](schema.sql) · [迁移与文件管理](lifecycle.md)
 
 ## 借鉴了哪些科研项目
 

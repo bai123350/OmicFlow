@@ -1,6 +1,6 @@
 # 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.5.1 的 v5 基础库有 **18 张应用表**，其中 `research_report_exports` 记录对话中的报告交付。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.6.0 的 v5 基础库有 **18 张应用表**，其中 `research_report_exports` 记录对话中的报告交付。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
 
 ## 表与读写责任
 
@@ -31,7 +31,7 @@
 | `mixed_steps` | 主键 `(plan_id,ordinal)`，保存步骤类型、主机、目录、辅助程序、依赖、书目证据及远端操作引用 | 本机只领取书目步骤，远端按操作 ID 关联作业记录和最后回执。汇合步骤按全部依赖计算状态。目录写入冲突在领取作业时检查。[跨节点计划 SQL](../../../apps/desktop/src/storage/sql/mixed.sql) |
 | `jobs` | `operation TEXT PRIMARY KEY`，`UNIQUE(request_id, host)`。保存 `helper`、`workdir`、`kind`、`fingerprint`、`reason`、`state`、`detail`、`output`、`exit_code`、`version`、`next_poll` | 每行代表某一步在一台主机上的一次操作。这里的 `request_id` 保存步骤的 **batch_id**。工作者条件领取，按原操作编号恢复，按版本保存观察结果。 |
 | `job_log_progress` | `operation TEXT PRIMARY KEY NOT NULL`，`stdout_cursor`、`stderr_cursor` 为独立 JSON 游标，另有 `version, status, detail, next_poll, failures, dropped` | 证据采集器按游标续读。一次事务更新游标、半行状态和发现记录。作业终态与日志采集完成可在不同时间到达。 |
-| `metric_artifacts` | 主键 `operation`，同存 `request_id, host, helper, workdir, fingerprint, output, capture` | 一次已成功的绑定指标作业对应一行。`capture` 保存实际 CSV 和可得到的清单摘要、解析的清单与采集问题。读取时与当前计划的原作业逐项匹配，删除作业触发 `metric_artifact_forget` 清理该行。[表和触发器](../../../apps/desktop/src/storage/sql/metric_artifacts.sql) · [关联与验证](../../../apps/desktop/src/storage/artifacts.rs) |
+| `metric_artifacts` | 主键 `operation`，同存 `request_id, host, helper, workdir, fingerprint, output, capture` | 一次已成功的绑定指标作业对应一行。`capture` 保存实际指标文件和清单的摘要、解析的清单与采集问题。第 2 版清单可附上划分文件摘要、选中样本的集合摘要、数量或采集错误。旧行按原格式读取。读取时与当前计划的原作业逐项匹配，删除作业触发 `metric_artifact_forget` 清理该行。[表和触发器](../../../apps/desktop/src/storage/sql/metric_artifacts.sql) · [关联与验证](../../../apps/desktop/src/storage/artifacts.rs) |
 | `job_findings` | `id INTEGER PRIMARY KEY`，`UNIQUE(operation, stream, start_offset)`，另有 `end_offset`、`kind`、`excerpt` | 对话诊断和任务回执读取关键行。每操作保留最前 32 条、最后 32 条和中间至多 64 条，裁减数量累计在 `job_log_progress.dropped`。 |
 | `project_preferences` | `PRIMARY KEY(host, workdir) WITHOUT ROWID`，`value` 为 1–1024 个 UTF-8 字节，`version`、`updated_at_unix` | 显式记忆指令新增、覆盖或撤回项目偏好。在同一事务中写入对话与递增版本，模型讨论按精确主机和绝对目录读取。 |
 | `chat_model_preference` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`selection` 为 JSON | 桌面模型选择器读写已选供应商与模型。尚未手动选择时可无记录。清空对话后继续沿用。 |
