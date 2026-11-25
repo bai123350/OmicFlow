@@ -103,6 +103,25 @@ async fn chat_jobs(store: State<'_, ChatStore>) -> Result<Vec<Job>, String> {
     store.jobs(false).await
 }
 
+#[derive(serde::Serialize)]
+struct TaskListPage {
+    tasks: Vec<storage::jobs::TaskSummary>,
+    has_more: bool,
+}
+
+#[tauri::command]
+async fn list_task_runs(page: u32, store: State<'_, ChatStore>) -> Result<TaskListPage, String> {
+    use kagent_core::agent::reports::PAGE_SIZE;
+    let offset = (page as usize)
+        .checked_sub(1)
+        .and_then(|index| index.checked_mul(PAGE_SIZE))
+        .ok_or("任务列表页码无效。")?;
+    let mut tasks = store.recent_tasks(PAGE_SIZE + 1, offset).await?;
+    let has_more = tasks.len() > PAGE_SIZE;
+    tasks.truncate(PAGE_SIZE);
+    Ok(TaskListPage { tasks, has_more })
+}
+
 #[tauri::command]
 async fn chat_job_evidence(
     operation: String,
@@ -252,6 +271,8 @@ fn main() {
             chat_send,
             chat_clear,
             chat_jobs,
+            list_task_runs,
+            agent::dispatcher::reports::task_replay,
             chat_job_evidence,
             research::doi::open_literature_doi
         ])

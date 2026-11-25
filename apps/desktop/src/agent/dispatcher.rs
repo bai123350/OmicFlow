@@ -23,7 +23,7 @@ pub struct Dispatcher {
     scheduling: tokio::sync::Mutex<()>,
 }
 
-mod reports;
+pub(crate) mod reports;
 pub(crate) use reports::{asks_job_report, report};
 
 impl Dispatcher {

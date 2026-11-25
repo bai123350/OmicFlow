@@ -290,6 +290,12 @@ async fn explicit_task_reports_survive_reopen_and_keep_the_latest_literature_tas
     let question = format!("任务结果 {REQUEST_ID}");
     let result = respond(&agent, &question, None).await.unwrap();
     assert!(result.answer.contains("accuracy=0.84") && !result.answer.contains("accuracy=0.55"));
+    let replay = respond(&agent, &format!("任务回放 {REQUEST_ID}"), None)
+        .await
+        .unwrap();
+    assert_eq!(replay.action, Action::JobReport);
+    assert!(replay.answer.contains("已验收 1/2") && replay.answer.contains("作业登记"));
+    assert!(!replay.answer.contains("accuracy=") && !replay.answer.contains("node-control"));
     let unknown = respond(&agent, &format!("任务结果 {UNKNOWN_ID}"), None)
         .await
         .unwrap();

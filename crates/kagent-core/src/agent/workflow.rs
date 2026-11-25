@@ -72,7 +72,8 @@ pub struct OperationReceipt<'a> {
     pub exit_code: Option<i32>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WorkflowPhase {
     Queued,
     Active,
@@ -96,7 +97,7 @@ impl WorkflowPhase {
 }
 
 impl OperationReceipt<'_> {
-    fn phase(self) -> WorkflowPhase {
+    pub(super) fn phase(self) -> WorkflowPhase {
         match (self.state, self.exit_code) {
             ("succeeded", Some(0)) => WorkflowPhase::Succeeded,
             ("failed", Some(1..=255) | None) => WorkflowPhase::Failed,
@@ -108,7 +109,7 @@ impl OperationReceipt<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkflowAssessment {
     pub phase: WorkflowPhase,
     pub succeeded: usize,

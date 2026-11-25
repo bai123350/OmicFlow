@@ -120,6 +120,7 @@ impl ChatStore {
             } else if schema != 5 {
                 return Err(format!("对话数据库版本 {schema} 需要更新版 OmicFlow"));
             }
+            super::workflow_history::initialize(&mut conn)?;
             work(conn)
         })
         .await

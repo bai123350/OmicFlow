@@ -2,6 +2,7 @@
 pub mod execution;
 pub mod memory;
 pub mod node;
+pub mod replay;
 pub mod reports;
 pub mod research;
 pub mod research_loop;

@@ -1,13 +1,22 @@
 use crate::storage::{chat::ChatStore, jobs::Job};
 use kagent_core::{
     agent::reports::{parse, Output, Query, PAGE_SIZE},
-    agent::workflow::{assess_workflow, OperationReceipt},
     chat::{Action, ChatTurn},
     dispatch::JobKind,
 };
+mod replay;
 
 const USAGE: &str =
-    "输入“任务列表”查找远端任务，或输入“任务进度 编号”“任务结果 编号”。翻页时在末尾添加“第2页”。";
+    "输入“任务列表”查找编号，再输入“任务进度 编号”“任务结果 编号”或“任务回放 编号”。翻页时在末尾添加“第2页”。";
+
+#[tauri::command]
+pub(crate) async fn task_replay(
+    task_id: String,
+    page: usize,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<replay::ReplayPage, String> {
+    replay::read(&store, &task_id, page).await
+}
 
 pub(crate) fn asks_job_report(question: &str) -> bool {
     parse(question).is_some()
@@ -34,6 +43,10 @@ pub(crate) async fn report(question: &str, store: &ChatStore) -> Result<ChatTurn
         Some(Query::Task { id, page, output }) => {
             task_answer(store, id, page, output, false).await?
         }
+        Some(Query::Replay { id, page }) => match replay::read(store, id, page).await {
+            Ok(history) => history.answer(),
+            Err(message) => message,
+        },
         Some(Query::Invalid) => USAGE.into(),
         None => return Err(USAGE.into()),
     };
@@ -74,7 +87,9 @@ async fn list_answer(store: &ChatStore, page: usize) -> Result<String, String> {
             task.id, task.host_count, task.step_count
         ));
     }
-    lines.push("输入“任务进度 编号”或“任务结果 编号”查看回执。".into());
+    lines.push(
+        "输入“任务进度 编号”或“任务结果 编号”查看回执，输入“任务回放 编号”查看状态变化。".into(),
+    );
     if has_more {
         lines.push(format!("下一页：任务列表 第{}页", page + 1));
     }
@@ -88,48 +103,37 @@ async fn task_answer(
     output: Output,
     latest: bool,
 ) -> Result<String, String> {
-    let jobs = store.jobs_for_request(id.to_owned()).await?;
-    let contract = store.contract(id.to_owned()).await?;
-    if jobs.is_empty() && contract.is_none() {
+    let Some((history, jobs)) = store.workflow_receipts(id.to_owned()).await? else {
         return Ok(if latest {
             "上一条任务需求未派发，尚无远端作业回执。".to_owned()
         } else {
             format!("没有找到编号为 {id} 的远端任务。输入“任务列表”查看现有编号。")
         });
-    }
+    };
     let pages = jobs.len().div_ceil(PAGE_SIZE).max(1);
     if page > pages {
         return Ok(format!(
             "任务 {id} 共有 {pages} 页回执，请输入 1 至 {pages} 之间的页码。"
         ));
     }
-    // Legacy single-step tasks have job rows but no saved contract.
-    let (steps, hosts) =
-        contract.unwrap_or_else(|| (1, jobs.iter().map(|j| j.host.clone()).collect()));
-    let names = hosts.iter().map(String::as_str).collect::<Vec<_>>();
-    let receipts = jobs
-        .iter()
-        .map(|job| OperationReceipt {
-            step: job.step_index,
-            host: &job.host,
-            operation: &job.operation,
-            state: &job.state,
-            exit_code: job.exit_code,
-        })
-        .collect::<Vec<_>>();
-    let assessment = assess_workflow(steps, &names, &receipts);
+    let replay = history.replay(id);
+    let assessment = replay.assessment;
     let subject = if latest {
         "上一条需求".to_owned()
     } else {
         format!("任务 {id}")
     };
     let mut lines = vec![format!(
-        "{subject}分配至 {} 台主机，共 {steps} 步。任务{}，已验收 {}/{} 项作业。",
-        hosts.len(),
+        "{subject}分配至 {} 台主机，共 {} 步。任务{}，已验收 {}/{} 项作业。",
+        history.hosts.len(),
+        history.steps,
         assessment.phase.label(),
         assessment.succeeded,
         assessment.expected
     )];
+    if let Some(reason) = replay.issue {
+        lines.push(format!("回执需核实：{reason}"));
+    }
     if pages > 1 {
         lines.push(format!("作业回执 · 第 {page}/{pages} 页"));
     }
@@ -148,16 +152,7 @@ async fn task_answer(
 }
 
 fn append_receipt(lines: &mut Vec<String>, job: &Job, output: Output) {
-    let state = match (job.state.as_str(), job.exit_code) {
-        ("queued" | "pending", None) => "已排队",
-        ("waiting", None) => "等待前置步骤",
-        ("blocked", None) => "受前置失败阻止",
-        ("starting", None) => "正在启动",
-        ("running", None) => "运行中",
-        ("succeeded", Some(0)) => "已完成",
-        ("failed", Some(1..=255) | None) => "失败",
-        _ => "待核对",
-    };
+    let state = state_label(&job.state, job.exit_code);
     let code = job
         .exit_code
         .map(|n| format!("，退出码 {n}"))
@@ -183,6 +178,19 @@ fn append_receipt(lines: &mut Vec<String>, job: &Job, output: Output) {
     }
 }
 
+fn state_label(state: &str, exit_code: Option<i32>) -> &'static str {
+    match (state, exit_code) {
+        ("queued" | "pending", None) => "已排队",
+        ("waiting", None) => "等待前置步骤",
+        ("blocked", None) => "受前置失败阻止",
+        ("starting", None) => "正在启动",
+        ("running", None) => "运行中",
+        ("succeeded", Some(0)) => "已完成",
+        ("failed", Some(1..=255) | None) => "失败",
+        _ => "待核对",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,12 +206,14 @@ mod tests {
                     tx.execute(
                         "INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,
                                           fingerprint,reason,state,exit_code,output)
-                         VALUES (?1,?2,?3,'helper','/experiment',?4,'fixture','test','succeeded',0,?5)",
+                         VALUES (?1,?2,?3,'helper','/experiment',?4,'fixture','test','queued',NULL,?5)",
                         rusqlite::params![format!("{task}-{n}"), task, format!("node-{n}"),
                             serde_json::to_string(&JobKind::Directory).unwrap(), format!("file-{n}")],
                     ).unwrap();
                 }
             }
+            tx.execute("UPDATE jobs SET state='starting',version=version+1", []).unwrap();
+            tx.execute("UPDATE jobs SET state='succeeded',exit_code=0,version=version+1", []).unwrap();
             tx.commit().unwrap();
             Ok(())
         }).await.unwrap();
@@ -228,5 +238,40 @@ mod tests {
             .unwrap()
             .answer
             .contains("共有 2 页"));
+
+        // History pages contain events while result pages contain operations.
+        // Both use the whole replay to report the same acceptance totals.
+        let reopened = ChatStore::new(dir.path().into());
+        let first = replay::read(&reopened, "old/experiment", 1).await.unwrap();
+        let serialized = serde_json::to_value(first).unwrap();
+        assert_eq!(serialized["total_events"], 27);
+        assert_eq!(serialized["pages"], 4);
+        assert_eq!(serialized["operations"], 9);
+        assert_eq!(serialized["has_baseline"], false);
+        assert_eq!(
+            serialized["events"].as_array().unwrap().len(),
+            super::PAGE_SIZE
+        );
+        assert_eq!(serialized["events"][0]["source"], "作业登记");
+        assert!(serialized["events"][0]["timestamp"].is_number());
+        let last = report("任务回放 old/experiment 第4页", &reopened)
+            .await
+            .unwrap();
+        assert_eq!(last.action, Action::JobReport);
+        assert!(last
+            .answer
+            .contains("已完成 · 1 步 · 9 项操作 · 已验收 9/9"));
+        assert!(last.answer.contains("第 4/4 页") && last.answer.contains("退出码 0"));
+        assert!(!last.answer.contains("下一页") && !last.answer.contains("file-8"));
+        let repeated = replay::read(&reopened, "old/experiment", 1).await.unwrap();
+        assert_eq!(serde_json::to_value(repeated).unwrap(), serialized);
+        assert!(report("任务回放 other-missing", &reopened)
+            .await
+            .unwrap()
+            .answer
+            .contains("没有找到"));
+        assert!(replay::read(&reopened, "old/experiment", usize::MAX)
+            .await
+            .is_err());
     }
 }

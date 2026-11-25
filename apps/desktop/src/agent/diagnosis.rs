@@ -304,8 +304,8 @@ mod tests {
             .unwrap();
         store.run(|conn| {
             conn.execute_batch(
-                "UPDATE jobs SET state='succeeded',exit_code=0 WHERE host='node-a';
-                 UPDATE jobs SET state='failed',exit_code=7 WHERE host='node-b';
+                "UPDATE jobs SET state='succeeded',exit_code=0,version=version+1 WHERE host='node-a';
+                 UPDATE jobs SET state='failed',exit_code=7,version=version+1 WHERE host='node-b';
                  UPDATE job_log_progress SET status='complete';
                  INSERT INTO job_findings(operation,stream,start_offset,end_offset,kind,excerpt)
                  SELECT operation,'stderr',90,120,'diagnostic',host || ' permission denied' FROM jobs;"

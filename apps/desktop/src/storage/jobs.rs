@@ -12,6 +12,7 @@ pub struct Binding {
     pub reason: String,
 }
 
+#[derive(Serialize)]
 pub struct TaskSummary {
     pub id: String,
     pub host_count: usize,
@@ -99,6 +100,16 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
     })
 }
 
+pub(super) fn jobs_for_request(conn: &Connection, id: &str) -> Result<Vec<Job>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT *,0 AS finding_count FROM agent_jobs WHERE task_id=?1 ORDER BY step_index,host",
+        )
+        .map_err(db_error)?;
+    let rows = stmt.query_map([id], read_job).map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+}
+
 impl ChatStore {
     pub async fn terminal_operations(
         &self,
@@ -141,18 +152,7 @@ impl ChatStore {
         .await
     }
     pub async fn jobs_for_request(&self, id: String) -> Result<Vec<Job>, String> {
-        self.run(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT *,0 AS finding_count FROM agent_jobs WHERE task_id=?1 ORDER BY step_index,host")
-                .map_err(db_error)?;
-            let jobs = stmt
-                .query_map([id], read_job)
-                .map_err(db_error)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(db_error)?;
-            Ok(jobs)
-        })
-        .await
+        self.run(move |conn| jobs_for_request(&conn, &id)).await
     }
     pub async fn recent_tasks(
         &self,

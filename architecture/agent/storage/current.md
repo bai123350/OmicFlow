@@ -22,6 +22,7 @@
 | `job_requests` | `id TEXT PRIMARY KEY`，`turn` 可空 | 调度器保存原始分配回复。相同请求编号和用户原文可重读已有回执。清空对话时保留编号，将回复置空，防止旧请求重新派发。 |
 | `workflow_contracts` | `id TEXT PRIMARY KEY` 对应请求编号，`hosts` 为 JSON 主机名单，`step_count >= 1` | 调度器对已绑定的作业批次写入范围，后续按主机名单核对每一步的回执。 |
 | `workflow_steps` | 主键 `(request_id, ordinal)`，`ordinal >= 1`，`batch_id` 唯一 | 保存一个请求的步骤顺序与内部批次编号。第一步使用请求编号，后续步骤使用 `请求编号/序号`。 |
+| `workflow_events` | `seq` 为全局递增序号，`(operation,version)` 唯一，按 `(task_id,seq)` 查询 | 在作业写事务中记录意图或状态改变。事件包含主机、目录、步骤、退出码和 UTC 毫秒时间。旧版作业首次生成 `legacy_snapshot`，时间留空；同状态轮询不产生新事件。随原作业清理。[建表与触发器](../../../apps/desktop/src/storage/sql/workflow_events.sql) |
 | `jobs` | `operation TEXT PRIMARY KEY`，`UNIQUE(request_id, host)`。保存 `helper`、`workdir`、`kind`、`fingerprint`、`reason`、`state`、`detail`、`output`、`exit_code`、`version`、`next_poll` | 每行代表某一步在一台主机上的一次操作。这里的 `request_id` 保存步骤的 **batch_id**。工作者条件领取，按原操作编号恢复，按版本保存观察结果。 |
 | `job_log_progress` | `operation TEXT PRIMARY KEY NOT NULL`，`stdout_cursor`、`stderr_cursor` 为独立 JSON 游标，另有 `version, status, detail, next_poll, failures, dropped` | 证据采集器按游标续读。一次事务更新游标、半行状态和发现记录。作业终态与日志采集完成可在不同时间到达。 |
 | `job_findings` | `id INTEGER PRIMARY KEY`，`UNIQUE(operation, stream, start_offset)`，另有 `end_offset`、`kind`、`excerpt` | 对话诊断和任务回执读取关键行。每操作保留最前 32 条、最后 32 条和中间至多 64 条，裁减数量累计在 `job_log_progress.dropped`。 |

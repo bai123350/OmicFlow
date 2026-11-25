@@ -76,6 +76,257 @@ async fn observe(store: &ChatStore, mut job: Job, state: &str, code: Option<i32>
 }
 
 #[tokio::test]
+async fn workflow_history_ignores_retries_stale_observers_and_same_state_polls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = ChatStore::new(tmp.path().into());
+    let second = ChatStore::new(tmp.path().into());
+    submit(&first, "r").await;
+    submit(&second, "r").await;
+    let operation = first.jobs(true).await.unwrap().pop().unwrap().operation;
+    let (a, b) = tokio::join!(
+        first.claim(operation.clone()),
+        second.claim(operation.clone())
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    async fn lookup(store: &ChatStore, operation: &str) -> Job {
+        store
+            .jobs_for_request("r".into())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.operation == operation)
+            .unwrap()
+    }
+    let job = lookup(&first, &operation).await;
+    let stale = lookup(&second, &operation).await;
+    observe(&first, job, "running", None).await;
+    observe(&second, stale, "failed", Some(1)).await;
+    observe(&first, lookup(&first, &operation).await, "running", None).await;
+    let polled = first.workflow_history("r".into()).await.unwrap().unwrap();
+    assert!(polled.replay("r").issue.is_none());
+    assert_eq!(lookup(&first, &operation).await.version, 3);
+    assert_eq!(polled.events.last().unwrap().version, 2);
+    observe(&first, lookup(&first, &operation).await, "unknown", None).await;
+    let reopened = ChatStore::new(tmp.path().into());
+    let history = reopened
+        .workflow_history("r".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.events.len(), 7); // Four intentions and three distinct transitions.
+    assert!(history.events.iter().all(|e| e.timestamp.is_some()));
+    assert!(history.events.windows(2).all(|p| p[0].seq < p[1].seq));
+    let trace: Vec<_> = history
+        .events
+        .iter()
+        .filter(|e| e.operation == operation)
+        .map(|e| (e.state.as_str(), e.version))
+        .collect();
+    assert_eq!(
+        trace,
+        [
+            ("queued", 0),
+            ("starting", 1),
+            ("running", 2),
+            ("unknown", 4)
+        ]
+    );
+    assert!(!reopened.claim(operation).await.unwrap());
+}
+
+#[tokio::test]
+async fn replay_compares_the_last_event_with_the_job_without_repairing_or_dispatching() {
+    use kagent_core::agent::workflow::WorkflowPhase;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    submit(&store, "truncated").await;
+    let job = store.jobs(true).await.unwrap().pop().unwrap();
+    let operation = job.operation.clone();
+    observe(&store, job, "succeeded", Some(0)).await;
+    let valid = store
+        .workflow_history("truncated".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(valid.replay("truncated").issue.is_none());
+    let seq = valid.events.last().unwrap().seq;
+    store
+        .run(|db| {
+            db.execute("UPDATE jobs SET version=0 WHERE state='succeeded'", [])
+                .map(|_| ())
+                .map_err(db_error)
+        })
+        .await
+        .unwrap();
+    let regressed = store
+        .workflow_history("truncated".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .replay("truncated");
+    assert_eq!(regressed.assessment.phase, WorkflowPhase::Unknown);
+    assert!(regressed.issue.unwrap().contains("版本"));
+    let version = valid.events.last().unwrap().version;
+    store
+        .run(move |db| {
+            db.execute(
+                "UPDATE jobs SET version=?1 WHERE state='succeeded'",
+                [version],
+            )
+            .map_err(db_error)?;
+            db.execute("DELETE FROM workflow_events WHERE seq=?1", [seq])
+                .map(|_| ())
+                .map_err(db_error)
+        })
+        .await
+        .unwrap();
+    let reopened = ChatStore::new(tmp.path().into());
+    let (history, jobs) = reopened
+        .workflow_receipts("truncated".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.events.len() + 1, valid.events.len());
+    let replay = history.replay("truncated");
+    assert_eq!(replay.assessment.phase, WorkflowPhase::Unknown);
+    let message = replay.issue.unwrap();
+    assert!(message.contains(&operation) && message.contains("最后事件"));
+    let job = jobs.iter().find(|job| job.operation == operation).unwrap();
+    assert_eq!((job.state.as_str(), job.exit_code), ("succeeded", Some(0)));
+    assert_eq!(
+        reopened
+            .workflow_history("truncated".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .events,
+        history.events
+    );
+    assert!(!reopened.claim(operation).await.unwrap());
+}
+
+#[tokio::test]
+async fn event_write_failure_rolls_back_intent_and_conversation_for_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    let (rev, mut convo) = store.load().await.unwrap();
+    let turn =
+        convo.record_assignment("atomic", "目录盘点", "已接受".into(), &[], &BTreeMap::new());
+    store
+        .run(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER fail_event BEFORE INSERT ON workflow_events WHEN NEW.host='node-b'
+         BEGIN SELECT RAISE(ABORT,'fixture interrupted'); END;",
+            )
+            .map_err(db_error)
+        })
+        .await
+        .unwrap();
+    let try_submit = || {
+        store.reserve(
+            rev,
+            convo.clone(),
+            turn.clone(),
+            "/lab".into(),
+            vec![JobKind::Directory],
+            ["node-a", "node-b"]
+                .into_iter()
+                .map(|host| Binding {
+                    fingerprint: "f".repeat(64),
+                    host: host.into(),
+                    helper: "helper".into(),
+                    reason: "test".into(),
+                })
+                .collect(),
+        )
+    };
+    assert!(try_submit().await.is_err());
+    let reopened = ChatStore::new(tmp.path().into());
+    assert_eq!(reopened.load().await.unwrap().0, rev);
+    assert!(reopened
+        .workflow_history("atomic".into())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(reopened.jobs(false).await.unwrap().is_empty());
+    reopened
+        .run(|db| {
+            db.execute_batch("DROP TRIGGER fail_event")
+                .map_err(db_error)
+        })
+        .await
+        .unwrap();
+    try_submit().await.unwrap();
+    assert_eq!(
+        reopened
+            .workflow_history("atomic".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn existing_v5_workflow_is_snapshotted_once_and_continues_with_original_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = ChatStore::new(tmp.path().into());
+    submit(&first, "migrate").await;
+    let job = first.jobs(true).await.unwrap().pop().unwrap();
+    let id = job.operation.clone();
+    observe(&first, job, "unknown", None).await;
+    first
+        .run(|db| {
+            db.execute_batch(
+                "DROP TRIGGER workflow_record_intent; DROP TRIGGER workflow_record_transition;
+         DROP TRIGGER workflow_forget_events; DROP TABLE workflow_events;",
+            )
+            .map_err(db_error)
+        })
+        .await
+        .unwrap();
+    let second = ChatStore::new(tmp.path().into());
+    let (a, b) = tokio::join!(
+        first.workflow_history("migrate".into()),
+        second.workflow_history("migrate".into())
+    );
+    let history = a.unwrap().unwrap();
+    assert_eq!(history.steps, 2);
+    assert_eq!(history.hosts, ["node-a", "node-b"]);
+    assert_eq!(history.events, b.unwrap().unwrap().events);
+    assert_eq!(history.events.len(), 4);
+    assert!(history
+        .events
+        .iter()
+        .all(|e| e.origin == "legacy_snapshot" && e.timestamp.is_none()));
+    let pending = second
+        .jobs_for_request("migrate".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.operation == id)
+        .unwrap();
+    observe(&second, pending, "succeeded", Some(0)).await;
+    let events = first
+        .workflow_history("migrate".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .events;
+    assert_eq!(events.len(), 5);
+    assert_eq!(
+        (
+            &*events[4].operation,
+            &*events[4].origin,
+            events[4].exit_code
+        ),
+        (&*id, "transition", Some(0))
+    );
+}
+
+#[tokio::test]
 async fn recent_tasks_page_logical_workflows_and_preserve_legacy_bindings() {
     let directory = tempfile::tempdir().unwrap();
     let store = ChatStore::new(directory.path().into());
@@ -95,7 +346,7 @@ async fn recent_tasks_page_logical_workflows_and_preserve_legacy_bindings() {
                       ('old-c','legacy','node-c','helper','/second','"disk"','binding','test','unknown',NULL),
                       ('old-d','legacy','node-d','helper','/second','"disk"','binding','test','failed',3),
                       ('old-e','legacy','node-e','helper','/second','"disk"','binding','test','succeeded',3);
-               UPDATE jobs SET state='succeeded',exit_code=0 WHERE request_id IN ('two-steps','two-steps/2');"#,
+               UPDATE jobs SET state='succeeded',exit_code=0,version=version+1 WHERE request_id IN ('two-steps','two-steps/2');"#,
         ).map_err(db_error)
     }).await.unwrap();
 
@@ -193,6 +444,7 @@ async fn clear_preserves_dependencies_and_a_failed_peer_blocks_all_successors() 
     observe(&store, first.pop().unwrap(), "succeeded", Some(0)).await;
     store.clear().await.unwrap();
     assert_eq!(store.jobs(false).await.unwrap().len(), 4);
+    assert!(store.workflow_history("r".into()).await.unwrap().is_some());
     observe(&store, first.pop().unwrap(), "failed", Some(3)).await;
     assert!(store.jobs(true).await.unwrap().is_empty());
     for job in store
@@ -212,6 +464,7 @@ async fn clear_preserves_dependencies_and_a_failed_peer_blocks_all_successors() 
     store.clear().await.unwrap();
     assert!(store.jobs(false).await.unwrap().is_empty());
     assert!(store.contract("r".into()).await.unwrap().is_none());
+    assert!(store.workflow_history("r".into()).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -220,7 +473,9 @@ async fn upgrading_v1_preserves_operation_identity_and_pending_recovery() {
     let store = ChatStore::new(tmp.path().into());
     store.load().await.unwrap();
     store.run(|conn| {
-        conn.execute_batch("DROP VIEW agent_jobs; DROP TABLE workflow_steps; DROP TABLE workflow_contracts;
+        conn.execute_batch("DROP TRIGGER workflow_record_intent; DROP TRIGGER workflow_record_transition;
+          DROP TRIGGER workflow_forget_events; DROP TABLE workflow_events;
+          DROP VIEW agent_jobs; DROP TABLE workflow_steps; DROP TABLE workflow_contracts;
           DROP TABLE project_preferences; PRAGMA user_version=1;
           INSERT INTO jobs(operation,request_id,host,helper,workdir,kind,fingerprint,reason,state)
           VALUES ('legacy-op','legacy-task','node-a','helper','/project','\"disk\"','old-binding','reason','starting')").unwrap();
@@ -234,4 +489,14 @@ async fn upgrading_v1_preserves_operation_identity_and_pending_recovery() {
         ("legacy-task", "legacy-op", "starting")
     );
     assert!(!store.claim(legacy.operation).await.unwrap());
+    let imported = store
+        .workflow_history("legacy-task".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(imported.steps, 1);
+    assert_eq!(imported.hosts, ["node-a"]);
+    assert_eq!(imported.events.len(), 1);
+    assert_eq!(imported.events[0].origin, "legacy_snapshot");
+    assert_eq!(imported.events[0].timestamp, None);
 }

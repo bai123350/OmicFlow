@@ -17,6 +17,10 @@ pub enum Query<'a> {
         page: usize,
         output: Output,
     },
+    Replay {
+        id: &'a str,
+        page: usize,
+    },
     Invalid,
 }
 
@@ -40,6 +44,7 @@ pub fn parse(question: &str) -> Option<Query<'_>> {
     let bare = q.trim_end_matches(['？', '?', '。']).trim_end();
     match bare {
         "任务列表" | "查看任务列表" => return Some(Query::List(1)),
+        "任务回放" | "查看任务回放" => return Some(Query::Invalid),
         "任务结果" | "查看任务结果" | "刚才的任务结果" => {
             return Some(Query::Latest(Output::Metrics))
         }
@@ -55,7 +60,7 @@ pub fn parse(question: &str) -> Option<Query<'_>> {
         _ => (),
     }
     let q = q.strip_prefix("查看").unwrap_or(q);
-    let (verb, arg) = ["任务列表", "任务进度", "任务结果"]
+    let (verb, arg) = ["任务列表", "任务进度", "任务结果", "任务回放"]
         .iter()
         .find_map(|&verb| q.strip_prefix(verb).map(|arg| (verb, arg)))?;
     // Prose such as “任务结果应怎样比较” remains a normal discussion.
@@ -74,13 +79,16 @@ pub fn parse(question: &str) -> Option<Query<'_>> {
         let page = words.next().map_or(Some(1), page_number);
         id.filter(|id| !id.chars().any(char::is_control))
             .zip(page)
-            .map(|(id, page)| Query::Task {
-                id,
-                page,
-                output: if verb == "任务进度" {
-                    Output::None
-                } else {
-                    Output::All
+            .map(|(id, page)| match verb {
+                "任务回放" => Query::Replay { id, page },
+                _ => Query::Task {
+                    id,
+                    page,
+                    output: if verb == "任务进度" {
+                        Output::None
+                    } else {
+                        Output::All
+                    },
                 },
             })
     };
@@ -108,12 +116,30 @@ mod tests {
         );
         assert_eq!(parse("怎样查看任务列表？"), None);
         assert_eq!(parse("任务进度如何计算？"), None);
+        assert_eq!(
+            parse("查看任务回放：trial/old 第2页"),
+            Some(Query::Replay {
+                id: "trial/old",
+                page: 2
+            })
+        );
+        assert_eq!(
+            parse("任务回放 trial-1？"),
+            Some(Query::Replay {
+                id: "trial-1",
+                page: 1
+            })
+        );
+        assert_eq!(parse("任务回放应该怎么设计？"), None);
         for command in [
             "任务结果：",
             "任务列表 第0页",
             "任务列表 第18446744073709551616页",
             "任务结果 old/exp 第-1页",
             "任务进度 old/exp 第1页 再启动",
+            "任务回放",
+            "任务回放:",
+            "任务回放 old/exp 第0页",
         ] {
             assert_eq!(parse(command), Some(Query::Invalid), "{command}");
         }
