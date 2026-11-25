@@ -248,6 +248,20 @@ impl Conversation {
         self.local_turn(Action::JobReport, question, answer)
     }
 
+    pub fn record_research_plan(&mut self, id: &str, question: &str, answer: String) -> ChatTurn {
+        self.focus = None;
+        self.remember(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Dispatch,
+            user: question.to_owned(),
+            answer,
+            mode: "research_plan".into(),
+            source_urls: Vec::new(),
+            evidence: Vec::new(),
+            agent_run: None,
+        })
+    }
+
     pub fn latest_task(&self) -> Option<&ChatTurn> {
         self.latest_task.as_ref().or_else(|| {
             self.turns
@@ -334,8 +348,27 @@ impl Conversation {
     }
 
     fn local_turn(&mut self, action: Action, question: &str, answer: String) -> ChatTurn {
+        self.local_turn_with_sources(action, question, answer, Vec::new())
+    }
+
+    pub fn record_plan_report(
+        &mut self,
+        question: &str,
+        answer: String,
+        sources: Vec<String>,
+    ) -> ChatTurn {
+        self.local_turn_with_sources(Action::JobReport, question, answer, sources)
+    }
+
+    fn local_turn_with_sources(
+        &mut self,
+        action: Action,
+        question: &str,
+        answer: String,
+        source_urls: Vec<String>,
+    ) -> ChatTurn {
         self.remember(ChatTurn {
-            source_urls: Vec::new(),
+            source_urls,
             agent_run: None,
             request_id: None,
             action,

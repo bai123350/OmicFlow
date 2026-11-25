@@ -205,7 +205,7 @@ function mockTransport() {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
-    if (name === "list_task_runs" || name === "task_replay") {
+    if (name === "list_task_runs" || name === "task_replay" || name === "research_plan") {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
     if (name === "chat_job_evidence") return new Promise((resolve, reject) => window.evidenceChecks.push({...args, resolve, reject}));
@@ -1370,9 +1370,28 @@ async function exerciseChat() {
   sel("#open-task-history").click();
   const firstList = window.replayReads.shift();
   check(historyDialog.open && firstList.name === "list_task_runs" && firstList.page === 1, "open task list without submitting a chat");
-  firstList.resolve({tasks:[{id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1}],has_more:false});
+  firstList.resolve({tasks:[
+    {id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1},
+    {id:"research-one",topic:"图学习",host_count:2,step_count:4,operation_count:4,succeeded:1,failed:0,uncertain:0}
+  ],has_more:false});
   await settle();
   check(items.textContent.includes("/experiment") && items.textContent.includes("待核对 1"), "show persisted receipts in the task list");
+  items.querySelectorAll("button")[1].click();
+  const planRead = window.replayReads.shift();
+  check(planRead.name === "research_plan" && planRead.taskId === "research-one", "select mixed research by its parent identity");
+  const validDoi = "https://doi.org/10.1234/paper";
+  planRead.resolve({topic:"图学习",phase:"等待节点",task_id:"research-one",project:"project A",steps:[
+    {ordinal:1,kind:"literature",state:"succeeded",dependencies:[]},
+    {ordinal:2,kind:"metrics",state:"waiting",host:"node-a",workdir:"/<img>",reason:"等待主机",dependencies:[]},
+    {ordinal:3,kind:"join",state:"waiting",dependencies:[1,2]}
+  ],report:"书目\nDOI：" + validDoi + "\n实验日志\nDOI：https://doi.org/10.1234/untrusted",source_urls:[validDoi]});
+  await settle();
+  check(items.textContent.includes("依赖步骤 1、2") && items.textContent.includes("node-a") && !items.querySelector("img") &&
+    items.querySelectorAll(".doi-source").length === 1 && sel("#task-history-next").hidden,
+    "show bound branches and verified literature separately from untrusted metrics");
+  sel("#task-history-back").click();
+  window.replayReads.shift().resolve({tasks:[{id:dispatch.requestId,workdir:"/experiment",host_count:2,step_count:2,operation_count:4,succeeded:1,failed:0,uncertain:1}],has_more:false});
+  await settle();
   items.querySelector("button").click();
   const firstReplay = window.replayReads.shift();
   check(firstReplay.name === "task_replay" && firstReplay.taskId === dispatch.requestId && firstReplay.page === 1, "replay the selected task identity");

@@ -8,6 +8,8 @@
   const previous = get("task-history-prev");
   const next = get("task-history-next");
   let task = null;
+  let mixed = false;
+  let timer;
   let page = 1;
   let listPage = 1;
   let request = 0;
@@ -20,20 +22,20 @@
 
   function showList(data) {
     if (!data.tasks.length) {
-      summary.textContent = page === 1 ? "还没有已派发的远端任务。" : "此页没有保留的任务。";
+      summary.textContent = page === 1 ? "还没有科研任务。" : "此页没有保留的任务。";
     } else {
-      summary.textContent = "本机保存的远端任务，按创建时间从近到远排列。";
+      summary.textContent = "按创建时间从近到远排列。";
     }
     for (const run of data.tasks) {
       const button = element("button", "");
       button.type = "button";
       button.className = "task-list-item";
-      button.append(element("strong", run.workdir || "多个工作目录"), element("code", run.id));
+      button.append(element("strong", run.topic || run.workdir || "多个工作目录"), element("code", run.id));
       const counts = [`${run.host_count} 台服务器`, `${run.step_count} 步`, `成功 ${run.succeeded} / ${run.operation_count}`];
       if (run.failed) counts.push(`失败或受阻 ${run.failed}`);
       if (run.uncertain) counts.push(`待核对 ${run.uncertain}`);
       button.append(element("small", counts.join(" · ")));
-      button.addEventListener("click", () => openTask(run.id));
+      button.addEventListener("click", () => openTask(run.id, Boolean(run.topic)));
       items.append(button);
     }
     return data.has_more;
@@ -59,20 +61,50 @@
     return data.page < data.pages;
   }
 
-  async function load() {
+  function showPlan(data) {
+    summary.textContent = [data.topic, data.phase + " · " + data.task_id, data.project].join("\n");
+    const labels = {literature:"本机书目检索", metrics:"远端实验指标", join:"汇总研究证据"};
+    const states = {waiting:"等待", queued:"已排队", starting:"正在启动", running:"运行中",
+      unknown:"待核对", succeeded:"已完成", failed:"失败", blocked:"受阻"};
+    const timeline = element("ol", "");
+    timeline.className = "task-timeline";
+    for (const step of data.steps) {
+      const row = element("li", "");
+      row.append(element("strong", `第 ${step.ordinal} 步 · ${labels[step.kind] || step.kind} · ${states[step.state] || step.state}`));
+      if (step.kind === "metrics") row.append(element("code", [step.host, step.workdir, step.operation].filter(Boolean).join(" · ")));
+      if (step.dependencies.length) row.append(element("small", "依赖步骤 " + step.dependencies.join("、")));
+      if (step.reason) row.append(element("small", step.reason));
+      timeline.append(row);
+    }
+    items.append(timeline, element("h3", "研究回执"), window.KagentChat.literatureAnswer(data.report, new Set(data.source_urls)));
+  }
+
+  async function load(background = false) {
+    clearTimeout(timer);
     const version = ++request;
-    get("task-history-title").textContent = task ? "任务执行记录" : "远端任务";
+    get("task-history-title").textContent = mixed ? "跨节点研究计划" : task ? "任务执行记录" : "科研任务";
     get("task-history-back").hidden = !task;
     previous.disabled = next.disabled = get("task-history-reload").disabled = true;
-    get("task-history-page").textContent = `第 ${page} 页`;
-    get("task-history-scroll").scrollTop = 0;
-    items.replaceChildren();
-    summary.textContent = "正在读取任务记录…";
+    get("task-history-page").textContent = mixed ? "" : `第 ${page} 页`;
+    for (const control of [previous, next]) control.hidden = mixed;
+    if (!background) {
+      get("task-history-scroll").scrollTop = 0;
+      items.replaceChildren();
+      summary.textContent = "正在读取任务记录…";
+    }
     try {
-      const data = task
+      const data = mixed ? await window.__TAURI__.core.invoke("research_plan", {taskId:task}) : task
         ? await window.__TAURI__.core.invoke("task_replay", {taskId:task, page})
         : await window.__TAURI__.core.invoke("list_task_runs", {page});
       if (version !== request || !dialog.open) return;
+      if (mixed) {
+        items.replaceChildren();
+        showPlan(data);
+        if (data.steps.some(step => !["succeeded","failed","blocked"].includes(step.state))) {
+          timer = setTimeout(() => { if (dialog.open) load(true); }, 4000);
+        }
+        return;
+      }
       const more = task ? showReplay(data) : showList(data);
       next.disabled = !more;
       if (task) get("task-history-page").textContent = `第 ${page} / ${data.pages} 页`;
@@ -86,10 +118,11 @@
     }
   }
 
-  function openTask(id) {
+  function openTask(id, isPlan = false) {
     if (dialog.open && !task) listPage = page;
     else if (!dialog.open) listPage = 1;
     task = id;
+    mixed = isPlan;
     page = id ? 1 : listPage;
     if (!dialog.open) dialog.showModal();
     load();
@@ -97,10 +130,11 @@
 
   get("open-task-history").addEventListener("click", () => openTask(null));
   get("task-history-back").addEventListener("click", () => openTask(null));
-  get("task-history-reload").addEventListener("click", load);
+  get("task-history-reload").addEventListener("click", () => load());
   previous.addEventListener("click", () => { page--; load(); });
   next.addEventListener("click", () => { page++; load(); });
   get("task-history-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { if (!dialog.open) { ++request; clearTimeout(timer); } });
   function leave() { if (dialog.open) dialog.close(); }
   document.addEventListener("kagent:workspace-left", leave);
   document.addEventListener("kagent:project-opened", leave);

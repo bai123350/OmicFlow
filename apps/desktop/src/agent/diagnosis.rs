@@ -212,11 +212,70 @@ fn summarize(job: &Job, evidence: &JobEvidence) -> String {
     lines.join("\n")
 }
 
+async fn diagnose_plan(
+    scope: Scope<'_>,
+    plan: crate::storage::mixed::MixedPlan,
+    store: &ChatStore,
+) -> Result<String, String> {
+    let jobs = store.jobs_for_request(plan.id).await?;
+    let mut parts = Vec::new();
+    for step in &plan.steps {
+        let host = match step.kind.as_str() {
+            "literature" => kagent_core::agent::node::LOCAL_WINDOWS,
+            "metrics" => step.host.as_str(),
+            _ => continue,
+        };
+        match scope {
+            Scope::Host(name) if name != host => continue,
+            Scope::Focus => return Ok("请指定研究计划中的主机名，或询问本机检索步骤。".into()),
+            _ => (),
+        }
+        if let Some(job) = jobs
+            .iter()
+            .find(|job| Some(&job.operation) == step.operation.as_ref())
+        {
+            parts.push(summarize(
+                job,
+                &store.job_evidence(job.operation.clone()).await?,
+            ));
+        } else {
+            let status = match step.state.as_str() {
+                "waiting" => "等待执行",
+                "running" => "正在执行",
+                "succeeded" => "已完成",
+                "failed" => "失败",
+                _ => "待核对",
+            };
+            parts.push(
+                format!(
+                    "第 {} 步 · {host} · {status}\n{}",
+                    step.ordinal, step.reason
+                )
+                .trim_end()
+                .to_owned(),
+            );
+        }
+    }
+    Ok(if parts.is_empty() {
+        "此主机没有参与这项研究。".into()
+    } else {
+        parts.join("\n\n")
+    })
+}
+
 pub async fn diagnose(question: &str, store: &ChatStore) -> Result<ChatTurn, String> {
     let scope = scope(question).ok_or("请说明要诊断的任务或主机。")?;
     let (revision, mut conversation) = store.load().await?;
     let latest = conversation.latest_task();
-    let answer = if let Some(local) = latest.filter(|turn| turn.action.is_local_research()) {
+    let answer = if let Some(id) = latest
+        .filter(|turn| turn.mode == "research_plan")
+        .and_then(|turn| turn.request_id.clone())
+    {
+        match store.mixed_plan(id).await? {
+            Some(plan) => diagnose_plan(scope, plan, store).await?,
+            None => "找不到上次跨节点研究计划，请在侧栏核对任务编号。".into(),
+        }
+    } else if let Some(local) = latest.filter(|turn| turn.action.is_local_research()) {
         let host = match scope {
             Scope::Host(name) => Some(name),
             Scope::Focus => conversation.dispatch_focus(),

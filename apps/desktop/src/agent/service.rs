@@ -75,6 +75,14 @@ impl AgentServices for DesktopAgent<'_> {
         }
         Ok(None)
     }
+    async fn submit_mixed(
+        &self,
+        id: &str,
+        question: &str,
+        plan: kagent_core::agent::mixed::MixedPlan,
+    ) -> Result<ChatTurn, String> {
+        super::plans::submit(self, id, question, plan).await
+    }
     async fn dispatch(
         &self,
         id: &str,

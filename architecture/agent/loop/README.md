@@ -8,8 +8,9 @@
 
 | 已能运行 | 要补的能力 |
 |---|---|
+| 显式跨节点研究把一次 Crossref 检索、多台主机各自目录的指标汇总及最后的证据汇合保存在同一计划中。独立步骤可并行，掉线时能先看已完成分支。[研究计划](../../../apps/desktop/src/agent/plans.rs) · [驱动](../../../apps/desktop/src/agent/mixed.rs) | 让模型从开放问题提出合适的研究步骤，核对实验口径并按预算补证。 |
 | 常驻对话中的迭代调研由 Rust 逐轮请求模型、读取书目、合并 DOI 并交付回执。一般模型讨论请求一次提案。[共享驱动](../../../crates/kagent-core/src/agent/runtime.rs) · [书目循环](../../../crates/kagent-core/src/agent/research_loop.rs) | 持久化中间步骤，在桌面重启后接续尚未完成的调研，并将实验步骤与书目证据相联。 |
-| 远端工作流支持最多 8 个顺序步骤，共用目标主机集合与工作目录。前一步全部主机验收后才放行下一步。[计划与验收](../../../crates/kagent-core/src/agent/workflow.rs) | 按步骤表达依赖、节点角色、各自的绑定和产物，使本机文献与多台远端实验能在一个任务中汇合。 |
+| 原有线性远端工作流支持最多 8 个顺序步骤，共用目标主机集合与工作目录。前一步全部主机验收后才放行下一步。[计划与验收](../../../crates/kagent-core/src/agent/workflow.rs) | 将显式工作流与未来经验证的模型计划对接。 |
 | SQLite 在同一事务中保存作业状态和事件。重开桌面后，可在侧栏「任务」查看每一步的主机、操作编号和退出码。后台按原编号读取远端回执和关键输出。[作业存储](../../../apps/desktop/src/storage/jobs.rs) · [回放核对](../../../apps/desktop/src/storage/workflow_history.rs) · [输出采集](../../../apps/desktop/src/storage/evidence.rs) | 将操作进一步关联到计划修订、模型轮次、科研证据及最终报告。 |
 
 ## 三种工作节奏

@@ -5,6 +5,70 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn chat_creates_and_recovers_one_research_plan_before_remote_nodes_are_online() {
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let fleet = FleetMonitor::new();
+    let routes = Dispatcher::default();
+    let console = Default::default();
+    let mut agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        fleet: &fleet,
+        routes: &routes,
+        model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &console,
+            project: Some("project A"),
+        },
+    };
+    let question = "跨节点研究：graph learning；node-a /lab/a；node-b /lab/b";
+    assert!(respond(&agent, question, Some(REQUEST_ID))
+        .await
+        .unwrap_err()
+        .contains("添加服务器"));
+    assert!(store.load().await.unwrap().1.history().is_empty());
+    for (key, name) in [(1, "node-a"), (2, "node-b")] {
+        routes
+            .subscriptions
+            .lock()
+            .unwrap()
+            .insert(key, (name.into(), "remote/helper.py".into()));
+    }
+    let turn = respond(&agent, question, Some(REQUEST_ID)).await.unwrap();
+    assert_eq!(turn.mode, "research_plan");
+    assert_eq!(turn.request_id.as_deref(), Some(REQUEST_ID));
+    routes.subscriptions.lock().unwrap().clear();
+    assert_eq!(
+        respond(&agent, question, Some(REQUEST_ID))
+            .await
+            .unwrap()
+            .answer,
+        turn.answer
+    );
+    assert_eq!(store.load().await.unwrap().1.history().len(), 1);
+    assert!(store.jobs(false).await.unwrap().is_empty());
+    let list = respond(&agent, "任务列表", None).await.unwrap();
+    assert!(list.answer.contains("graph learning") && list.answer.contains(REQUEST_ID));
+    let status = respond(&agent, "任务结果", None).await.unwrap();
+    assert!(status.answer.contains("Crossref") && status.answer.contains("/lab/b/metrics.csv"));
+    let replay = respond(&agent, &format!("任务回放 {REQUEST_ID}"), None)
+        .await
+        .unwrap();
+    assert_eq!(status.answer, replay.answer);
+    let diagnostic = respond(&agent, "node-b 刚才为什么失败？", None)
+        .await
+        .unwrap();
+    assert!(diagnostic.answer.contains("node-b") && !diagnostic.answer.contains("node-a"));
+    agent.console.project = Some("project B");
+    assert!(respond(&agent, question, Some(REQUEST_ID))
+        .await
+        .unwrap_err()
+        .contains("其他项目"));
+}
+
+#[tokio::test]
 async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_do_not_spend_rounds()
 {
     use kagent_core::agent::research_loop::{AgentRun, ResearchOutcome, StopReason};

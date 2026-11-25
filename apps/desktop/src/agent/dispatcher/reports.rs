@@ -24,7 +24,24 @@ pub(crate) fn asks_job_report(question: &str) -> bool {
 
 pub(crate) async fn report(question: &str, store: &ChatStore) -> Result<ChatTurn, String> {
     let (revision, mut conversation) = store.load().await?;
-    let answer = match parse(question) {
+    let query = parse(question);
+    let plan_request = match &query {
+        Some(Query::Task { id, page, .. } | Query::Replay { id, page }) => Some((*id, *page)),
+        Some(Query::Latest(_)) => conversation
+            .latest_task()
+            .filter(|turn| turn.mode == "research_plan")
+            .and_then(|turn| turn.request_id.as_deref())
+            .map(|id| (id, 1)),
+        _ => None,
+    };
+    if let Some((id, page)) = plan_request {
+        if let Some((report, sources)) = crate::agent::plans::answer(store, id, page).await? {
+            let turn = conversation.record_plan_report(question, report, sources);
+            store.save(revision, conversation).await?;
+            return Ok(turn);
+        }
+    }
+    let answer = match query {
         Some(Query::Latest(output)) => {
             if let Some(turn) = conversation.replay_literature_search(question) {
                 store.save(revision, conversation).await?;
@@ -61,16 +78,20 @@ async fn list_answer(store: &ChatStore, page: usize) -> Result<String, String> {
         .await?;
     if tasks.is_empty() {
         return Ok(if page == 1 {
-            "当前没有可查询的远端任务。".to_owned()
+            "当前没有可查询的科研任务。".to_owned()
         } else {
-            format!("远端任务列表第 {page} 页没有记录。输入“任务列表”返回首页。")
+            format!("科研任务列表第 {page} 页没有记录。输入“任务列表”返回首页。")
         });
     }
     let has_more = tasks.len() > PAGE_SIZE;
     tasks.truncate(PAGE_SIZE);
-    let mut lines = vec![format!("远端任务列表 · 第 {page} 页 · 按创建时间从近到远")];
+    let mut lines = vec![format!("科研任务列表 · 第 {page} 页 · 按创建时间从近到远")];
     for task in tasks {
-        let dir = task.workdir.as_deref().unwrap_or("多个工作目录");
+        let dir = task
+            .topic
+            .as_deref()
+            .or(task.workdir.as_deref())
+            .unwrap_or("多个工作目录");
         let mut state = format!("成功 {}/{}", task.succeeded, task.operation_count);
         let pending = task.operation_count - task.succeeded - task.failed - task.uncertain;
         if pending > 0 {

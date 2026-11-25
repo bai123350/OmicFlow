@@ -67,6 +67,9 @@ class ResearchSchemaTest(unittest.TestCase):
         schema, version_marker, _ = CHAT_RS.partition('tx.pragma_update(None, "user_version", 5)')
         self.assertTrue(version_marker, "Review v5 setup against ChatStore migrations")
         apply_desktop_batches(self.db, schema)
+        # ChatStore also installs these additive v5 structures on each older desktop database.
+        for filename in ("workflow_events.sql", "mixed.sql"):
+            self.db.executescript((STORAGE / "sql" / filename).read_text(encoding="utf-8"))
         self.db.execute("PRAGMA user_version = 5")
 
     def old_job(self, operation, request):
@@ -343,7 +346,7 @@ class ResearchSchemaTest(unittest.TestCase):
                     self.db.execute("""INSERT INTO job_findings(operation,stream,start_offset,end_offset,kind,excerpt)
                         VALUES (?,'stderr',0,3,'warning','e01')""", (operation,))
         self.old_job("active-op", "running-request")
-        self.db.execute("UPDATE jobs SET state='running',exit_code=NULL WHERE operation='active-op'")
+        self.db.execute("UPDATE jobs SET state='running',exit_code=NULL,version=version+1 WHERE operation='active-op'")
         self.db.execute("""INSERT INTO research_actions(id,run_id,plan_rev,step_no,action_key,
             kind,tool,tool_version,job_operation) VALUES ('m','research',1,1,'1',
             'remote_job','metrics','1','linked-2-b')""")

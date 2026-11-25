@@ -1,0 +1,251 @@
+use super::MixedStep;
+use std::collections::HashSet;
+use std::fmt::Write;
+
+fn doi_urls(step: &MixedStep) -> impl Iterator<Item = &str> {
+    // Crossref formats each record as a numbered title, optional metadata and
+    // its verified DOI on the last line. A DOI-looking author is still metadata.
+    step.evidence.split("\n\n").filter_map(|record| {
+        let mut lines = record.lines();
+        let (number, title) = lines.next()?.split_once(". ")?;
+        if !number.parse::<usize>().is_ok_and(|n| n > 0) || title.trim().is_empty() {
+            return None;
+        }
+        let url = lines.next_back()?.strip_prefix("DOI：")?;
+        let doi = url.strip_prefix("https://doi.org/10.")?;
+        let (registrant, suffix) = doi.split_once('/')?;
+        let mut numbers = registrant.split('.');
+        let prefix = numbers.next()?;
+        ((4..=9).contains(&prefix.len())
+            && prefix.bytes().all(|b| b.is_ascii_digit())
+            && numbers.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            && !suffix.is_empty()
+            && !suffix.contains(['?', '#', '\\'])
+            && !suffix.chars().any(|c| c.is_control() || c.is_whitespace())
+            && !suffix.split('/').any(|p| matches!(p, "." | "..")))
+        .then_some(url)
+    })
+}
+
+/// Clickable sources originate only in the local Crossref result, never in remote stdout.
+pub fn source_urls(steps: &[MixedStep]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    steps
+        .iter()
+        .filter(|step| step.kind == "literature" && step.state == "succeeded")
+        .flat_map(doi_urls)
+        .filter(|url| seen.insert(*url))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Accept only a complete metrics helper summary. A bounded log tail can start mid-row.
+fn metrics_summary(output: &str) -> bool {
+    // The job adapter can combine stderr and stdout and bound each stream's
+    // tail. Accept a single untruncated stdout frame or the raw helper output.
+    let stdout = output.strip_prefix("[stdout] ").unwrap_or(output);
+    let mut lines = stdout.lines();
+    let Some(rows) = lines
+        .next()
+        .and_then(|h| h.strip_prefix("metrics.csv · "))
+        .and_then(|h| h.strip_suffix(" 行数据"))
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    let mut found = false;
+    for line in lines {
+        if line
+            .strip_suffix(": 跳过（文本、非有限值或全为空值）")
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        let Some((label, rest)) = line.rsplit_once(": n=") else {
+            return false;
+        };
+        let mut fields = rest.split(", ");
+        let n = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let mut number = |key| {
+            fields
+                .next()?
+                .strip_prefix(key)?
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+        };
+        let (Some(mean), Some(min), Some(max)) = (number("mean="), number("min="), number("max="))
+        else {
+            return false;
+        };
+        if label.is_empty()
+            || !n.is_some_and(|n| n > 0 && n <= rows)
+            || min > mean
+            || mean > max
+            || fields.next().is_some()
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+fn has_evidence(step: &MixedStep) -> bool {
+    if step.state != "succeeded" {
+        return false;
+    }
+    match step.kind.as_str() {
+        "literature" => doi_urls(step).next().is_some(),
+        "metrics" => {
+            step.exit_code == Some(0)
+                && step.operation.as_ref().is_some_and(|op| !op.is_empty())
+                && metrics_summary(&step.evidence)
+        }
+        _ => false,
+    }
+}
+
+/// Check that the join actually describes all independent bibliography / metrics steps.
+fn branches_and_join(steps: &[MixedStep]) -> Option<(Vec<&MixedStep>, &MixedStep)> {
+    let mut ids = HashSet::new();
+    let mut branches = Vec::new();
+    let mut join = None;
+    for step in steps {
+        if !ids.insert(step.ordinal) {
+            return None;
+        }
+        match step.kind.as_str() {
+            "join" if join.is_none() => join = Some(step),
+            "metrics" | "literature" if step.dependencies.is_empty() => branches.push(step),
+            _ => return None,
+        }
+    }
+    let join = join?;
+    let sources = branches.iter().map(|s| s.ordinal).collect::<HashSet<_>>();
+    if branches.len() < 2
+        || branches.iter().filter(|s| s.kind == "literature").count() != 1
+        || join.dependencies.len() != branches.len()
+        || join.dependencies.iter().copied().collect::<HashSet<_>>() != sources
+    {
+        return None;
+    }
+    Some((branches, join))
+}
+
+/// Execution success and the availability of source evidence are separate decisions.
+pub fn phase(steps: &[MixedStep]) -> &'static str {
+    let Some((branches, join)) = branches_and_join(steps) else {
+        return "待核实";
+    };
+    let mut terminal = 0;
+    let mut verified = 0;
+    let mut failed = 0;
+    for step in &branches {
+        match step.state.as_str() {
+            "succeeded" => {
+                terminal += 1;
+                verified += usize::from(has_evidence(step));
+            }
+            "failed" | "blocked" => {
+                terminal += 1;
+                failed += 1;
+            }
+            "waiting" | "queued" | "starting" | "running" => {}
+            _ => return "待核实",
+        }
+    }
+    if terminal < branches.len() {
+        if join.state != "waiting" {
+            return "待核实";
+        }
+        if branches
+            .iter()
+            .filter(|s| s.state != "succeeded" && s.state != "failed" && s.state != "blocked")
+            .all(|s| s.kind == "metrics" && s.state == "waiting")
+        {
+            return "等待节点";
+        }
+        return "执行中";
+    }
+    if failed > 0 {
+        if join.state != "blocked" {
+            return "待核实";
+        }
+        if failed == branches.len() {
+            return "失败";
+        }
+        return if verified > 0 {
+            "已汇合 · 部分结果"
+        } else {
+            "已汇合 · 待补证"
+        };
+    }
+    if join.state != "succeeded" {
+        return "待核实";
+    }
+    if verified < branches.len() {
+        return "已汇合 · 待补证";
+    }
+    "已完成"
+}
+
+fn state_label(state: &str) -> &'static str {
+    match state {
+        "waiting" => "等待就绪",
+        "queued" => "已排队",
+        "starting" => "正在启动",
+        "running" => "运行中",
+        "succeeded" => "已完成",
+        "failed" => "失败",
+        "blocked" => "受阻",
+        _ => "待核实",
+    }
+}
+
+/// Report the original evidence for each bound step, even when another branch is offline.
+pub fn report(task_id: &str, query: &str, steps: &[MixedStep]) -> String {
+    let mut text = format!("跨节点研究 · {task_id}\n{query}\n{}", phase(steps));
+    for step in steps {
+        match step.kind.as_str() {
+            "literature" => {
+                write!(text, "\n\n步骤 {} · 本机书目 · Crossref", step.ordinal).unwrap()
+            }
+            "metrics" => {
+                write!(
+                    text,
+                    "\n\n步骤 {} · {} · {}/metrics.csv",
+                    step.ordinal,
+                    step.host,
+                    step.workdir.trim_end_matches('/')
+                )
+                .unwrap();
+                if let Some(op) = &step.operation {
+                    write!(text, "\n操作 {op}").unwrap();
+                }
+                if let Some(code) = step.exit_code {
+                    write!(text, " · 退出码 {code}").unwrap();
+                }
+            }
+            _ => continue,
+        }
+        write!(text, "\n{}", state_label(&step.state)).unwrap();
+        if !step.reason.is_empty() {
+            write!(text, " · {}", step.reason).unwrap();
+        }
+        if !step.evidence.is_empty() {
+            write!(text, "\n{}", step.evidence.trim_end()).unwrap();
+        }
+        if step.state == "succeeded" && !has_evidence(step) {
+            text.push_str(if step.kind == "literature" {
+                "\n待补证 · 此次检索尚无可核对 DOI 的书目。"
+            } else {
+                "\n待补证 · 核对原作业的完整指标输出和退出回执。"
+            });
+        }
+    }
+    if steps.iter().filter(|step| step.kind == "metrics").count() > 1 {
+        text.push_str("\n\n跨机比较待核实。请先核对各实验的数据集、划分、指标单位和平均方式。");
+    }
+    text
+}

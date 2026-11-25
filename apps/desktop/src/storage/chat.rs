@@ -121,6 +121,7 @@ impl ChatStore {
                 return Err(format!("对话数据库版本 {schema} 需要更新版 OmicFlow"));
             }
             super::workflow_history::initialize(&mut conn)?;
+            super::mixed::initialize(&mut conn)?;
             work(conn)
         })
         .await
@@ -175,7 +176,9 @@ impl ChatStore {
             tx.execute_batch(
                 "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1;
                 DELETE FROM jobs WHERE operation IN (
-                    SELECT operation FROM agent_jobs WHERE task_id IN (
+                    SELECT operation FROM agent_jobs WHERE operation NOT IN (
+                        SELECT operation FROM mixed_steps WHERE operation IS NOT NULL
+                    ) AND task_id IN (
                         SELECT task_id FROM agent_jobs GROUP BY task_id
                         HAVING max(state NOT IN ('succeeded','failed','blocked'))=0
                     )

@@ -1,4 +1,4 @@
-# OmicFlow 0.1 桌面版快速开始
+# OmicFlow 0.2 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -18,6 +18,20 @@
 
 在对话框中也可发送 `任务列表`、`任务回放 <编号>`、`任务回放 <编号> 第2页` 或 `任务结果 <编号>`。清空操作如果按工作台规则删除了已结束的作业，它的回放也会一同清理。升级前已有的作业从旧版最后保存的状态开始显示。
 
+## 一项研究同时查文献和实验指标
+
+在项目工作台添加两台 Linux 服务器，准备各自实验目录中的 `metrics.csv`。从「任务示例 → 跨节点研究」填入草稿，替换为实际的主机别名和路径，例如：
+
+```text
+跨节点研究：graph neural network benchmarks
+node-a /srv/experiments/baseline
+node-b /data/graph model
+```
+
+Windows 本机按文献设置向 Crossref 检索，两个 Linux 分支分别在自己的 tmux 作业里读取指标。已登记的节点离线时，本机可以先交付书目，远端分支会等待原节点恢复。点击对话回执的「研究计划」可查看依赖、运行状态、DOI 和实验统计。在对话里发送 `任务结果` 或 `任务结果 <编号>` 也能查看已取得的证据。
+
+重开桌面后从侧栏「任务」返回原计划。目录、辅助程序、操作编号与回执一起用于核实指标来源。某个分支失败时，其余分支的资料仍可查看。对比两台服务器的统计值前，需要先核实数据集、划分、单位和平均方式。
+
 ## 从源码构建便携包
 
 在 Windows x64 上准备 Rust 的 MSVC x64 工具链、Visual Studio C++ 构建工具、Windows SDK 和 WebView2 Runtime。在仓库根目录运行下列 PowerShell 命令。`tauri/custom-protocol` 将桌面资源嵌入可执行文件，解压后的程序可以直接打开项目首页。
@@ -27,4 +41,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.1.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.2.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。

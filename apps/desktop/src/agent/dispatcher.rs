@@ -27,7 +27,7 @@ pub(crate) mod reports;
 pub(crate) use reports::{asks_job_report, report};
 
 impl Dispatcher {
-    fn helpers(&self) -> BTreeMap<String, String> {
+    pub(crate) fn helpers(&self) -> BTreeMap<String, String> {
         self.subscriptions
             .lock()
             .expect("subscriptions poisoned")

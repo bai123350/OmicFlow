@@ -1,5 +1,6 @@
 use super::{
     memory,
+    mixed::{self, MixedPlan},
     research_loop::AgentRun,
     workflow::{parse_workflow, WorkflowPlan},
 };
@@ -33,6 +34,12 @@ pub trait AgentServices: Sync {
         &self,
         question: &str,
     ) -> impl Future<Output = Result<Option<ChatTurn>, String>> + Send;
+    fn submit_mixed(
+        &self,
+        id: &str,
+        question: &str,
+        plan: MixedPlan,
+    ) -> impl Future<Output = Result<ChatTurn, String>> + Send;
     fn dispatch(
         &self,
         id: &str,
@@ -69,6 +76,13 @@ pub async fn respond(
         return Ok(turn);
     }
     if !memory::is_scoped_discussion(question) {
+        if let Some(plan) = mixed::parse(question) {
+            let plan = plan?;
+            let id = request_id
+                .filter(|id| valid_id(id))
+                .ok_or("跨节点研究需要有效的请求编号，请重新发送。")?;
+            return services.submit_mixed(id, question, plan).await;
+        }
         if let Some(turn) = services.receipt_query(question).await? {
             return Ok(turn);
         }

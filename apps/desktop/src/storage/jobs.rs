@@ -15,6 +15,7 @@ pub struct Binding {
 #[derive(Serialize)]
 pub struct TaskSummary {
     pub id: String,
+    pub topic: Option<String>,
     pub host_count: usize,
     pub step_count: usize,
     pub operation_count: usize,
@@ -30,6 +31,8 @@ pub struct Job {
     pub fingerprint: String,
     pub operation: String,
     pub request_id: String,
+    pub parent_plan_id: Option<String>,
+    pub parent_ordinal: Option<usize>,
     pub step_index: usize,
     pub step_count: usize,
     pub host: String,
@@ -56,7 +59,11 @@ fn db_error(e: rusqlite::Error) -> String {
     format!("访问作业记录失败：{e}")
 }
 
-fn previous(conn: &Connection, id: &str, question: &str) -> Result<Option<ChatTurn>, String> {
+pub(super) fn previous(
+    conn: &Connection,
+    id: &str,
+    question: &str,
+) -> Result<Option<ChatTurn>, String> {
     let body: Option<Option<String>> = conn
         .query_row("SELECT turn FROM job_requests WHERE id = ?1", [id], |r| {
             r.get(0)
@@ -76,6 +83,34 @@ fn previous(conn: &Connection, id: &str, question: &str) -> Result<Option<ChatTu
     }
 }
 
+pub(super) fn insert_turn(
+    conn: &Connection,
+    revision: i64,
+    conversation: &Conversation,
+    turn: &ChatTurn,
+    id: &str,
+) -> Result<(), String> {
+    if conn
+        .execute(
+            "UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1 AND revision=?2",
+            params![
+                serde_json::to_string(conversation).map_err(|e| e.to_string())?,
+                revision
+            ],
+        )
+        .map_err(db_error)?
+        != 1
+    {
+        return Err("对话已更新，请重新读取后发送。".into());
+    }
+    conn.execute(
+        "INSERT INTO job_requests(id,turn) VALUES (?1,?2)",
+        params![id, serde_json::to_string(turn).map_err(|e| e.to_string())?],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
 fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
     let kind = serde_json::from_str(&row.get::<_, String>("kind")?).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
@@ -84,6 +119,8 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         fingerprint: row.get("fingerprint")?,
         operation: row.get("operation")?,
         request_id: row.get("task_id")?,
+        parent_plan_id: row.get("parent_plan_id")?,
+        parent_ordinal: row.get("parent_ordinal")?,
         step_index: row.get("step_index")?,
         step_count: row.get("step_count")?,
         host: row.get("host")?,
@@ -103,7 +140,8 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 pub(super) fn jobs_for_request(conn: &Connection, id: &str) -> Result<Vec<Job>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT *,0 AS finding_count FROM agent_jobs WHERE task_id=?1 ORDER BY step_index,host",
+            "SELECT *,0 AS finding_count FROM parented_jobs WHERE task_id=?1 OR parent_plan_id=?1
+             ORDER BY coalesce(parent_ordinal,step_index),host",
         )
         .map_err(db_error)?;
     let rows = stmt.query_map([id], read_job).map_err(db_error)?;
@@ -169,6 +207,7 @@ impl ChatStore {
                     |row| {
                         Ok(TaskSummary {
                             id: row.get("task_id")?,
+                            topic: row.get("topic")?,
                             host_count: row.get("host_count")?,
                             step_count: row.get("step_count")?,
                             operation_count: row.get("operation_count")?,
@@ -228,12 +267,7 @@ impl ChatStore {
             if let Some(accepted) = previous(&tx, id, &turn.user)? {
                 return Ok(accepted);
             }
-            if tx.execute("UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1 AND revision=?2",
-                params![serde_json::to_string(&conversation).map_err(|e| e.to_string())?, revision]).map_err(db_error)? != 1 {
-                return Err("对话已更新，请重新读取后发送。".into());
-            }
-            tx.execute("INSERT INTO job_requests(id,turn) VALUES (?1,?2)",
-                params![id,serde_json::to_string(&turn).map_err(|e| e.to_string())?]).map_err(db_error)?;
+            insert_turn(&tx, revision, &conversation, &turn, id)?;
             if !bindings.is_empty() {
                 let hosts = bindings.iter().map(|b| &b.host).collect::<Vec<_>>();
                 tx.execute("INSERT INTO workflow_contracts(id,hosts,step_count) VALUES (?1,?2,?3)",
@@ -274,16 +308,18 @@ impl ChatStore {
                 tx.commit().map_err(db_error)?;
             }
             let sql = if due_only {
-                "SELECT *,0 AS finding_count FROM agent_jobs WHERE state IN ('queued','starting','running','unknown') AND next_poll <= unixepoch()
+                "SELECT *,0 AS finding_count FROM parented_jobs WHERE state IN ('queued','starting','running','unknown') AND next_poll <= unixepoch()
+                 AND (state<>'queued' OR operation IN (SELECT operation FROM claimable_jobs))
                  ORDER BY next_poll,seq LIMIT 32"
             } else {
-                "WITH visible AS (SELECT task_id,max(seq) AS newest FROM agent_jobs GROUP BY task_id
+                "WITH visible AS (SELECT coalesce(parent_plan_id,task_id) AS visible_id,max(seq) AS newest
+                     FROM parented_jobs GROUP BY coalesce(parent_plan_id,task_id)
                      HAVING max(state NOT IN ('failed','succeeded','blocked')) OR max(seq) IN
                         (SELECT rowid FROM jobs ORDER BY rowid DESC LIMIT 48))
                  SELECT j.*, (SELECT count(*) FROM job_findings f WHERE f.operation=j.operation)
                     + coalesce((SELECT dropped FROM job_log_progress p WHERE p.operation=j.operation),0)
-                    AS finding_count FROM visible JOIN agent_jobs j USING(task_id)
-                 ORDER BY newest DESC,step_index,host"
+                    AS finding_count FROM visible JOIN parented_jobs j ON visible_id=coalesce(j.parent_plan_id,j.task_id)
+                 ORDER BY newest DESC,coalesce(parent_ordinal,step_index),host"
             };
             let mut stmt = conn.prepare(sql).map_err(db_error)?;
             let jobs = stmt.query_map([],read_job).map_err(db_error)?.collect::<rusqlite::Result<_>>().map_err(db_error)?;
@@ -296,7 +332,7 @@ impl ChatStore {
             Ok(conn
                 .execute(
                     "UPDATE jobs SET state='starting',version=version+1,next_poll=unixepoch()+2
-             WHERE operation=?1 AND state='queued'",
+             WHERE operation=?1 AND operation IN (SELECT operation FROM claimable_jobs)",
                     [operation],
                 )
                 .map_err(db_error)?

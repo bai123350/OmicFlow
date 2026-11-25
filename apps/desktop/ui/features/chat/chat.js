@@ -108,7 +108,7 @@
   function renderReceipts() {
     const groups = new Map();
     for (const job of receipts) {
-      const key = job.request_id || job.operation;
+      const key = job.parent_plan_id || job.request_id || job.operation;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(job);
     }
@@ -131,7 +131,7 @@
           const replay = element("button", "receipt-replay", "回放");
           replay.type = "button";
           replay.setAttribute("aria-label", `查看任务 ${key} 的执行记录`);
-          replay.addEventListener("click", () => window.OmicFlowTasks.open(key));
+          replay.addEventListener("click", () => window.OmicFlowTasks.open(key, Boolean(jobs[0].parent_plan_id)));
           header.append(replay, result);
         }
         group.append(header);
@@ -161,7 +161,7 @@
         const stateLabel = states[job.state] || job.state;
         text(host, job.host);
         text(state, job.exit_code == null ? stateLabel : `${stateLabel} · 退出码 ${job.exit_code}`);
-        const step = job.step_count > 1 ? `第 ${job.step_index}/${job.step_count} 步 · ` : "";
+        const step = job.parent_ordinal ? `第 ${job.parent_ordinal} 步 · ` : job.step_count > 1 ? `第 ${job.step_index}/${job.step_count} 步 · ` : "";
         text(location, `${step}${job.kind} · ${job.workdir}`);
         const explanation = [job.reason, job.detail].filter(Boolean).join(" · ");
         text(detail, explanation);
@@ -333,9 +333,17 @@
     const replay = turn.mode === "replay" && turn.action === "literature_search";
     const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
     const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
-    const body = literature ? literatureAnswer(turn.answer, verified) : element("p", "chat-body", turn.answer);
+    const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
+    const body = literature || sourcedReport ? literatureAnswer(turn.answer, verified) : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "OmicFlow"), body);
-    const meta = element("div", "turn-meta", replay ? "历史调研回执" : literature ? "来源 · Crossref" : turn.mode === "local" ? "本地回复" : "模型回复");
+    const plan = turn.mode === "research_plan" && turn.request_id;
+    const meta = element("div", "turn-meta", replay ? "历史调研回执" : literature ? "来源 · Crossref" : plan ? "" : turn.mode === "local" ? "本地回复" : "模型回复");
+    if (plan) {
+      const open = element("button", "receipt-replay", "研究计划");
+      open.type = "button";
+      open.onclick = () => window.OmicFlowTasks.open(turn.request_id, true);
+      meta.append(open);
+    }
     if (turn.agent_run) meta.append(runView.receipt(turn.agent_run));
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
@@ -417,6 +425,7 @@
     if (changed) renderReceipts();
   });
   window.KagentChat = {
+    literatureAnswer,
     async selectSession(id, expectedId) {
       if (loading || clearing || sending || switching) throw Error("当前对话正在处理，请稍后切换。");
       switching = true;

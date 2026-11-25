@@ -3,3 +3,20 @@ pub(crate) mod doi;
 pub(crate) mod local;
 pub(crate) mod preferences;
 pub(crate) mod review;
+
+/// A mixed research plan requires a verifiable bibliography for its join step.
+pub(crate) async fn plan_bibliography(
+    query: &str,
+    store: &crate::storage::chat::ChatStore,
+) -> Result<String, String> {
+    if crate::models::contains_provider_key(query) {
+        return Err("请移除书目检索词中的凭据。".into());
+    }
+    let settings = preferences::LiteratureSettings::load(store).await?;
+    let page = crossref::search_page(query, &settings, 0).await?;
+    let text = crossref::format_search(&page, &settings);
+    if page.records.is_empty() {
+        return Err(text);
+    }
+    Ok(text)
+}

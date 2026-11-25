@@ -106,7 +106,7 @@ async fn page_at(
     parse_results(&response, settings.rows, page)
 }
 
-fn format_search(page: &Page, settings: &LiteratureSettings) -> String {
+pub(super) fn format_search(page: &Page, settings: &LiteratureSettings) -> String {
     let answer = format_results(page);
     if *settings == LiteratureSettings::default() {
         answer

@@ -219,6 +219,10 @@ fn main() {
             app.manage(projects::ProjectStore::new(directory.clone()));
             let store = ChatStore::new(directory);
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
+            tauri::async_runtime::spawn(agent::mixed::run_worker(
+                app.handle().clone(),
+                store.clone(),
+            ));
             tauri::async_runtime::spawn(evidence::run(store.clone()));
             app.manage(store);
             Ok(())
@@ -272,6 +276,7 @@ fn main() {
             chat_clear,
             chat_jobs,
             list_task_runs,
+            agent::plans::research_plan,
             agent::dispatcher::reports::task_replay,
             chat_job_evidence,
             research::doi::open_literature_doi

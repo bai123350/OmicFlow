@@ -14,6 +14,8 @@
 #task-history-summary { white-space: pre-line; color: var(--dim); font-size: 13px; }
 #task-history-items { display: grid; gap: 8px; }
 #task-history-items:not(:empty) { margin-top: 15px; }
+#task-history-items h3 { margin: 8px 0 0; font-size: 14px; }
+#task-history-items .chat-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-list-item { display: grid; gap: 4px; padding: 10px 12px; text-align: left; overflow-wrap: anywhere; }
 #task-history code { font: 12px/1.5 var(--mono); }
 #task-history small, #task-history code { color: var(--dim); }
