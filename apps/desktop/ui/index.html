@@ -15,6 +15,8 @@
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
+  <script src="features/settings/research.js" defer></script>
+  <script src="features/settings/memory.js" defer></script>
   <script src="features/settings/settings.js" defer></script>
   <script src="navigation.js" defer></script>
 </head>
@@ -86,8 +88,12 @@
     <aside class="settings-rail">
       <button id="settings-back" type="button"><span aria-hidden="true">←</span> 返回工作台</button>
       <h2 id="settings-heading">设置</h2>
+      <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置…" autocomplete="off" spellcheck="false">
       <nav aria-label="设置分类">
         <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
+        <button type="button" data-settings-tab="literature"><span aria-hidden="true">⌕</span>文献检索</button>
+        <button type="button" data-settings-tab="memory"><span aria-hidden="true">▥</span>项目记忆</button>
+        <button type="button" data-settings-tab="reports"><span aria-hidden="true">▧</span>报告与导出</button>
         <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
         <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
         <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
@@ -95,6 +101,11 @@
       </nav>
     </aside>
     <div class="settings-content">
+      <section id="settings-search-page" aria-labelledby="settings-results-title" hidden>
+        <h2 id="settings-results-title">搜索设置</h2>
+        <p id="settings-search-count" class="section-intro" role="status"></p>
+        <div id="settings-search-results"></div>
+      </section>
       <section data-settings-section="general" aria-labelledby="general-title">
         <h2 id="general-title">常规</h2>
         <h3>科研对话</h3>
@@ -109,7 +120,59 @@
         <h3>工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
       </section>
-      <section data-settings-section="models" aria-labelledby="models-title" hidden>
+      <section data-settings-section="literature" data-search-terms="Crossref 论文 书目 来源 发表年份 起始年份 截止年份" aria-labelledby="literature-title" hidden>
+        <h2 id="literature-title">文献检索</h2>
+        <p class="section-intro">在对话中发送「检索文献：关键词」时，Crossref 会使用以下条件。</p>
+        <form id="literature-form" class="research-settings-form">
+          <fieldset disabled>
+            <div class="setting-row"><div><label for="literature-rows">每次检索条数</label><p>可设置 1 至 20 条。</p></div>
+              <input type="number" id="literature-rows" min="1" max="20" step="1" required></div>
+            <div class="setting-row"><label for="literature-sort">排序方式</label><select id="literature-sort">
+              <option value="relevance">相关性优先</option><option value="newest">最新发表优先</option></select></div>
+            <div class="setting-row"><label for="literature-work-type">文献类型</label><select id="literature-work-type">
+              <option value="all">全部类型</option><option value="journal">期刊论文</option><option value="conference">会议论文</option></select></div>
+            <div class="setting-row"><div><strong>发表年份</strong><p>可只填一端，留空表示不限。</p></div>
+              <div class="year-range"><input type="number" id="literature-from-year" min="1000" max="9999" aria-label="起始年份" placeholder="起始年份">
+                <span aria-hidden="true">—</span>
+                <input type="number" id="literature-to-year" min="1000" max="9999" aria-label="截止年份" placeholder="截止年份"></div></div>
+            <div class="research-setting-actions"><button type="submit" class="settings-primary" id="literature-save">保存检索设置</button></div>
+          </fieldset>
+        </form>
+        <p id="literature-feedback" class="research-settings-feedback" role="status"></p>
+        <button type="button" id="literature-retry" hidden>重新读取</button>
+        <button type="button" id="literature-reset">恢复默认检索设置</button>
+      </section>
+      <section data-settings-section="memory" data-search-terms="项目偏好 命名记忆 召回 撤回" aria-labelledby="memory-title" hidden>
+        <h2 id="memory-title">项目记忆</h2>
+        <p class="section-intro">指定保存记忆时使用的主机和工作目录，查看这个范围内的项目偏好和命名记忆。</p>
+        <form id="memory-form" autocomplete="off">
+          <label for="memory-host">主机</label><input id="memory-host" list="memory-hosts" placeholder="如 node-a 或本机" required spellcheck="false">
+          <datalist id="memory-hosts"></datalist>
+          <label for="memory-workdir">绝对工作目录</label><input id="memory-workdir" placeholder="如 /srv/project" required spellcheck="false">
+          <button type="submit" class="settings-primary" id="memory-query">查看项目记忆</button>
+        </form>
+        <p id="memory-feedback" role="status" class="research-settings-feedback"></p>
+        <div id="memory-results"></div>
+      </section>
+      <section data-settings-section="reports" data-search-terms="引用 DOI 来源 Markdown 当前会话 项目文件" aria-labelledby="reports-title" hidden>
+        <h2 id="reports-title">报告与导出</h2>
+        <p class="section-intro">将当前会话中最近保存的对话导出到项目目录，最多 16 轮。Crossref 检索结果中的 DOI 会随回复一并保留。</p>
+        <form id="report-form" class="research-settings-form">
+          <fieldset disabled>
+            <div class="setting-row"><label for="report-format">文件格式</label><select id="report-format">
+              <option value="markdown">Markdown (.md)</option><option value="text">纯文本 (.txt)</option></select></div>
+            <label class="setting-row" for="report-questions"><div><strong>包含原始提问</strong><p>在每条回复前附上当时的科研问题。</p></div><input type="checkbox" id="report-questions"></label>
+            <label class="setting-row" for="report-evidence"><div><strong>包含采样依据</strong><p>附上该轮对话记录的服务器采样信息。</p></div><input type="checkbox" id="report-evidence"></label>
+            <div class="research-setting-actions"><button type="submit" id="report-save">保存导出设置</button>
+              <button type="button" class="settings-primary" id="report-export" disabled>导出当前会话到项目</button></div>
+          </fieldset>
+        </form>
+        <p id="report-destination" class="setting-note"></p>
+        <p id="report-feedback" class="research-settings-feedback" role="status"></p>
+        <button type="button" id="report-retry" hidden>重新读取</button>
+        <button type="button" id="report-reset">恢复默认导出设置</button>
+      </section>
+      <section data-settings-section="models" data-search-terms="OpenAI Anthropic Claude Gemini DeepSeek 通义千问 Qwen Kimi 智谱 GLM OpenRouter Ollama 自定义兼容接口" aria-labelledby="models-title" hidden>
         <h2 id="models-title">模型与服务</h2>
         <p class="section-intro">选择服务商，填写账号可用的模型 ID。保存后即可在科研对话中使用。</p>
         <h3>服务配置</h3>
@@ -158,7 +221,7 @@
         </div>
         <div class="settings-preview" aria-label="字号预览"><p>科研对话预览</p><code>$ tmux list-sessions</code></div>
       </section>
-      <section data-settings-section="servers" aria-labelledby="servers-title" hidden>
+      <section data-settings-section="servers" data-search-terms="SSH tmux 添加服务器 本机 Windows 计算节点" aria-labelledby="servers-title" hidden>
         <h2 id="servers-title">服务器</h2>
         <h3>计算节点</h3>
         <div class="setting-row"><div><strong>远端服务器</strong><p>通过 SSH 接入，作业在各服务器的 tmux 中运行。</p></div><button type="button" id="library-servers">添加服务器</button></div>
@@ -166,7 +229,7 @@
         <h3>本机</h3>
         <div class="setting-row"><div><strong>Windows 本机</strong><p>负责文献调研与目录整理，桌面运行期间保持监测。</p></div></div>
       </section>
-      <section data-settings-section="extensions" aria-labelledby="extensions-title" hidden>
+      <section data-settings-section="extensions" data-search-terms="MCP Skills 技能包 清单" aria-labelledby="extensions-title" hidden>
         <h2 id="extensions-title">项目扩展</h2>
         <p class="section-intro">查看当前项目声明的服务和技能包。</p>
         <div class="setting-row"><div><strong>MCP 服务</strong><p class="settings-path">.mcp.json</p></div><button type="button" data-settings-library="mcp">查看清单</button></div>
@@ -254,7 +317,7 @@
           </div>
           <form id="chat-form" aria-label="给 Kagent 发消息">
             <textarea id="chat-question" rows="1" aria-label="科研需求与工作目录" aria-describedby="composer-hint" placeholder="描述科研目标，或给出实验目录和要完成的任务…"></textarea>
-            <p id="literature-hint" role="status" hidden>仅将检索关键词发送至 Crossref。</p>
+            <p id="literature-hint" role="status" hidden>将检索关键词和筛选条件发送至 Crossref。</p>
             <div class="composer-toolbar">
               <div class="composer-tools">
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>

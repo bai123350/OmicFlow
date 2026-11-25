@@ -1,5 +1,6 @@
-//! Explicit bibliographic searches from the desktop. Only the search terms leave the machine.
+//! Explicit bibliographic searches from the desktop using the user's Crossref search preferences.
 use super::doi::resolver_url;
+use super::preferences::{LiteratureSettings, SortOrder, WorkType};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
@@ -7,14 +8,12 @@ use std::{collections::HashSet, time::Duration};
 const WORKS_URL: &str = "https://api.crossref.org/works";
 const FIELDS: &str = "DOI,title,author,issued,container-title";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const ROWS: usize = 5;
-
-pub(crate) async fn search(query: &str) -> Result<String, String> {
+pub(crate) async fn search(query: &str, settings: &LiteratureSettings) -> Result<String, String> {
     let client = client_builder()
         .https_only(true)
         .build()
         .map_err(|_| "无法初始化 Crossref 连接")?;
-    search_at(&client, WORKS_URL, query).await
+    search_at(&client, WORKS_URL, query, settings).await
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
@@ -28,14 +27,36 @@ fn client_builder() -> reqwest::ClientBuilder {
         .timeout(Duration::from_secs(15))
 }
 
-async fn search_at(client: &Client, endpoint: &str, query: &str) -> Result<String, String> {
-    let mut response = client
-        .get(endpoint)
-        .query(&[
-            ("query.bibliographic", query),
-            ("rows", &ROWS.to_string()),
-            ("select", FIELDS),
-        ])
+async fn search_at(
+    client: &Client,
+    endpoint: &str,
+    query: &str,
+    settings: &LiteratureSettings,
+) -> Result<String, String> {
+    let mut request = client.get(endpoint).query(&[
+        ("query.bibliographic", query),
+        ("rows", &settings.rows.to_string()),
+        ("select", FIELDS),
+    ]);
+    if settings.sort == SortOrder::Newest {
+        request = request.query(&[("sort", "published"), ("order", "desc")]);
+    }
+    let mut filters = Vec::new();
+    if let Some(year) = settings.from_year {
+        filters.push(format!("from-pub-date:{year}-01-01"));
+    }
+    if let Some(year) = settings.to_year {
+        filters.push(format!("until-pub-date:{year}-12-31"));
+    }
+    match settings.work_type {
+        WorkType::Journal => filters.push("type:journal-article".into()),
+        WorkType::Conference => filters.push("type:proceedings-article".into()),
+        WorkType::All => {}
+    }
+    if !filters.is_empty() {
+        request = request.query(&[("filter", filters.join(","))]);
+    }
+    let mut response = request
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
@@ -68,7 +89,12 @@ async fn search_at(client: &Client, endpoint: &str, query: &str) -> Result<Strin
     }
     let response: Value =
         serde_json::from_slice(&bytes).map_err(|_| "Crossref 未返回有效的书目数据")?;
-    format_results(&response)
+    let answer = format_results(&response, settings.rows)?;
+    if *settings == LiteratureSettings::default() {
+        Ok(answer)
+    } else {
+        Ok(format!("{answer}\n\n检索条件 · {}", settings.description()))
+    }
 }
 
 // Crossref titles can contain JATS, MathML, or escaped characters. Parse only
@@ -152,7 +178,7 @@ fn citation_details(item: &Value) -> String {
     fields.join(" · ")
 }
 
-fn format_results(response: &Value) -> Result<String, String> {
+fn format_results(response: &Value, rows: u8) -> Result<String, String> {
     if response["status"] != "ok" || response["message-type"] != "work-list" {
         return Err("Crossref 未返回有效的书目列表".into());
     }
@@ -164,7 +190,7 @@ fn format_results(response: &Value) -> Result<String, String> {
     }
     let mut records = Vec::new();
     let mut seen = HashSet::new();
-    for item in items.iter().take(ROWS) {
+    for item in items.iter().take(usize::from(rows)) {
         let Some(url) = item["DOI"].as_str().and_then(resolver_url) else {
             continue;
         };
@@ -216,7 +242,7 @@ mod tests {
             {"DOI":"https://example.com/bad","title":["不可核验"]},
             {"DOI":"10.1234/minimal","title":["只有标题"]}
         ]));
-        let result = format_results(&input).unwrap();
+        let result = format_results(&input, 5).unwrap();
         assert!(result.starts_with("Crossref 书目检索 · 2 条结果"));
         assert!(result.contains("1. Fe2 & O DOI："));
         assert!(result.contains("作者 Curie, Marie、开放研究组 · 年份 2023 · 来源 期刊"));
@@ -230,13 +256,15 @@ mod tests {
         );
         assert!(!result.contains("重复") && !result.contains("不可核验"));
         assert!(display_text(&"🪐".repeat(200), 40).ends_with('…'));
-        assert!(format_results(&works(json!([])))
+        assert!(format_results(&works(json!([])), 5)
             .unwrap()
             .contains("未找到"));
-        assert!(format_results(&works(json!([{"DOI":"10.1234/missing"}])))
-            .unwrap()
-            .contains("缺少有效题名"));
-        assert!(format_results(&json!({"status":"ok"})).is_err());
+        assert!(
+            format_results(&works(json!([{"DOI":"10.1234/missing"}])), 5)
+                .unwrap()
+                .contains("缺少有效题名")
+        );
+        assert!(format_results(&json!({"status":"ok"}), 5).is_err());
     }
 
     fn mock(status: u16, body: String) -> (String, thread::JoinHandle<String>) {
@@ -263,12 +291,13 @@ mod tests {
     #[tokio::test]
     async fn sends_only_bibliographic_terms_and_handles_rate_limits_and_large_responses() {
         let client = client_builder().no_proxy().build().unwrap();
+        let settings = LiteratureSettings::default();
         let query = "科学 & R+D / 随机";
         let (endpoint, server) = mock(
             200,
             works(json!([{"DOI":"10.1234/test","title":["样本"]}])).to_string(),
         );
-        assert!(search_at(&client, &endpoint, query)
+        assert!(search_at(&client, &endpoint, query, &settings)
             .await
             .unwrap()
             .contains("DOI：https://doi.org/10.1234/test"));
@@ -295,9 +324,50 @@ mod tests {
             (200, "{}".into(), "书目列表"),
         ] {
             let (endpoint, server) = mock(code, body);
-            let err = search_at(&client, &endpoint, query).await.unwrap_err();
+            let err = search_at(&client, &endpoint, query, &settings)
+                .await
+                .unwrap_err();
             assert!(err.contains(expected) && !err.contains("private body"));
             server.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn requests_inclusive_publication_filters_and_displays_the_requested_limit() {
+        let settings = LiteratureSettings {
+            rows: 7,
+            sort: SortOrder::Newest,
+            from_year: Some(2020),
+            to_year: Some(2024),
+            work_type: WorkType::Conference,
+        };
+        let client = client_builder().no_proxy().build().unwrap();
+        let items: Vec<_> = (1..=8)
+            .map(|n| json!({"DOI": format!("10.1234/{n}"), "title": ["论文"]}))
+            .collect();
+        let (endpoint, server) = mock(200, works(json!(items)).to_string());
+        let answer = search_at(&client, &endpoint, "科研", &settings)
+            .await
+            .unwrap();
+        let request = server.join().unwrap();
+        let path = request.split_whitespace().nth(1).unwrap();
+        let url = reqwest::Url::parse(&endpoint).unwrap().join(path).unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params["rows"], "7");
+        assert_eq!(params["sort"], "published");
+        assert_eq!(params["order"], "desc");
+        assert_eq!(
+            params["filter"],
+            "from-pub-date:2020-01-01,until-pub-date:2024-12-31,type:proceedings-article"
+        );
+        assert!(answer.starts_with("Crossref 书目检索 · 7 条结果"));
+        assert!(answer.contains("2020–2024 年 · 会议论文 · 按出版日期从新到旧 · 最多 7 条"));
+        assert_eq!(
+            answer
+                .lines()
+                .filter(|line| line.starts_with("DOI："))
+                .count(),
+            7
+        );
     }
 }

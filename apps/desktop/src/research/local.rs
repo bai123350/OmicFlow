@@ -1,3 +1,4 @@
+use super::preferences::LiteratureSettings;
 use crate::servers::local_console::{Scope, Source};
 use crate::storage::chat::ChatStore;
 use kagent_core::{
@@ -165,8 +166,8 @@ pub async fn handle(
     store: &ChatStore,
     scope: Scope<'_>,
 ) -> Result<Option<ChatTurn>, String> {
-    handle_with(question, store, scope, |query| async move {
-        super::crossref::search(&query).await
+    handle_with(question, store, scope, |query, settings| async move {
+        super::crossref::search(&query, &settings).await
     })
     .await
 }
@@ -175,7 +176,7 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
     question: &str,
     store: &ChatStore,
     scope: Scope<'_>,
-    search: impl FnOnce(String) -> F,
+    search: impl FnOnce(String, LiteratureSettings) -> F,
 ) -> Result<Option<ChatTurn>, String> {
     let Some(action) = parse(question) else {
         return Ok(None);
@@ -187,9 +188,10 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
             if crate::models::contains_provider_key(&query) {
                 return Err(SEARCH_USAGE.into());
             }
+            let settings = LiteratureSettings::load(store).await?;
             let operation =
                 scope.start(Source::Research, &format!("Crossref · 检索书目「{query}」"))?;
-            let answer = search(query).await;
+            let answer = search(query, settings).await;
             operation.finish(answer.as_deref().map_err(String::as_str));
             conversation.record_literature_search(question, answer?)
         }
@@ -242,20 +244,30 @@ mod tests {
             question,
             &store,
             research_scope(&console),
-            |query| async move {
+            |query, settings| async move {
                 assert_eq!(query, "图神经网络");
+                assert_eq!(settings, LiteratureSettings::default());
                 Err("检索超时".into())
             },
         )
         .await;
         assert_eq!(failed.unwrap_err(), "检索超时");
         assert_eq!(store.load().await.unwrap().1.history().len(), 1);
+        let latest = LiteratureSettings {
+            rows: 12,
+            ..Default::default()
+        };
+        store
+            .write_research_setting("literature", latest.clone())
+            .await
+            .unwrap();
         let result = handle_with(
             question,
             &store,
             research_scope(&console),
-            |query| async move {
+            |query, settings| async move {
                 assert_eq!(query, "图神经网络");
+                assert_eq!(settings, latest);
                 Ok("示例引用\nDOI https://doi.org/10.1000/abc".into())
             },
         )
@@ -296,7 +308,7 @@ mod tests {
             "检索文献: case/control studies",
             &store,
             research_scope(&console),
-            |_| async {
+            |_, _| async {
                 store.clear().await.unwrap();
                 Ok("late citation".into())
             },

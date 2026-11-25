@@ -57,7 +57,37 @@ function mockTransport() {
   window.projectCalls = [];
   const transcripts = new Map();
   window.shellCalls = [];
+  const defaultPreferences = {
+    literature:{rows:5, sort:"relevance", work_type:"all", from_year:null, to_year:null},
+    report:{format:"markdown", include_questions:true, include_evidence:true},
+  };
+  const preferences = structuredClone(defaultPreferences);
+  window.researchCalls = [];
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "reset_research_settings") {
+      preferences[args.section] = {...defaultPreferences[args.section]};
+      return Promise.resolve();
+    }
+    for (const section of Object.keys(preferences)) {
+      if (name === "get_" + section + "_settings") return Promise.resolve({...preferences[section]});
+      if (name === "save_" + section + "_settings") {
+        window.researchCalls.push({name, ...args});
+        preferences[section] = {...args.settings};
+        return Promise.resolve({...preferences[section]});
+      }
+    }
+    if (name === "export_session_report") {
+      window.researchCalls.push({name, ...args});
+      return Promise.resolve({turns:window.turns.length, path:args.projectPath + "/会话.txt"});
+    }
+    if (name === "project_named_memories") {
+      window.researchCalls.push({name,...args});
+      return Promise.resolve({preference:null, memories:[{name:"采样策略",value:"使用基线 A",version:2,updated_at_unix:1750000000}]});
+    }
+    if (name === "project_forget_named_memory") {
+      window.researchCalls.push({name,...args});
+      return Promise.resolve();
+    }
     if (name === "project_extensions") {
       window.extensionQueries.push(args.projectPath);
       return Promise.resolve(window.extensions);
@@ -227,6 +257,7 @@ async function exercise() {
       await checkProjectHome();
       await checkFirstRun();
       await checkSidebar();
+      await checkResearchSettings();
       sessionStorage.setItem("fixture.seeded", "true");
       restart();
       return;
@@ -784,6 +815,50 @@ async function checkSidebar() {
   checkWorkspace("returning from sidebar navigation");
 }
 
+async function checkResearchSettings() {
+  const el = id => document.getElementById(id);
+  const settle = () => new Promise(r => setTimeout(r, 0));
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const type = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event("input", {bubbles:true}));
+  };
+  document.querySelector('[data-library="settings"]').click();
+  type("settings-search", "年份");
+  const result = document.querySelector('#settings-search-results [data-result-tab="literature"]');
+  expect(result, "search settings by the publication year parameter");
+  result.click(); await settle();
+  expect(el("literature-rows").value === "5", "existing default result count");
+  type("literature-from-year", "2023"); type("literature-to-year", "2020");
+  el("literature-save").click(); await settle();
+  expect(!window.researchCalls.some(c => c.name === "save_literature_settings"), "reversed years cannot be saved");
+  type("literature-to-year", "2025"); type("literature-rows", "9");
+  type("literature-sort", "newest"); type("literature-work-type", "conference");
+  el("literature-save").click(); await settle();
+  const filters = window.researchCalls.at(-1)?.settings;
+  expect(filters?.from_year === 2023 && filters.to_year === 2025 && filters.rows === 9 &&
+    filters.sort === "newest" && filters.work_type === "conference", "save the exact search filters");
+  el("literature-reset").click(); await settle();
+  expect(el("literature-rows").value === "5" && !el("literature-to-year").value &&
+    el("literature-sort").value === "relevance", "reset just this section to the tool defaults");
+  document.querySelector('[data-settings-tab="reports"]').click(); await settle();
+  type("report-format", "text");
+  el("report-evidence").click();
+  el("report-export").click(); await settle();
+  const [settings, exported] = window.researchCalls.slice(-2);
+  expect(settings.name === "save_report_settings" && settings.settings.format === "text" &&
+    !settings.settings.include_evidence && exported.name === "export_session_report" &&
+    exported.projectPath === history.state.project.path && exported.sessionId === 1 &&
+    el("report-feedback").textContent.includes("会话.txt"), "export the active session using the visible settings");
+  document.querySelector('[data-settings-tab="memory"]').click(); await settle();
+  type("memory-host", "lab-a"); type("memory-workdir", "/srv/study");
+  el("memory-query").click(); await settle();
+  expect(el("memory-results").textContent.includes("使用基线 A"), "show the selected research memory scope");
+  type("memory-workdir", "/srv/another");
+  expect(!el("memory-results").textContent.includes("使用基线 A"), "changing scope clears the previous project memory");
+  el("settings-back").click();
+}
+
 async function checkModelSettings() {
   const select = selector => document.querySelector(selector);
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -1113,7 +1188,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

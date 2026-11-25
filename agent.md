@@ -79,7 +79,7 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 打开 Windows 桌面端即可询问“本机的 CPU 呢”。发送 `在本机的 "C:\papers" 整理文献目录` 会列出该目录直接包含的 PDF、BibTeX、RIS、ENW 和 NBIB 文件及数量。单次最多检查 512 个子项，显示最多 20 个文件名。结果会注明来源目录。
 
-在对话框发送 `检索文献：graph neural networks`，桌面端将输入的检索词发送给 Crossref，无需配置模型密钥或连接服务器。回复最多列出五条附题名和 DOI 的书目，按来源实际提供的信息显示作者、年份和刊物。点击 DOI 可在系统浏览器中查看原始条目。书目保存在本机会话中，重开后可用“任务结果”调出最近一次任务的结果。检索范围为公开书目元数据，阅读和核对全文需打开来源。[Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
+在对话框发送 `检索文献：graph neural networks`，桌面端将检索词和检索条件发送给 Crossref，无需配置模型密钥或连接服务器。默认最多列出五条附题名和 DOI 的书目。可在「设置 → 文献检索」将上限调为 1–20 条，限定出版年份、选择期刊或会议论文，或按出版时间排序。结果按来源实际提供的信息显示作者、年份和刊物。点击 DOI 可在系统浏览器打开原始条目。「报告与导出」可以把当前会话写入项目，供复查这些检索结果。阅读与核对全文需打开来源。[Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) · [科研设置设计依据](architecture/agent/settings/README.md)
 
 项目偏好可通过“记住 node-a 的 /srv/project 的偏好：报告用中文”“查看 node-a 的 /srv/project 的偏好”“忘记 node-a 的 /srv/project 的偏好”管理。同一项目还可以保存多条命名记忆，例如“记住 node-a 的 /srv/project 的记忆「基线」：采用 baseline-v2”。明确发送“关于 node-a 的 /srv/project，怎样组织报告？”时，模型收到项目范围、当前偏好及预算内最近更新的命名记忆。普通聊天历史排除这些讨论。撤回会使仍在推理的旧回复无法保存。清空对话后仍可按原名称查询项目记忆。[查看与撤回示例](architecture/agent/memory/README.md)
 

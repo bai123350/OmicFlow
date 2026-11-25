@@ -1,5 +1,6 @@
 pub(crate) mod extensions;
 pub(crate) mod picker;
+pub(crate) mod report;
 
 use kagent_core::agent::research::valid_folder_name;
 use rusqlite::{params, Connection, TransactionBehavior};

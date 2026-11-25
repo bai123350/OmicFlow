@@ -1,0 +1,264 @@
+use super::ProjectStore;
+use crate::storage::chat::ChatStore;
+use kagent_core::chat::{Action, ChatTurn};
+use serde::{Deserialize, Serialize};
+use std::{fmt::Write as _, io::Write, path::Path};
+use tauri::State;
+
+const SECTION: &str = "report";
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Format {
+    #[default]
+    Markdown,
+    Text,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ReportSettings {
+    format: Format,
+    include_questions: bool,
+    include_evidence: bool,
+}
+
+impl Default for ReportSettings {
+    fn default() -> Self {
+        Self {
+            format: Format::Markdown,
+            include_questions: true,
+            include_evidence: true,
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_report_settings(
+    store: State<'_, ChatStore>,
+) -> Result<ReportSettings, String> {
+    store.read_research_setting(SECTION).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_report_settings(
+    settings: ReportSettings,
+    store: State<'_, ChatStore>,
+) -> Result<ReportSettings, String> {
+    store.write_research_setting(SECTION, settings).await?;
+    Ok(settings)
+}
+
+#[derive(Serialize)]
+pub(crate) struct ExportedReport {
+    path: String,
+    turns: usize,
+}
+
+// Preserve transcript text while preventing chat messages from introducing Markdown
+// images, HTML, or headings in an exported research record.
+fn literal(source: &str, format: Format) -> String {
+    if format == Format::Text {
+        return source.to_owned();
+    }
+    let mut text = String::with_capacity(source.len());
+    for ch in source.chars() {
+        match ch {
+            '<' => text.push_str("&lt;"),
+            '>' => text.push_str("&gt;"),
+            '&' => text.push_str("&amp;"),
+            '\n' => text.push_str("  \n"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '#' | '!' | '|' | '~' => {
+                text.push('\\');
+                text.push(ch);
+            }
+            _ => text.push(ch),
+        }
+    }
+    text
+}
+
+fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String {
+    let markdown = settings.format == Format::Markdown;
+    let heading = if markdown { "# " } else { "" };
+    let section = if markdown { "## " } else { "" };
+    let mut body = format!(
+        "{heading}科研会话 {session}\n\n已保存的对话 · {} 轮\n",
+        turns.len()
+    );
+    for (index, turn) in turns.iter().enumerate() {
+        let label = if turn.mode == "local" && turn.action == Action::LiteratureSearch {
+            "Crossref 书目检索"
+        } else if turn.mode == "local" {
+            "本地回复"
+        } else {
+            "模型回复"
+        };
+        writeln!(body, "\n{section}第 {} 轮 · {label}\n", index + 1).unwrap();
+        if settings.include_questions {
+            writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
+        }
+        // DOI lines are produced by Crossref's local citation formatter and can be
+        // copied from both formats verbatim, including DOI suffixes containing '_'.
+        for line in turn.answer.lines() {
+            if markdown && turn.action == Action::LiteratureSearch && turn.mode == "local" {
+                if let Some(url) = line.strip_prefix("DOI：https://doi.org/").filter(|s| {
+                    !s.is_empty()
+                        && !s
+                            .chars()
+                            .any(|c| c.is_whitespace() || matches!(c, '<' | '>'))
+                }) {
+                    writeln!(body, "DOI：<https://doi.org/{url}>  ").unwrap();
+                    continue;
+                }
+            }
+            writeln!(
+                body,
+                "{}{}",
+                literal(line, settings.format),
+                if markdown { "  " } else { "" }
+            )
+            .unwrap();
+        }
+        if settings.include_evidence && !turn.evidence.is_empty() {
+            body.push_str("\n采样依据\n\n");
+            for item in &turn.evidence {
+                let clock = item
+                    .last_success_ms
+                    .map(|ms| format!("Unix 毫秒 {ms}"))
+                    .unwrap_or_else(|| "暂无成功样本".into());
+                let stale = if item.stale { " · 样本陈旧" } else { "" };
+                writeln!(
+                    body,
+                    "- {} · {} · {clock}{stale}",
+                    literal(&item.host, settings.format),
+                    literal(&item.status, settings.format)
+                )
+                .unwrap();
+            }
+        }
+    }
+    body
+}
+
+impl ProjectStore {
+    fn write_report(
+        &self,
+        project: &str,
+        session: i64,
+        turns: &[ChatTurn],
+        settings: ReportSettings,
+    ) -> Result<ExportedReport, String> {
+        if turns.is_empty() {
+            return Err("此会话还没有可导出的已保存回复。".into());
+        }
+        if !self.list()?.iter().any(|p| p.path == project) {
+            return Err("请从项目首页打开导出目标文件夹。".into());
+        }
+        let directory = Path::new(project);
+        #[cfg(windows)]
+        let _held = crate::research::local::hold_local_directories(directory)?;
+        #[cfg(not(windows))]
+        super::check_local_directory(directory)?;
+        let error = |e| format!("导出科研记录失败：{e}");
+        let ext = match settings.format {
+            Format::Markdown => "md",
+            Format::Text => "txt",
+        };
+        let mut file = tempfile::Builder::new()
+            .prefix(".kagent-")
+            .tempfile_in(directory)
+            .map_err(error)?;
+        file.write_all(render(session, turns, settings).as_bytes())
+            .map_err(error)?;
+        file.as_file().sync_all().map_err(error)?;
+        let suffix = file
+            .path()
+            .file_name()
+            .expect("temporary report filename")
+            .to_string_lossy();
+        let path = directory.join(format!(
+            "科研记录-会话{session}-{}.{ext}",
+            suffix.trim_start_matches(".kagent-")
+        ));
+        file.persist_noclobber(&path).map_err(|e| error(e.error))?;
+        Ok(ExportedReport {
+            path: path.to_string_lossy().into_owned(),
+            turns: turns.len(),
+        })
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn export_session_report(
+    project_path: String,
+    session_id: i64,
+    store: State<'_, ChatStore>,
+    projects: State<'_, ProjectStore>,
+) -> Result<ExportedReport, String> {
+    let transcript = store.transcript_for_export(session_id).await?;
+    let settings = store.read_research_setting(SECTION).await?;
+    projects
+        .run(move |p| p.write_report(&project_path, session_id, transcript.history(), settings))
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kagent_core::chat::Evidence;
+    #[tokio::test]
+    async fn report_follows_saved_options_and_exports_only_to_a_registered_folder() {
+        let app = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let path = dest.path().to_str().unwrap();
+        let chat = ChatStore::new(app.path().into());
+        let projects = ProjectStore::new(app.path().into());
+        let turn = ChatTurn {
+            user: "原始问题".into(),
+            answer: "A <tag>\nDOI：https://doi.org/10.1234/a_b".into(),
+            action: Action::LiteratureSearch,
+            mode: "local".into(),
+            request_id: None,
+            evidence: vec![Evidence {
+                host: "唯一采样主机".into(),
+                last_success_ms: None,
+                stale: true,
+                status: "待采样".into(),
+            }],
+        };
+        let turns = [turn];
+        let initial = chat.read_research_setting(SECTION).await.unwrap();
+        assert!(projects.write_report(path, 1, &turns, initial).is_err());
+        let registered = projects.register(path, None).unwrap();
+        let path = registered.path.as_str();
+        let first = projects.write_report(path, 1, &turns, initial).unwrap();
+        let md = std::fs::read_to_string(&first.path).unwrap();
+        assert!(
+            md.contains("原始问题") && md.contains("唯一采样主机") && md.contains("&lt;tag&gt;")
+        );
+        assert!(md.contains("<https://doi.org/10.1234/a_b>"));
+        let updated = ReportSettings {
+            format: Format::Text,
+            include_questions: false,
+            include_evidence: false,
+        };
+        chat.write_research_setting(SECTION, updated).await.unwrap();
+        let reopened = ChatStore::new(app.path().into());
+        let report = projects
+            .write_report(
+                path,
+                1,
+                &turns,
+                reopened.read_research_setting(SECTION).await.unwrap(),
+            )
+            .unwrap();
+        let txt = std::fs::read_to_string(&report.path).unwrap();
+        assert!(report.path.ends_with(".txt") && first.path.ends_with(".md"));
+        assert!(
+            txt.contains("A <tag>") && !txt.contains("原始问题") && !txt.contains("唯一采样主机")
+        );
+        assert!(projects.write_report(path, 1, &[], initial).is_err());
+        assert!(chat.transcript_for_export(999).await.is_err());
+    }
+}

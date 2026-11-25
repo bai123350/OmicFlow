@@ -45,6 +45,19 @@ fn db_error(error: rusqlite::Error) -> String {
 }
 
 impl ChatStore {
+    pub(crate) async fn transcript_for_export(&self, id: i64) -> Result<Conversation, String> {
+        self.run(move |conn| {
+            initialize(&conn).map_err(db_error)?;
+            // The active ID and body come from a single SQLite snapshot, including
+            // when another desktop process switches sessions.
+            let body: String = conn.query_row(
+                "SELECT c.body FROM conversation c JOIN desktop_chat_sessions s ON s.snapshot IS NULL
+                 WHERE c.id=1 AND s.id=?1", [id], |row| row.get(0),
+            ).optional().map_err(db_error)?.ok_or("会话已切换，请重新选择要导出的会话。")?;
+            serde_json::from_str(&body).map_err(|_| "无法解析此会话的记录。".into())
+        }).await
+    }
+
     async fn sessions(&self) -> Result<Vec<Session>, String> {
         self.run(|conn| {
             initialize(&conn).map_err(db_error)?;

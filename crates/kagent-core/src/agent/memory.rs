@@ -66,17 +66,6 @@ fn preference_assignment(rest: &str) -> Option<(&str, &str)> {
 
 fn parse_scope(input: &str) -> Option<ProjectScope> {
     let (host, workdir) = input.trim().split_once('的')?;
-    let host = host.trim();
-    if host != super::node::LOCAL_WINDOWS
-        && (host.len() > 255
-            || host.starts_with('-')
-            || !host.bytes().any(|b| b.is_ascii_alphanumeric())
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-@:[]".contains(&b)))
-    {
-        return None;
-    }
     let workdir = workdir.trim();
     let workdir = match workdir.chars().next()? {
         q @ ('"' | '\'' | '“' | '`') => {
@@ -90,24 +79,41 @@ fn parse_scope(input: &str) -> Option<ProjectScope> {
         _ if workdir.contains(char::is_whitespace) => return None,
         _ => workdir,
     };
-    let bytes = workdir.as_bytes();
-    let windows = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\');
-    if !(windows || workdir.starts_with('/'))
-        || workdir.len() > 2048
-        || workdir.chars().any(char::is_control)
-        || workdir
-            .split(|c| c == '/' || windows && c == '\\')
-            .any(|part| matches!(part, "." | ".."))
-    {
-        return None;
+    ProjectScope::checked(host.trim(), workdir)
+}
+
+impl ProjectScope {
+    /// Takes literal form fields; chat syntax and quoting are handled by the caller.
+    pub fn checked(host: &str, workdir: &str) -> Option<Self> {
+        if host != super::node::LOCAL_WINDOWS
+            && (host.len() > 255
+                || host.starts_with('-')
+                || !host.bytes().any(|b| b.is_ascii_alphanumeric())
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-@:[]".contains(&b)))
+        {
+            return None;
+        }
+        let bytes = workdir.as_bytes();
+        let windows = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        if !(windows || workdir.starts_with('/'))
+            || workdir.len() > 2048
+            || workdir.chars().any(char::is_control)
+            || workdir
+                .split(|c| c == '/' || windows && c == '\\')
+                .any(|part| matches!(part, "." | ".."))
+        {
+            return None;
+        }
+        Some(Self {
+            host: host.into(),
+            workdir: workdir.into(),
+        })
     }
-    Some(ProjectScope {
-        host: host.into(),
-        workdir: workdir.into(),
-    })
 }
 
 /// A malformed explicit write is handled locally so its contents do not enter

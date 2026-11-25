@@ -7,6 +7,9 @@
   const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
   const tabButtons = [...dialog.querySelectorAll("[data-settings-tab]")];
   const content = dialog.querySelector(".settings-content");
+  const search = get("settings-search");
+  const resultsPage = get("settings-search-page");
+  const sections = [...dialog.querySelectorAll("[data-settings-section]")];
   const root = document.documentElement;
   const providerSelect = get("settings-provider");
   const modelInput = get("settings-model-id");
@@ -239,18 +242,24 @@
     }
   });
 
-  function showTab(tab) {
-    keyInput.value = "";
-    feedback("");
-    currentTab = tab;
+  function displayTab(tab) {
     for (const item of tabButtons) {
       if (item.dataset.settingsTab === tab) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     }
-    for (const section of dialog.querySelectorAll("[data-settings-section]")) {
+    for (const section of sections) {
       section.hidden = section.dataset.settingsSection !== tab;
     }
     content.scrollTop = 0;
+  }
+  function showTab(tab) {
+    keyInput.value = "";
+    feedback("");
+    currentTab = tab;
+    search.value = "";
+    resultsPage.hidden = true;
+    displayTab(tab);
+    document.dispatchEvent(new CustomEvent("kagent:settings-tab", {detail:tab}));
     if (tab === "models") loadProviders();
     if (tab === "general") {
       const project = history.state?.project;
@@ -282,6 +291,81 @@
     }
   }).observe(get("chat-model-toggle"), {attributes:true, attributeFilter:["disabled", "aria-label"]});
   for (const button of tabButtons) button.addEventListener("click", () => showTab(button.dataset.settingsTab));
+
+  // Build the index from static labels before any provider or project data is loaded.
+  const searchIndex = [];
+  for (const section of sections) {
+    const tab = section.dataset.settingsSection;
+    const heading = section.querySelector("h2");
+    const category = heading.textContent;
+    searchIndex.push({tab, category, title:category, target:heading, text:section.dataset.searchTerms || ""});
+    for (const label of section.querySelectorAll("label[for]")) {
+      const control = get(label.htmlFor);
+      if (!control) continue;
+      const title = (label.querySelector("strong") || label).textContent.trim();
+      const selectOptions = control.tagName === "SELECT" ? control.textContent : "";
+      const description = label.closest(".setting-row")?.querySelector("p")?.textContent || "";
+      searchIndex.push({tab, category, title, target:control, text:description + " " + selectOptions});
+    }
+    for (const control of section.querySelectorAll("input[aria-label]")) {
+      searchIndex.push({tab, category, title:control.getAttribute("aria-label"), target:control, text:""});
+    }
+  }
+  function renderSearch() {
+    const query = search.value.trim().toLocaleLowerCase();
+    if (!query) {
+      resultsPage.hidden = true;
+      displayTab(currentTab);
+      return;
+    }
+    displayTab(null);
+    resultsPage.hidden = false;
+    const results = get("settings-search-results");
+    results.replaceChildren();
+    const words = query.split(/\s+/);
+    for (const entry of searchIndex) {
+      const haystack = [entry.title, entry.category, entry.text].join(" ").toLocaleLowerCase();
+      if (!words.every(word => haystack.includes(word))) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.resultTab = entry.tab;
+      const title = document.createElement("strong");
+      title.textContent = entry.title;
+      button.append(title);
+      if (entry.title !== entry.category) {
+        const category = document.createElement("small");
+        category.textContent = entry.category;
+        button.append(category);
+      }
+      button.addEventListener("click", () => {
+        showTab(entry.tab);
+        const heading = entry.target.closest("section").querySelector("h2");
+        heading.tabIndex = -1;
+        if (entry.target.matches(":disabled") || !entry.target.getClientRects().length) heading.focus();
+        else entry.target.focus({preventScroll:true});
+        (entry.target.getClientRects().length ? entry.target : heading).scrollIntoView({block:"nearest"});
+      });
+      results.append(button);
+    }
+    get("settings-search-count").textContent = results.childElementCount ? `找到 ${results.childElementCount} 项设置。` : "未找到匹配项，可尝试其他关键词。";
+  }
+  search.addEventListener("input", renderSearch);
+  search.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Escape" && search.value) {
+      event.preventDefault();
+      search.value = "";
+      renderSearch();
+    }
+    if (event.key === "Enter" && search.value.trim()) {
+      event.preventDefault();
+      get("settings-search-results").querySelector("button")?.click();
+    }
+    if (event.key === "ArrowDown" && !resultsPage.hidden) {
+      event.preventDefault();
+      get("settings-search-results").querySelector("button")?.focus();
+    }
+  });
   opener.addEventListener("click", () => open());
   get("settings-back").addEventListener("click", () => dialog.close());
   document.addEventListener("kagent:workspace-left", () => { if (dialog.open) dialog.close(); });

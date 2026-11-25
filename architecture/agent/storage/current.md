@@ -8,6 +8,8 @@
 
 读取模型设置时还会按需增加 `desktop_model_catalog(selection TEXT PRIMARY KEY)`。每条 JSON 记录包含手动添加的供应商、模型 ID，以及自定义连接的规范化基础地址。「保存并使用模型」在同一事务内登记模型并更新 `chat_model_preference`。两个功能均启用后，会话库合计 12 张表。模型密钥单独存入 Windows 凭据管理器。[模型设置读写](../../../apps/desktop/src/models/picker.rs)
 
+科研设置使用按需建立的 `desktop_research_settings(section TEXT PRIMARY KEY, settings TEXT NOT NULL)`。`literature`、`report` 分别保存全应用的检索默认值与导出偏好。读取空表时使用工具自身默认值。会话、模型和科研设置均启用后，共有 13 张表。报告文件写入已打开的项目目录，命名记忆及其撤回沿用原表。[科研设置读写](../../../apps/desktop/src/storage/research_settings.rs)
+
 服务器终端首次读取历史作业时会按需建立 `jobs_terminal_host` 索引，兼容既有 v5 数据库。终端按主机和辅助程序路径查找最近八个已启动或已有退出码的操作，以便找回轮询间隔内已经退出的 tmux 作业。
 
 项目首页在同一应用数据目录使用独立的 `projects.sqlite3`。其中的 `recent_projects` 表保存 `id INTEGER PRIMARY KEY`、唯一的绝对目录 `path` 和显示名称 `name`。每次成功创建或打开文件夹时将它排在第一位，最多保留 32 条。淘汰记录只更新最近项目列表。科研文件保存在用户选择的本机文件夹，会话、远端任务和主机目录记忆继续使用下面的会话库。[项目登记实现](../../../apps/desktop/src/projects/mod.rs)

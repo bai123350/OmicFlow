@@ -1,0 +1,83 @@
+use super::chat::ChatStore;
+use rusqlite::OptionalExtension;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResearchSection {
+    Literature,
+    Report,
+}
+
+#[tauri::command]
+pub(crate) async fn reset_research_settings(
+    section: ResearchSection,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<(), String> {
+    let section = match section {
+        ResearchSection::Literature => "literature",
+        ResearchSection::Report => "report",
+    };
+    store
+        .run(move |conn| {
+            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM desktop_research_settings WHERE section=?1",
+                [section],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+}
+
+const TABLE: &str = "CREATE TABLE IF NOT EXISTS desktop_research_settings (
+    section TEXT PRIMARY KEY, settings TEXT NOT NULL
+)";
+
+impl ChatStore {
+    pub(crate) async fn read_research_setting<T>(&self, section: &'static str) -> Result<T, String>
+    where
+        T: DeserializeOwned + Default + Send + 'static,
+    {
+        self.run(move |conn| {
+            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+            let saved: Option<String> = conn
+                .query_row(
+                    "SELECT settings FROM desktop_research_settings WHERE section=?1",
+                    [section],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            match saved {
+                Some(value) => serde_json::from_str(&value)
+                    .map_err(|_| "科研设置格式无效，可恢复此页默认设置。".into()),
+                None => Ok(T::default()),
+            }
+        })
+        .await
+    }
+
+    pub(crate) async fn write_research_setting<T>(
+        &self,
+        section: &'static str,
+        value: T,
+    ) -> Result<(), String>
+    where
+        T: Serialize + Send + 'static,
+    {
+        self.run(move |conn| {
+            let value = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO desktop_research_settings(section,settings) VALUES(?1,?2)
+                ON CONFLICT(section) DO UPDATE SET settings=excluded.settings",
+                [section, &value],
+            )
+            .map_err(|e| format!("保存科研设置失败：{e}"))?;
+            Ok(())
+        })
+        .await
+    }
+}

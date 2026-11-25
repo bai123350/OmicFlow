@@ -3,6 +3,7 @@ use kagent_core::agent::memory::{self, MemoryOperation, NamedMemory, Preference,
 use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
+pub(crate) mod settings;
 
 fn database_error(error: rusqlite::Error) -> String {
     format!("访问项目记忆失败：{error}")
@@ -25,6 +26,19 @@ fn preference(conn: &Connection, scope: &ProjectScope) -> Result<Option<Preferen
     )
     .optional()
     .map_err(database_error)
+}
+
+fn delete_named_memory(
+    conn: &Connection,
+    scope: &ProjectScope,
+    name: &str,
+    expected_version: Option<i64>,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM agent_memories WHERE host=?1 AND workdir=?2 AND name=?3
+         AND (?4 IS NULL OR version=?4)",
+        params![scope.host, scope.workdir, name, expected_version],
+    )
 }
 
 fn apply_command(
@@ -82,10 +96,7 @@ fn apply_command(
         }
         MemoryOperation::Forget => {
             let changed = if let Some(name) = name {
-                conn.execute(
-                    "DELETE FROM agent_memories WHERE host = ?1 AND workdir = ?2 AND name = ?3",
-                    params![scope.host, scope.workdir, name],
-                )
+                delete_named_memory(conn, scope, name, None)
             } else {
                 conn.execute(
                     "DELETE FROM project_preferences WHERE host = ?1 AND workdir = ?2",
@@ -152,14 +163,18 @@ pub async fn augment_context(
         .run(move |mut conn| {
             let tx = conn.transaction().map_err(database_error)?;
             let pref = preference(&tx, &scope)?;
-            let memories = recent_memories(&tx, &scope)?;
+            let memories = named_memories(&tx, &scope, memory::MAX_CONTEXT_MEMORIES as i64)?;
             tx.commit().map_err(database_error)?;
             memory::model_context_with_memories(context, Some((&scope, pref.as_ref())), &memories)
         })
         .await
 }
 
-fn recent_memories(conn: &Connection, scope: &ProjectScope) -> Result<Vec<NamedMemory>, String> {
+fn named_memories(
+    conn: &Connection,
+    scope: &ProjectScope,
+    limit: i64,
+) -> Result<Vec<NamedMemory>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT name, value, version, updated_at_unix FROM agent_memories
@@ -167,21 +182,14 @@ fn recent_memories(conn: &Connection, scope: &ProjectScope) -> Result<Vec<NamedM
         )
         .map_err(database_error)?;
     let rows = stmt
-        .query_map(
-            params![
-                scope.host,
-                scope.workdir,
-                memory::MAX_CONTEXT_MEMORIES as i64
-            ],
-            |row| {
-                Ok(NamedMemory {
-                    name: row.get(0)?,
-                    value: row.get(1)?,
-                    version: row.get(2)?,
-                    updated_at_unix: row.get(3)?,
-                })
-            },
-        )
+        .query_map(params![scope.host, scope.workdir, limit], |row| {
+            Ok(NamedMemory {
+                name: row.get(0)?,
+                value: row.get(1)?,
+                version: row.get(2)?,
+                updated_at_unix: row.get(3)?,
+            })
+        })
         .map_err(database_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(database_error)
