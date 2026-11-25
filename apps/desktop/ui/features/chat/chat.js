@@ -35,6 +35,10 @@
   let loading = false;
   let sending = false;
   let clearing = false;
+  let switching = false;
+  let activeSession = null;
+  let multipleSessions = false;
+  const drafts = new Map();
   let composing = false;
   let draftRequest;
   let turnsByRequest = new Map();
@@ -170,7 +174,7 @@
     for (const node of existing.values()) node.remove();
     text(jobCount, String(receipts.length));
     jobsPane.hidden = !receipts.length && jobError.hidden;
-    clear.hidden = !historyFailed && !log.querySelector(".chat-turn") && !receipts.some(finished);
+    clear.hidden = !historyFailed && !log.querySelector(".chat-turn") && (multipleSessions || !receipts.some(finished));
   }
 
   async function refreshJobs() {
@@ -198,7 +202,7 @@
   }
 
   function controls() {
-    const busy = loading || sending || clearing;
+    const busy = loading || sending || clearing || switching;
     const searching = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?检索文献\s*[:：]/u.test(question.value);
     literatureHint.hidden = !searching;
     question.setAttribute("aria-describedby", searching ? "composer-hint literature-hint" : "composer-hint");
@@ -212,7 +216,7 @@
       setModelPickerOpen(false);
     }
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
-    question.readOnly = sending;
+    question.readOnly = sending || switching;
     status.textContent = sending ? (searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
   }
 
@@ -317,6 +321,7 @@
       reload.hidden = true;
       showError();
       log.scrollTop = log.scrollHeight;
+      document.dispatchEvent(new Event("kagent:history-updated"));
     } catch (reason) {
       historyFailed = true;
       showError(`读取对话失败 · ${reason}`);
@@ -328,19 +333,25 @@
   }
 
   reload.onclick = loadHistory;
-  clear.onclick = () => { confirm.hidden = false; cancelClear.focus(); };
+  clear.onclick = () => {
+    confirm.querySelector("span").textContent = multipleSessions
+      ? "清空当前会话的对话记录？共享任务回执会保留。"
+      : "清空对话和已结束的任务记录？进行中的任务会继续跟踪。";
+    confirm.hidden = false;
+    cancelClear.focus();
+  };
   cancelClear.onclick = () => { confirm.hidden = true; clear.focus(); };
   doClear.onclick = async () => {
     if (clearing || loading || sending || confirm.hidden) return;
     clearing = true;
     controls();
     try {
-      await invoke("chat_clear");
+      await invoke("chat_clear", {sessionId:activeSession});
       cleared++;
       draftRequest = undefined;
       historyFailed = false;
       const activePlans = new Set(receipts.filter(job => !finished(job)).map(job => job.request_id || job.operation));
-      receipts = receipts.filter(job => activePlans.has(job.request_id || job.operation));
+      if (!multipleSessions) receipts = receipts.filter(job => activePlans.has(job.request_id || job.operation));
       turnsByRequest.clear();
       log.replaceChildren(empty);
       empty.hidden = false;
@@ -348,6 +359,7 @@
       showError();
       renderReceipts();
       refreshJobs();
+      document.dispatchEvent(new Event("kagent:history-updated"));
       question.focus();
     } catch (reason) {
       showError(`清空失败 · ${reason}`);
@@ -355,6 +367,37 @@
       clearing = false;
       controls();
     }
+  };
+  document.addEventListener("kagent:sessions-listed", event => {
+    activeSession = event.detail.active;
+    const changed = multipleSessions !== event.detail.multiple;
+    multipleSessions = event.detail.multiple;
+    if (changed) renderReceipts();
+  });
+  window.KagentChat = {
+    async selectSession(id, expectedId) {
+      if (loading || clearing || sending || switching) throw Error("当前对话正在处理，请稍后切换。");
+      switching = true;
+      controls();
+      try {
+        const next = await invoke("chat_select_session", {id, expectedId});
+        if (next !== expectedId) {
+          if (question.value || draftRequest) drafts.set(expectedId, {text:question.value, request:draftRequest});
+          else drafts.delete(expectedId);
+          question.value = drafts.get(next)?.text ?? "";
+          draftRequest = drafts.get(next)?.request;
+        }
+        activeSession = next;
+        turnsByRequest.clear();
+        log.replaceChildren(empty);
+        empty.hidden = false;
+        renderReceipts();
+        await loadHistory();
+      } finally {
+        switching = false;
+        controls();
+      }
+    },
   };
   function setTemplatesOpen(open) {
     if (open) setModelPickerOpen(false);
@@ -556,7 +599,7 @@
   form.onsubmit = async event => {
     event.preventDefault();
     const draft = question.value.trim();
-    if (composing || !draft || sending || loading || clearing || loadingInitialModel || savingModel) return;
+    if (composing || !draft || sending || loading || clearing || switching || loadingInitialModel || savingModel) return;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -569,12 +612,13 @@
       if (draftRequest?.question !== draft) draftRequest = {question: draft, requestId: crypto.randomUUID()};
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
-      const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath});
+      const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath, sessionId:activeSession});
       turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
       draftRequest = undefined;
       pending.replaceWith(renderTurn(turn));
       clear.hidden = false;
       question.value = "";
+      document.dispatchEvent(new Event("kagent:history-updated"));
       refreshJobs();
       log.scrollTop = log.scrollHeight;
     } catch (reason) {

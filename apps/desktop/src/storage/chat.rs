@@ -1,15 +1,19 @@
 use kagent_core::chat::Conversation;
 use rusqlite::{params, Connection, TransactionBehavior};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct ChatStore {
     directory: PathBuf,
+    pub session_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl ChatStore {
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            session_gate: Arc::default(),
+        }
     }
 
     pub(crate) async fn run<T: Send + 'static>(
@@ -128,6 +132,14 @@ impl ChatStore {
     pub async fn clear(&self) -> Result<(), String> {
         self.run(|mut conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
+            super::sessions::initialize(&tx).map_err(|e| e.to_string())?;
+            let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if shared {
+                tx.execute("UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1", [])
+                    .map_err(|e| e.to_string())?;
+                return tx.commit().map_err(|e| e.to_string());
+            }
             tx.execute_batch(
                 "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1;
                 DELETE FROM jobs WHERE operation IN (

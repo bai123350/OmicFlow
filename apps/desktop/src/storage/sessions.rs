@@ -1,0 +1,216 @@
+use super::chat::ChatStore;
+use kagent_core::chat::Conversation;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
+use tauri::State;
+
+// NULL means this session's live context is in the original conversation row.
+// Older databases acquire their first session without copying or resetting it.
+pub(super) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS desktop_chat_sessions (
+            id INTEGER PRIMARY KEY, title TEXT NOT NULL, snapshot TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS desktop_chat_session_active
+            ON desktop_chat_sessions ((1)) WHERE snapshot IS NULL;
+        INSERT OR IGNORE INTO desktop_chat_sessions(id,title,snapshot) VALUES(1,'',NULL);",
+    )
+}
+
+#[derive(Serialize)]
+pub struct Session {
+    id: i64,
+    title: String,
+    active: bool,
+}
+
+fn title(body: &str) -> Result<String, String> {
+    let context: Conversation = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    Ok(context.history().first().map_or_else(
+        || "新会话".into(),
+        |turn| {
+            turn.user
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(64)
+                .collect()
+        },
+    ))
+}
+
+fn db_error(error: rusqlite::Error) -> String {
+    format!("访问科研会话失败：{error}")
+}
+
+impl ChatStore {
+    async fn sessions(&self) -> Result<Vec<Session>, String> {
+        self.run(|conn| {
+            initialize(&conn).map_err(db_error)?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id,s.title,c.body FROM desktop_chat_sessions s
+                 LEFT JOIN conversation c ON c.id=1 AND s.snapshot IS NULL
+                 ORDER BY s.snapshot IS NOT NULL,s.id DESC",
+                )
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
+                })
+                .map_err(db_error)?;
+            rows.map(|row| {
+                let (id, saved_title, body) = row.map_err(db_error)?;
+                let active = body.is_some();
+                let title = match body {
+                    Some(text) => title(&text)?,
+                    None => saved_title,
+                };
+                Ok(Session { id, title, active })
+            })
+            .collect()
+        })
+        .await
+    }
+
+    pub async fn verify_session(&self, expected: Option<i64>) -> Result<(), String> {
+        let Some(id) = expected else { return Ok(()) };
+        self.run(move |conn| {
+            initialize(&conn).map_err(db_error)?;
+            let active: i64 = conn
+                .query_row(
+                    "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(db_error)?;
+            if active != id {
+                return Err("科研会话已切换，请重新打开会话。".into());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn select(&self, requested: Option<i64>, expected: i64) -> Result<i64, String> {
+        let _guard = self
+            .session_gate
+            .try_write()
+            .map_err(|_| "当前对话正在处理，请稍后切换会话。")?;
+        self.run(move |mut conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            initialize(&tx).map_err(db_error)?;
+            let active: i64 = tx
+                .query_row(
+                    "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(db_error)?;
+            if active != expected {
+                return Err("会话列表已更新，请重新选择。".into());
+            }
+            if requested == Some(active) {
+                return Ok(active);
+            }
+            let body: String = tx
+                .query_row("SELECT body FROM conversation WHERE id=1", [], |r| r.get(0))
+                .map_err(db_error)?;
+            tx.execute(
+                "UPDATE desktop_chat_sessions SET title=?1, snapshot=?2 WHERE id=?3",
+                params![title(&body)?, body, active],
+            )
+            .map_err(db_error)?;
+            let (id, next) = if let Some(id) = requested {
+                let snapshot: String = tx
+                    .query_row(
+                        "SELECT snapshot FROM desktop_chat_sessions WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db_error)?
+                    .ok_or("会话不存在。")?;
+                tx.execute(
+                    "UPDATE desktop_chat_sessions SET snapshot=NULL WHERE id=?1",
+                    [id],
+                )
+                .map_err(db_error)?;
+                (id, snapshot)
+            } else {
+                tx.execute("INSERT INTO desktop_chat_sessions(title) VALUES('')", [])
+                    .map_err(db_error)?;
+                (tx.last_insert_rowid(), "{}".to_owned())
+            };
+            tx.execute(
+                "UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1",
+                [next],
+            )
+            .map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            Ok(id)
+        })
+        .await
+    }
+}
+
+#[tauri::command]
+pub async fn chat_sessions(store: State<'_, ChatStore>) -> Result<Vec<Session>, String> {
+    store.sessions().await
+}
+
+#[tauri::command]
+pub async fn chat_select_session(
+    id: Option<i64>,
+    expected_id: i64,
+    store: State<'_, ChatStore>,
+) -> Result<i64, String> {
+    store.select(id, expected_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn switches_restore_live_context_and_conflicts_cannot_replace_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(root.path().into());
+        let (revision, mut original) = store.load().await.unwrap();
+        original.record_research("第一项科研问题", "文献结果".into());
+        store.save(revision, original.clone()).await.unwrap();
+        assert_eq!(store.sessions().await.unwrap()[0].title, "第一项科研问题");
+        let stale = store.load().await.unwrap().0;
+        let second = store.select(None, 1).await.unwrap();
+        assert!(store.load().await.unwrap().1.history().is_empty());
+        assert!(store.save(stale, original).await.is_err());
+        assert!(store.select(Some(1), 1).await.is_err());
+        assert!(store.select(Some(1000), second).await.is_err());
+        let restarted = ChatStore::new(root.path().into());
+        assert_eq!(restarted.sessions().await.unwrap()[0].id, second);
+        let db = Connection::open(root.path().join("conversation.sqlite3")).unwrap();
+        db.execute(
+            "INSERT INTO job_requests(id,turn) VALUES('shared-request','原始任务回执')",
+            [],
+        )
+        .unwrap();
+        restarted.clear().await.unwrap();
+        let receipt: String = db
+            .query_row(
+                "SELECT turn FROM job_requests WHERE id='shared-request'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(receipt, "原始任务回执");
+        restarted.select(Some(1), second).await.unwrap();
+        assert_eq!(
+            restarted.load().await.unwrap().1.history()[0].answer,
+            "文献结果"
+        );
+        let _reader = restarted.session_gate.read().await;
+        assert!(restarted.select(None, 1).await.is_err());
+    }
+}

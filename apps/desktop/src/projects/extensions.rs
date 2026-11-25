@@ -1,0 +1,276 @@
+use serde::{de::IgnoredAny, Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+};
+
+const MAX_ENTRIES: usize = 512;
+const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+
+#[derive(Default, Serialize)]
+pub(crate) struct Extensions {
+    skills: Vec<String>,
+    mcp: Vec<String>,
+    skills_error: Option<String>,
+    mcp_error: Option<String>,
+}
+
+#[cfg(windows)]
+fn guard_directory(path: &Path) -> Result<Vec<fs::File>, String> {
+    crate::research::local::hold_local_directories(path)
+}
+
+#[cfg(not(windows))]
+fn guard_directory(path: &Path) -> Result<(), String> {
+    super::check_local_directory(path)
+}
+
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法检查项目扩展文件：{error}")),
+    }
+}
+
+fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn displayable(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 255
+        && !name.chars().any(char::is_control)
+        && !crate::models::contains_provider_key(name)
+}
+
+fn skill_names(root: &Path) -> Result<Vec<String>, String> {
+    let agents = root.join(".agents");
+    if metadata(&agents)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let _agents = guard_directory(&agents)?;
+    let skills = agents.join("skills");
+    if metadata(&skills)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let _skills = guard_directory(&skills)?;
+    let entries = fs::read_dir(skills).map_err(|e| format!("无法打开 Skills 目录：{e}"))?;
+    let mut names = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index == MAX_ENTRIES {
+            return Err(format!("Skills 目录超过 {MAX_ENTRIES} 项。"));
+        }
+        let entry = entry.map_err(|e| format!("无法枚举 Skills：{e}"))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !displayable(&name) || !kagent_core::agent::research::valid_folder_name(&name) {
+            continue;
+        }
+        let folder = entry.path();
+        if !metadata(&folder)?.is_some_and(|m| m.is_dir() && !linked(&m)) {
+            continue;
+        }
+        let _package = guard_directory(&folder)?;
+        if metadata(&folder.join("SKILL.md"))?.is_some_and(|m| m.is_file() && !linked(&m)) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[derive(Deserialize)]
+struct McpFile {
+    #[serde(rename = "mcpServers", default)]
+    servers: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
+}
+
+fn mcp_names(root: &Path) -> Result<Vec<String>, String> {
+    let path = root.join(".mcp.json");
+    let Some(initial) = metadata(&path)? else {
+        return Ok(Vec::new());
+    };
+    if !initial.is_file() || linked(&initial) {
+        return Err(".mcp.json 需要是项目内的普通文件。".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|e| format!("无法打开 .mcp.json：{e}"))?;
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("无法检查 .mcp.json：{e}"))?;
+    if !opened.is_file() || linked(&opened) {
+        return Err(".mcp.json 需要是项目内的普通文件。".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if initial.dev() != opened.dev() || initial.ino() != opened.ino() {
+            return Err(".mcp.json 读取期间发生变化，请重试。".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("无法读取 .mcp.json：{e}"))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(".mcp.json 超过 256 KiB。".into());
+    }
+    // Never serialize server definitions or JSON parser messages containing user values.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    if json.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(".mcp.json 的根需要是 JSON 对象。".into());
+    }
+    let config: McpFile = serde_json::from_slice(json)
+        .map_err(|_| ".mcp.json 格式错误，请检查 JSON 和 mcpServers 对象。".to_string())?;
+    if config.servers.len() > MAX_ENTRIES {
+        return Err(format!(".mcp.json 包含超过 {MAX_ENTRIES} 个服务。"));
+    }
+    Ok(config
+        .servers
+        .into_keys()
+        .filter(|name| displayable(name))
+        .collect())
+}
+
+fn discover(project: Option<&str>) -> Result<Extensions, String> {
+    let Some(project) = project else {
+        return Ok(Extensions::default());
+    };
+    #[cfg(windows)]
+    if !kagent_core::agent::research::valid_local_research_path(project) {
+        return Err("请选择带盘符的本机项目目录。".into());
+    }
+    let root = Path::new(project);
+    let _root = guard_directory(root)?;
+    let mut found = Extensions::default();
+    match skill_names(root) {
+        Ok(names) => found.skills = names,
+        Err(error) => found.skills_error = Some(error),
+    }
+    match mcp_names(root) {
+        Ok(names) => found.mcp = names,
+        Err(error) => found.mcp_error = Some(error),
+    }
+    Ok(found)
+}
+
+#[tauri::command]
+pub(crate) async fn project_extensions(project_path: Option<String>) -> Result<Extensions, String> {
+    tauri::async_runtime::spawn_blocking(move || discover(project_path.as_deref()))
+        .await
+        .map_err(|_| "项目扩展读取中断。".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn empty_project_and_unselected_workspace_are_read_only() {
+        let tmp = tempdir().unwrap();
+        for project in [None, tmp.path().to_str()] {
+            let found = discover(project).unwrap();
+            assert!(found.skills.is_empty() && found.mcp.is_empty());
+            assert!(found.skills_error.is_none() && found.mcp_error.is_none());
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert!(discover(Some("../elsewhere")).is_err());
+    }
+
+    #[test]
+    fn returns_only_sorted_names_and_skips_unrelated_items() {
+        let tmp = tempdir().unwrap();
+        let skills = tmp.path().join(".agents/skills");
+        for name in ["zeta", "baseline"] {
+            fs::create_dir_all(skills.join(name)).unwrap();
+            fs::write(skills.join(name).join("SKILL.md"), b"private instructions").unwrap();
+        }
+        fs::create_dir_all(skills.join("empty")).unwrap();
+        fs::write(skills.join("notes.md"), "not a package").unwrap();
+        fs::write(tmp.path().join(".mcp.json"),
+            b"\xef\xbb\xbf{\"mcpServers\":{\"zotero\":{\"command\":\"private binary\"},\"papers\":{\"env\":{\"KEY\":\"private credential\"}}}}"
+        ).unwrap();
+        let found = discover(tmp.path().to_str()).unwrap();
+        assert_eq!(found.skills, ["baseline", "zeta"]);
+        assert_eq!(found.mcp, ["papers", "zotero"]);
+        assert!(found.skills_error.is_none() && found.mcp_error.is_none());
+        assert!(!serde_json::to_string(&found).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn broken_or_oversized_mcp_does_not_hide_skills_or_echo_config() {
+        let tmp = tempdir().unwrap();
+        let skill = tmp.path().join(".agents/skills/metadata");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), []).unwrap();
+        for bytes in [
+            b"[]".to_vec(),
+            br#"{"mcpServers":"private token"}"#.to_vec(),
+            vec![b' '; MAX_CONFIG_BYTES as usize + 1],
+        ] {
+            fs::write(tmp.path().join(".mcp.json"), bytes).unwrap();
+            let found = discover(tmp.path().to_str()).unwrap();
+            assert_eq!(found.skills, ["metadata"]);
+            assert!(found.mcp.is_empty() && found.mcp_error.is_some());
+            assert!(!serde_json::to_string(&found).unwrap().contains("private"));
+        }
+    }
+
+    #[test]
+    fn referenced_skills_directories_are_not_followed_outside_the_project() {
+        let tmp = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let skill = outside.path().join("skills/other");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), []).unwrap();
+        let link = tmp.path().join(".agents");
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        fs::write(
+            tmp.path().join(".mcp.json"),
+            br#"{"mcpServers":{"papers":{}}}"#,
+        )
+        .unwrap();
+        let found = discover(tmp.path().to_str()).unwrap();
+        assert!(found.skills.is_empty() && found.skills_error.is_some());
+        assert_eq!(found.mcp, ["papers"]);
+    }
+}

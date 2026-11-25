@@ -25,6 +25,11 @@ function mockTransport() {
   window.released = [];
   window.turns = firstRun ? [] : [{user: "已保存的问题", answer: "已保存的回复", mode: "local", evidence: []}];
   if (reopened) window.turns = JSON.parse(sessionStorage.getItem("fixture.literatureTurns"));
+  const sessions = new Map([[1, window.turns]]);
+  let activeSession = 1;
+  window.extensionQueries = [];
+  window.sessionSelections = [];
+  window.extensions = {skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null};
   window.chatRequests = [];
   window.openedDois = [];
   window.jobChecks = [];
@@ -45,6 +50,31 @@ function mockTransport() {
   const transcripts = new Map();
   window.shellCalls = [];
   window.__TAURI__ = {core: {invoke(name, args) {
+    if (name === "project_extensions") {
+      window.extensionQueries.push(args.projectPath);
+      return Promise.resolve(window.extensions);
+    }
+    if (name === "chat_sessions") {
+      sessions.set(activeSession, window.turns);
+      return Promise.resolve([...sessions].map(([id, turns]) => ({
+        id, title:turns[0]?.user || "新会话", active:id === activeSession,
+      })));
+    }
+    if (name === "chat_select_session") {
+      window.sessionSelections.push(args);
+      if (args.expectedId !== activeSession) return Promise.reject("会话已切换");
+      sessions.set(activeSession, window.turns);
+      if (args.id === null) {
+        activeSession = Math.max(...sessions.keys()) + 1;
+        sessions.set(activeSession, []);
+      } else if (sessions.has(args.id)) {
+        activeSession = args.id;
+      } else {
+        return Promise.reject("会话不存在");
+      }
+      window.turns = sessions.get(activeSession);
+      return Promise.resolve(activeSession);
+    }
     if (name === "local_console_snapshot") return Promise.resolve(transcripts.get(args.projectPath) || []);
     if (name === "local_console_run") {
       window.shellCalls.push(args);
@@ -169,6 +199,7 @@ async function exercise() {
     if (!sessionStorage.getItem("fixture.seeded")) {
       await checkProjectHome();
       await checkFirstRun();
+      await checkSidebar();
       sessionStorage.setItem("fixture.seeded", "true");
       restart();
       return;
@@ -435,6 +466,7 @@ async function checkProjectHome() {
     frameBox.x <= 1 && frameBox.y <= 1 && Math.abs(frameBox.width - innerWidth) <= 1 &&
     Math.abs(frameBox.height - innerHeight) <= 1 &&
     !workspace("chat-dock").getClientRects().length && !workspace("fleet-workspace").getClientRects().length &&
+    !workspace("projects-back").getClientRects().length &&
     window.resourceCalls.some(call => call.name === "watch_local_resources"),
     "projects.html occupies the entire window on launch while monitoring continues in the background");
   for (const id of ["project-new", "project-open", "project-manual", "workspace-tab"]) {
@@ -638,6 +670,85 @@ async function checkFirstRun() {
   sessionStorage.setItem("fixture.literatureTurns", JSON.stringify(window.turns));
 }
 
+async function checkSidebar() {
+  const check = (value, message) => { if (!value) throw Error(message); };
+  const select = selector => document.querySelector(selector);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const button = section => select(`button[data-library="${section}"]`);
+  const dialog = select("#workspace-library");
+  const body = select("#library-body");
+  const open = async section => {
+    button(section).click();
+    await settle();
+    check(dialog.open && select("#library-heading").textContent.trim(), "sidebar opens the " + section + " panel");
+  };
+  const close = () => { if (dialog.open) select("#library-close").click(); };
+  const left = Math.min(...["#fleet-workspace", "#chat-dock"].map(s => select(s).getBoundingClientRect().left));
+  for (const control of [button("sessions"), button("mcp"), button("skills"), button("settings"), select("#projects-back")]) {
+    check(control, "all sidebar destinations exist");
+    const box = control.getBoundingClientRect();
+    check(box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0 &&
+      box.bottom <= innerHeight + 1 && box.right <= left + 1 &&
+      control.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+      "sidebar destination remains visible and clickable to the left of the workspace: " + control.textContent.trim());
+  }
+  const projectPath = history.state.project.path;
+  for (const [section, entry] of [["skills", "paper-review"], ["mcp", "lab-index"]]) {
+    await open(section);
+    check(body.textContent.includes(entry) && window.extensionQueries.at(-1) === projectPath,
+      section + " shows the inventory of the selected project");
+    close();
+  }
+  const oldInventory = window.extensions;
+  window.extensions = {skills:["paper-review"], mcp:[], skills_error:null, mcp_error:"MCP 配置读取失败"};
+  await open("mcp");
+  check(body.textContent.includes(window.extensions.mcp_error) && !body.textContent.includes("lab-index"),
+    "a broken MCP file shows the current diagnostic instead of a stale service");
+  close();
+  await open("skills");
+  check(body.textContent.includes("paper-review") && !body.textContent.includes(window.extensions.mcp_error),
+    "independent skill discovery stays available after an MCP read failure");
+  close();
+  window.extensions = oldInventory;
+  const draft = select("#chat-question");
+  draft.value = "接着核对实验";
+  draft.dispatchEvent(new Event("input", {bubbles:true}));
+  await open("settings");
+  select("#library-servers").click();
+  check(!dialog.open && !select("#connection").hidden, "settings opens the SSH connection form");
+  select("#cancel").click();
+  await open("settings");
+  select("#library-model").click();
+  await settle();
+  check(!dialog.open && !select("#chat-model-picker").hidden && draft.value === "接着核对实验",
+    "settings opens the existing model picker and preserves the research draft");
+  select("#chat-model-toggle").click();
+  await open("sessions");
+  const turns = [...document.querySelectorAll("#chat-log .chat-turn")];
+  const last = turns.length - 1;
+  const jump = body.querySelector(`[data-turn-index="${last}"]`);
+  check(last >= 0 && jump?.textContent.includes(window.turns[last].user), "the session panel lists actual messages");
+  jump.click();
+  check(!dialog.open && turns[last].contains(document.activeElement), "jump to the chosen message in the chat history");
+  await open("sessions");
+  select("#library-new-session").click();
+  await settle();
+  check(!document.querySelector("#chat-log .chat-turn") && !draft.value && !window.turns.length,
+    "a new session opens an independent empty conversation and draft");
+  close();
+  draft.value = "新课题的草稿";
+  draft.dispatchEvent(new Event("input", {bubbles:true}));
+  await open("sessions");
+  const previous = body.querySelector('[data-session-id="1"]');
+  check(previous && select('#sidebar-session-list [data-session-id="1"]'), "the earlier conversation remains listed in the sidebar");
+  previous.click();
+  await settle();
+  check(document.querySelectorAll("#chat-log .chat-turn").length === turns.length && draft.value === "接着核对实验",
+    "returning to a session restores the original conversation and draft");
+  close();
+  checkWorkspace("returning from sidebar navigation");
+}
+
 async function exerciseChat() {
   const sel = selector => document.querySelector(selector);
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -762,6 +873,14 @@ async function exerciseChat() {
   enter(); form.requestSubmit(); enter();
   check(window.chatRequests.length === 1 && input.readOnly && send.disabled && toggle.disabled && modelToggle.disabled,
     "a single in-flight chat send keeps the draft and template controls locked");
+  const selections = window.sessionSelections.length;
+  sel('[data-library="sessions"]').click();
+  await settle();
+  sel("#library-new-session").click();
+  await settle();
+  check(window.sessionSelections.length === selections && input.readOnly && input.value === "哪台内存最多？",
+    "a pending answer cannot be moved to a newly selected session");
+  if (sel("#workspace-library").open) sel("#library-close").click();
   const gridArea = sel("main");
   gridArea.scrollTop = gridArea.scrollHeight;
   check(sel("#chat-dock").getBoundingClientRect().bottom <= innerHeight + 1 &&
@@ -891,7 +1010,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

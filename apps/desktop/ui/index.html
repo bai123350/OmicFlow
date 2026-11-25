@@ -7,16 +7,46 @@
   <link rel="stylesheet" href="styles/workspace.css">
   <link rel="stylesheet" href="features/chat/chat.css">
   <link rel="stylesheet" href="features/fleet/fleet.css">
+  <link rel="stylesheet" href="features/sidebar/sidebar.css">
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/fleet/local-terminal.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
+  <script src="features/sidebar/sidebar.js" defer></script>
   <script src="navigation.js" defer></script>
 </head>
 <body data-view="home">
   <iframe id="project-page" title="项目首页"></iframe>
+  <nav id="workspace-sidebar" aria-label="项目工作台导航">
+    <div class="sidebar-brand">
+      <span class="wordmark" aria-label="Kagent"><span class="brand-icon" aria-hidden="true"></span><span class="brand-name">Kagent</span></span>
+    </div>
+    <div class="sidebar-main">
+      <button class="sidebar-link" type="button" data-library="sessions" aria-haspopup="dialog" aria-controls="workspace-library" title="会话 · Sessions">
+        <i class="sidebar-icon nav-conversations" aria-hidden="true"></i>
+        <span class="sidebar-label">会话 <small>Sessions</small></span>
+      </button>
+      <div id="sidebar-session-list" role="group" aria-label="会话列表"></div>
+      <div class="sidebar-extensions">
+        <button class="sidebar-link" type="button" data-library="mcp" aria-haspopup="dialog" aria-controls="workspace-library" title="MCP">
+          <i class="sidebar-icon nav-connections" aria-hidden="true"></i><span class="sidebar-label">MCP</span><span class="sidebar-count" id="sidebar-mcp-count">—</span>
+        </button>
+        <p id="sidebar-mcp-preview" class="sidebar-preview" hidden></p>
+        <button class="sidebar-link" type="button" data-library="skills" aria-haspopup="dialog" aria-controls="workspace-library" title="Skills">
+          <i class="sidebar-icon nav-skills" aria-hidden="true"></i><span class="sidebar-label">Skills</span><span class="sidebar-count" id="sidebar-skills-count">—</span>
+        </button>
+        <p id="sidebar-skills-preview" class="sidebar-preview" hidden></p>
+      </div>
+    </div>
+    <div class="sidebar-bottom">
+      <button class="sidebar-link" type="button" data-library="settings" aria-haspopup="dialog" aria-controls="workspace-library" title="设置">
+        <span class="sidebar-icon nav-settings" aria-hidden="true">⚙︎</span><span class="sidebar-label">设置</span>
+      </button>
+      <a class="sidebar-link" id="projects-back" href="#/projects" aria-label="返回项目首页" title="返回项目首页">
+        <span class="sidebar-icon nav-back" aria-hidden="true">←</span><span class="sidebar-label"><span class="back-prefix">返回项目</span>首页</span>
+      </a>
+    </div>
+  </nav>
   <header class="appbar">
-    <span class="wordmark" aria-label="Kagent"><span class="brand-icon" aria-hidden="true"></span><span class="brand-name">Kagent</span></span>
-    <a id="projects-back" href="#/projects" aria-label="返回项目首页" title="返回项目首页"><span aria-hidden="true">←</span><span class="back-label"> 项目首页</span></a>
     <h1>科研工作台</h1>
     <span id="workspace-project-name" hidden></span>
     <div class="host-actions">
@@ -41,6 +71,13 @@
       <button class="primary" id="add" type="button" aria-controls="connection" aria-expanded="false"><span aria-hidden="true">＋</span> 添加服务器</button>
     </div>
   </header>
+  <dialog id="workspace-library" aria-labelledby="library-heading">
+    <header class="library-header">
+      <h2 id="library-heading"></h2>
+      <button id="library-close" type="button" aria-label="关闭面板" title="关闭">×</button>
+    </header>
+    <div id="library-body"></div>
+  </dialog>
   <main id="fleet-workspace" aria-label="本机和服务器终端">
     <header class="fleet-heading">
       <h2><span class="fleet-icon" aria-hidden="true"></span>节点终端</h2>

@@ -90,7 +90,9 @@ async fn chat_history(store: State<'_, ChatStore>) -> Result<Vec<ChatTurn>, Stri
 }
 
 #[tauri::command]
-async fn chat_clear(store: State<'_, ChatStore>) -> Result<(), String> {
+async fn chat_clear(session_id: Option<i64>, store: State<'_, ChatStore>) -> Result<(), String> {
+    let _session = store.session_gate.read().await;
+    store.verify_session(session_id).await?;
     store.clear().await
 }
 
@@ -131,11 +133,14 @@ async fn chat_send(
     request_id: Option<String>,
     model_selection: Option<ModelSelection>,
     project_path: Option<String>,
+    session_id: Option<i64>,
     console: State<'_, local_console::LocalConsole>,
     store: State<'_, ChatStore>,
     fleet: State<'_, FleetMonitor>,
     routes: State<'_, Dispatcher>,
 ) -> Result<ChatTurn, String> {
+    let _session = store.session_gate.read().await;
+    store.verify_session(session_id).await?;
     let agent = DesktopAgent {
         store: &store,
         fleet: &fleet,
@@ -186,6 +191,7 @@ fn main() {
             projects::project_create,
             projects::project_open,
             projects::project_list,
+            projects::extensions::project_extensions,
             projects::picker::select_project_folder,
             terminal_snapshot,
             local_console::local_console_snapshot,
@@ -195,6 +201,8 @@ fn main() {
             resource_snapshot,
             unwatch_resources,
             chat_history,
+            storage::sessions::chat_sessions,
+            storage::sessions::chat_select_session,
             chat_model_catalog,
             chat_set_model,
             chat_send,

@@ -1,3 +1,4 @@
+pub(crate) mod extensions;
 pub(crate) mod picker;
 
 use kagent_core::agent::research::valid_folder_name;

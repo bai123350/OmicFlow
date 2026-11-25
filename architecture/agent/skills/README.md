@@ -1,6 +1,6 @@
 # Kagent 科研技能设计
 
-技能把可重复的科研方法写成模型能按需查阅的步骤，例如怎样从一个研究问题提炼检索词、如何在结果中保留 DOI。本文为 Kagent 产品自身的技能加载器预留设计。当前桌面端通过 Rust 解析显式科研指令，已有文献检索和实验指标汇总入口。技能发现与加载属于后续开发。[Agent 对话入口](../../../crates/kagent-core/src/agent/runtime.rs) · [桌面工具接入](../../../apps/desktop/src/agent/service.rs)
+技能把可重复的科研方法写成模型能按需查阅的步骤，例如怎样从一个研究问题提炼检索词、如何在结果中保留 DOI。桌面工作台侧栏会发现当前项目 `.agents/skills/<名称>/SKILL.md` 对应的包，按目录名显示清单。技能正文加载和 Agent 执行属于后续阶段。当前科研指令仍由 Rust 解析并调用文献检索、实验指标汇总等工具。[项目发现](../../../apps/desktop/src/projects/extensions.rs) · [桌面工具接入](../../../apps/desktop/src/agent/service.rs)
 
 ## 从发现到执行
 

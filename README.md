@@ -4,7 +4,9 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 
 在 Windows 仓库根目录运行 `cargo run --locked -p kagent-desktop` 启动桌面程序。服务器接入步骤、支持的科研指令和 Agent 设计见[项目指南](agent.md)。
 
-启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。点击左上角「项目首页」可返回最近项目，草稿和服务器监测持续保留。各项目共用科研对话，远端任务使用需求中指定的 Linux 工作目录。
+启动后，独立的项目首页占满窗口。选择「新建项目」并填写名称和父文件夹，或用「打开文件夹」加入已有资料，即可进入科研工作台。在工作台点击「整理此项目文献」会把目录填入对话草稿，发送后由本机盘点文献。左侧「返回项目首页」可回到最近项目，草稿和服务器监测持续保留。远端任务使用需求中指定的 Linux 工作目录。
+
+工作台左侧的「会话」可新建、切换科研对话或跳到当前会话的某条消息。已保存的会话在重启后可继续，各项目共用会话列表与服务器任务回执。MCP 和 Skills 则跟随当前项目，分别展示 `.mcp.json` 中声明的服务名和 `.agents/skills/<名称>/SKILL.md` 对应的技能包名，目前仅支持清单发现。「设置」进入实际的模型选择和服务器连接界面。
 
 工作台上方从左到右显示 Windows 本机命令行和各台服务器的 tmux 终端。本机进入项目时会显示 PowerShell 查询到的实际目录，点击「列文件」可查看文件名，对话触发的文献工具也会在同一栏显示操作和结果。远端栏直接展示当前作业的命令、目录和输出，可用作业下拉框回看最近的退出码和输出末尾。已有服务器需同步更新本仓库的 `remote/` 辅助程序以启用已结束作业回看。
 
@@ -24,6 +26,7 @@ Kagent 是一个 Rust 桌面科研 Agent。通过同一窗口的对话框，可�
 | 会话、任务、关键输出和 SQLite 脚本 | [桌面存储](apps/desktop/src/storage/) |
 | 科研数据库的表、文件布局、报告溯源和迁移 | [表设计](architecture/agent/storage/README.md) · [候选 SQLite DDL](architecture/agent/storage/schema.sql) |
 | 常驻科研对话、模型选择器、结果和回执的展示 | [对话界面](apps/desktop/ui/features/chat/) |
+| 工作台侧栏、会话切换和项目扩展清单 | [侧栏界面](apps/desktop/ui/features/sidebar/) · [会话存储](apps/desktop/src/storage/sessions.rs) · [扩展发现](apps/desktop/src/projects/extensions.rs) |
 | 本机状态、多服务器分栏和终端展示 | [主机界面](apps/desktop/ui/features/fleet/) |
 | 窗口结构、全局布局和主题 | [页面入口](apps/desktop/ui/index.html) · [工作台样式](apps/desktop/ui/styles/) |
 | 部署到 Linux 的辅助脚本 | [远端执行程序](remote/) |

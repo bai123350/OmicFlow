@@ -1,6 +1,6 @@
 # MCP 科研服务接入设计
 
-当前桌面端直接调用 Crossref 检索书目，通过 SSH 在 Linux 主机的 tmux 中运行实验。MCP 客户端属于后续增量。首个用例是在科研对话中查询一套外部文献索引，引用结果可追溯到具体索引和记录。[已有书目检索](../../../apps/desktop/src/research/crossref.rs) · [已有 SSH 执行器](../../../apps/desktop/src/servers/ssh.rs)
+工作台 MCP 入口读取当前项目 `.mcp.json` 的 `mcpServers` 名称，显示已配置的服务清单。建立 MCP 连接和调用服务属于后续增量。现有桌面端直接调用 Crossref 检索书目，通过 SSH 在 Linux 主机的 tmux 中运行实验。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [已有书目检索](../../../apps/desktop/src/research/crossref.rs) · [已有 SSH 执行器](../../../apps/desktop/src/servers/ssh.rs)
 
 ## 角色与调用路径
 

@@ -48,7 +48,15 @@ button:disabled { cursor: default; color: #9594a3; }
   body { grid-template-rows: auto minmax(0, 1fr) 62%; }
 }
 
-body[data-view="home"] > :is(.appbar, #fleet-workspace, #chat-dock) { display: none; }
+body[data-view="workspace"] {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-areas: "sidebar toolbar" "sidebar fleet" "sidebar chat";
+}
+#workspace-sidebar { grid-area: sidebar; }
+.appbar { grid-area: toolbar; }
+#fleet-workspace { grid-area: fleet; }
+#chat-dock { grid-area: chat; }
+body[data-view="home"] > :is(#workspace-sidebar, .appbar, #fleet-workspace, #chat-dock) { display: none; }
 #project-page {
   position: fixed;
   inset: 0;
@@ -57,15 +65,6 @@ body[data-view="home"] > :is(.appbar, #fleet-workspace, #chat-dock) { display: n
   border: 0;
   background: var(--bg);
 }
-#projects-back {
-  color: var(--dim);
-  text-decoration: none;
-  white-space: nowrap;
-  font-size: 13px;
-  padding: 3px 6px;
-  border-radius: 5px;
-}
-#projects-back:hover { background: var(--raised); color: var(--text); }
 #workspace-project-name {
   min-width: 0;
   overflow: hidden;
@@ -75,9 +74,8 @@ body[data-view="home"] > :is(.appbar, #fleet-workspace, #chat-dock) { display: n
   font-size: 12px;
 }
 @media (max-width: 640px) {
-  .appbar .brand-name, .appbar h1 { display: none; }
   #local-node summary { white-space: nowrap; }
 }
 @media (max-height: 420px) {
-  .appbar .brand-name, #projects-back .back-label, #workspace-project-name { display: none; }
+  #workspace-project-name { display: none; }
 }
