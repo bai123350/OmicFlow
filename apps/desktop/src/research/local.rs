@@ -183,6 +183,7 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
     };
     let (revision, mut conversation) = store.load().await?;
     let turn = match action {
+        LocalResearch::LiteratureReview(_) => return Ok(None),
         LocalResearch::InvalidSearch => return Err(SEARCH_USAGE.into()),
         LocalResearch::LiteratureSearch(query) => {
             if crate::models::contains_provider_key(&query) {

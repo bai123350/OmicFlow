@@ -10,6 +10,11 @@
       { "title": "Kagent · 科研工作台", "width": 1200, "height": 780, "minWidth": 560, "minHeight": 440 }
     ],
     "security": {
+      "capabilities": [{
+        "identifier": "research-progress",
+        "windows": ["main"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'"
     }
   },

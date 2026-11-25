@@ -1,6 +1,7 @@
 //! Explicit bibliographic searches from the desktop using the user's Crossref search preferences.
 use super::doi::resolver_url;
 use super::preferences::{LiteratureSettings, SortOrder, WorkType};
+use kagent_core::agent::research_loop::{Citation, Page};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
@@ -9,11 +10,20 @@ const WORKS_URL: &str = "https://api.crossref.org/works";
 const FIELDS: &str = "DOI,title,author,issued,container-title";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(crate) async fn search(query: &str, settings: &LiteratureSettings) -> Result<String, String> {
+    let page = search_page(query, settings, 0).await?;
+    Ok(format_search(&page, settings))
+}
+
+pub(super) async fn search_page(
+    query: &str,
+    settings: &LiteratureSettings,
+    page: u8,
+) -> Result<Page, String> {
     let client = client_builder()
         .https_only(true)
         .build()
         .map_err(|_| "无法初始化 Crossref 连接")?;
-    search_at(&client, WORKS_URL, query, settings).await
+    page_at(&client, WORKS_URL, query, settings, page).await
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
@@ -27,17 +37,21 @@ fn client_builder() -> reqwest::ClientBuilder {
         .timeout(Duration::from_secs(15))
 }
 
-async fn search_at(
+async fn page_at(
     client: &Client,
     endpoint: &str,
     query: &str,
     settings: &LiteratureSettings,
-) -> Result<String, String> {
+    page: u8,
+) -> Result<Page, String> {
     let mut request = client.get(endpoint).query(&[
         ("query.bibliographic", query),
         ("rows", &settings.rows.to_string()),
         ("select", FIELDS),
     ]);
+    if page > 0 {
+        request = request.query(&[("offset", u16::from(page) * u16::from(settings.rows))]);
+    }
     if settings.sort == SortOrder::Newest {
         request = request.query(&[("sort", "published"), ("order", "desc")]);
     }
@@ -89,11 +103,15 @@ async fn search_at(
     }
     let response: Value =
         serde_json::from_slice(&bytes).map_err(|_| "Crossref 未返回有效的书目数据")?;
-    let answer = format_results(&response, settings.rows)?;
+    parse_results(&response, settings.rows, page)
+}
+
+fn format_search(page: &Page, settings: &LiteratureSettings) -> String {
+    let answer = format_results(page);
     if *settings == LiteratureSettings::default() {
-        Ok(answer)
+        answer
     } else {
-        Ok(format!("{answer}\n\n检索条件 · {}", settings.description()))
+        format!("{answer}\n\n检索条件 · {}", settings.description())
     }
 }
 
@@ -178,16 +196,13 @@ fn citation_details(item: &Value) -> String {
     fields.join(" · ")
 }
 
-fn format_results(response: &Value, rows: u8) -> Result<String, String> {
+fn parse_results(response: &Value, rows: u8, page: u8) -> Result<Page, String> {
     if response["status"] != "ok" || response["message-type"] != "work-list" {
         return Err("Crossref 未返回有效的书目列表".into());
     }
     let items = response["message"]["items"]
         .as_array()
         .ok_or("Crossref 缺少书目记录")?;
-    if items.is_empty() {
-        return Ok("Crossref 未找到匹配书目，可以更换题名或关键词再试。".into());
-    }
     let mut records = Vec::new();
     let mut seen = HashSet::new();
     for item in items.iter().take(usize::from(rows)) {
@@ -200,22 +215,40 @@ fn format_results(response: &Value, rows: u8) -> Result<String, String> {
         if !seen.insert(url.as_str().to_ascii_lowercase()) {
             continue;
         }
-        let mut lines = vec![format!("{}. {title}", records.len() + 1)];
-        let details = citation_details(item);
-        if !details.is_empty() {
-            lines.push(details);
+        records.push(Citation {
+            title,
+            details: citation_details(item),
+            doi_url: url.to_string(),
+        });
+    }
+    let next_offset = (u64::from(page) + 1) * u64::from(rows);
+    let has_more = items.len() >= usize::from(rows)
+        && response["message"]["total-results"]
+            .as_u64()
+            .is_none_or(|total| next_offset < total);
+    Ok(Page {
+        records,
+        has_more,
+        empty_result: items.is_empty(),
+    })
+}
+
+fn format_results(page: &Page) -> String {
+    if page.empty_result {
+        return "Crossref 未找到匹配书目，可以更换题名或关键词再试。".into();
+    }
+    if page.records.is_empty() {
+        return "Crossref 返回的书目缺少有效题名或 DOI，可以更换关键词再试。".into();
+    }
+    let mut answer = format!("Crossref 书目检索 · {} 条结果", page.records.len());
+    for (index, record) in page.records.iter().enumerate() {
+        answer.push_str(&format!("\n\n{}. {}", index + 1, record.title));
+        if !record.details.is_empty() {
+            answer.push_str(&format!("\n{}", record.details));
         }
-        lines.push(format!("DOI：{url}"));
-        records.push(lines.join("\n"));
+        answer.push_str(&format!("\nDOI：{}", record.doi_url));
     }
-    if records.is_empty() {
-        return Ok("Crossref 返回的书目缺少有效题名或 DOI，可以更换关键词再试。".into());
-    }
-    Ok(format!(
-        "Crossref 书目检索 · {} 条结果\n\n{}",
-        records.len(),
-        records.join("\n\n")
-    ))
+    answer
 }
 
 #[cfg(test)]
@@ -227,6 +260,20 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    fn format_results(response: &Value, rows: u8) -> Result<String, String> {
+        Ok(super::format_results(&parse_results(response, rows, 0)?))
+    }
+
+    async fn search_at(
+        client: &Client,
+        endpoint: &str,
+        query: &str,
+        settings: &LiteratureSettings,
+    ) -> Result<String, String> {
+        let page = page_at(client, endpoint, query, settings, 0).await?;
+        Ok(format_search(&page, settings))
+    }
 
     fn works(items: Value) -> Value {
         json!({"status":"ok","message-type":"work-list","message":{"items":items}})
@@ -369,5 +416,30 @@ mod tests {
                 .count(),
             7
         );
+    }
+
+    #[tokio::test]
+    async fn additional_pages_keep_query_and_apply_offset_and_detect_end() {
+        let client = client_builder().no_proxy().build().unwrap();
+        let settings = LiteratureSettings {
+            rows: 1,
+            ..Default::default()
+        };
+        let mut body = works(json!([{"DOI":"10.1234/new","title":["下一页"]}]));
+        body["message"]["total-results"] = json!(2);
+        let (endpoint, witness) = mock(200, body.to_string());
+        let page = page_at(&client, &endpoint, "a b", &settings, 1)
+            .await
+            .unwrap();
+        assert!(!page.has_more);
+        assert_eq!(page.records[0].title, "下一页");
+        let request = witness.join().unwrap();
+        let url = reqwest::Url::parse(&endpoint)
+            .unwrap()
+            .join(request.split_whitespace().nth(1).unwrap())
+            .unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params["query.bibliographic"], "a b");
+        assert_eq!(params["offset"], "1");
     }
 }

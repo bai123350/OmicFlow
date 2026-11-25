@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ResearchSection {
+    Agent,
     Literature,
     Report,
 }
@@ -15,6 +16,7 @@ pub(crate) async fn reset_research_settings(
     store: tauri::State<'_, ChatStore>,
 ) -> Result<(), String> {
     let section = match section {
+        ResearchSection::Agent => "agent",
         ResearchSection::Literature => "literature",
         ResearchSection::Report => "report",
     };

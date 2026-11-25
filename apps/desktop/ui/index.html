@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="features/settings/theme.css">
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/fleet/local-terminal.js" defer></script>
+  <script src="features/chat/agent-run.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
@@ -91,6 +92,7 @@
       <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置…" autocomplete="off" spellcheck="false">
       <nav aria-label="设置分类">
         <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
+        <button type="button" data-settings-tab="agent"><span aria-hidden="true">↻</span>Agent 运行</button>
         <button type="button" data-settings-tab="literature"><span aria-hidden="true">⌕</span>文献检索</button>
         <button type="button" data-settings-tab="memory"><span aria-hidden="true">▥</span>项目记忆</button>
         <button type="button" data-settings-tab="reports"><span aria-hidden="true">▧</span>报告与导出</button>
@@ -119,6 +121,30 @@
         </div>
         <h3>工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
+      </section>
+      <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 Agent Loop" aria-labelledby="agent-title" hidden>
+        <h2 id="agent-title">Agent 运行</h2>
+        <p class="section-intro">设置每次文献调研的默认轮数。模型每轮决定继续读取 Crossref 书目，或根据已有资料给出总结。</p>
+        <form id="agent-form" class="research-settings-form">
+          <fieldset disabled>
+            <div class="setting-row"><div><label for="agent-iterations">最大迭代轮数</label><p id="agent-budget-hint">允许 1 至 20 轮。模型可提前结束，达到上限时保留已取得的书目。</p></div>
+              <input type="number" id="agent-iterations" min="1" max="20" step="1" required aria-describedby="agent-budget-hint"></div>
+            <div class="agent-presets" role="group" aria-label="选择迭代预算">
+              <button type="button" data-agent-budget="1">快速 <small>1 轮</small></button>
+              <button type="button" data-agent-budget="6">标准 <small>6 轮</small></button>
+              <button type="button" data-agent-budget="12">深入 <small>12 轮</small></button>
+            </div>
+            <div class="research-setting-actions"><button type="submit" class="settings-primary" id="agent-save">保存运行设置</button></div>
+          </fieldset>
+        </form>
+        <p id="agent-feedback" class="research-settings-feedback" role="status"></p>
+        <button type="button" id="agent-retry" hidden>重新读取</button>
+        <button type="button" id="agent-reset">恢复默认轮数</button>
+        <h3>调研工具</h3>
+        <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
+          <button type="button" data-settings-open="models">配置模型</button></div>
+        <div class="setting-row"><div><strong>Crossref 书目</strong><p>按检索条数、年份和文献类型筛选每页结果。</p></div>
+          <button type="button" data-settings-open="literature">配置检索</button></div>
       </section>
       <section data-settings-section="literature" data-search-terms="Crossref 论文 书目 来源 发表年份 起始年份 截止年份" aria-labelledby="literature-title" hidden>
         <h2 id="literature-title">文献检索</h2>
@@ -318,12 +344,19 @@
           <form id="chat-form" aria-label="给 Kagent 发消息">
             <textarea id="chat-question" rows="1" aria-label="科研需求与工作目录" aria-describedby="composer-hint" placeholder="描述科研目标，或给出实验目录和要完成的任务…"></textarea>
             <p id="literature-hint" role="status" hidden>将检索关键词和筛选条件发送至 Crossref。</p>
+            <div id="review-budget" hidden>
+              <label for="review-max-iterations">本次轮数上限</label>
+              <input type="number" id="review-max-iterations" min="1" max="20" step="1" placeholder="应用默认" aria-describedby="review-default review-budget-error">
+              <span id="review-default"></span>
+              <span id="review-budget-error" role="status" hidden>请输入 1 至 20 的整数。</span>
+            </div>
             <div class="composer-toolbar">
               <div class="composer-tools">
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
                 <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
                   <button type="button" data-local-catalog data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
                   <button type="button" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
+                  <button type="button" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i>迭代调研</button>
                   <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
                   <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看远端任务</button>
                 </div>

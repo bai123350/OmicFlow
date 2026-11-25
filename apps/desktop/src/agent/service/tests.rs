@@ -5,12 +5,80 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_do_not_spend_rounds()
+{
+    use kagent_core::agent::research_loop::{AgentRun, ResearchOutcome, StopReason};
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let question = "调研文献：graph learning";
+    let (rev, mut history) = store.load().await.unwrap();
+    let binding = serde_json::json!(["project A", 3, null]).to_string();
+    history.record_literature_review(
+        REQUEST_ID,
+        binding,
+        question,
+        ResearchOutcome {
+            run: AgentRun {
+                iterations: 2,
+                max_iterations: 3,
+                tool_calls: 1,
+                stop_reason: StopReason::Completed,
+            },
+            answer: "仅取自 project A 的已保存回执".into(),
+            source_urls: vec!["https://doi.org/10.1234/one".into()],
+        },
+    );
+    store.save(rev, history).await.unwrap();
+    let reopened = ChatStore::new(data.path().into());
+    let mut agent = DesktopAgent {
+        max_iterations: Some(3),
+        progress: Some(&|_, _| panic!("unexpected model or tool request")),
+        store: &reopened,
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        model_selection: None,
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: Some("project A"),
+        },
+    };
+    let active = reopened.start_review(REQUEST_ID).unwrap();
+    assert!(respond(&agent, question, Some(REQUEST_ID))
+        .await
+        .unwrap_err()
+        .contains("在运行"));
+    drop(active);
+    let turn = respond(&agent, question, Some(REQUEST_ID)).await.unwrap();
+    assert_eq!(turn.agent_run.unwrap().iterations, 2);
+    assert_eq!(reopened.load().await.unwrap().1.history().len(), 1);
+    agent.console.project = Some("project B");
+    assert!(respond(&agent, question, Some(REQUEST_ID))
+        .await
+        .unwrap_err()
+        .contains("其他调研参数"));
+    agent.console.project = Some("project A");
+    agent.max_iterations = Some(2);
+    assert!(respond(&agent, question, Some(REQUEST_ID)).await.is_err());
+    let replay = respond(&agent, "任务结果", None).await.unwrap();
+    assert!(replay.answer.starts_with("上次调研回执"));
+    assert_eq!(replay.mode, "replay");
+    assert_eq!(replay.source_urls, turn.source_urls);
+    assert!(replay.agent_run.is_none() && replay.request_id.is_none());
+    assert_eq!(
+        reopened.load().await.unwrap().1.latest_task().unwrap().user,
+        question
+    );
+}
+
+#[tokio::test]
 async fn invalid_search_never_falls_through_to_a_model_or_a_server_job() {
     let data = tempfile::tempdir().unwrap();
     let store = ChatStore::new(data.path().into());
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -20,7 +88,11 @@ async fn invalid_search_never_falls_through_to_a_model_or_a_server_job() {
             project: None,
         },
     };
-    for question in ["检索文献：", "在本机检索文献：图学习，再训练模型"] {
+    for question in [
+        "检索文献：",
+        "在本机检索文献：图学习，再训练模型",
+        "调研文献：主题，然后运行训练",
+    ] {
         assert!(respond(&agent, question, None)
             .await
             .unwrap_err()
@@ -40,6 +112,8 @@ async fn followups_on_local_research_keep_file_names_on_the_right_host() {
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -72,6 +146,8 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -90,6 +166,8 @@ async fn resubmitting_a_two_step_request_recovers_the_same_receipt_after_reopen(
     let reopened = ChatStore::new(directory.path().into());
     let routes = Dispatcher::default();
     let next = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &reopened,
         fleet: &fleet,
         routes: &routes,
@@ -178,6 +256,8 @@ async fn explicit_task_reports_survive_reopen_and_keep_the_latest_literature_tas
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &reopened,
         fleet: &fleet,
         routes: &routes,
@@ -241,6 +321,8 @@ async fn explicit_preferences_route_locally_even_when_their_text_mentions_operat
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -290,6 +372,8 @@ async fn ambiguous_second_step_never_submits_the_valid_first_step() {
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
         store: &store,
         fleet: &fleet,
         routes: &routes,

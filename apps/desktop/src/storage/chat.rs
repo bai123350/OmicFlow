@@ -1,11 +1,29 @@
 use kagent_core::chat::Conversation;
 use rusqlite::{params, Connection, TransactionBehavior};
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[derive(Clone)]
 pub struct ChatStore {
     directory: PathBuf,
     pub session_gate: Arc<tokio::sync::RwLock<()>>,
+    active_reviews: Arc<Mutex<HashSet<String>>>,
+}
+
+pub(crate) struct RunningReview<'a> {
+    id: &'a str,
+    active: &'a Mutex<HashSet<String>>,
+}
+
+impl Drop for RunningReview<'_> {
+    fn drop(&mut self) {
+        self.active.lock().unwrap().remove(self.id);
+    }
 }
 
 impl ChatStore {
@@ -13,7 +31,20 @@ impl ChatStore {
         Self {
             directory,
             session_gate: Arc::default(),
+            active_reviews: Arc::default(),
         }
+    }
+
+    // chat_send holds session_gate through completion. Only one session is active
+    // in the desktop, and dropping the guard also handles errors and cancellation.
+    pub(crate) fn start_review<'a>(&'a self, id: &'a str) -> Result<RunningReview<'a>, String> {
+        if !self.active_reviews.lock().unwrap().insert(id.into()) {
+            return Err("此调研请求已在运行，请等待原任务完成。".into());
+        }
+        Ok(RunningReview {
+            id,
+            active: &self.active_reviews,
+        })
     }
 
     pub(crate) async fn run<T: Send + 'static>(

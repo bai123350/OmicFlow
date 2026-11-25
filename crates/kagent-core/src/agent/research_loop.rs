@@ -1,0 +1,241 @@
+//! Bounded decisions over public bibliographic metadata for one explicit user query.
+//! The tool port accepts only a page number. The user query and filters are bound by the caller.
+use serde::{Deserialize, Serialize};
+use std::future::Future;
+
+const SOURCE_LIMIT: usize = 20;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSettings {
+    pub max_iterations: u8,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self { max_iterations: 6 }
+    }
+}
+
+impl AgentSettings {
+    pub fn validate(self) -> Result<Self, String> {
+        if !(1..=20).contains(&self.max_iterations) {
+            return Err("每次任务的最大迭代次数须为 1 至 20。".into());
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    Completed,
+    IterationLimit,
+    EvidenceExhausted,
+    ToolError,
+    ModelError,
+    LocalOnly,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct AgentRun {
+    pub iterations: u8,
+    pub max_iterations: u8,
+    pub tool_calls: u8,
+    pub stop_reason: StopReason,
+}
+
+impl AgentRun {
+    pub fn single_decision(settings: AgentSettings) -> Self {
+        Self {
+            iterations: 1,
+            max_iterations: settings.max_iterations,
+            tool_calls: 0,
+            stop_reason: StopReason::Completed,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Citation {
+    pub title: String,
+    pub details: String,
+    pub doi_url: String,
+}
+
+pub struct Page {
+    pub records: Vec<Citation>,
+    pub has_more: bool,
+    pub empty_result: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Decision {
+    ReadNext {},
+    Finish { summary: String },
+}
+
+pub struct DecisionError {
+    pub attempted: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Thinking,
+    Searching,
+}
+
+pub trait ResearchTools: Sync {
+    fn progress(&self, run: &AgentRun, phase: Phase);
+    fn decide(
+        &self,
+        run: &AgentRun,
+        records: &[Citation],
+        has_more: bool,
+    ) -> impl Future<Output = Result<Decision, DecisionError>> + Send;
+    fn fetch(&self, page: u8) -> impl Future<Output = Result<Page, String>> + Send;
+}
+
+pub struct ResearchOutcome {
+    pub run: AgentRun,
+    pub answer: String,
+    pub source_urls: Vec<String>,
+}
+
+// The model protocol reserves square brackets for one-based, observed source IDs.
+fn cites_observed_sources(summary: &str, source_count: usize) -> bool {
+    let mut remaining = summary;
+    let mut cited = false;
+    while let Some((before, reference)) = remaining.split_once('[') {
+        let Some((id, rest)) = reference.split_once(']') else {
+            return false;
+        };
+        if before.contains(']')
+            || id.starts_with('0')
+            || !id.bytes().all(|b| b.is_ascii_digit())
+            || !id
+                .parse::<usize>()
+                .is_ok_and(|n| (1..=source_count).contains(&n))
+        {
+            return false;
+        }
+        cited = true;
+        remaining = rest;
+    }
+    cited && !remaining.contains(']')
+}
+
+pub async fn run_research(
+    tools: &impl ResearchTools,
+    settings: AgentSettings,
+    uses_model: bool,
+) -> Result<ResearchOutcome, String> {
+    let mut run = AgentRun {
+        max_iterations: settings.validate()?.max_iterations,
+        iterations: 0,
+        tool_calls: 0,
+        stop_reason: StopReason::LocalOnly,
+    };
+    let mut sources: Vec<Citation> = Vec::new();
+    let mut has_more = true;
+    let (reason, message) = loop {
+        if uses_model {
+            if run.iterations == run.max_iterations {
+                break (
+                    StopReason::IterationLimit,
+                    "已达到本次迭代上限，已取得的书目见下方。".to_owned(),
+                );
+            }
+            run.iterations += 1;
+            match tools.decide(&run, &sources, has_more).await {
+                Ok(Decision::ReadNext {}) => (),
+                Ok(Decision::Finish { summary }) => {
+                    if sources.is_empty() || summary.trim().is_empty() || summary.len() > 8192 {
+                        break (
+                            StopReason::ModelError,
+                            "模型未基于已取得的书目提供有效总结。".into(),
+                        );
+                    }
+                    if !cites_observed_sources(&summary, sources.len()) {
+                        break (
+                            StopReason::ModelError,
+                            "模型小结缺少有效来源引用，或引用了本次未取得的书目。".into(),
+                        );
+                    }
+                    break (
+                        StopReason::Completed,
+                        format!("基于书目元数据的调研小结\n{}", summary.trim()),
+                    );
+                }
+                Err(error) => {
+                    if !error.attempted {
+                        run.iterations -= 1;
+                    }
+                    break (
+                        StopReason::ModelError,
+                        format!("模型决策中断：{}", error.message),
+                    );
+                }
+            }
+        }
+        if !has_more {
+            break (StopReason::EvidenceExhausted, "本次可用书目已读完。".into());
+        }
+        let page_index = run.tool_calls;
+        run.tool_calls += 1;
+        tools.progress(&run, Phase::Searching);
+        let page = match tools.fetch(page_index).await {
+            Ok(page) => page,
+            Err(error) => break (StopReason::ToolError, format!("书目检索中断：{error}")),
+        };
+        let previous_count = sources.len();
+        for citation in page.records {
+            if !sources
+                .iter()
+                .any(|seen| seen.doi_url.eq_ignore_ascii_case(&citation.doi_url))
+            {
+                sources.push(citation);
+                if sources.len() == SOURCE_LIMIT {
+                    break;
+                }
+            }
+        }
+        has_more = page.has_more && sources.len() > previous_count && sources.len() < SOURCE_LIMIT;
+        if sources.is_empty() {
+            break (
+                StopReason::EvidenceExhausted,
+                "本次查询未取得含有效题名和 DOI 的书目。".into(),
+            );
+        }
+        if !uses_model {
+            break (
+                StopReason::LocalOnly,
+                "本地模式已完成一次 Crossref 检索。选择模型后可进行迭代调研。".into(),
+            );
+        }
+    };
+    run.stop_reason = reason;
+    let mut answer = message;
+    if !sources.is_empty() {
+        answer.push_str("\n\nCrossref 书目来源");
+        for (index, source) in sources.iter().enumerate() {
+            answer.push_str(&format!("\n\n[{}] {}\n", index + 1, source.title));
+            if !source.details.is_empty() {
+                answer.push_str(&source.details);
+                answer.push('\n');
+            }
+            answer.push_str(&format!("DOI：{}", source.doi_url));
+        }
+    }
+    Ok(ResearchOutcome {
+        run,
+        answer,
+        source_urls: sources.into_iter().map(|item| item.doi_url).collect(),
+    })
+}

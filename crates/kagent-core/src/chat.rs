@@ -84,6 +84,10 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatTurn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_run: Option<crate::agent::research_loop::AgentRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     #[serde(default)]
@@ -103,6 +107,8 @@ pub struct Conversation {
     // Keep the most recent local receipt or remote request ID addressable after
     // general dialogue rolls out of the model's history window.
     latest_task: Option<ChatTurn>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    review_bindings: BTreeMap<String, String>,
 }
 
 pub fn validate_question(question: &str) -> Result<&str, String> {
@@ -183,6 +189,8 @@ impl Conversation {
             _ => None,
         };
         let turn = ChatTurn {
+            source_urls: Vec::new(),
+            agent_run: None,
             request_id: Some(request_id.to_owned()),
             action: Action::Dispatch,
             user: question.to_owned(),
@@ -209,6 +217,12 @@ impl Conversation {
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
+        self.review_bindings.retain(|id, _| {
+            self.turns
+                .iter()
+                .chain(self.latest_task.iter())
+                .any(|turn| turn.request_id.as_ref() == Some(id))
+        });
         turn
     }
     pub fn history(&self) -> &[ChatTurn] {
@@ -251,6 +265,53 @@ impl Conversation {
         self.local_turn(Action::LiteratureSearch, question, answer)
     }
 
+    pub fn record_literature_review(
+        &mut self,
+        request_id: &str,
+        binding: String,
+        question: &str,
+        outcome: crate::agent::research_loop::ResearchOutcome,
+    ) -> ChatTurn {
+        self.review_bindings.insert(request_id.to_owned(), binding);
+        self.remember(ChatTurn {
+            source_urls: outcome.source_urls,
+            request_id: Some(request_id.to_owned()),
+            action: Action::LiteratureSearch,
+            user: question.to_owned(),
+            answer: outcome.answer,
+            mode: if outcome.run.iterations > 0 {
+                "model"
+            } else {
+                "local"
+            }
+            .into(),
+            evidence: Vec::new(),
+            agent_run: Some(outcome.run),
+        })
+    }
+
+    pub fn cached_review(
+        &self,
+        id: &str,
+        binding: &str,
+        question: &str,
+    ) -> Result<Option<ChatTurn>, String> {
+        let Some(existing) = self
+            .turns
+            .iter()
+            .chain(self.latest_task.iter())
+            .find(|turn| turn.request_id.as_deref() == Some(id))
+        else {
+            return Ok(None);
+        };
+        if existing.user != question
+            || self.review_bindings.get(id).map(String::as_str) != Some(binding)
+        {
+            return Err("该请求编号已用于其他调研参数，请重新发起任务。".into());
+        }
+        Ok(Some(existing.clone()))
+    }
+
     /// Re-display the saved sources without reissuing the network request or
     /// replacing the original research task with a status question.
     pub fn replay_literature_search(&mut self, question: &str) -> Option<ChatTurn> {
@@ -259,6 +320,12 @@ impl Conversation {
             .filter(|t| t.action == Action::LiteratureSearch)?
             .clone();
         turn.user = question.to_owned();
+        // This turn re-displays an old receipt without another model call.
+        if turn.agent_run.take().is_some() {
+            turn.mode = "replay".into();
+            turn.request_id = None;
+            turn.answer.insert_str(0, "上次调研回执\n");
+        }
         Some(self.append_turn(turn))
     }
 
@@ -268,6 +335,8 @@ impl Conversation {
 
     fn local_turn(&mut self, action: Action, question: &str, answer: String) -> ChatTurn {
         self.remember(ChatTurn {
+            source_urls: Vec::new(),
+            agent_run: None,
             request_id: None,
             action,
             user: question.to_owned(),
@@ -319,6 +388,17 @@ impl Conversation {
         question: &str,
         sources: &Fleet,
         mode: &str,
+    ) -> Result<ChatTurn, String> {
+        self.apply_with_run(plan, question, sources, mode, None)
+    }
+
+    pub(crate) fn apply_with_run(
+        &mut self,
+        plan: Plan,
+        question: &str,
+        sources: &Fleet,
+        mode: &str,
+        mut agent_run: Option<crate::agent::research_loop::AgentRun>,
     ) -> Result<ChatTurn, String> {
         let q = validate_question(question)?;
         let local = self.local_plan(q, sources);
@@ -387,7 +467,17 @@ impl Conversation {
             Action::InspectHost => self.inspect(&plan, &named, sources, &mut facts),
             Action::RankHosts => self.rank(&plan, named, sources, &mut facts),
         };
+        if let Some(run) = &mut agent_run {
+            if matches!(
+                plan.action,
+                Action::ListHosts | Action::InspectHost | Action::RankHosts
+            ) {
+                run.tool_calls = 1;
+            }
+        }
         let turn = ChatTurn {
+            source_urls: Vec::new(),
+            agent_run,
             request_id: None,
             action: plan.action,
             user: q.to_owned(),

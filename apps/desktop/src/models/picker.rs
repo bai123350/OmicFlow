@@ -350,6 +350,8 @@ mod tests {
         let fleet = FleetMonitor::new();
         let routes = Dispatcher::default();
         let agent = DesktopAgent {
+            max_iterations: None,
+            progress: None,
             store: &store,
             fleet: &fleet,
             routes: &routes,

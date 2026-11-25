@@ -111,6 +111,23 @@
       ? "截止年份应大于或等于起始年份。" : "");
   }
   for (const input of [fromYear, toYear]) input.addEventListener("input", checkYears);
+  const iterations = get("agent-iterations");
+  const presets = [...get("agent-form").querySelectorAll("[data-agent-budget]")];
+  function showBudget() {
+    for (const preset of presets) {
+      preset.setAttribute("aria-pressed", String(iterations.value === preset.dataset.agentBudget));
+    }
+  }
+  const agent = setupForm("agent", () => ({max_iterations:iterations.valueAsNumber}), settings => {
+    iterations.value = settings.max_iterations;
+    showBudget();
+    document.dispatchEvent(new CustomEvent("kagent:agent-settings", {detail:settings}));
+  });
+  iterations.addEventListener("input", showBudget);
+  for (const preset of presets) preset.addEventListener("click", () => {
+    iterations.value = preset.dataset.agentBudget;
+    iterations.dispatchEvent(new Event("input", {bubbles:true}));
+  });
   const literature = setupForm("literature", () => ({
     rows:get("literature-rows").valueAsNumber,
     sort:get("literature-sort").value,
@@ -136,6 +153,7 @@
   });
   get("report-export").addEventListener("click", () => reports.submit(true));
   document.addEventListener("kagent:settings-tab", event => {
+    if (event.detail === "agent") agent.load();
     if (event.detail === "literature") literature.load();
     if (event.detail === "reports") {
       reportDestination();

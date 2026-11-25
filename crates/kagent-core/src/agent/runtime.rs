@@ -1,5 +1,6 @@
 use super::{
     memory,
+    research_loop::AgentRun,
     workflow::{parse_workflow, WorkflowPlan},
 };
 use crate::{
@@ -26,6 +27,7 @@ pub trait AgentServices: Sync {
     fn local_research(
         &self,
         question: &str,
+        request_id: Option<&str>,
     ) -> impl Future<Output = Result<Option<ChatTurn>, String>> + Send;
     fn receipt_query(
         &self,
@@ -41,7 +43,7 @@ pub trait AgentServices: Sync {
         &self,
         question: &str,
         context: Value,
-    ) -> impl Future<Output = Result<Option<Plan>, String>> + Send;
+    ) -> impl Future<Output = Result<Option<(Plan, AgentRun)>, String>> + Send;
 }
 
 fn valid_id(id: &str) -> bool {
@@ -70,7 +72,10 @@ pub async fn respond(
         if let Some(turn) = services.receipt_query(question).await? {
             return Ok(turn);
         }
-        if let Some(turn) = services.local_research(question).await? {
+        if let Some(turn) = services
+            .local_research(question, request_id.filter(|id| valid_id(id)))
+            .await?
+        {
             return Ok(turn);
         }
         let task = match parse_workflow(question) {
@@ -89,11 +94,12 @@ pub async fn respond(
     let mut sources = services.snapshots();
     let mut plan = conversation.local_plan(question, &sources);
     let mut mode = "local";
+    let mut run = None;
     let local_monitor_missing = question.contains(super::node::LOCAL_WINDOWS)
         && !sources.contains_key(super::node::LOCAL_WINDOWS);
     if plan.action == Action::Discuss || (plan.action == Action::Clarify && !local_monitor_missing)
     {
-        if let Some(proposal) = services
+        if let Some((proposal, receipt)) = services
             .propose(question, conversation.model_context(&sources))
             .await?
         {
@@ -101,9 +107,10 @@ pub async fn respond(
             sources = services.snapshots();
             plan = proposal;
             mode = "model";
+            run = Some(receipt);
         }
     }
-    let turn = conversation.apply(plan, question, &sources, mode)?;
+    let turn = conversation.apply_with_run(plan, question, &sources, mode, run)?;
     services.save(revision, conversation).await?;
     Ok(turn)
 }

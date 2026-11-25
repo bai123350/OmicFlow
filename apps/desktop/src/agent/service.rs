@@ -3,9 +3,18 @@ use super::{
     dispatcher::{self, Dispatcher},
     memory,
 };
-use crate::{models, research::local, storage::chat::ChatStore};
+use crate::{
+    models,
+    research::{local, review},
+    storage::chat::ChatStore,
+};
 use kagent_core::{
-    agent::{workflow::WorkflowPlan, AgentServices},
+    agent::{
+        research::{self, LocalResearch},
+        research_loop::{AgentRun, Phase},
+        workflow::WorkflowPlan,
+        AgentServices,
+    },
     chat::{ChatTurn, Conversation, Plan},
     monitor::{FleetMonitor, HostStatus},
 };
@@ -13,6 +22,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub struct DesktopAgent<'a> {
+    pub max_iterations: Option<u8>,
+    pub progress: Option<&'a (dyn Fn(&AgentRun, Phase) + Sync)>,
     pub store: &'a ChatStore,
     pub fleet: &'a FleetMonitor,
     pub routes: &'a Dispatcher,
@@ -22,6 +33,14 @@ pub struct DesktopAgent<'a> {
 
 #[cfg(test)]
 mod tests;
+
+impl DesktopAgent<'_> {
+    pub(crate) fn report_progress(&self, run: &AgentRun, phase: Phase) {
+        if let Some(notify) = self.progress {
+            notify(run, phase);
+        }
+    }
+}
 
 impl AgentServices for DesktopAgent<'_> {
     fn snapshots(&self) -> BTreeMap<String, HostStatus> {
@@ -36,7 +55,15 @@ impl AgentServices for DesktopAgent<'_> {
     async fn memory(&self, question: &str) -> Result<Option<ChatTurn>, String> {
         memory::handle(question, self.store).await
     }
-    async fn local_research(&self, question: &str) -> Result<Option<ChatTurn>, String> {
+    async fn local_research(
+        &self,
+        question: &str,
+        request_id: Option<&str>,
+    ) -> Result<Option<ChatTurn>, String> {
+        if let Some(LocalResearch::LiteratureReview(query)) = research::parse(question) {
+            let id = request_id.ok_or("迭代调研需要有效的请求编号，请刷新对话后重新发送。")?;
+            return review::handle(self, id, question, &query).await.map(Some);
+        }
         local::handle(question, self.store, self.console).await
     }
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
@@ -58,9 +85,21 @@ impl AgentServices for DesktopAgent<'_> {
             .submit(plan, id, question, self.store, self.fleet)
             .await
     }
-    async fn propose(&self, question: &str, context: Value) -> Result<Option<Plan>, String> {
+    async fn propose(
+        &self,
+        question: &str,
+        context: Value,
+    ) -> Result<Option<(Plan, AgentRun)>, String> {
         let selected = self.store.model_for_turn(self.model_selection).await?;
+        if selected.provider == models::catalog::ModelProvider::Local {
+            return Ok(None);
+        }
         let context = memory::augment_context(question, context, self.store).await?;
-        models::propose(question, context, &selected).await
+        let run = AgentRun::single_decision(super::settings::load(self.store).await?);
+        Ok(models::propose(question, context, &selected, || {
+            self.report_progress(&run, Phase::Thinking)
+        })
+        .await?
+        .map(|plan| (plan, run)))
     }
 }

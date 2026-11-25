@@ -291,6 +291,9 @@
     }
   }).observe(get("chat-model-toggle"), {attributes:true, attributeFilter:["disabled", "aria-label"]});
   for (const button of tabButtons) button.addEventListener("click", () => showTab(button.dataset.settingsTab));
+  for (const link of dialog.querySelectorAll("[data-settings-open]")) {
+    link.addEventListener("click", () => open(link.dataset.settingsOpen));
+  }
 
   // Build the index from static labels before any provider or project data is loaded.
   const searchIndex = [];

@@ -1,6 +1,9 @@
 use super::ProjectStore;
 use crate::storage::chat::ChatStore;
-use kagent_core::chat::{Action, ChatTurn};
+use kagent_core::{
+    agent::research_loop::StopReason,
+    chat::{Action, ChatTurn},
+};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, io::Write, path::Path};
 use tauri::State;
@@ -87,7 +90,11 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
         turns.len()
     );
     for (index, turn) in turns.iter().enumerate() {
-        let label = if turn.mode == "local" && turn.action == Action::LiteratureSearch {
+        let label = if turn.mode == "replay" {
+            "历史调研回执"
+        } else if turn.action == Action::LiteratureSearch && turn.agent_run.is_some() {
+            "书目迭代调研"
+        } else if turn.mode == "local" && turn.action == Action::LiteratureSearch {
             "Crossref 书目检索"
         } else if turn.mode == "local" {
             "本地回复"
@@ -95,20 +102,41 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             "模型回复"
         };
         writeln!(body, "\n{section}第 {} 轮 · {label}\n", index + 1).unwrap();
+        if let Some(run) = &turn.agent_run {
+            let reason = match run.stop_reason {
+                StopReason::Completed => "已完成",
+                StopReason::IterationLimit => "达到迭代上限",
+                StopReason::EvidenceExhausted => "没有更多可用书目",
+                StopReason::ToolError => "工具调用失败",
+                StopReason::ModelError => "模型决策失败",
+                StopReason::LocalOnly => "本地模式",
+            };
+            writeln!(
+                body,
+                "Agent 决策 {}/{} 轮 · 工具调用 {} 次 · {reason}\n",
+                run.iterations, run.max_iterations, run.tool_calls
+            )
+            .unwrap();
+        }
         if settings.include_questions {
             writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
         }
-        // DOI lines are produced by Crossref's local citation formatter and can be
-        // copied from both formats verbatim, including DOI suffixes containing '_'.
+        // An iterative review can contain model-written text next to Crossref's source list.
         for line in turn.answer.lines() {
-            if markdown && turn.action == Action::LiteratureSearch && turn.mode == "local" {
-                if let Some(url) = line.strip_prefix("DOI：https://doi.org/").filter(|s| {
-                    !s.is_empty()
-                        && !s
-                            .chars()
-                            .any(|c| c.is_whitespace() || matches!(c, '<' | '>'))
+            if markdown && turn.action == Action::LiteratureSearch {
+                if let Some(url) = line.strip_prefix("DOI：").filter(|url| {
+                    let local_list = turn.mode == "local"
+                        && turn.agent_run.is_none()
+                        && turn.source_urls.is_empty();
+                    (local_list || turn.source_urls.iter().any(|source| source == url))
+                        && url.strip_prefix("https://doi.org/").is_some_and(|suffix| {
+                            !suffix.is_empty()
+                                && !suffix
+                                    .chars()
+                                    .any(|c| c.is_whitespace() || matches!(c, '<' | '>'))
+                        })
                 }) {
-                    writeln!(body, "DOI：<https://doi.org/{url}>  ").unwrap();
+                    writeln!(body, "DOI：<{url}>  ").unwrap();
                     continue;
                 }
             }
@@ -206,7 +234,43 @@ pub(crate) async fn export_session_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kagent_core::agent::research_loop::AgentRun;
     use kagent_core::chat::Evidence;
+
+    #[test]
+    fn exported_review_keeps_its_budget_and_marks_only_observed_dois_as_sources() {
+        let turn = ChatTurn {
+            user: "调研文献：示例".into(),
+            action: Action::LiteratureSearch,
+            mode: "model".into(),
+            answer: "DOI：https://doi.org/10.1234/invented\nDOI：https://doi.org/10.1234/seen"
+                .into(),
+            source_urls: vec!["https://doi.org/10.1234/seen".into()],
+            agent_run: Some(AgentRun {
+                iterations: 2,
+                max_iterations: 2,
+                tool_calls: 1,
+                stop_reason: StopReason::IterationLimit,
+            }),
+            request_id: None,
+            evidence: vec![],
+        };
+        for format in [Format::Markdown, Format::Text] {
+            let report = render(
+                1,
+                std::slice::from_ref(&turn),
+                ReportSettings {
+                    format,
+                    ..ReportSettings::default()
+                },
+            );
+            assert!(report.contains("Agent 决策 2/2 轮 · 工具调用 1 次 · 达到迭代上限"));
+            if format == Format::Markdown {
+                assert!(report.contains("<https://doi.org/10.1234/seen>"));
+                assert!(!report.contains("<https://doi.org/10.1234/invented>"));
+            }
+        }
+    }
     #[tokio::test]
     async fn report_follows_saved_options_and_exports_only_to_a_registered_folder() {
         let app = tempfile::tempdir().unwrap();
@@ -215,6 +279,8 @@ mod tests {
         let chat = ChatStore::new(app.path().into());
         let projects = ProjectStore::new(app.path().into());
         let turn = ChatTurn {
+            source_urls: Vec::new(),
+            agent_run: None,
             user: "原始问题".into(),
             answer: "A <tag>\nDOI：https://doi.org/10.1234/a_b".into(),
             action: Action::LiteratureSearch,

@@ -99,6 +99,7 @@
 .icon-folder::after { inset: 2px 7px auto 0; height: 3px; border: 1.5px solid currentColor; border-bottom: 0; border-radius: 2px 2px 0 0; }
 .icon-progress::before { inset: 3px 0 auto 4px; height: 1.5px; background: currentColor; box-shadow: 0 4px currentColor, 0 8px currentColor; }
 .icon-progress::after { left: 0; top: 3px; width: 2px; height: 2px; border-radius: 50%; background: currentColor; box-shadow: 0 4px currentColor, 0 8px currentColor; }
+.icon-research { font: 17px/14px "Segoe UI Symbol", sans-serif; }
 
 .chat-turn { max-width: 52rem; margin-inline: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 15px; line-height: 1.7; }
 .chat-turn + .chat-turn { margin-top: 24px; }
@@ -116,6 +117,10 @@
 .speaker.agent { display: inline-flex; align-items: center; gap: 7px; margin-top: 8px; color: #d2c1f6; font-size: 13px; font-weight: 600; }
 .speaker.agent::before { content: ""; width: 14px; height: 16px; }
 .turn-meta { color: var(--dim); font-size: 12px; }
+.agent-run-progress, .agent-run-receipt { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--dim); font-size: 12px; }
+.agent-run-receipt { margin-top: 4px; }
+.agent-run-receipt strong { color: var(--text); font-weight: 550; }
+.agent-run-progress { border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
 .doi-source {
   max-width: 100%; padding: 0; border: 0; border-radius: 2px;
   color: var(--accent); background: transparent; text-align: left;
@@ -147,6 +152,10 @@
 #chat-question:focus-visible { outline: none; }
 #chat-question::placeholder { color: #a5a3b0; }
 #literature-hint { padding-inline: 4px; color: var(--dim); font-size: 12px; }
+#review-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-inline: 4px; font-size: 12px; }
+#review-budget input { width: 5em; padding: 2px 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; color: var(--text); }
+#review-budget span { color: var(--dim); }
+#review-budget #review-budget-error { color: var(--amber); }
 .composer-toolbar { position: relative; display: flex; align-items: center; gap: 9px; min-width: 0; }
 .composer-tools { position: relative; flex: none; }
 #composer-hint { color: #a09cae; font-size: 11px; white-space: nowrap; }

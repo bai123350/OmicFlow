@@ -70,6 +70,10 @@
 .year-range, .research-setting-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .year-range { color: var(--dim); }
 .research-setting-actions { margin: 18px 0 10px; }
+.agent-presets { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 14px; }
+.agent-presets button { display: inline-flex; align-items: baseline; gap: 7px; border-color: var(--line); background: var(--panel); }
+.agent-presets button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.agent-presets small { color: var(--dim); font-size: 12px; }
 .research-settings-feedback { margin: 8px 0; overflow-wrap: anywhere; color: var(--cyan); }
 .research-settings-feedback[data-error="true"] { color: var(--amber); }
 .research-settings-feedback:empty { margin: 0; }

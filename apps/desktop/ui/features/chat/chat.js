@@ -10,6 +10,11 @@
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
   const literatureHint = dock.querySelector("#literature-hint");
+  const reviewBudget = dock.querySelector("#review-budget");
+  const reviewLimit = dock.querySelector("#review-max-iterations");
+  const reviewDefault = dock.querySelector("#review-default");
+  const runView = window.KagentRun;
+  const literaturePrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?(检索文献|调研文献)\s*[:：]\s*/u;
   const send = dock.querySelector("#chat-send");
   const templateToggle = dock.querySelector("#chat-templates-toggle");
   const templates = dock.querySelector("#chat-templates");
@@ -204,10 +209,21 @@
 
   function controls() {
     const busy = loading || sending || clearing || switching;
-    const searching = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?检索文献\s*[:：]/u.test(question.value);
+    const prefix = literaturePrefix.exec(question.value);
+    const searching = Boolean(prefix);
+    const review = prefix?.[1] === "调研文献";
+    const usesModel = selectedModel && selectedModel.provider !== "local";
+    if (!review) reviewLimit.value = "";
+    reviewBudget.hidden = !review || !usesModel;
+    reviewLimit.disabled = busy || reviewBudget.hidden;
+    reviewLimit.setAttribute("aria-invalid", String(!reviewLimit.validity.valid));
+    dock.querySelector("#review-budget-error").hidden = reviewLimit.validity.valid;
+    const incomplete = searching && !question.value.slice(prefix[0].length).trim();
     literatureHint.hidden = !searching;
+    literatureHint.textContent = review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
+      "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     question.setAttribute("aria-describedby", searching ? "composer-hint literature-hint" : "composer-hint");
-    send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim();
+    send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     starters.disabled = busy;
@@ -218,8 +234,21 @@
     }
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
     question.readOnly = sending || switching;
-    status.textContent = sending ? (searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
+    status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
   }
+  let observedSettings = false;
+  function showDefault(settings) {
+    reviewDefault.textContent = `默认 ${settings.max_iterations} 轮`;
+    reviewLimit.placeholder = String(settings.max_iterations);
+  }
+  document.addEventListener("kagent:agent-settings", event => {
+    observedSettings = true;
+    showDefault(event.detail);
+  });
+  invoke("get_agent_settings").then(settings => {
+    if (!observedSettings) showDefault(settings);
+  }).catch(() => { if (!observedSettings) reviewDefault.textContent = "留空沿用应用设置"; });
+  reviewLimit.addEventListener("input", controls);
 
   function showError(message = "") {
     error.textContent = message;
@@ -255,16 +284,16 @@
     return null;
   }
 
-  function literatureAnswer(answer) {
+  function literatureAnswer(answer, verifiedUrls) {
     const body = element("div", "chat-body", "");
     const notice = element("p", "doi-notice", "");
     notice.setAttribute("role", "alert");
     notice.hidden = true;
     for (const [index, line] of answer.split("\n").entries()) {
       if (index) body.append("\n");
-      const doi = sourceDoi(line);
+      const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
       if (!doi) {
-        body.append(/^\d+\. /u.test(line) ? element("strong", "citation-title", line) : line);
+        body.append(/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line);
         continue;
       }
       const button = element("button", "doi-source", doi);
@@ -292,10 +321,14 @@
 
   function renderTurn(turn) {
     const row = turnNode(turn.user);
-    const literature = turn.mode === "local" && turn.action === "literature_search";
-    const body = literature ? literatureAnswer(turn.answer) : element("p", "chat-body", turn.answer);
+    const hasVerifiedSources = Array.isArray(turn.source_urls) && turn.source_urls.length > 0;
+    const replay = turn.mode === "replay" && turn.action === "literature_search";
+    const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
+    const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
+    const body = literature ? literatureAnswer(turn.answer, verified) : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "Kagent"), body);
-    const meta = element("div", "turn-meta", literature ? "来源 · Crossref" : turn.mode === "local" ? "本地回复" : "模型回复");
+    const meta = element("div", "turn-meta", replay ? "历史调研回执" : literature ? "来源 · Crossref" : turn.mode === "local" ? "本地回复" : "模型回复");
+    if (turn.agent_run) meta.append(runView.receipt(turn.agent_run));
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
       const items = document.createElement("ul");
@@ -383,9 +416,10 @@
       try {
         const next = await invoke("chat_select_session", {id, expectedId});
         if (next !== expectedId) {
-          if (question.value || draftRequest) drafts.set(expectedId, {text:question.value, request:draftRequest});
+          if (question.value || draftRequest) drafts.set(expectedId, {text:question.value, limit:reviewLimit.value, request:draftRequest});
           else drafts.delete(expectedId);
           question.value = drafts.get(next)?.text ?? "";
+          reviewLimit.value = drafts.get(next)?.limit ?? "";
           draftRequest = drafts.get(next)?.request;
         }
         activeSession = next;
@@ -592,7 +626,7 @@
   });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
-  starters.replaceChildren(...Array.from(templates.querySelectorAll("button[data-draft]"), button => button.cloneNode(true)));
+  starters.replaceChildren(...Array.from(templates.querySelectorAll("button"), button => button.cloneNode(true)));
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
@@ -602,6 +636,14 @@
     }
   });
   function insertExample(event) {
+    if (event.target.closest("button[data-iterate]") && !templateToggle.disabled) {
+      question.value = "调研文献：" + question.value.replace(literaturePrefix, "").trim();
+      question.setSelectionRange(question.value.length, question.value.length);
+      setTemplatesOpen(false);
+      question.focus();
+      question.dispatchEvent(new Event("input", {bubbles:true}));
+      return;
+    }
     const choice = event.target.closest("button[data-draft]");
     if (!choice || templateToggle.disabled) return;
     question.setRangeText(choice.dataset.draft, question.selectionStart, question.selectionEnd, "end");
@@ -640,7 +682,8 @@
   form.onsubmit = async event => {
     event.preventDefault();
     const draft = question.value.trim();
-    if (composing || !draft || sending || loading || clearing || switching || loadingInitialModel || savingModel) return;
+    if (composing || !draft || send.disabled) return;
+    const maxIterations = !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -650,15 +693,23 @@
     log.append(pending);
     log.scrollTop = log.scrollHeight;
     try {
-      if (draftRequest?.question !== draft) draftRequest = {question: draft, requestId: crypto.randomUUID()};
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
+      const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
+      const changedScope = review && draftRequest &&
+        (draftRequest.projectPath !== projectPath || !sameModel(draftRequest.modelSelection, modelSelection));
+      if (draftRequest?.question !== draft || draftRequest.maxIterations !== maxIterations || changedScope) {
+        draftRequest = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
+      }
+      const subscription = runView.begin(draftRequest.requestId, pending);
+      if (subscription) await subscription;
       const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath, sessionId:activeSession});
       turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
       draftRequest = undefined;
       pending.replaceWith(renderTurn(turn));
       clear.hidden = false;
       question.value = "";
+      reviewLimit.value = "";
       document.dispatchEvent(new Event("kagent:history-updated"));
       refreshJobs();
       log.scrollTop = log.scrollHeight;
@@ -668,6 +719,7 @@
       reload.hidden = false;
       showError(`发送失败 · ${reason}`);
     } finally {
+      runView.end();
       sending = false;
       controls();
     }

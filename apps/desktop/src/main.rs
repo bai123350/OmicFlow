@@ -21,7 +21,7 @@ use models::{
 };
 use servers::{local_console, ssh, windows};
 use storage::{chat::ChatStore, evidence, jobs::Job};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[tauri::command]
 async fn terminal_snapshot(
@@ -144,6 +144,8 @@ async fn chat_send(
     model_selection: Option<ModelSelection>,
     project_path: Option<String>,
     session_id: Option<i64>,
+    max_iterations: Option<u8>,
+    app: tauri::AppHandle,
     console: State<'_, local_console::LocalConsole>,
     store: State<'_, ChatStore>,
     fleet: State<'_, FleetMonitor>,
@@ -151,7 +153,18 @@ async fn chat_send(
 ) -> Result<ChatTurn, String> {
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
+    let progress = |run: &kagent_core::agent::research_loop::AgentRun,
+                    phase: kagent_core::agent::research_loop::Phase| {
+        if let Some(id) = request_id.as_deref().filter(|id| id.len() <= 64) {
+            let _ = app.emit("agent-run-progress", serde_json::json!({
+                "request_id": id, "iteration": run.iterations, "max_iterations": run.max_iterations,
+                "tool_calls": run.tool_calls, "phase": phase
+            }));
+        }
+    };
     let agent = DesktopAgent {
+        max_iterations,
+        progress: Some(&progress),
         store: &store,
         fleet: &fleet,
         routes: &routes,
@@ -211,6 +224,8 @@ fn main() {
             resource_snapshot,
             unwatch_resources,
             chat_history,
+            agent::settings::get_agent_settings,
+            agent::settings::save_agent_settings,
             research::preferences::get_literature_settings,
             research::preferences::save_literature_settings,
             projects::report::get_report_settings,

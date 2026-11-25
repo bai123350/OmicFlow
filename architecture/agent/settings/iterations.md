@@ -1,0 +1,59 @@
+# 一次科研调研可以迭代多少轮
+
+在「设置 → Agent 运行」设置默认最大迭代次数。默认 6 轮，范围 1–20 轮。用工作台的「迭代调研」提交课题时，可以为此次调研单独指定上限。一次模型决策消耗一轮，包括要求检索、要求结束以及返回无效结果的尝试。Rust 负责计数，并在发起下一次模型请求之前检查余额。
+
+## 运行实例
+
+假设要为“图神经网络的过平滑问题”找相关书目，在发送时设为 **3 轮**。模型第一轮要求查书目，桌面用用户的原查询和文献筛选条件访问 Crossref。第二轮模型看到已取得的书目，可以给出小结结束，也可以再读一页。如果第三轮仍选择检索，Rust 会完成这次检索，交付已取得的 DOI，并注明达到上限。整个过程最多三次模型调用。科研小结依据书目元数据，全文论证仍需要查阅原文。
+
+| 位置 | 谁决定什么 | 用户怎样核对 |
+|---|---|---|
+| 应用设置 | SQLite 保存默认轮数，Rust 校验范围，旧数据库没有该设置时取 6 | 重新打开桌面检查保存值，可单独恢复本页默认值 |
+| 发送任务 | 优先采用本次指定的轮数，再取应用默认值。一次调研使用同一模型、查询和文献筛选条件 | 发送时选定轮数。后续调整默认值只影响新任务 |
+| 共享运行时 | 先计一轮，再请求模型。模型可以要求读取下一页，或基于已取得的书目结束。只使用本次查询返回的书目组装后续上下文 | 运行中显示当前轮次和读取书目的进度，服务器采样与终端轮询各自继续 |
+| 证据与终止 | Rust 合并本次读取的 DOI，最多保留 20 条不同来源。达到轮数上限时交付已有来源，模型或工具出错时保留此前已取得的来源 | 会话回执保存实际轮数、当时的上限、工具调用数和停止原因。重开会话或将会话导出为报告都可以复查 |
+
+本地模式下，迭代调研入口可直接做一次书目查询，计为 0 次模型决策。「检索文献」仍适合已知关键词的一次性查询。远端实验工作流凭 tmux 作业、依赖和回执推进。设置文献结果数会改变一次检索可取得的记录数；调高迭代上限会给模型更多次决定是否继续的机会。
+
+模型提交小结时，必须用 `[1]` 这样的编号引用本次书目。Rust 校验编号，引用缺失或越界时保留已取得的来源并标明模型错误。重试已完成的相同请求时，桌面在当前会话保留的记录中复用原回执。追问「任务结果」只回看已有答复。运行中的中间步骤保存在内存，桌面异常退出后可恢复已提交的回执。
+
+### 怎样读运行回执
+
+| 停止原因 | 触发条件 |
+|---|---|
+| `completed` | 模型基于已取得的书目提交小结，引用编号通过检查。 |
+| `iteration_limit` | 已用尽允许的决策次数。即使最后一次工具调用返回更多文献，也直接交付现有书目。 |
+| `evidence_exhausted` | 查询没有可用来源，或来源已读完、达到 20 条、连续读页没有新增 DOI 后，模型仍要求继续取证。 |
+| `model_error` | 模型连接、响应协议或小结引用检查失败。发送前的本地配置检查失败时，实际调用数可为零。 |
+| `tool_error` | Crossref 检索出错，例如超时或限流。工具调用数包含本次失败的尝试。 |
+| `local_only` | 使用本地模式完成一次书目读取，模型决策数为零。 |
+
+共享循环只依赖决策和翻页接口，可用脚本化模型和页面重放。桌面适配器把题名、作者等书目元数据整理成下一轮的观察，为本机终端记录检索操作，并向发起请求的对话展示进度。模型适配器沿用已选服务的协议。Markdown 和纯文本导出都附带此次实际计数和停止原因。[共享循环](../../../crates/kagent-core/src/agent/research_loop.rs) · [循环测试](../../../crates/kagent-core/src/agent/research_loop/tests.rs) · [桌面接入](../../../apps/desktop/src/research/review.rs)
+
+## 此轮新增调研的 13 个科研与深度研究 Agent
+
+以下仓库与[第一轮设置调研](README.md)的十个仓库分别计数。星数为 2026-11-25 查阅的 GitHub 近似值，链接固定到当时核对的源码提交。表中注明了界面、配置和运行代码各自能验证的行为。
+
+| 项目 | 可核对的实现 | 对 Kagent 的启示 |
+|---|---|---|
+| Alibaba DeepResearch · 20.2k | 运行器递减模型调用预算，识别最终答案，预算到头进入收尾分支。[ReAct 运行器](https://github.com/Alibaba-NLP/DeepResearch/blob/f72f75d8c3eb842f2bbbab096a12206ff66e270f/inference/react_agent.py#L136-L185) | 在模型适配器外强制检查上限，保留终止原因。 |
+| dzhng/deep-research · 19.9k | CLI 分别收集检索广度和深度，长报告模式先澄清问题。[交互入口](https://github.com/dzhng/deep-research/blob/1f8f3e285bbc23e80b98a66a64effab9069f3ad4/src/run.ts#L38-L75) | 单页条数和调研轮数使用独立控件。 |
+| Gemini Fullstack LangGraph Quickstart · 18.4k | 聊天中的三个力度档映射到实际初始查询数和最大循环数。[任务提交](https://github.com/google-gemini/gemini-fullstack-langgraph-quickstart/blob/e34e569de465340e42f36cd3cab4fac0c3ce7036/frontend/src/App.tsx#L103-L142) | 在发送任务的位置提供本次覆盖，并显示轮数。 |
+| Microsoft RD-Agent · 15.5k | 数据科学循环支持步骤数、完整迭代数和时间限制。[循环启动参数](https://github.com/microsoft/RD-Agent/blob/484776c211e4fbbeef03e0ec00d6bbee7362a4f4/rdagent/app/data_science/loop.py#L35-L45) | 分别定义模型决策、检索操作和远端实验步骤的单位。 |
+| Sakana AI Scientist · 15.0k | 启动器可选择实验模板、想法数、并行进程、GPU 和是否检查新颖性。[命令行选项](https://github.com/SakanaAI/AI-Scientist/blob/1de1dbc1f4ee2c5f61e9c94348d55eb51d7fa2eb/launch_scientist.py#L31-L84) | 远端实验的并行度应由调度器独立管理。 |
+| LangChain Local Deep Researcher · 9.4k | Studio 和环境变量可配置所用模型、搜索引擎及研究轮数，文档解释配置优先级。[项目配置](https://github.com/langchain-ai/local-deep-researcher/blob/96555649619b9c482442f2cba043312bd7692507/README.md#L57-L75) | 明确默认值与任务级覆盖的优先级。 |
+| MiroThinker · 8.5k | 编排器分别保存有效轮数上限和尝试数上限，主 Agent 和子 Agent 各自有预算。[编排器](https://github.com/MiroMindAI/MiroThinker/blob/1c4253f6774bf40314271a827304b842100e054c/apps/miroflow-agent/src/core/orchestrator.py#L378-L393) | 模型返回协议错误也消耗本次尝试，避免无上限重试。 |
+| MindSearch · 6.9k | 规划器受最大轮数约束，生成回答节点可提前结束。[规划器循环](https://github.com/InternLM/MindSearch/blob/7952c5f8a956fe6a44228a6a7d528a35340e7c87/mindsearch/agent/mindsearch_agent.py#L56-L115) | 在有书目证据时允许提前给出结论。 |
+| Agent Laboratory · 5.9k | 实验 YAML 将论文数、求解步数、写作步数和阶段模型分开。[实验配置](https://github.com/SamuelSchmidgall/AgentLaboratory/blob/d9017d90e329112d2a80b7712f37ee9094d2cd27/experiment_configs/MATH_agentlab.yaml#L1-L28) | 以后的实验与写作阶段分别设预算，并保持阶段名称可见。 |
+| HKUDS AI-Researcher · 5.9k | 环境模板分别定义研究模型、低成本模型、计算绑定和工作区。[模板](https://github.com/HKUDS/AI-Researcher/blob/6183315df2d475fbfd123ea7a0756cc54a632d57/.env.template#L2-L26) | 模型、检索工具与计算主机通过不同的配置和服务接入。 |
+| Jina DeepResearch · 5.3k | 运行代码跟踪 token 消耗，为最终作答预留预算。[Agent 运行器](https://github.com/jina-ai/node-DeepResearch/blob/5ece300e77c84c871f4f46a5ab13414ab53aae9f/src/agent.ts#L469-L523) | 收尾也有成本。Kagent 在迭代预算用完时由 Rust 整理已取得的书目。 |
+| AIDE · 1.6k | 设置文件分别定义数据目录、优化目标、最大步数、执行超时和模型角色。[默认配置](https://github.com/WecoAI/aideml/blob/b39bb0e145e7785bcbc29e1b5d123f01d8f04c2c/aide/utils/config.yaml#L1-L65) | 实验执行时限与模型预算属于不同阶段。 |
+| WebThinker · 1.5k | 每题搜索次数与 token 预算共同限制继续检索。[检索判定](https://github.com/RUC-NLPIR/WebThinker/blob/db387eb3261de9b5e2db7d2d7fb20af2aceb7882/scripts/run_web_thinker.py#L463-L472) | 分别向用户报告模型决策次数、实际工具次数。 |
+
+另通过 Context7 核对了 Hugging Face smolagents 的 `max_steps`。它在常规步骤用尽后可以再发起一次最终答案请求。Kagent 的设置约束实际模型决策请求的总数，最后一轮结束后直接从已有数据生成回执。这一差别在最大值设为 1 时就能验证。[smolagents 官方 API](https://huggingface.co/docs/smolagents/reference/agents) · [运行实现](https://github.com/huggingface/smolagents/blob/d0ec5966bd0bc723988a62f91ae81ffacdddd2fe/src/smolagents/agents.py)
+
+## 后续扩展顺序
+
+1. **项目默认值。** 以项目身份保存预算，加入「继承应用默认值」操作。验收时打开两个项目，分别提交继承和覆盖的任务，核对运行回执中的取值及来源。配置分层可参考 Nextflow 的实际优先级。[Nextflow 配置文档](https://github.com/nextflow-io/nextflow/blob/273c22a94a420f7743a609e8a50facfd2c53a712/docs/config.mdx#L10-L20)
+2. **可恢复的逐轮记录。** 将每次决策、读到的 DOI、页码和终止原因存为运行事件。退出桌面后可由用户检查最后一个已确认步骤，再决定是否继续。当前进度事件面向运行中的窗口，重开会话能查看已落盘的最终回执。
+3. **跨服务器实验预算。** 在远端任务合同上独立记录实验次数、运行时长和绑定的节点。以同时运行两个 tmux 作业、其中一台掉线为验收场景，检查等待与重连期间的模型调用计数。

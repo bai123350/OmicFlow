@@ -58,12 +58,18 @@ function mockTransport() {
   const transcripts = new Map();
   window.shellCalls = [];
   const defaultPreferences = {
+    agent:{max_iterations:6},
     literature:{rows:5, sort:"relevance", work_type:"all", from_year:null, to_year:null},
     report:{format:"markdown", include_questions:true, include_evidence:true},
   };
   const preferences = structuredClone(defaultPreferences);
   window.researchCalls = [];
-  window.__TAURI__ = {core: {invoke(name, args) {
+  const eventHandlers = new Map();
+  window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
+  window.__TAURI__ = {event: {async listen(name, callback) {
+    eventHandlers.set(name, callback);
+    return () => eventHandlers.delete(name);
+  }}, core: {invoke(name, args) {
     if (name === "reset_research_settings") {
       preferences[args.section] = {...defaultPreferences[args.section]};
       return Promise.resolve();
@@ -184,7 +190,7 @@ function mockTransport() {
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, modelSelection: args.modelSelection, reject,
+      question: args.question, requestId: args.requestId, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -275,7 +281,8 @@ async function exercise() {
         /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
         "reopen restores the saved provider and model without contacting the providers");
       const links = document.querySelectorAll(".chat-turn .doi-source");
-      check(links.length === 1 && !window.openedDois.length,
+      check(links.length === 2 && !window.openedDois.length &&
+        document.querySelector(".agent-run-receipt")?.textContent.includes("2 / 8"),
         "reopen rebuilds only confirmed Crossref sources without opening any");
       links[0].click();
       await Promise.resolve();
@@ -726,6 +733,63 @@ async function checkFirstRun() {
   await new Promise(resolve => setTimeout(resolve, 0));
   check(notice.hidden && window.openedDois.length === 2 && window.openedDois.every(doi=>doi==="10.1234.5/graphs/a#1"),
     "a DOI click passes only the decoded identifier to native IPC");
+  input.value = "文献图谱";
+  sel("#chat-templates-toggle").click();
+  sel("#chat-templates [data-iterate]").click();
+  check(input.value === "调研文献：文献图谱" && !hint.hidden && hint.textContent.includes("本地模式") && sel("#review-budget").hidden,
+    "selecting iterative research preserves the topic and explains the local fallback");
+  sel("#chat-model-toggle").click(); await new Promise(resolve => setTimeout(resolve, 0));
+  sel('#chat-model-options [data-provider="deepseek"]').click();
+  window.modelWrites.at(-1).save(); await new Promise(resolve => setTimeout(resolve, 0));
+  const limit = sel("#review-max-iterations");
+  const setLimit = value => { limit.value = value; limit.dispatchEvent(new Event("input")); };
+  check(!sel("#review-budget").hidden && sel("#review-default").textContent.includes("6") && !limit.value,
+    "the model-backed draft shows the effective application default");
+  checkWorkspace("iterative research budget visible");
+  const sendBox = sel("#chat-send").getBoundingClientRect();
+  check(sendBox.height > 0 && sendBox.bottom <= innerHeight && limit.getBoundingClientRect().width > 0,
+    "the override and send controls remain visible at the current window size");
+  setLimit("21");
+  check(sel("#chat-send").disabled, "a draft with an invalid override cannot start");
+  setLimit("9");
+  sel("#chat-send").click();
+  const first = window.chatRequests.shift();
+  check(first.maxIterations === 9 && limit.disabled, "capture and lock the per-run budget");
+  first.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
+  sel("#chat-send").click();
+  const retry = window.chatRequests.shift();
+  check(retry.requestId === first.requestId && retry.maxIterations === 9, "retry an identical request with the same snapshot");
+  retry.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
+  setLimit("8"); sel("#chat-send").click();
+  const review = window.chatRequests.shift();
+  check(review?.question === input.value && review.requestId !== first.requestId && review.maxIterations === 8,
+    "changing the budget starts a distinct request");
+  const event = {request_id:review.requestId, iteration:2, max_iterations:8, tool_calls:1, phase:"thinking"};
+  window.emitAgentProgress({...event, request_id:"another-session"});
+  check(!log.querySelector(".agent-run-progress"), "ignore unrelated requests in the active window");
+  window.emitAgentProgress(event);
+  check(log.querySelector(".agent-run-progress")?.textContent.includes("2 / 8"), "show the current request's live iterations");
+  window.emitAgentProgress({...event, phase:"searching", tool_calls:2});
+  check(log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "render actual tool progress");
+  window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"});
+  review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
+    answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
+    source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,tool_calls:2,stop_reason:"evidence_exhausted"}});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const receipt = log.querySelector(".agent-run-receipt");
+  const replay = [...log.querySelectorAll(".chat-turn")].find(row => row.querySelector(".chat-user").textContent === "上次结果");
+  check(replay?.querySelector(".turn-meta").textContent === "历史调研回执" && !replay.querySelector(".agent-run-receipt,.doi-source"),
+    "a replay with no sources is a historical receipt without a new run or invented citations");
+  check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("2 / 8") &&
+    receipt.textContent.includes("可用书目已读完") && receipt.closest(".chat-turn").querySelectorAll(".doi-source").length === 1 &&
+    receipt.closest(".chat-turn").querySelector(".doi-source").textContent.endsWith("/verified"),
+    "the completed turn replaces transient progress and only verified sources become links");
+  window.emitAgentProgress(event);
+  check(!log.querySelector(".agent-run-progress"), "ignore progress delivered after completion");
+  sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
+  check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
+    "a new review uses the application default and requires a topic");
+  input.value = ""; input.dispatchEvent(new Event("input"));
   sessionStorage.setItem("fixture.literatureTurns", JSON.stringify(window.turns));
 }
 
@@ -824,6 +888,18 @@ async function checkResearchSettings() {
     el(id).dispatchEvent(new Event("input", {bubbles:true}));
   };
   document.querySelector('[data-library="settings"]').click();
+  type("settings-search", "迭代");
+  document.querySelector('#settings-search-results [data-result-tab="agent"]').click(); await settle();
+  expect(el("agent-iterations").value === "6", "read the default research budget from Rust");
+  for (const value of ["0", "21", "1.5"]) {
+    type("agent-iterations", value); el("agent-save").click(); await settle();
+  }
+  expect(!window.researchCalls.some(c => c.name === "save_agent_settings"), "reject invalid decision limits");
+  document.querySelector('[data-agent-budget="12"]').click();
+  el("agent-save").click(); await settle();
+  expect(window.researchCalls.at(-1)?.settings?.max_iterations === 12, "save the chosen budget through agent settings");
+  el("agent-reset").click(); await settle();
+  expect(el("agent-iterations").value === "6", "restore the default research budget");
   type("settings-search", "年份");
   const result = document.querySelector('#settings-search-results [data-result-tab="literature"]');
   expect(result, "search settings by the publication year parameter");

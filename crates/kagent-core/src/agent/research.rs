@@ -3,13 +3,18 @@
 pub enum LocalResearch {
     Catalog(String),
     LiteratureSearch(String),
+    LiteratureReview(String),
     InvalidSearch,
     ExplainBoundary,
 }
 
 fn literature_search(text: &str) -> Option<LocalResearch> {
     let text = text.strip_prefix("在本机").unwrap_or(text).trim_start();
-    let rest = text.strip_prefix("检索文献")?;
+    let (rest, review) = if let Some(rest) = text.strip_prefix("调研文献") {
+        (rest, true)
+    } else {
+        (text.strip_prefix("检索文献")?, false)
+    };
     let Some(terms) = rest.trim_start().strip_prefix([':', '：']) else {
         // A question about search methods is still an ordinary discussion.
         return (rest.is_empty() || rest.starts_with(char::is_whitespace))
@@ -44,7 +49,11 @@ fn literature_search(text: &str) -> Option<LocalResearch> {
     {
         return Some(LocalResearch::InvalidSearch);
     }
-    Some(LocalResearch::LiteratureSearch(query.to_owned()))
+    Some(if review {
+        LocalResearch::LiteratureReview(query.to_owned())
+    } else {
+        LocalResearch::LiteratureSearch(query.to_owned())
+    })
 }
 
 fn contains_another_task(query: &str) -> bool {

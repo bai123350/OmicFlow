@@ -1,13 +1,13 @@
 # 科研工作台设置设计
 
-这次对照了 10 个开源项目的设置入口、配置定义和运行参数。星数取自 2026-11-25 查阅的 GitHub 仓库元数据，四舍五入到 0.1k。源码链接固定到查阅的提交。GitHub 用于核对界面及参数定义，Context7 用于复核 GPT Researcher 的深入研究参数、PaperQA 的证据选择和 Crossref 的请求语义。
+第一轮对照了下列 10 个开源项目的设置入口、配置定义和运行参数，第二轮另查了 13 个科研与深度研究 Agent，具体对照见[迭代次数与停止条件](iterations.md)。星数取自 2026-11-25 查阅的 GitHub 仓库元数据，四舍五入到 0.1k。源码链接固定到查阅的提交。GitHub 用于核对界面及参数定义，Context7 用于复核 GPT Researcher 的深入研究参数、PaperQA 的证据选择和 Crossref 的请求语义。
 
 ## 各项目把设置放在哪里
 
 | 项目与星数 | 入口 | 可借鉴之处 |
 |---|---|---|
 | DeerFlow · 85.8k | 工作台设置对话框 | 模型、记忆、子 Agent、通知等各有独立页面。记忆页按主题展示可阅读的内容。Kagent 让用户先选主机和工作目录，再检查该范围的记忆。[设置导航](https://github.com/bytedance/deer-flow/blob/126ad9dc3728863314f3ebb4988e0a80f0a89057/frontend/src/components/workspace/settings/settings-dialog.tsx) · [记忆页](https://github.com/bytedance/deer-flow/blob/126ad9dc3728863314f3ebb4988e0a80f0a89057/frontend/src/components/workspace/settings/memory-settings-page.tsx) |
-| Open Notebook · 42.2k | 模型设置页 | 对话、文本转换、工具和大上下文任务可以分别指定模型，部分用途可回退到对话模型。Kagent 目前只有通用讨论使用模型，检索和导出各自保留确定性工具。[默认模型选择器](https://github.com/lfnovo/open-notebook/blob/0c1e7abbd77411057d8feef02fc4588ec9a556d6/frontend/src/components/settings/DefaultModelSelectors.tsx) |
+| Open Notebook · 42.2k | 模型设置页 | 对话、文本转换、工具和大上下文任务可以分别指定模型，部分用途可回退到对话模型。Kagent 的通用讨论和迭代调研使用所选模型，单次检索和导出各自使用确定性工具。[默认模型选择器](https://github.com/lfnovo/open-notebook/blob/0c1e7abbd77411057d8feef02fc4588ec9a556d6/frontend/src/components/settings/DefaultModelSelectors.tsx) |
 | Khoj · 38.2k | 用户设置页 | 用户分别配置检索数据来源和生成回答的模型，可以指定需要索引的 GitHub 仓库。Kagent 在文献检索页直接标明 Crossref，在服务器中单独管理计算节点。[设置页](https://github.com/khoj-ai/khoj/blob/ae229ca894c0b80ad84664afcfdde523b5e87057/src/interface/web/app/settings/page.tsx) |
 | GPT Researcher · 30.9k | 研究设置页、任务表单 | 研究、MCP、文档、后端分栏；报告类型、来源、语气及限定站点属于研究选项。Kagent 将检索条件与报告输出分开，保留当前会话的一次导出入口。[设置组件](https://github.com/assafelovic/gpt-researcher/blob/9d39a2f86d55e264f69dfeff2365f27fad3c1144/frontend/nextjs/app/%28gr%29/_components/Settings.tsx) |
 | SurfSense · 16.9k | 桌面设置对话框 | 导航分为应用设置、模型和系统等组，模型按实际支持的模态细分，资源和存储也有独立入口。Kagent 的检索、报告和服务器分别对应用户要完成的工作。[设置对话框](https://github.com/MODSetter/SurfSense/blob/5d9e1294f59d58e8f037072fff5501885380101c/surfsense_local/frontend/src/features/settings/settings-dialog.tsx) |
@@ -21,6 +21,7 @@
 
 | 入口 | 保存或读取什么 | 怎样验证 |
 |---|---|---|
+| Agent 运行 | 保存默认最大迭代次数，每次迭代调研可覆盖，完成的会话回执记录当时的上限 | 将上限设为 1，用所选模型迭代调研。若首轮要求读取书目，完成检索后直接交付结果，模型调用数为 1。 |
 | 文献检索 | 应用默认的结果数、相关性或时间排序、出版年份上下限和出版物类型 | 发送「检索文献：graph neural networks」。改动会进入下一次 Crossref 请求，自定义条件一并写进当次回执。旧检索结果保留原文。 |
 | 报告与导出 | 应用默认的文件格式以及是否附原始提问、采样依据；每次导出选择当前会话和已打开的项目 | 在报告页把当前会话导出为 Markdown 或纯文本，打开新文件检查。导出使用已保存的最近最多 16 轮，生成独立文件；原文中的书目信息与 DOI 随回复一起保留。 |
 | 项目记忆 | 主机标识和绝对工作目录共同确定范围；命名记忆保存在原有 SQLite 表 | 在两个不同目录保存同名记忆，按目录查询。撤回时以读到的版本为准，其他目录的值继续可用。 |
@@ -28,4 +29,4 @@
 
 文献检索和报告导出各自提供「恢复默认」按钮。重置只影响这一页之后的操作，以前的会话、书目和已导出文件仍可复查。
 
-后续若增加研究深度，应先让运行时记录每一轮问题、实际检索次数、停止原因，以及选入报告的来源。届时才有办法验证增加一轮研究带来了哪些新证据。
+迭代调研已经记录模型决策次数、工具调用次数和停止原因。下一阶段可用逐轮持久化的证据记录比较不同预算带来的新增来源。[运行边界与扩展顺序](iterations.md)

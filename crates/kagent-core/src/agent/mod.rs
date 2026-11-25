@@ -4,6 +4,7 @@ pub mod memory;
 pub mod node;
 pub mod reports;
 pub mod research;
+pub mod research_loop;
 mod runtime;
 pub mod workflow;
 pub use runtime::{respond, AgentServices};

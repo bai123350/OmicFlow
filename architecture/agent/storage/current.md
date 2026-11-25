@@ -8,7 +8,7 @@
 
 读取模型设置时还会按需增加 `desktop_model_catalog(selection TEXT PRIMARY KEY)`。每条 JSON 记录包含手动添加的供应商、模型 ID，以及自定义连接的规范化基础地址。「保存并使用模型」在同一事务内登记模型并更新 `chat_model_preference`。两个功能均启用后，会话库合计 12 张表。模型密钥单独存入 Windows 凭据管理器。[模型设置读写](../../../apps/desktop/src/models/picker.rs)
 
-科研设置使用按需建立的 `desktop_research_settings(section TEXT PRIMARY KEY, settings TEXT NOT NULL)`。`literature`、`report` 分别保存全应用的检索默认值与导出偏好。读取空表时使用工具自身默认值。会话、模型和科研设置均启用后，共有 13 张表。报告文件写入已打开的项目目录，命名记忆及其撤回沿用原表。[科研设置读写](../../../apps/desktop/src/storage/research_settings.rs)
+科研设置使用按需建立的 `desktop_research_settings(section TEXT PRIMARY KEY, settings TEXT NOT NULL)`。`agent` 保存应用默认的最大迭代次数，`literature`、`report` 分别保存检索默认值与导出偏好。缺少对应行时使用默认值。单次覆盖只随任务传入。本次实际轮数、上限、工具调用数和停止原因随会话回执的 `agent_run` 保存，旧回执可以缺少此字段。会话、模型和科研设置均启用后，共有 13 张表。[科研设置读写](../../../apps/desktop/src/storage/research_settings.rs) · [会话结构](../../../crates/kagent-core/src/chat.rs)
 
 服务器终端首次读取历史作业时会按需建立 `jobs_terminal_host` 索引，兼容既有 v5 数据库。终端按主机和辅助程序路径查找最近八个已启动或已有退出码的操作，以便找回轮询间隔内已经退出的 tmux 作业。
 
