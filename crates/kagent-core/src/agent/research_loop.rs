@@ -1,9 +1,7 @@
 //! Bounded decisions over public bibliographic metadata for one explicit user query.
 //! The tool port accepts only a page number. The user query and filters are bound by the caller.
 use serde::{Deserialize, Serialize};
-use std::future::Future;
-
-const SOURCE_LIMIT: usize = 20;
+use std::{collections::HashSet, future::Future, ops::RangeInclusive};
 
 #[cfg(test)]
 mod tests;
@@ -11,19 +9,19 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
-    pub max_iterations: u8,
+    pub max_iterations: u32,
 }
 
 impl Default for AgentSettings {
     fn default() -> Self {
-        Self { max_iterations: 6 }
+        Self { max_iterations: 10 }
     }
 }
 
 impl AgentSettings {
     pub fn validate(self) -> Result<Self, String> {
-        if !(1..=20).contains(&self.max_iterations) {
-            return Err("每次任务的最大迭代次数须为 1 至 20。".into());
+        if self.max_iterations == 0 {
+            return Err("每次任务的最大迭代次数须为正整数。".into());
         }
         Ok(self)
     }
@@ -42,9 +40,9 @@ pub enum StopReason {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct AgentRun {
-    pub iterations: u8,
-    pub max_iterations: u8,
-    pub tool_calls: u8,
+    pub iterations: u32,
+    pub max_iterations: u32,
+    pub tool_calls: u32,
     pub stop_reason: StopReason,
 }
 
@@ -99,7 +97,7 @@ pub trait ResearchTools: Sync {
         records: &[Citation],
         has_more: bool,
     ) -> impl Future<Output = Result<Decision, DecisionError>> + Send;
-    fn fetch(&self, page: u8) -> impl Future<Output = Result<Page, String>> + Send;
+    fn fetch(&self, page: u32) -> impl Future<Output = Result<Page, String>> + Send;
 }
 
 pub struct ResearchOutcome {
@@ -108,8 +106,8 @@ pub struct ResearchOutcome {
     pub source_urls: Vec<String>,
 }
 
-// The model protocol reserves square brackets for one-based, observed source IDs.
-fn cites_observed_sources(summary: &str, source_count: usize) -> bool {
+/// The model protocol reserves square brackets for one-based IDs in its source window.
+pub fn cites_sources_in(summary: &str, ids: RangeInclusive<usize>) -> bool {
     let mut remaining = summary;
     let mut cited = false;
     while let Some((before, reference)) = remaining.split_once('[') {
@@ -119,9 +117,7 @@ fn cites_observed_sources(summary: &str, source_count: usize) -> bool {
         if before.contains(']')
             || id.starts_with('0')
             || !id.bytes().all(|b| b.is_ascii_digit())
-            || !id
-                .parse::<usize>()
-                .is_ok_and(|n| (1..=source_count).contains(&n))
+            || !id.parse::<usize>().is_ok_and(|n| ids.contains(&n))
         {
             return false;
         }
@@ -143,6 +139,7 @@ pub async fn run_research(
         stop_reason: StopReason::LocalOnly,
     };
     let mut sources: Vec<Citation> = Vec::new();
+    let mut seen_dois = HashSet::new();
     let mut has_more = true;
     let (reason, message) = loop {
         if uses_model {
@@ -162,7 +159,7 @@ pub async fn run_research(
                             "模型未基于已取得的书目提供有效总结。".into(),
                         );
                     }
-                    if !cites_observed_sources(&summary, sources.len()) {
+                    if !cites_sources_in(&summary, 1..=sources.len()) {
                         break (
                             StopReason::ModelError,
                             "模型小结缺少有效来源引用，或引用了本次未取得的书目。".into(),
@@ -196,17 +193,11 @@ pub async fn run_research(
         };
         let previous_count = sources.len();
         for citation in page.records {
-            if !sources
-                .iter()
-                .any(|seen| seen.doi_url.eq_ignore_ascii_case(&citation.doi_url))
-            {
+            if seen_dois.insert(citation.doi_url.to_ascii_lowercase()) {
                 sources.push(citation);
-                if sources.len() == SOURCE_LIMIT {
-                    break;
-                }
             }
         }
-        has_more = page.has_more && sources.len() > previous_count && sources.len() < SOURCE_LIMIT;
+        has_more = page.has_more && sources.len() > previous_count;
         if sources.is_empty() {
             break (
                 StopReason::EvidenceExhausted,

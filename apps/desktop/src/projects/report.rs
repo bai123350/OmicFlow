@@ -5,7 +5,7 @@ use kagent_core::{
     chat::{Action, ChatTurn},
 };
 use serde::{Deserialize, Serialize};
-use std::{fmt::Write as _, io::Write, path::Path};
+use std::{collections::HashSet, fmt::Write as _, io::Write, path::Path};
 use tauri::State;
 
 const SECTION: &str = "report";
@@ -122,13 +122,18 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
         }
         // An iterative review can contain model-written text next to Crossref's source list.
+        let verified_sources = (markdown && turn.action == Action::LiteratureSearch).then(|| {
+            turn.source_urls
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>()
+        });
+        let legacy_local_list =
+            turn.mode == "local" && turn.agent_run.is_none() && turn.source_urls.is_empty();
         for line in turn.answer.lines() {
-            if markdown && turn.action == Action::LiteratureSearch {
+            if let Some(sources) = &verified_sources {
                 if let Some(url) = line.strip_prefix("DOI：").filter(|url| {
-                    let local_list = turn.mode == "local"
-                        && turn.agent_run.is_none()
-                        && turn.source_urls.is_empty();
-                    (local_list || turn.source_urls.iter().any(|source| source == url))
+                    (legacy_local_list || sources.contains(*url))
                         && url.strip_prefix("https://doi.org/").is_some_and(|suffix| {
                             !suffix.is_empty()
                                 && !suffix

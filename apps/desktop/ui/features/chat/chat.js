@@ -13,6 +13,7 @@
   const reviewBudget = dock.querySelector("#review-budget");
   const reviewLimit = dock.querySelector("#review-max-iterations");
   const reviewDefault = dock.querySelector("#review-default");
+  const reviewBudgetError = dock.querySelector("#review-budget-error");
   const runView = window.KagentRun;
   const literaturePrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?(检索文献|调研文献)\s*[:：]\s*/u;
   const send = dock.querySelector("#chat-send");
@@ -217,7 +218,11 @@
     reviewBudget.hidden = !review || !usesModel;
     reviewLimit.disabled = busy || reviewBudget.hidden;
     reviewLimit.setAttribute("aria-invalid", String(!reviewLimit.validity.valid));
-    dock.querySelector("#review-budget-error").hidden = reviewLimit.validity.valid;
+    reviewBudgetError.hidden = reviewLimit.validity.valid;
+    if (!reviewBudgetError.hidden) {
+      reviewBudgetError.textContent = reviewLimit.validity.rangeOverflow
+        ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
+    }
     const incomplete = searching && !question.value.slice(prefix[0].length).trim();
     literatureHint.hidden = !searching;
     literatureHint.textContent = review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :

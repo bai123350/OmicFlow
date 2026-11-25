@@ -144,7 +144,7 @@ async fn chat_send(
     model_selection: Option<ModelSelection>,
     project_path: Option<String>,
     session_id: Option<i64>,
-    max_iterations: Option<u8>,
+    max_iterations: Option<u32>,
     app: tauri::AppHandle,
     console: State<'_, local_console::LocalConsole>,
     store: State<'_, ChatStore>,

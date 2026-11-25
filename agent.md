@@ -74,7 +74,7 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 | 作业执行与恢复 | 核心定义 `JobBackend`、已落盘的启动意图、操作引用和回执。SQLite 原子领取作业后，通过 SSH 启动 tmux。恢复时凭原操作引用查询状态。[执行合同](crates/kagent-core/src/agent/execution.rs) · [SSH 实现](apps/desktop/src/servers/ssh.rs) |
 | 任务账本与依赖 | 会话答复、主机名单、有序步骤和每项操作一起提交。某一步所有目标主机均返回匹配的退出码 0 后，下一步才排队。失败会阻止后续步骤，结果未知时继续等待。[作业存储](apps/desktop/src/storage/jobs.rs) · [SQLite 脚本](apps/desktop/src/storage/sql/) |
 | 观察与验收 | Rust 按操作和字节偏移跟进两条输出流。`workflow::assess_workflow` 核对合同中每个“步骤、主机”的唯一回执、依赖顺序与退出码。桌面将结果和关键行送回对话框。[输出证据](apps/desktop/src/storage/evidence.rs) · [作业诊断](apps/desktop/src/agent/diagnosis.rs) |
-| 调研迭代 | 每次模型决策计一轮，默认最多 6 轮，可在「设置 → Agent 运行」调整为 1–20 轮，也可仅覆盖本次调研。共享核心决定是否再调用模型、何时交付已有 DOI，桌面发布进度并保存最终回执。[循环代码](crates/kagent-core/src/agent/research_loop.rs) · [开源对照与停止条件](architecture/agent/settings/iterations.md) |
+| 调研迭代 | 每次模型决策计一轮。初始上限为 10，在「设置 → Agent 运行」可自行填写正整数，也可在发送时仅覆盖本次调研。已收录的 DOI 沿用原编号，超过单轮模型请求容量时优先传入最新书目，完整来源随最终回执保存。[循环代码](crates/kagent-core/src/agent/research_loop.rs) · [开源对照与停止条件](architecture/agent/settings/iterations.md) |
 
 例如发送“在所有服务器的 /srv/experiment 先盘点实验文件，再汇总实验指标”。如果有两台远端通过预检，界面会出现四张按步骤编号的回执。Windows 本机承担文献调研。追问“任务状态”可看整批验收数，问“node-a 刚才为什么报错”可查该主机各步的本地证据。已领取作业若在 SSH 确认前失联，重开桌面后按原操作 ID 查询。应用崩溃恰好发生在领取和发送之间时，缺少可验证的远端回执，界面会保留待核对状态。按 ID 查询异步结果参考了 Ansible 的实现，整批门槛使用 SQLite 展开合同中的主机名单进行核对。[Ansible 异步作业查询](https://github.com/ansible/ansible/blob/v2.19.0/lib/ansible/modules/async_status.py#L133-L165) · [SQLite JSON 表函数](https://www.sqlite.org/json1.html#jeach)
 

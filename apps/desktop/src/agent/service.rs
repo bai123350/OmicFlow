@@ -22,7 +22,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub struct DesktopAgent<'a> {
-    pub max_iterations: Option<u8>,
+    pub max_iterations: Option<u32>,
     pub progress: Option<&'a (dyn Fn(&AgentRun, Phase) + Sync)>,
     pub store: &'a ChatStore,
     pub fleet: &'a FleetMonitor,

@@ -58,11 +58,13 @@ function mockTransport() {
   const transcripts = new Map();
   window.shellCalls = [];
   const defaultPreferences = {
-    agent:{max_iterations:6},
+    agent:{max_iterations:10},
     literature:{rows:5, sort:"relevance", work_type:"all", from_year:null, to_year:null},
     report:{format:"markdown", include_questions:true, include_evidence:true},
   };
   const preferences = structuredClone(defaultPreferences);
+  // A setting saved before the factory default changed remains the active budget.
+  if (firstRun) preferences.agent = {max_iterations:6};
   window.researchCalls = [];
   const eventHandlers = new Map();
   window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
@@ -75,11 +77,12 @@ function mockTransport() {
       return Promise.resolve();
     }
     for (const section of Object.keys(preferences)) {
-      if (name === "get_" + section + "_settings") return Promise.resolve({...preferences[section]});
+      const meta = section === "agent" ? {default_max_iterations:defaultPreferences.agent.max_iterations} : {};
+      if (name === "get_" + section + "_settings") return Promise.resolve({...preferences[section], ...meta});
       if (name === "save_" + section + "_settings") {
         window.researchCalls.push({name, ...args});
         preferences[section] = {...args.settings};
-        return Promise.resolve({...preferences[section]});
+        return Promise.resolve({...preferences[section], ...meta});
       }
     }
     if (name === "export_session_report") {
@@ -749,16 +752,18 @@ async function checkFirstRun() {
   const sendBox = sel("#chat-send").getBoundingClientRect();
   check(sendBox.height > 0 && sendBox.bottom <= innerHeight && limit.getBoundingClientRect().width > 0,
     "the override and send controls remain visible at the current window size");
-  setLimit("21");
-  check(sel("#chat-send").disabled, "a draft with an invalid override cannot start");
-  setLimit("9");
+  for (const invalid of ["0", "2.5", "4294967296"]) {
+    setLimit(invalid);
+    check(sel("#chat-send").disabled && !sel("#review-budget-error").hidden, "a draft with an invalid override cannot start");
+  }
+  setLimit("32");
   sel("#chat-send").click();
   const first = window.chatRequests.shift();
-  check(first.maxIterations === 9 && limit.disabled, "capture and lock the per-run budget");
+  check(first.maxIterations === 32 && limit.disabled, "capture and lock a per-run budget above 20");
   first.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
   sel("#chat-send").click();
   const retry = window.chatRequests.shift();
-  check(retry.requestId === first.requestId && retry.maxIterations === 9, "retry an identical request with the same snapshot");
+  check(retry.requestId === first.requestId && retry.maxIterations === 32, "retry an identical request with the same snapshot");
   retry.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
   setLimit("8"); sel("#chat-send").click();
   const review = window.chatRequests.shift();
@@ -890,16 +895,20 @@ async function checkResearchSettings() {
   document.querySelector('[data-library="settings"]').click();
   type("settings-search", "迭代");
   document.querySelector('#settings-search-results [data-result-tab="agent"]').click(); await settle();
-  expect(el("agent-iterations").value === "6", "read the default research budget from Rust");
-  for (const value of ["0", "21", "1.5"]) {
+  expect(el("agent-iterations").value === "6", "preserve the existing user's saved budget");
+  for (const value of ["", "0", "-1", "4294967296", "1.5"]) {
     type("agent-iterations", value); el("agent-save").click(); await settle();
   }
   expect(!window.researchCalls.some(c => c.name === "save_agent_settings"), "reject invalid decision limits");
-  document.querySelector('[data-agent-budget="12"]').click();
+  document.querySelector('[data-agent-budget="10"]').click();
+  expect(el("agent-iterations").value === "10", "a preset fills the editable budget");
+  type("agent-iterations", "4294967295");
   el("agent-save").click(); await settle();
-  expect(window.researchCalls.at(-1)?.settings?.max_iterations === 12, "save the chosen budget through agent settings");
+  expect(window.researchCalls.at(-1)?.settings?.max_iterations === 4294967295 &&
+    el("review-max-iterations").placeholder === "4294967295", "save a custom budget above 20 and show it in the composer");
   el("agent-reset").click(); await settle();
-  expect(el("agent-iterations").value === "6", "restore the default research budget");
+  expect(el("agent-iterations").value === "10" && el("review-max-iterations").placeholder === "10",
+    "restore the current research default in settings and composer");
   type("settings-search", "年份");
   const result = document.querySelector('#settings-search-results [data-result-tab="literature"]');
   expect(result, "search settings by the publication year parameter");

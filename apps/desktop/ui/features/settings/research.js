@@ -112,6 +112,7 @@
   }
   for (const input of [fromYear, toYear]) input.addEventListener("input", checkYears);
   const iterations = get("agent-iterations");
+  const standard = get("agent-standard");
   const presets = [...get("agent-form").querySelectorAll("[data-agent-budget]")];
   function showBudget() {
     for (const preset of presets) {
@@ -120,6 +121,8 @@
   }
   const agent = setupForm("agent", () => ({max_iterations:iterations.valueAsNumber}), settings => {
     iterations.value = settings.max_iterations;
+    standard.dataset.agentBudget = String(settings.default_max_iterations);
+    standard.querySelector("small").textContent = settings.default_max_iterations + " 轮";
     showBudget();
     document.dispatchEvent(new CustomEvent("kagent:agent-settings", {detail:settings}));
   });

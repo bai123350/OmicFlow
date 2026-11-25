@@ -5,9 +5,9 @@ use std::{collections::VecDeque, sync::Mutex};
 struct Script {
     decisions: Mutex<VecDeque<Result<Decision, String>>>,
     pages: Mutex<VecDeque<Result<Page, String>>>,
-    observations: Mutex<Vec<(u8, usize, bool)>>,
-    fetches: Mutex<Vec<u8>>,
-    progress: Mutex<Vec<(u8, u8, String)>>,
+    observations: Mutex<Vec<(u32, usize, bool)>>,
+    fetches: Mutex<Vec<u32>>,
+    progress: Mutex<Vec<(u32, u32, String)>>,
 }
 
 impl ResearchTools for Script {
@@ -43,7 +43,7 @@ impl ResearchTools for Script {
                 message,
             })
     }
-    async fn fetch(&self, page: u8) -> Result<Page, String> {
+    async fn fetch(&self, page: u32) -> Result<Page, String> {
         self.fetches.lock().unwrap().push(page);
         self.pages
             .lock()
@@ -53,7 +53,7 @@ impl ResearchTools for Script {
     }
 }
 
-fn page(ids: &[u8], has_more: bool) -> Result<Page, String> {
+fn page(ids: &[u32], has_more: bool) -> Result<Page, String> {
     Ok(Page {
         records: ids
             .iter()
@@ -73,6 +73,38 @@ fn script(decisions: Vec<Result<Decision, String>>, pages: Vec<Result<Page, Stri
         decisions: Mutex::new(decisions.into()),
         pages: Mutex::new(pages.into()),
         ..Script::default()
+    }
+}
+
+#[tokio::test]
+async fn continues_collecting_sources_until_the_configured_budget_runs_out() {
+    let limit = 300;
+    let decisions = (0..limit).map(|_| Ok(Decision::ReadNext {})).collect();
+    let pages = (0..limit).map(|id| page(&[id, id + 1], true)).collect();
+    let tools = script(decisions, pages);
+    let outcome = run_research(
+        &tools,
+        AgentSettings {
+            max_iterations: limit,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.run.stop_reason, StopReason::IterationLimit);
+    assert_eq!(outcome.run.iterations, limit);
+    assert_eq!(outcome.run.tool_calls, limit);
+    assert_eq!(tools.fetches.lock().unwrap().last(), Some(&(limit - 1)));
+    assert_eq!(outcome.source_urls.len(), 301);
+    assert!(outcome.answer.contains("[301] 题名 300"));
+}
+
+#[test]
+fn budget_wire_format_rejects_nonpositive_or_unrepresentable_counts() {
+    for input in ["0", "-1", "2.5", "4294967296", "null"] {
+        let settings =
+            serde_json::from_str::<AgentSettings>(&format!(r#"{{"max_iterations":{input}}}"#));
+        assert!(settings.map_or(true, |s| s.validate().is_err()), "{input}");
     }
 }
 

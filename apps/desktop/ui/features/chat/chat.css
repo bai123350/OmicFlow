@@ -153,7 +153,7 @@
 #chat-question::placeholder { color: #a5a3b0; }
 #literature-hint { padding-inline: 4px; color: var(--dim); font-size: 12px; }
 #review-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-inline: 4px; font-size: 12px; }
-#review-budget input { width: 5em; padding: 2px 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; color: var(--text); }
+#review-budget input { width: 14ch; padding: 2px 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; color: var(--text); }
 #review-budget span { color: var(--dim); }
 #review-budget #review-budget-error { color: var(--amber); }
 .composer-toolbar { position: relative; display: flex; align-items: center; gap: 9px; min-width: 0; }

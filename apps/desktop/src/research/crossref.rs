@@ -17,7 +17,7 @@ pub(crate) async fn search(query: &str, settings: &LiteratureSettings) -> Result
 pub(super) async fn search_page(
     query: &str,
     settings: &LiteratureSettings,
-    page: u8,
+    page: u32,
 ) -> Result<Page, String> {
     let client = client_builder()
         .https_only(true)
@@ -42,7 +42,7 @@ async fn page_at(
     endpoint: &str,
     query: &str,
     settings: &LiteratureSettings,
-    page: u8,
+    page: u32,
 ) -> Result<Page, String> {
     let mut request = client.get(endpoint).query(&[
         ("query.bibliographic", query),
@@ -50,7 +50,7 @@ async fn page_at(
         ("select", FIELDS),
     ]);
     if page > 0 {
-        request = request.query(&[("offset", u16::from(page) * u16::from(settings.rows))]);
+        request = request.query(&[("offset", u64::from(page) * u64::from(settings.rows))]);
     }
     if settings.sort == SortOrder::Newest {
         request = request.query(&[("sort", "published"), ("order", "desc")]);
@@ -196,7 +196,7 @@ fn citation_details(item: &Value) -> String {
     fields.join(" · ")
 }
 
-fn parse_results(response: &Value, rows: u8, page: u8) -> Result<Page, String> {
+fn parse_results(response: &Value, rows: u8, page: u32) -> Result<Page, String> {
     if response["status"] != "ok" || response["message-type"] != "work-list" {
         return Err("Crossref 未返回有效的书目列表".into());
     }
@@ -422,13 +422,17 @@ mod tests {
     async fn additional_pages_keep_query_and_apply_offset_and_detect_end() {
         let client = client_builder().no_proxy().build().unwrap();
         let settings = LiteratureSettings {
-            rows: 1,
+            rows: 2,
             ..Default::default()
         };
-        let mut body = works(json!([{"DOI":"10.1234/new","title":["下一页"]}]));
-        body["message"]["total-results"] = json!(2);
+        let mut body = works(json!([
+            {"DOI":"10.1234/new","title":["下一页"]},
+            {"DOI":"10.1234/other","title":["另一条"]}
+        ]));
+        // Exercise multiplication and the end-of-page check beyond a 32-bit offset.
+        body["message"]["total-results"] = json!(8_589_934_592_u64);
         let (endpoint, witness) = mock(200, body.to_string());
-        let page = page_at(&client, &endpoint, "a b", &settings, 1)
+        let page = page_at(&client, &endpoint, "a b", &settings, u32::MAX)
             .await
             .unwrap();
         assert!(!page.has_more);
@@ -440,6 +444,6 @@ mod tests {
             .unwrap();
         let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(params["query.bibliographic"], "a b");
-        assert_eq!(params["offset"], "1");
+        assert_eq!(params["offset"], "8589934590");
     }
 }
