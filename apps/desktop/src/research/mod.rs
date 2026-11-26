@@ -1,6 +1,7 @@
 mod crossref;
 pub(crate) mod doi;
 pub(crate) mod local;
+pub(crate) mod paper_skills;
 pub(crate) mod preferences;
 pub(crate) mod pubmed;
 pub(crate) mod review;

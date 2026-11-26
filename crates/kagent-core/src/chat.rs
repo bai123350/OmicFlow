@@ -299,11 +299,38 @@ impl Conversation {
         question: &str,
         outcome: crate::agent::research_loop::ResearchOutcome,
     ) -> ChatTurn {
+        self.record_review(
+            Action::LiteratureSearch,
+            request_id,
+            binding,
+            question,
+            outcome,
+        )
+    }
+
+    pub fn record_paper_reading(
+        &mut self,
+        request_id: &str,
+        binding: String,
+        question: &str,
+        outcome: crate::agent::research_loop::ResearchOutcome,
+    ) -> ChatTurn {
+        self.record_review(Action::Research, request_id, binding, question, outcome)
+    }
+
+    fn record_review(
+        &mut self,
+        action: Action,
+        request_id: &str,
+        binding: String,
+        question: &str,
+        outcome: crate::agent::research_loop::ResearchOutcome,
+    ) -> ChatTurn {
         self.review_bindings.insert(request_id.to_owned(), binding);
         self.remember(ChatTurn {
             source_urls: outcome.source_urls,
             request_id: Some(request_id.to_owned()),
-            action: Action::LiteratureSearch,
+            action,
             user: question.to_owned(),
             answer: outcome.answer,
             mode: if outcome.run.iterations > 0 {
@@ -410,6 +437,7 @@ impl Conversation {
                     && crate::agent::reports::parse(&t.user).is_none()
                     && crate::agent::reports::parse_export(&t.user).is_none()
                     && crate::agent::research::parse(&t.user).is_none()
+                    && crate::agent::research::paper_command(&t.user).is_none()
             })
             .take(3)
             .map(|t| {

@@ -8,6 +8,70 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn paper_commands_validate_input_before_any_external_work() {
+    use crate::models::{picker::ModelPicker, ModelSelection};
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    let selected = ModelPicker::default()
+        .select(&store, ModelSelection::local())
+        .await
+        .unwrap();
+    let console = crate::servers::local_console::LocalConsole::default();
+    let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        projects: &crate::projects::ProjectStore::new(temp.path().into()),
+        session_id: None,
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        model_selection: Some(&selected),
+        console: crate::servers::local_console::Scope {
+            console: &console,
+            project: None,
+        },
+    };
+    for (input, diagnostic) in [
+        ("论文精读：", "粘贴"),
+        ("方法审读：https://example.invalid/paper", "粘贴"),
+        ("论文对读：试验 A 发现差异。\n---\n", "两篇"),
+        (
+            "论文对读：来源 A 有 7 例。\r\n --- \r\n来源 B 总计 3 例。",
+            "选择已配置的模型",
+        ),
+        (
+            "方法审读：论文讨论了在本机运行实验和在 /srv/exp 汇总实验指标。",
+            "选择已配置的模型",
+        ),
+        ("PubMed检索：", "PubMed"),
+        ("PubMed摘要：paper", "PMID"),
+    ] {
+        let err = respond(&agent, input, Some(REQUEST_ID)).await.unwrap_err();
+        assert!(err.contains(diagnostic), "{input} -> {err}");
+    }
+    let long = "a".repeat(16385);
+    assert!(
+        respond(&agent, &format!("论文精读：{long}"), Some(REQUEST_ID))
+            .await
+            .unwrap_err()
+            .contains("16 KiB")
+    );
+    assert!(respond(&agent, &long, Some(REQUEST_ID))
+        .await
+        .unwrap_err()
+        .contains("4096"));
+    assert!(store.load().await.unwrap().1.history().is_empty());
+    let events = serde_json::to_value(console.snapshot(None)).unwrap();
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert!(events
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["source"] == "research" && e["state"] == "failed"));
+    assert!(store.jobs(false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn chat_controls_and_trace_reopen_the_same_plan_without_dispatching() {
     let temp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(temp.path().into());

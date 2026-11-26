@@ -1,5 +1,27 @@
 //! Local research actions are parsed independently from remote work requests.
 #[derive(Debug, PartialEq, Eq)]
+pub enum PaperCommand<'a> {
+    PubMedSearch(&'a str),
+    PubMedAbstract(&'a str),
+    Read { command: &'a str, material: &'a str },
+}
+
+/// Everything following the first command delimiter is user-supplied material.
+pub fn paper_command(question: &str) -> Option<PaperCommand<'_>> {
+    let (command, argument) = question.trim().split_once(['：', ':'])?;
+    let command = command.trim_end();
+    let material = argument.trim();
+    match command {
+        "PubMed检索" => Some(PaperCommand::PubMedSearch(material)),
+        "PubMed摘要" => Some(PaperCommand::PubMedAbstract(material)),
+        "论文精读" | "方法审读" | "论文对读" => {
+            Some(PaperCommand::Read { command, material })
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum LocalResearch {
     Catalog(String),
     LiteratureSearch(String),

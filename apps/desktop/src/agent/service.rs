@@ -35,6 +35,7 @@ pub struct DesktopAgent<'a> {
     pub console: crate::servers::local_console::Scope<'a>,
 }
 
+mod papers;
 #[cfg(test)]
 mod tests;
 
@@ -64,6 +65,11 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
+        if let Some(command) = research::paper_command(question) {
+            return papers::handle(self, question, request_id, command)
+                .await
+                .map(Some);
+        }
         if let Some(LocalResearch::LiteratureReview(query)) = research::parse(question) {
             let id = request_id.ok_or("迭代调研需要有效的请求编号，请刷新对话后重新发送。")?;
             return review::handle(self, id, question, &query).await.map(Some);

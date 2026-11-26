@@ -91,6 +91,20 @@ pub async fn respond(
     question: &str,
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
+    if let Some(command) = super::research::paper_command(question) {
+        let question = question.trim();
+        if let super::research::PaperCommand::Read { material, .. } = command {
+            if material.len() > 16 * 1024 || question.len() > 16 * 1024 + 64 {
+                return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
+            }
+        } else {
+            validate_question(question)?;
+        }
+        return services
+            .local_research(question, request_id.filter(|id| valid_id(id)))
+            .await?
+            .ok_or_else(|| "当前客户端未接入此论文工具。".into());
+    }
     let question = validate_question(question)?;
     if let Some(target) = super::reports::parse_export(question) {
         let task = match target? {

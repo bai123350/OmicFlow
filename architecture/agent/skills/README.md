@@ -1,6 +1,8 @@
 # Kagent 科研技能设计
 
-技能把可重复的科研方法写成模型能按需查阅的步骤，例如怎样从一个研究问题提炼检索词、如何在结果中保留 DOI。桌面工作台侧栏会发现当前项目 `.agents/skills/<名称>/SKILL.md` 对应的包，按目录名显示清单。技能正文加载和 Agent 执行属于后续阶段。当前科研指令仍由 Rust 解析并调用文献检索、实验指标汇总等工具。[项目发现](../../../apps/desktop/src/projects/extensions.rs) · [桌面工具接入](../../../apps/desktop/src/agent/service.rs)
+桌面端内置「论文精读」「方法审读」「论文对读」。每项技能都以独立的 `SKILL.md` 随应用编译。侧栏展示名称和用途；用户选择后，客户端将指令填入草稿。发送时，Rust 解析指令、检查材料，再将选中技能的说明和材料交给当前模型，并保存解读结果。对读使用独占一行的 `---` 分隔两份材料。[技能包](../../../apps/desktop/skills/) · [内置技能注册表](../../../apps/desktop/src/research/paper_skills.rs) · [桌面执行入口](../../../apps/desktop/src/agent/service/papers.rs)
+
+工作台也会按名称列出当前项目 `.agents/skills/<名称>/SKILL.md` 中的其他技能包。下面的设计描述后续对自定义包的发现、加载和执行。[项目发现](../../../apps/desktop/src/projects/extensions.rs)
 
 ## 从发现到执行
 
