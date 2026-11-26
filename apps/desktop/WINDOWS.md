@@ -1,10 +1,24 @@
-# OmicFlow 0.8.0 桌面版快速开始
+# OmicFlow 0.9.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
 ## 本机先做一次调研
 
 在对话框发送 `检索文献：graph neural networks` 可通过 Crossref 查找公开书目和 DOI。在「设置 → 模型与服务」选好模型后，可用 `调研文献：graph neural networks` 做多轮检索。Windows 本机还可以用「整理此项目文献」盘点项目文件。联网书目检索需要能访问 Crossref。
+
+## 通过 PubMed 找论文并审读
+
+打开项目，在侧栏「MCP」选择 PubMed 检索或摘要，补全草稿后发送。可以用 `PubMed检索：forecasting accuracy` 查找最多五条记录，用 `PubMed摘要：33241247` 读取一篇的题名和摘要，点击 PMID 回到 PubMed 原始记录。部分记录没有摘要。联网访问 Anthropic 托管的 PubMed MCP 即可检索，无需配置模型或 NCBI 密钥。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed)
+
+要解读结果，在「设置 → 模型与服务」选好模型，从侧栏「Skills」选择技能，再把摘要、方法段或结果段粘贴到草稿。每次可提交最多 16 KiB 的 UTF-8 文本，长文可按章节分次发送。发送后，所选模型会收到该技能的说明和本次粘贴的材料。
+
+| 技能 | 适用材料和结果 |
+|---|---|
+| 论文精读 | 给出一篇论文的摘要或正文，梳理研究问题、关键结果和支持结论的原文。 |
+| 方法审读 | 给出研究设计、方法或统计段落，核对对照、偏倚、不确定性和复核所需信息。 |
+| 论文对读 | 给出两篇论文的材料，中间用单独一行 `---` 分开，对照研究条件、结果和证据来源。 |
+
+桌面端内置这些入口。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`，可以用于支持相应格式的其他工具。
 
 ## 连接 Linux 服务器
 
@@ -52,7 +66,7 @@ node-b /srv/experiments/candidate
 
 ## 比较两台服务器的实验指标
 
-将 0.8.0 包内 `remote/` 的四个 Python 脚本一并更新到两台服务器。在每个实验目录中准备指标文件 `metrics.csv`、划分文件 `split.csv` 和清单 `experiment.json`。第 2 版清单记录本机这两个 CSV 各自的 SHA-256。指标作业会在同一 tmux 中读取文件并核对摘要。
+将包内 `remote/` 的四个 Python 脚本一并更新到两台服务器。在每个实验目录中准备指标文件 `metrics.csv`、划分文件 `split.csv` 和清单 `experiment.json`。第 2 版清单记录本机这两个 CSV 各自的 SHA-256。指标作业会在同一 tmux 中读取文件并核对摘要。
 
 想从头试一次，可以在两台 Linux 节点分别运行下面这段命令。第一台保留首行的 `A`，第二台改为 `B`。脚本用 Python 标准库在当前账号的家目录下新建演示目录，打印其绝对路径。
 
@@ -184,4 +198,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.8.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.9.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
