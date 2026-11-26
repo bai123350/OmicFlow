@@ -73,17 +73,44 @@ impl ChatStore {
     where
         T: Serialize + Send + 'static,
     {
-        self.run(move |conn| {
-            let value = serde_json::to_string(&value).map_err(|e| e.to_string())?;
-            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
-            conn.execute(
-                "INSERT INTO desktop_research_settings(section,settings) VALUES(?1,?2)
-                ON CONFLICT(section) DO UPDATE SET settings=excluded.settings",
-                [section, &value],
-            )
-            .map_err(|e| format!("保存科研设置失败：{e}"))?;
-            Ok(())
+        self.run(move |conn| write(&conn, section, &value)).await
+    }
+
+    /// Update a single part of a section without overwriting a concurrent edit.
+    pub(crate) async fn update_research_setting<T>(
+        &self,
+        section: &'static str,
+        update: impl FnOnce(&mut T) + Send + 'static,
+    ) -> Result<T, String>
+    where
+        T: DeserializeOwned + Default + Serialize + Send + 'static,
+    {
+        self.run(move |mut conn| {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let mut settings = read(&tx, section)?;
+            update(&mut settings);
+            write(&tx, section, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(settings)
         })
         .await
     }
+}
+
+fn write<T: Serialize>(
+    conn: &rusqlite::Connection,
+    section: &str,
+    value: &T,
+) -> Result<(), String> {
+    let value = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO desktop_research_settings(section,settings) VALUES(?1,?2)
+         ON CONFLICT(section) DO UPDATE SET settings=excluded.settings",
+        [section, &value],
+    )
+    .map_err(|e| format!("保存科研设置失败：{e}"))?;
+    Ok(())
 }

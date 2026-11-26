@@ -245,6 +245,8 @@ fn main() {
             projects::project_open,
             projects::project_list,
             projects::extensions::project_extensions,
+            research::extensions::read_extension_preferences,
+            research::extensions::set_extension_enabled,
             projects::picker::select_project_folder,
             terminal_snapshot,
             local_console::local_console_snapshot,
