@@ -9,7 +9,10 @@ const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
 async fn paper_commands_validate_input_before_any_external_work() {
-    use crate::models::{picker::ModelPicker, ModelSelection};
+    use crate::{
+        models::{picker::ModelPicker, ModelSelection},
+        research::extensions::ExtensionPreferences,
+    };
     let temp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(temp.path().into());
     let selected = ModelPicker::default()
@@ -60,6 +63,42 @@ async fn paper_commands_validate_input_before_any_external_work() {
         .await
         .unwrap_err()
         .contains("4096"));
+    for (id, requests) in [
+        (
+            "paper-close-reading",
+            [
+                "论文精读：作者比较了误差。",
+                "请帮我精读这篇论文：作者比较了误差。",
+            ],
+        ),
+        (
+            "paper-methods-review",
+            [
+                "方法审读：作者比较了误差。",
+                "请帮我审查这篇论文的方法：作者比较了误差。",
+            ],
+        ),
+        (
+            "paper-comparison",
+            [
+                "论文对读：材料甲\n---\n材料乙",
+                "请比较下面两篇论文：材料甲\n---\n材料乙",
+            ],
+        ),
+        (
+            "pubmed",
+            ["PubMed检索：commute", "请读取 PMID 33241247 的摘要"],
+        ),
+    ] {
+        ExtensionPreferences::set(&store, id, false).await.unwrap();
+        for request in requests {
+            let error = respond(&agent, request, Some(REQUEST_ID))
+                .await
+                .unwrap_err();
+            assert!(error.contains("已关闭"), "{request} -> {error}");
+        }
+        ExtensionPreferences::set(&store, id, true).await.unwrap();
+    }
     assert!(store.load().await.unwrap().1.history().is_empty());
     let events = serde_json::to_value(console.snapshot(None)).unwrap();
     assert_eq!(events.as_array().unwrap().len(), 2);

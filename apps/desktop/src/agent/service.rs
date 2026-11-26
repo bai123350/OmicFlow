@@ -13,9 +13,9 @@ use kagent_core::{
         research::{self, LocalResearch},
         research_loop::{AgentRun, Phase},
         workflow::WorkflowPlan,
-        AgentServices,
+        AgentServices, ChatProposal,
     },
-    chat::{ChatTurn, Conversation, Plan},
+    chat::{Action, ChatTurn, Conversation},
     monitor::{FleetMonitor, HostStatus},
 };
 use serde_json::Value;
@@ -65,7 +65,9 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
-        if let Some(command) = research::paper_command(question) {
+        if let Some(command) =
+            research::paper_command(question).or_else(|| research::natural_paper_command(question))
+        {
             return papers::handle(self, question, request_id, command)
                 .await
                 .map(Some);
@@ -169,17 +171,82 @@ impl AgentServices for DesktopAgent<'_> {
         &self,
         question: &str,
         context: Value,
-    ) -> Result<Option<(Plan, AgentRun)>, String> {
+        conversation: &Conversation,
+        revision: i64,
+        request_id: Option<&str>,
+    ) -> Result<Option<ChatProposal>, String> {
+        use crate::research::{extensions::ExtensionPreferences, paper_skills::PAPER_SKILLS};
+        if models::contains_provider_key(question) {
+            return Err("输入包含模型凭据，请移除后再发送。".into());
+        }
         let selected = self.store.model_for_turn(self.model_selection).await?;
         if selected.provider == models::catalog::ModelProvider::Local {
             return Ok(None);
         }
-        let context = memory::augment_context(question, context, self.store).await?;
+        let mut context = memory::augment_context(question, context, self.store).await?;
+        let preferences = ExtensionPreferences::load(self.store).await?;
+        let scoped = kagent_core::agent::memory::is_scoped_discussion(question);
+        let mut extensions = Vec::new();
+        let allowed: Vec<_> = PAPER_SKILLS
+            .iter()
+            .filter(|s| !scoped && preferences.enabled(s.name))
+            .collect();
+        for skill in &allowed {
+            extensions.push(serde_json::json!({"type":"skill","name":skill.name,"title":skill.title,"description":skill.description}));
+        }
+        if !scoped && preferences.enabled("pubmed") {
+            extensions.push(serde_json::json!({"type":"mcp","name":"pubmed","description":"在 PubMed 查书目或按 PMID 读取摘要；可直接用中文提出查询。"}));
+        }
+        let material = papers::model_material(question, conversation, self.console.project);
+        context["research_extensions"] = extensions.into();
+        context["paper_available"] = (material.is_some() && !allowed.is_empty()).into();
+        if let Some(id) = request_id {
+            if conversation
+                .history()
+                .iter()
+                .chain(conversation.latest_task())
+                .any(|t| t.request_id.as_deref() == Some(id) && t.action == Action::Research)
+            {
+                for skill in &allowed {
+                    if let Ok(Some(turn)) = conversation.cached_review(
+                        id,
+                        &papers::binding(self, skill, &selected),
+                        question,
+                    ) {
+                        return Ok(Some(ChatProposal::Research(turn)));
+                    }
+                }
+                return Err("原请求的论文技能、项目或模型已变化，请重新发起。".into());
+            }
+        }
         let run = AgentRun::single_decision(super::settings::load(self.store).await?);
-        Ok(models::propose(question, context, &selected, || {
+        // Only the user's request reaches the selection call. The chosen reader
+        // gets the complete excerpt after we recheck its settings and binding.
+        let prompt = research::pasted_paper_request(question).map_or(question, |(head, _)| head);
+        let decision = models::propose(prompt, context, &selected, || {
             self.report_progress(&run, Phase::Thinking)
         })
-        .await?
-        .map(|plan| (plan, run)))
+        .await?;
+        Ok(match decision {
+            None => None,
+            Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
+            Some(models::ChatDecision::ReadPaper(name)) => {
+                let skill = allowed
+                    .into_iter()
+                    .find(|s| s.name == name)
+                    .ok_or("模型选择了未启用或未知的论文技能。")?;
+                let material = material.ok_or("请粘贴论文原文或摘要，再发送阅读请求。")?;
+                let turn = papers::read(
+                    self,
+                    question,
+                    request_id,
+                    skill,
+                    material,
+                    Some((revision, &selected)),
+                )
+                .await?;
+                Some(ChatProposal::Research(turn))
+            }
+        })
     }
 }

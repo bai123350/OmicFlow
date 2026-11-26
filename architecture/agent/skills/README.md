@@ -1,6 +1,6 @@
 # Kagent 科研技能设计
 
-桌面端内置「论文精读」「方法审读」「论文对读」。每项技能都以独立的 `SKILL.md` 随应用编译。侧栏展示名称和用途；用户选择后，客户端将指令填入草稿。发送时，Rust 解析指令、检查材料，再将选中技能的说明和材料交给当前模型，并保存解读结果。对读使用独占一行的 `---` 分隔两份材料。[技能包](../../../apps/desktop/skills/) · [内置技能注册表](../../../apps/desktop/src/research/paper_skills.rs) · [桌面执行入口](../../../apps/desktop/src/agent/service/papers.rs)
+桌面端内置「论文精读」「方法审读」「论文对读」。每项技能都以独立的 `SKILL.md` 随应用编译，默认供 Agent 按阅读意图调用。用户可在「设置 → Skills」逐项关闭或恢复，也可从侧栏选择一项启用的技能填入草稿。执行前，Rust 核对技能开关及材料，再把所选技能的说明和材料交给当前模型。对读使用独占一行的 `---` 分隔两份材料。[技能包](../../../apps/desktop/skills/) · [内置技能注册表](../../../apps/desktop/src/research/paper_skills.rs) · [桌面执行入口](../../../apps/desktop/src/agent/service/papers.rs)
 
 工作台也会按名称列出当前项目 `.agents/skills/<名称>/SKILL.md` 中的其他技能包。下面的设计描述后续对自定义包的发现、加载和执行。[项目发现](../../../apps/desktop/src/projects/extensions.rs)
 

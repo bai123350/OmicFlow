@@ -12,4 +12,4 @@ pub mod research;
 pub mod research_loop;
 mod runtime;
 pub mod workflow;
-pub use runtime::{respond, AgentServices};
+pub use runtime::{respond, AgentServices, ChatProposal};

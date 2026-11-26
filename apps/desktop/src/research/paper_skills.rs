@@ -1,3 +1,4 @@
+#[cfg(test)]
 use kagent_core::agent::research::{paper_command, PaperCommand};
 use serde::Serialize;
 
@@ -35,6 +36,7 @@ pub(crate) static PAPER_SKILLS: &[PaperSkill] = &[
     },
 ];
 
+#[cfg(test)]
 pub(crate) fn parse(question: &str) -> Option<(&'static PaperSkill, &str)> {
     let PaperCommand::Read { command, material } = paper_command(question)? else {
         return None;

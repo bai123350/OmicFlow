@@ -1,16 +1,20 @@
 use super::DesktopAgent;
 use crate::{
     agent::settings,
-    models::{self, catalog::ModelProvider},
-    research::{paper_skills, pubmed},
+    models::{self, catalog::ModelProvider, ModelSelection},
+    research::{
+        extensions::ExtensionPreferences,
+        paper_skills::{PaperSkill, PAPER_SKILLS},
+        pubmed,
+    },
     servers::local_console::Source,
 };
 use kagent_core::{
     agent::{
-        research::PaperCommand,
+        research::{self, PaperCommand},
         research_loop::{AgentRun, Phase, ResearchOutcome},
     },
-    chat::ChatTurn,
+    chat::{ChatTurn, Conversation},
 };
 use serde_json::json;
 
@@ -51,14 +55,28 @@ pub(super) async fn handle(
         return Err("输入包含模型凭据，请移除后再发送。".into());
     }
     match command {
-        PaperCommand::Read { .. } => read(agent, question, request_id).await,
+        PaperCommand::Read { command, material } => {
+            let skill = PAPER_SKILLS
+                .iter()
+                .find(|s| s.command == command)
+                .ok_or("未找到对应的内置论文技能。")?;
+            read(agent, question, request_id, skill, material, None).await
+        }
         PaperCommand::PubMedSearch(query) => {
-            fetch_pubmed(agent, question, "PubMed · 检索书目", pubmed::search(query)).await
+            fetch_pubmed(
+                agent,
+                question,
+                request_id,
+                "PubMed · 检索书目",
+                pubmed::search(query),
+            )
+            .await
         }
         PaperCommand::PubMedAbstract(pmid) => {
             fetch_pubmed(
                 agent,
                 question,
+                request_id,
                 "PubMed · 读取摘要",
                 pubmed::abstract_by_pmid(pmid),
             )
@@ -67,12 +85,75 @@ pub(super) async fn handle(
     }
 }
 
-async fn read(
+pub(super) fn model_material<'a>(
+    question: &'a str,
+    chat: &'a Conversation,
+    project: Option<&str>,
+) -> Option<&'a str> {
+    if let Some((_, body)) = research::pasted_paper_request(question) {
+        return has_excerpt(body).then_some(body);
+    }
+    research::refers_to_paper(question)
+        .then(|| chat.paper_source(project))
+        .flatten()
+}
+
+pub(super) fn binding(
+    agent: &DesktopAgent<'_>,
+    skill: &PaperSkill,
+    selected: &ModelSelection,
+) -> String {
+    json!([skill.name, agent.console.project, selected]).to_string()
+}
+
+pub(super) async fn read(
     agent: &DesktopAgent<'_>,
     question: &str,
     request_id: Option<&str>,
+    skill: &PaperSkill,
+    supplied: &str,
+    planned: Option<(i64, &ModelSelection)>,
 ) -> Result<ChatTurn, String> {
-    let (skill, material) = paper_skills::parse(question).ok_or("未找到对应的内置论文技能。")?;
+    if models::contains_provider_key(question) {
+        return Err("输入包含模型凭据，请移除后再发送。".into());
+    }
+    let _running = request_id
+        .map(|id| agent.store.start_review(id))
+        .transpose()?;
+    let (revision, mut chat) = agent.store.load().await?;
+    if planned.is_some_and(|(initial, _)| initial != revision) {
+        return Err("对话已更新，请确认论文材料后重新发送。".into());
+    }
+    if !ExtensionPreferences::load(agent.store)
+        .await?
+        .enabled(skill.name)
+    {
+        return Err(format!(
+            "「{}」已关闭，可在设置的 Skills 页面启用。",
+            skill.title
+        ));
+    }
+    let expected = planned
+        .map(|(_, selected)| selected)
+        .or(agent.model_selection);
+    let selected = agent.store.model_for_turn(expected).await?;
+    let binding = binding(agent, skill, &selected);
+    if let Some(id) = request_id {
+        if let Some(prior) = chat.cached_review(id, &binding, question)? {
+            return Ok(prior);
+        }
+    }
+    let material = if supplied.is_empty()
+        && research::paper_command(question).is_none()
+        && research::refers_to_paper(question)
+    {
+        chat.paper_source(agent.console.project).unwrap_or("")
+    } else {
+        supplied
+    };
+    if material.len() > research::MAX_PAPER_MATERIAL_BYTES {
+        return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
+    }
     if skill.command == "论文对读" && !has_two_excerpts(material) {
         return Err("请粘贴两篇论文的原文片段或摘要，中间用单独一行 --- 分隔。".into());
     }
@@ -83,28 +164,31 @@ async fn read(
         ));
     }
     let id = request_id.ok_or("论文解读需要有效请求编号，请重新发送。")?;
-    let _running = agent.store.start_review(id)?;
-    let binding = json!([skill.name, agent.console.project, agent.model_selection]).to_string();
-    let (revision, mut chat) = agent.store.load().await?;
-    if let Some(prior) = chat.cached_review(id, &binding, question)? {
-        return Ok(prior);
-    }
-    let selected = agent.store.model_for_turn(agent.model_selection).await?;
     if selected.provider == ModelProvider::Local {
         return Err("请在对话框选择已配置的模型，再发送论文材料进行解读。".into());
     }
-    let run =
+    let mut run =
         AgentRun::single_decision(settings::for_review(agent.store, agent.max_iterations).await?);
+    if planned.is_some() {
+        if run.max_iterations < 2 {
+            return Err("当前轮数预算只够选择技能，执行阅读需要至少两轮。".into());
+        }
+        run.iterations = 2;
+    }
     let op = agent.console.start(Source::Research, skill.title)?;
     let answer = models::read_paper(
         &selected,
         skill.command,
         skill.instructions,
         material,
+        research::paper_command(question)
+            .is_none()
+            .then(|| research::paper_material(question).map_or(question, |(head, _)| head)),
         || agent.report_progress(&run, Phase::Thinking),
     )
     .await;
     op.finish(answer.as_deref().map_err(String::as_str));
+    let material = material.to_owned();
     let turn = chat.record_paper_reading(
         id,
         binding,
@@ -115,6 +199,7 @@ async fn read(
             source_urls: Vec::new(),
         },
     );
+    chat.remember_paper_source(agent.console.project, material);
     // Hold the in-flight request through the revision-checked write.
     agent.store.save(revision, chat).await?;
     Ok(turn)
@@ -123,14 +208,35 @@ async fn read(
 async fn fetch_pubmed(
     agent: &DesktopAgent<'_>,
     question: &str,
+    request_id: Option<&str>,
     label: &str,
     fetch: impl std::future::Future<Output = Result<String, String>>,
 ) -> Result<ChatTurn, String> {
+    if !ExtensionPreferences::load(agent.store)
+        .await?
+        .enabled("pubmed")
+    {
+        return Err("PubMed 已关闭，可在设置的 MCP 页面启用。".into());
+    }
+    let _running = request_id
+        .map(|id| agent.store.start_review(id))
+        .transpose()?;
     let (revision, mut chat) = agent.store.load().await?;
+    let receipt = request_id.map(|id| (id, json!(["pubmed", agent.console.project]).to_string()));
+    if let Some((id, binding)) = &receipt {
+        if let Some(prior) = chat.cached_review(id, binding, question)? {
+            return Ok(prior);
+        }
+    }
     let op = agent.console.start(Source::Research, label)?;
     let answer = fetch.await;
     op.finish(answer.as_deref().map_err(String::as_str));
-    let turn = chat.record_research(question, answer?);
+    let turn = chat.record_pubmed(receipt, question, answer?);
+    if turn.answer.starts_with("PubMed 文献摘要\n")
+        && !turn.answer.ends_with("PubMed 未收录该文献的摘要。")
+    {
+        chat.remember_paper_source(agent.console.project, turn.answer.clone());
+    }
     agent.store.save(revision, chat).await?;
     Ok(turn)
 }

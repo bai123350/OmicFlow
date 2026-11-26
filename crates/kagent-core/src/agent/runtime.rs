@@ -1,6 +1,7 @@
 use super::{
     memory,
     mixed::{self, MixedPlan},
+    research::{self, MAX_PAPER_MATERIAL_BYTES},
     research_loop::AgentRun,
     workflow::{parse_workflow, WorkflowPlan},
 };
@@ -10,6 +11,11 @@ use crate::{
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future};
+
+pub enum ChatProposal {
+    Plan(Plan, AgentRun),
+    Research(ChatTurn),
+}
 
 /// Application ports. Only an explicit, locally parsed workflow reaches dispatch.
 /// Model adapters return a conversation plan and have no execution capability.
@@ -70,7 +76,10 @@ pub trait AgentServices: Sync {
         &self,
         question: &str,
         context: Value,
-    ) -> impl Future<Output = Result<Option<(Plan, AgentRun)>, String>> + Send;
+        conversation: &Conversation,
+        revision: i64,
+        request_id: Option<&str>,
+    ) -> impl Future<Output = Result<Option<ChatProposal>, String>> + Send;
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -91,10 +100,14 @@ pub async fn respond(
     question: &str,
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
-    if let Some(command) = super::research::paper_command(question) {
+    if let Some(command) =
+        research::paper_command(question).or_else(|| research::natural_paper_command(question))
+    {
         let question = question.trim();
-        if let super::research::PaperCommand::Read { material, .. } = command {
-            if material.len() > 16 * 1024 || question.len() > 16 * 1024 + 64 {
+        if let research::PaperCommand::Read { material, .. } = command {
+            if material.len() > MAX_PAPER_MATERIAL_BYTES
+                || question.len() > MAX_PAPER_MATERIAL_BYTES + 516
+            {
                 return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
             }
         } else {
@@ -104,6 +117,40 @@ pub async fn respond(
             .local_research(question, request_id.filter(|id| valid_id(id)))
             .await?
             .ok_or_else(|| "当前客户端未接入此论文工具。".into());
+    }
+    if let Some((_, material)) = research::pasted_paper_request(question) {
+        if material.len() > MAX_PAPER_MATERIAL_BYTES
+            || question.trim().len() > MAX_PAPER_MATERIAL_BYTES + 516
+        {
+            return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
+        }
+        let (revision, mut conversation) = services.load().await?;
+        let decision = services
+            .propose(
+                question.trim(),
+                conversation.model_context(&services.snapshots()),
+                &conversation,
+                revision,
+                request_id.filter(|id| valid_id(id)),
+            )
+            .await?;
+        return match decision {
+            Some(ChatProposal::Research(turn)) => Ok(turn),
+            Some(ChatProposal::Plan(plan, run))
+                if matches!(plan.action, Action::Discuss | Action::Clarify) =>
+            {
+                let message = plan
+                    .message
+                    .filter(|text| !text.trim().is_empty())
+                    .ok_or("请说明希望从材料中了解什么。")?;
+                let turn = conversation.paper_comment(question.trim(), plan.action, message, run);
+                services.save(revision, conversation).await?;
+                Ok(turn)
+            }
+            _ => Err(
+                "请确认已选择对话模型并启用相应的阅读技能，再说明想了解这篇论文的哪些内容。".into(),
+            ),
+        };
     }
     let question = validate_question(question)?;
     if let Some(target) = super::reports::parse_export(question) {
@@ -187,15 +234,26 @@ pub async fn respond(
         && !sources.contains_key(super::node::LOCAL_WINDOWS);
     if plan.action == Action::Discuss || (plan.action == Action::Clarify && !local_monitor_missing)
     {
-        if let Some((proposal, receipt)) = services
-            .propose(question, conversation.model_context(&sources))
+        if let Some(proposal) = services
+            .propose(
+                question,
+                conversation.model_context(&sources),
+                &conversation,
+                revision,
+                request_id.filter(|id| valid_id(id)),
+            )
             .await?
         {
             // New samples or a disconnected host must be visible after inference.
             sources = services.snapshots();
-            plan = proposal;
-            mode = "model";
-            run = Some(receipt);
+            match proposal {
+                ChatProposal::Research(turn) => return Ok(turn),
+                ChatProposal::Plan(next, receipt) => {
+                    plan = next;
+                    mode = "model";
+                    run = Some(receipt);
+                }
+            }
         }
     }
     let turn = conversation.apply_with_run(plan, question, &sources, mode, run)?;

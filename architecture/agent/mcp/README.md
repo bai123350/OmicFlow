@@ -2,7 +2,7 @@
 
 桌面端通过 Streamable HTTP 连接 Anthropic 托管的 PubMed MCP。用户发送检索或摘要指令后，客户端执行 `initialize` 握手并按协商版本调用工具。检索使用 `search_articles`，按 PMID 获取记录使用 `get_article_metadata`。对话保留题名、PMID 和 PubMed 记录链接。仓库的 `.mcp.json` 提供同一服务的客户端配置。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed) · [客户端实现](../../../apps/desktop/src/research/pubmed.rs) · [MCP 配置](../../../.mcp.json)
 
-工作台另列出当前项目 `.mcp.json` 声明的服务名。下面的通用宿主设计用于后续接入任意项目服务。Crossref 书目检索和 SSH/tmux 实验继续使用各自的适配器。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [Crossref](../../../apps/desktop/src/research/crossref.rs)
+PubMed 默认启用。「设置 → MCP」提供独立开关，并列出当前项目 `.mcp.json` 声明的服务名。关闭 PubMed 后，新的科研请求会在连接前检查设置。下面的通用宿主设计用于后续接入任意项目服务。Crossref 书目检索和 SSH/tmux 实验继续使用各自的适配器。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [Crossref](../../../apps/desktop/src/research/crossref.rs)
 
 ## 通用宿主的角色与调用路径
 

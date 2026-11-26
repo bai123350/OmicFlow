@@ -111,6 +111,14 @@ pub struct Conversation {
     project_plans: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     review_bindings: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paper_source: Option<PaperSource>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PaperSource {
+    project: Option<String>,
+    material: String,
 }
 
 pub fn validate_question(question: &str) -> Result<&str, String> {
@@ -217,6 +225,7 @@ impl Conversation {
     }
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
+        self.paper_source = None;
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
         self.review_bindings.retain(|id, _| {
@@ -229,6 +238,44 @@ impl Conversation {
     }
     pub fn history(&self) -> &[ChatTurn] {
         &self.turns
+    }
+
+    /// Only the immediately preceding paper receipt supplies material for a follow-up.
+    pub fn remember_paper_source(&mut self, project: Option<&str>, material: String) {
+        if !material.trim().is_empty()
+            && material.len() <= crate::agent::research::MAX_PAPER_MATERIAL_BYTES
+        {
+            self.paper_source = Some(PaperSource {
+                project: project.map(str::to_owned),
+                material,
+            });
+        }
+    }
+
+    pub fn paper_source(&self, project: Option<&str>) -> Option<&str> {
+        self.paper_source
+            .as_ref()
+            .filter(|source| source.project.as_deref() == project)
+            .map(|source| source.material.as_str())
+    }
+
+    pub(crate) fn paper_comment(
+        &mut self,
+        question: &str,
+        action: Action,
+        answer: String,
+        run: crate::agent::research_loop::AgentRun,
+    ) -> ChatTurn {
+        self.remember(ChatTurn {
+            user: question.into(),
+            action,
+            answer,
+            mode: "model".into(),
+            request_id: None,
+            evidence: Vec::new(),
+            source_urls: Vec::new(),
+            agent_run: Some(run),
+        })
     }
     pub fn focus(&self) -> Option<&str> {
         self.focus.as_deref()
@@ -286,6 +333,28 @@ impl Conversation {
 
     pub fn record_research(&mut self, question: &str, answer: String) -> ChatTurn {
         self.local_turn(Action::Research, question, answer)
+    }
+
+    pub fn record_pubmed(
+        &mut self,
+        request: Option<(&str, String)>,
+        question: &str,
+        answer: String,
+    ) -> ChatTurn {
+        let Some((id, binding)) = request else {
+            return self.record_research(question, answer);
+        };
+        self.review_bindings.insert(id.to_owned(), binding);
+        self.remember(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Research,
+            user: question.to_owned(),
+            answer,
+            mode: "local".into(),
+            source_urls: Vec::new(),
+            evidence: Vec::new(),
+            agent_run: None,
+        })
     }
 
     pub fn record_literature_search(&mut self, question: &str, answer: String) -> ChatTurn {
@@ -438,6 +507,8 @@ impl Conversation {
                     && crate::agent::reports::parse_export(&t.user).is_none()
                     && crate::agent::research::parse(&t.user).is_none()
                     && crate::agent::research::paper_command(&t.user).is_none()
+                    && crate::agent::research::natural_paper_command(&t.user).is_none()
+                    && crate::agent::research::pasted_paper_request(&t.user).is_none()
             })
             .take(3)
             .map(|t| {
