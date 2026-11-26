@@ -225,12 +225,14 @@ mod tests {
                 rev,
                 chat,
                 turn,
-                "public query".into(),
-                "project-a".into(),
-                vec![("node-a".into(), "/lab".into(), "tmux.py".into())],
-                "描述实验\r\n![external](https://invalid.test/image)".into(),
-                Some((crate::models::ModelSelection::local(), 10)),
-                vec!["accuracy".into()],
+                crate::storage::mixed::ResearchPlanRegistration {
+                    topic: "public query".into(),
+                    goal: "描述实验\r\n![external](https://invalid.test/image)".into(),
+                    project: "project-a".into(),
+                    targets: vec![("node-a".into(), "/lab".into(), "tmux.py".into())],
+                    config: Some((crate::models::ModelSelection::local(), 10)),
+                    required_metrics: vec!["accuracy".into()],
+                },
             )
             .await
             .unwrap();

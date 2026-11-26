@@ -21,6 +21,15 @@ pub(crate) struct MixedPlan {
     pub steps: Vec<MixedStep>,
 }
 
+pub(crate) struct ResearchPlanRegistration {
+    pub topic: String,
+    pub goal: String,
+    pub project: String,
+    pub targets: Vec<(String, String, String)>,
+    pub config: Option<(crate::models::ModelSelection, u32)>,
+    pub required_metrics: Vec<String>,
+}
+
 pub(crate) struct MixedWork {
     pub plan_id: String,
     pub ordinal: usize,
@@ -73,12 +82,14 @@ impl ChatStore {
             revision,
             conversation,
             turn,
-            topic.clone(),
-            project,
-            targets,
-            topic,
-            None,
-            Vec::new(),
+            ResearchPlanRegistration {
+                topic: topic.clone(),
+                goal: topic,
+                project,
+                targets,
+                config: None,
+                required_metrics: Vec::new(),
+            },
         )
         .await
     }
@@ -88,13 +99,16 @@ impl ChatStore {
         revision: i64,
         conversation: Conversation,
         turn: ChatTurn,
-        topic: String,
-        project: String,
-        targets: Vec<(String, String, String)>,
-        goal: String,
-        config: Option<(crate::models::ModelSelection, u32)>,
-        required_metrics: Vec<String>,
+        plan: ResearchPlanRegistration,
     ) -> Result<ChatTurn, String> {
+        let ResearchPlanRegistration {
+            topic,
+            goal,
+            project,
+            targets,
+            config,
+            required_metrics,
+        } = plan;
         self.run(move |mut conn| {
             let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;

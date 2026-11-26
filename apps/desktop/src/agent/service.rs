@@ -21,9 +21,11 @@ use kagent_core::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+type ResearchProgress<'a> = dyn Fn(&AgentRun, Phase) + Sync + 'a;
+
 pub struct DesktopAgent<'a> {
     pub max_iterations: Option<u32>,
-    pub progress: Option<&'a (dyn Fn(&AgentRun, Phase) + Sync)>,
+    pub progress: Option<&'a ResearchProgress<'a>>,
     pub store: &'a ChatStore,
     pub projects: &'a crate::projects::ProjectStore,
     pub session_id: Option<i64>,

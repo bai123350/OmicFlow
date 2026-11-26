@@ -1,6 +1,6 @@
 use super::*;
 use crate::models::catalog::ModelProvider;
-use crate::storage::jobs::Binding;
+use crate::storage::{jobs::Binding, mixed::ResearchPlanRegistration};
 use kagent_core::agent::decision::Proposal;
 
 const ID: &str = "phase-four";
@@ -20,15 +20,17 @@ async fn reserve(store: &ChatStore, model: Option<ModelSelection>) {
             version,
             chat,
             turn,
-            "public query".into(),
-            "project".into(),
-            vec![
-                ("node-a".into(), "/lab".into(), "tmux.py".into()),
-                ("node-b".into(), "/lab".into(), "tmux.py".into()),
-            ],
-            "研究目标".into(),
-            model.map(|m| (m, 8)),
-            vec![],
+            ResearchPlanRegistration {
+                topic: "public query".into(),
+                goal: "研究目标".into(),
+                project: "project".into(),
+                targets: vec![
+                    ("node-a".into(), "/lab".into(), "tmux.py".into()),
+                    ("node-b".into(), "/lab".into(), "tmux.py".into()),
+                ],
+                config: model.map(|m| (m, 8)),
+                required_metrics: vec![],
+            },
         )
         .await
         .unwrap();

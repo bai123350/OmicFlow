@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::jobs::Binding;
+use crate::storage::{jobs::Binding, mixed::ResearchPlanRegistration};
 use kagent_core::agent::decision::Slot;
 
 const ID: &str = "stage-three";
@@ -23,12 +23,14 @@ async fn reserve(store: &ChatStore, config: Option<(ModelSelection, u32)>) {
             revision,
             conversation,
             turn,
-            "public topic".into(),
-            "project A".into(),
-            vec![("node-a".into(), "/exp".into(), "remote/tool.py".into())],
-            "research goal".into(),
-            config,
-            required,
+            ResearchPlanRegistration {
+                topic: "public topic".into(),
+                goal: "research goal".into(),
+                project: "project A".into(),
+                targets: vec![("node-a".into(), "/exp".into(), "remote/tool.py".into())],
+                config,
+                required_metrics: required,
+            },
         )
         .await
         .unwrap();

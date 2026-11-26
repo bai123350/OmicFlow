@@ -166,11 +166,8 @@ async fn chat_send(
     session_id: Option<i64>,
     max_iterations: Option<u32>,
     app: tauri::AppHandle,
-    console: State<'_, local_console::LocalConsole>,
-    store: State<'_, ChatStore>,
-    fleet: State<'_, FleetMonitor>,
-    routes: State<'_, Dispatcher>,
 ) -> Result<ChatTurn, String> {
+    let store = app.state::<ChatStore>();
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
     let progress = |run: &kagent_core::agent::research_loop::AgentRun,
@@ -189,11 +186,11 @@ async fn chat_send(
         store: &store,
         projects: &app.state::<projects::ProjectStore>(),
         session_id,
-        fleet: &fleet,
-        routes: &routes,
+        fleet: &app.state::<FleetMonitor>(),
+        routes: &app.state::<Dispatcher>(),
         model_selection: model_selection.as_ref(),
         console: local_console::Scope {
-            console: &console,
+            console: &app.state::<local_console::LocalConsole>(),
             project: project_path.as_deref(),
         },
     };

@@ -1,5 +1,8 @@
 use super::DesktopAgent;
-use crate::{agent::dispatcher::Dispatcher, storage::chat::ChatStore};
+use crate::{
+    agent::dispatcher::Dispatcher,
+    storage::{chat::ChatStore, mixed::ResearchPlanRegistration},
+};
 use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -115,12 +118,14 @@ async fn chat_answers_only_the_current_plan_question_and_replays_its_receipt() {
             revision,
             chat,
             created,
-            "graph learning".into(),
-            "project".into(),
-            vec![("node-a".into(), "/lab".into(), "helper.py".into())],
-            "比较实验".into(),
-            Some((model, 3)),
-            vec!["accuracy".into()],
+            ResearchPlanRegistration {
+                topic: "graph learning".into(),
+                goal: "比较实验".into(),
+                project: "project".into(),
+                targets: vec![("node-a".into(), "/lab".into(), "helper.py".into())],
+                config: Some((model, 3)),
+                required_metrics: vec!["accuracy".into()],
+            },
         )
         .await
         .unwrap();

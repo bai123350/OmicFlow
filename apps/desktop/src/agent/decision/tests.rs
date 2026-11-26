@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::jobs::Binding;
+use crate::storage::{jobs::Binding, mixed::ResearchPlanRegistration};
 use std::sync::Mutex;
 
 const ID: &str = "cross-node-decision";
@@ -70,12 +70,14 @@ async fn reserve(store: &ChatStore, budget: u32) {
             revision,
             chat,
             turn,
-            TOPIC.into(),
-            "C:/private-project".into(),
-            vec![("private-host".into(), DIR.into(), "remote/helper.py".into())],
-            GOAL.into(),
-            Some((model("planner-a"), budget)),
-            vec!["accuracy".into()],
+            ResearchPlanRegistration {
+                topic: TOPIC.into(),
+                goal: GOAL.into(),
+                project: "C:/private-project".into(),
+                targets: vec![("private-host".into(), DIR.into(), "remote/helper.py".into())],
+                config: Some((model("planner-a"), budget)),
+                required_metrics: vec!["accuracy".into()],
+            },
         )
         .await
         .unwrap();

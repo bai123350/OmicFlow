@@ -5,6 +5,7 @@ use crate::{
         chat::ChatStore,
         control::{ControlView, ResearchSnapshot},
         decision::DecisionView,
+        mixed::ResearchPlanRegistration,
     },
 };
 use kagent_core::{
@@ -85,12 +86,14 @@ pub(super) async fn submit(
             revision,
             conversation,
             turn,
-            plan.query,
-            project.to_owned(),
-            targets,
-            plan.goal,
-            Some((model, budget)),
-            plan.required_metrics,
+            ResearchPlanRegistration {
+                topic: plan.query,
+                goal: plan.goal,
+                project: project.to_owned(),
+                targets,
+                config: Some((model, budget)),
+                required_metrics: plan.required_metrics,
+            },
         )
         .await
 }
