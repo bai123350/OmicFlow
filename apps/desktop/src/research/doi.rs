@@ -26,13 +26,26 @@ fn checked_url(doi: &str) -> Result<Url, String> {
     resolver_url(doi).ok_or_else(|| "DOI 格式无效，无法打开来源。".to_owned())
 }
 
-#[cfg(windows)]
 #[tauri::command]
-pub(crate) fn open_literature_doi(doi: String) -> Result<(), String> {
+pub(crate) async fn open_literature_doi(doi: String) -> Result<(), String> {
+    open_source(checked_url(&doi)?).await
+}
+
+#[tauri::command]
+pub(crate) async fn open_pubmed_record(pmid: String) -> Result<(), String> {
+    if !super::pubmed::valid_pmid(&pmid) {
+        return Err("PubMed 记录需要有效的 PMID。".into());
+    }
+    let url = Url::parse(&format!("https://pubmed.ncbi.nlm.nih.gov/{pmid}/"))
+        .map_err(|_| "PubMed 来源地址无效。".to_owned())?;
+    open_source(url).await
+}
+
+#[cfg(windows)]
+async fn open_source(url: Url) -> Result<(), String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
-    let url = checked_url(&doi)?;
     let target: Vec<_> = url.as_str().encode_utf16().chain(Some(0)).collect();
     // SAFETY: both UTF-16 strings are NUL terminated, the URL lives through
     // this call, and the optional parent, parameters and directory are null.
@@ -49,14 +62,12 @@ pub(crate) fn open_literature_doi(doi: String) -> Result<(), String> {
     if result > 32 {
         Ok(())
     } else {
-        Err(format!("系统浏览器未能打开 DOI（错误码 {result}）。"))
+        Err(format!("系统浏览器未能打开文献来源（错误码 {result}）。"))
     }
 }
 
 #[cfg(not(windows))]
-#[tauri::command]
-pub(crate) async fn open_literature_doi(doi: String) -> Result<(), String> {
-    let url = checked_url(&doi)?;
+async fn open_source(url: Url) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -70,7 +81,7 @@ pub(crate) async fn open_literature_doi(doi: String) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err("系统浏览器未能打开 DOI。".into())
+        Err("系统浏览器未能打开文献来源。".into())
     }
 }
 

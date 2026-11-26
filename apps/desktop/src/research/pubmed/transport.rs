@@ -1,0 +1,254 @@
+//! The PubMed connector uses MCP Streamable HTTP. Each user request gets one
+//! session, and only the two bibliographic tools used by this module are called.
+use reqwest::{header, Client, Response};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const VERSION: &str = "2025-06-18";
+const SESSION_HEADER: &str = "mcp-session-id";
+const MAX_REPLY: usize = 1024 * 1024;
+const BAD_REPLY: &str = "PubMed MCP 返回了无效的协议响应。";
+
+pub(super) fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .user_agent(concat!("OmicFlow/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+pub(super) struct Session<'a> {
+    client: Client,
+    endpoint: &'a str,
+    session_id: Option<header::HeaderValue>,
+    initialized: bool,
+    sequence: u64,
+    tools: Vec<String>,
+}
+
+impl<'a> Session<'a> {
+    pub(super) async fn open(client: Client, endpoint: &'a str) -> Result<Self, String> {
+        let mut session = Self {
+            client,
+            endpoint,
+            session_id: None,
+            initialized: false,
+            sequence: 0,
+            tools: Vec::new(),
+        };
+        if let Err(error) = session.initialize().await {
+            session.close().await;
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    async fn initialize(&mut self) -> Result<(), String> {
+        let handshake = self
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": VERSION, "capabilities": {},
+                    "clientInfo":{"name":"OmicFlow","version":env!("CARGO_PKG_VERSION")}
+                }),
+            )
+            .await?;
+        if handshake["protocolVersion"] != VERSION
+            || !handshake["capabilities"]["tools"].is_object()
+        {
+            return Err("PubMed MCP 服务不支持当前工具协议。".into());
+        }
+        self.initialized = true;
+        let notification = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        self.post(&notification).await?;
+
+        let mut args = json!({});
+        for _ in 0..8 {
+            let result = self.request("tools/list", args).await?;
+            let tools = result["tools"].as_array().ok_or(BAD_REPLY)?;
+            for definition in tools {
+                if let Some(name @ ("search_articles" | "get_article_metadata")) =
+                    definition["name"].as_str()
+                {
+                    self.tools.push(name.to_owned());
+                }
+            }
+            if self.tools.iter().any(|s| s == "search_articles")
+                && self.tools.iter().any(|s| s == "get_article_metadata")
+            {
+                break;
+            }
+            let Some(cursor) = result["nextCursor"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 2048)
+            else {
+                break;
+            };
+            args = json!({"cursor": cursor});
+        }
+        Ok(())
+    }
+
+    fn headers(&self) -> header::HeaderMap {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/json, text/event-stream"),
+        );
+        if self.initialized {
+            headers.insert(
+                "mcp-protocol-version",
+                header::HeaderValue::from_static(VERSION),
+            );
+        }
+        if let Some(id) = &self.session_id {
+            headers.insert(SESSION_HEADER, id.clone());
+        }
+        headers
+    }
+
+    async fn post(&self, message: &Value) -> Result<Response, String> {
+        let response = self
+            .client
+            .post(self.endpoint)
+            .headers(self.headers())
+            .json(message)
+            .send()
+            .await
+            .map_err(network_error)?;
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(format!(
+                "PubMed MCP 请求失败（HTTP {}）。",
+                response.status().as_u16()
+            ))
+        }
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.sequence += 1;
+        let message = json!({"jsonrpc":"2.0","method":method,"id":self.sequence,"params":params});
+        let response = self.post(&message).await?;
+        if method == "initialize" {
+            if let Some(value) = response.headers().get(SESSION_HEADER) {
+                if value.is_empty()
+                    || value.len() > 512
+                    || !value.as_bytes().iter().all(u8::is_ascii_graphic)
+                {
+                    return Err(BAD_REPLY.into());
+                }
+                let mut id = value.clone();
+                id.set_sensitive(true);
+                self.session_id = Some(id);
+            }
+        }
+        read_rpc(response, self.sequence).await
+    }
+
+    pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {
+        if !self.tools.iter().any(|s| s == name) {
+            return Err(format!("PubMed MCP 未提供 {name} 工具。"));
+        }
+        let result = self
+            .request("tools/call", json!({"name":name,"arguments":args}))
+            .await?;
+        if result["isError"] == true {
+            return Err(format!("PubMed MCP 工具 {name} 无法完成本次查询。"));
+        }
+        if result["structuredContent"].is_object() {
+            return Ok(result["structuredContent"].clone());
+        }
+        result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| serde_json::from_str::<Value>(part["text"].as_str()?).ok())
+            .find(Value::is_object)
+            .ok_or_else(|| "PubMed MCP 未返回可核对的书目数据。".into())
+    }
+
+    pub(super) async fn close(&self) {
+        if self.session_id.is_some() {
+            // Some stateless servers do not implement session termination.
+            let _ = self
+                .client
+                .delete(self.endpoint)
+                .headers(self.headers())
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
+        }
+    }
+}
+
+fn network_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "PubMed MCP 请求超时，请稍后重试。".into()
+    } else {
+        "无法完成 PubMed MCP 网络请求，请检查连接。".into()
+    }
+}
+
+fn rpc_result(mut value: Value, id: u64) -> Result<Value, String> {
+    if value["jsonrpc"] != "2.0" || value["id"].as_u64() != Some(id) {
+        return Err(BAD_REPLY.into());
+    }
+    if let Some(code) = value["error"]["code"].as_i64() {
+        return Err(format!("PubMed MCP 协议错误（{code}）。"));
+    }
+    value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("result"))
+        .filter(Value::is_object)
+        .ok_or_else(|| BAD_REPLY.into())
+}
+
+async fn read_rpc(mut response: Response, id: u64) -> Result<Value, String> {
+    let mime = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let stream = mime.eq_ignore_ascii_case("text/event-stream");
+    if !stream && !mime.eq_ignore_ascii_case("application/json") {
+        return Err(BAD_REPLY.into());
+    }
+    let mut bytes = Vec::new();
+    let mut consumed = 0;
+    let mut event = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if chunk.len() > MAX_REPLY - bytes.len() {
+            return Err("PubMed MCP 响应超过 1 MiB。".into());
+        }
+        let start = bytes.len();
+        bytes.extend_from_slice(&chunk);
+        if stream {
+            for (offset, _) in chunk.iter().enumerate().filter(|(_, b)| **b == b'\n') {
+                let end = start + offset;
+                let line = &bytes[consumed..end];
+                consumed = end + 1;
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                if line.is_empty() && !event.is_empty() {
+                    let value: Value = serde_json::from_slice(&event).map_err(|_| BAD_REPLY)?;
+                    event.clear();
+                    // Server notifications can precede the response on the same stream.
+                    if value.get("id").is_some() {
+                        return rpc_result(value, id);
+                    }
+                } else if let Some(data) = line.strip_prefix(b"data:") {
+                    event.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                    event.push(b'\n');
+                }
+            }
+        }
+    }
+    if stream {
+        return Err("PubMed MCP 事件流在收到工具回执前结束。".into());
+    }
+    rpc_result(serde_json::from_slice(&bytes).map_err(|_| BAD_REPLY)?, id)
+}

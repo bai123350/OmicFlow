@@ -1,8 +1,10 @@
 # MCP 科研服务接入设计
 
-工作台 MCP 入口读取当前项目 `.mcp.json` 的 `mcpServers` 名称，显示已配置的服务清单。建立 MCP 连接和调用服务属于后续增量。现有桌面端直接调用 Crossref 检索书目，通过 SSH 在 Linux 主机的 tmux 中运行实验。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [已有书目检索](../../../apps/desktop/src/research/crossref.rs) · [已有 SSH 执行器](../../../apps/desktop/src/servers/ssh.rs)
+桌面端通过 Streamable HTTP 连接 Anthropic 托管的 PubMed MCP。用户发送检索或摘要指令后，客户端执行 `initialize` 握手并按协商版本调用工具。检索使用 `search_articles`，按 PMID 获取记录使用 `get_article_metadata`。对话保留题名、PMID 和 PubMed 记录链接。仓库的 `.mcp.json` 提供同一服务的客户端配置。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed) · [客户端实现](../../../apps/desktop/src/research/pubmed.rs) · [MCP 配置](../../../.mcp.json)
 
-## 角色与调用路径
+工作台另列出当前项目 `.mcp.json` 声明的服务名。下面的通用宿主设计用于后续接入任意项目服务。Crossref 书目检索和 SSH/tmux 实验继续使用各自的适配器。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [Crossref](../../../apps/desktop/src/research/crossref.rs)
+
+## 通用宿主的角色与调用路径
 
 Kagent 桌面端充当 MCP 宿主，每个已启用的文献服务有自己的客户端和稳定的服务标识。首版拟先用标准输入输出接入本机的只读文献索引。Windows 本机承担调研，Linux 计算步骤沿用现有按主机、目录和操作 ID 绑定的作业流程。[MCP 架构](https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture) · [桌面 Agent 服务入口](../../../apps/desktop/src/agent/service.rs)
 

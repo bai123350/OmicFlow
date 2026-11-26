@@ -2,6 +2,7 @@ mod crossref;
 pub(crate) mod doi;
 pub(crate) mod local;
 pub(crate) mod preferences;
+pub(crate) mod pubmed;
 pub(crate) mod review;
 
 /// A mixed research plan requires a verifiable bibliography for its join step.

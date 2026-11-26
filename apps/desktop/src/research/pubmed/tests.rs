@@ -1,0 +1,148 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+#[test]
+fn project_connector_matches_the_compiled_endpoint() {
+    let config: Value = serde_json::from_str(include_str!("../../../../../.mcp.json")).unwrap();
+    assert_eq!(
+        config["mcpServers"]["pubmed"],
+        json!({"type":"http","url":ENDPOINT})
+    );
+}
+
+#[tokio::test]
+async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (i, method) in [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "tools/call",
+            "tools/call",
+            "delete",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            assert!(!headers.contains("authorization:") && !headers.contains("cookie:"));
+            assert!(headers.contains("application/json, text/event-stream"));
+            if i > 0 {
+                assert!(headers.contains("mcp-protocol-version: 2025-06-18"));
+                assert!(headers.contains("mcp-session-id: fixture"));
+            }
+            let length: usize = headers
+                .lines()
+                .find_map(|h| h.strip_prefix("content-length: "))
+                .unwrap_or("0")
+                .parse()
+                .unwrap();
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let request: Value = if method == "delete" {
+                assert!(headers.starts_with("delete /mcp "));
+                Value::Null
+            } else {
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["method"], method);
+                request
+            };
+            let result = match i {
+                0 => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+                1 | 6 => Value::Null,
+                2 => json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
+                3 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"search_articles","arguments":{"query":"sleep","max_results":5}})
+                    );
+                    json!({"structuredContent":{"pmids":["21","23"],"total_count":6}})
+                }
+                4 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"get_article_metadata","arguments":{"pmids":["21","23"]}})
+                    );
+                    let data = json!({"articles":[
+                        {"identifiers":{"pmid":"23"},"title":"Second"},
+                        {"identifiers":{"pmid":"21","doi":"10.1234/example"},"title":"First <i>title</i>"}
+                    ]});
+                    json!({"content":[{"type":"text","text":data.to_string()}]})
+                }
+                _ => {
+                    assert_eq!(request["params"]["arguments"], json!({"pmids":["21"]}));
+                    json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"abstract":"wrong result"},{"identifiers":{"pmid":"21"},"title":"First","abstract":null}]}})
+                }
+            };
+            let rpc = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+            let (headers, body) = match i {
+                0 => ("200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: application/json",rpc.to_string()),
+                1 | 6 => ("202 Accepted", String::new()),
+                4 => ("200 OK\r\nContent-Type: text/event-stream", format!(": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\n\r\nevent: message\r\ndata: {rpc}\r\n\r\n")),
+                _ => ("200 OK\r\nContent-Type: application/json",rpc.to_string()),
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let client = transport::client_builder().no_proxy().build().unwrap();
+    let mut session = Session::open(client, &endpoint).await.unwrap();
+    let result = search_in(&mut session, "sleep").await.unwrap();
+    assert!(
+        result.contains("共 6 条匹配，本次显示 2 条")
+            && result.contains("1. First title")
+            && result.contains("2. Second")
+    );
+    assert!(
+        result.contains("https://pubmed.ncbi.nlm.nih.gov/21/")
+            && result.contains("https://doi.org/10.1234/example")
+    );
+    let result = abstract_in(&mut session, "21").await.unwrap();
+    assert!(result.contains("未收录") && !result.contains("wrong result"));
+    session.close().await;
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn validates_arguments_before_contacting_pubmed() {
+    for id in ["0", "00001", "-12", "11/12", "1234567890", ""] {
+        assert!(abstract_by_pmid(id).await.unwrap_err().contains("PMID"));
+    }
+    assert!(search("a\nb").await.unwrap_err().contains("单行文本"));
+    assert!(search(" ").await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires the public PubMed MCP service"]
+async fn live_pubmed_search_and_abstract() {
+    let id = "33241247";
+    let results = search("33241247[PMID]").await.unwrap();
+    assert!(
+        results.contains("Tracer-based characterization")
+            && results.contains(&format!("PMID {id}"))
+    );
+    let full = abstract_by_pmid(id).await.unwrap();
+    assert!(full.contains(&format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
+    assert!(full.len() > 500 && !full.contains("未收录"));
+}

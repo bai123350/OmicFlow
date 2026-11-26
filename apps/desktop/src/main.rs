@@ -283,7 +283,8 @@ fn main() {
             agent::plans::answer_research_question,
             agent::dispatcher::reports::task_replay,
             chat_job_evidence,
-            research::doi::open_literature_doi
+            research::doi::open_literature_doi,
+            research::doi::open_pubmed_record
         ])
         .run(tauri::generate_context!())
         .expect("cannot start OmicFlow desktop");
