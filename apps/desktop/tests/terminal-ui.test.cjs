@@ -102,7 +102,12 @@ function mockTransport() {
     }
     if (name === "project_extensions") {
       window.extensionQueries.push(args.projectPath);
-      return window.extensionRead ? window.extensionRead(args.projectPath) : Promise.resolve(window.extensions);
+      const result = window.extensionRead ? window.extensionRead(args.projectPath) : Promise.resolve(window.extensions);
+      return result.then(project => ({...project, pubmed_url:"https://pubmed.mcp.claude.com/mcp", builtin_skills:[
+        {name:"paper-close-reading",title:"论文精读",command:"论文精读",description:"定位关键论据。"},
+        {name:"paper-methods-review",title:"方法审读",command:"方法审读",description:"审读研究方法。"},
+        {name:"paper-comparison",title:"论文对读",command:"论文对读",description:"逐项核对两篇材料。"}
+      ]}));
     }
     if (name === "chat_sessions") {
       sessions.set(activeSession, window.turns);
@@ -861,6 +866,15 @@ async function checkSidebar() {
     close();
   }
   const oldInventory = window.extensions;
+  const composer = select("#chat-question");
+  composer.value = "已有论文段落";
+  await open("skills");
+  body.querySelector('[data-command="论文对读"]').click();
+  check(!dialog.open && composer.value === "论文对读：已有论文段落\n\n---\n", "comparison prepares two inputs without losing the existing draft");
+  await open("mcp");
+  composer.value = "12345678";
+  body.querySelector('[data-command="PubMed摘要"]').click();
+  check(composer.value === "PubMed摘要：12345678" && !dialog.open, "PubMed action prepares a PMID query for review");
   window.extensions = {skills:["paper-review"], mcp:[], skills_error:null, mcp_error:"MCP 配置读取失败"};
   await open("mcp");
   check(body.textContent.includes(window.extensions.mcp_error) && body.textContent.includes("lab-index") &&
@@ -917,7 +931,7 @@ async function checkSidebar() {
   window.extensions = {...oldInventory, mcp:["other-project"]};
   finishOld(oldInventory); await settle();
   check(window.extensionQueries.length === beforeSwitch + 1 &&
-    select("#sidebar-mcp-preview").textContent === "other-project", "discard stale reads before scanning the new project once");
+    select("#sidebar-mcp-preview").textContent === "PubMed · other-project", "discard stale reads before scanning the new project once");
   window.extensions = oldInventory;
   window.KagentNavigation.openWorkspace(original); await settle();
   await openSettings();

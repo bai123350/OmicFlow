@@ -300,7 +300,7 @@
     return null;
   }
 
-  function literatureAnswer(answer, verifiedUrls, decorateLine) {
+  function literatureAnswer(answer, verifiedUrls, decorateLine, pubmed = false) {
     const body = element("div", "chat-body", "");
     const notice = element("p", "doi-notice", "");
     notice.setAttribute("role", "alert");
@@ -308,28 +308,30 @@
     for (const [index, line] of answer.split("\n").entries()) {
       if (index) body.append("\n");
       const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
-      if (!doi) {
+      const pmid = pubmed && /^PMID ([1-9]\d{0,8}) · https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/$/u.exec(line)?.[1];
+      if (!doi && !pmid) {
         body.append(decorateLine?.(line,index) ?? (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
         continue;
       }
-      const button = element("button", "doi-source", doi);
+      const button = element("button", "doi-source", pmid || doi);
       button.type = "button";
-      button.title = "使用系统浏览器打开 DOI";
-      button.setAttribute("aria-label", button.title + " " + doi);
+      button.title = pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
+      button.setAttribute("aria-label", button.title + " " + (pmid || doi));
       button.onclick = async () => {
         if (button.getAttribute("aria-busy") === "true") return;
         button.setAttribute("aria-busy", "true");
         notice.hidden = true;
         try {
-          await invoke("open_literature_doi", {doi});
+          if (pmid) await invoke("open_pubmed_record", {pmid});
+          else await invoke("open_literature_doi", {doi});
         } catch (reason) {
-          notice.textContent = "打开 DOI 失败 · " + reason;
+          notice.textContent = (pmid ? "打开 PubMed 失败 · " : "打开 DOI 失败 · ") + reason;
           notice.hidden = false;
         } finally {
           button.removeAttribute("aria-busy");
         }
       };
-      body.append("DOI：", button);
+      body.append(pmid ? "PMID " : "DOI：", button);
     }
     body.append(notice);
     return body;
@@ -342,10 +344,11 @@
     const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
     const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
-    const body = literature || sourcedReport ? literatureAnswer(turn.answer, verified) : element("p", "chat-body", turn.answer);
+    const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
+    const body = literature || sourcedReport || pubmed ? literatureAnswer(turn.answer, verified, null, pubmed) : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "OmicFlow"), body);
     const plan = turn.mode === "research_plan" && turn.request_id;
-    const meta = element("div", "turn-meta", replay ? "历史调研回执" : literature ? "来源 · Crossref" : plan ? "" : turn.mode === "local" ? "本地回复" : "模型回复");
+    const meta = element("div", "turn-meta", pubmed ? "来源 · PubMed MCP" : replay ? "历史调研回执" : literature ? "来源 · Crossref" : plan ? "" : turn.mode === "local" ? "本地回复" : "模型回复");
     if (plan) {
       const open = element("button", "receipt-replay", "研究计划");
       open.type = "button";
@@ -739,7 +742,8 @@
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
-      const research = review || planPrefix.test(draft);
+      const reading = /^(?:论文精读|方法审读|论文对读)\s*[:：]/u.test(draft);
+      const research = reading || review || planPrefix.test(draft);
       const changedScope = draftRequest && (
         ((research || exportPrefix.test(draft)) && draftRequest.projectPath !== projectPath) ||
         (research && !sameModel(draftRequest.modelSelection, modelSelection))

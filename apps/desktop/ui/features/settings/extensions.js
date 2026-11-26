@@ -50,13 +50,32 @@
     list.replaceChildren(...entries);
   }
 
+  function renderBuiltins() {
+    get("extensions-pubmed").textContent = current?.pubmedUrl ? "PubMed · " + current.pubmedUrl : "";
+    const skills = (current?.builtinSkills || []).map(skill => {
+      const item = document.createElement("li");
+      item.textContent = skill.title + " · " + skill.description;
+      return item;
+    });
+    get("extensions-builtin-skills").replaceChildren(...skills);
+  }
+
   function publish() {
+    renderBuiltins();
     for (const kind of kinds) renderGroup(kind);
     document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:current}));
   }
 
   function apply(target, result) {
     let changed = false;
+    if (result.pubmed_url && result.pubmed_url !== target.pubmedUrl) {
+      target.pubmedUrl = result.pubmed_url;
+      changed = true;
+    }
+    if (result.builtin_skills && JSON.stringify(result.builtin_skills) !== JSON.stringify(target.builtinSkills)) {
+      target.builtinSkills = result.builtin_skills;
+      changed = true;
+    }
     for (const kind of kinds) {
       const previous = target[kind];
       const issue = result[kind + "_error"];

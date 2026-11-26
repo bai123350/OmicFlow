@@ -14,6 +14,8 @@ const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 pub(crate) struct Extensions {
     skills: Vec<String>,
     mcp: Vec<String>,
+    builtin_skills: &'static [crate::research::paper_skills::PaperSkill],
+    pubmed_url: Option<&'static str>,
     skills_error: Option<String>,
     mcp_error: Option<String>,
 }
@@ -173,7 +175,11 @@ fn discover(project: Option<&str>) -> Result<Extensions, String> {
     }
     let root = Path::new(project);
     let _root = guard_directory(root)?;
-    let mut found = Extensions::default();
+    let mut found = Extensions {
+        builtin_skills: crate::research::paper_skills::PAPER_SKILLS,
+        pubmed_url: Some(crate::research::pubmed::ENDPOINT),
+        ..Extensions::default()
+    };
     let credentials = CredentialSnapshot::read();
     match skill_names(root, &credentials) {
         Ok(names) => found.skills = names,

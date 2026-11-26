@@ -350,11 +350,13 @@
           <input type="checkbox" id="extensions-auto" checked></div>
         <p id="extensions-save-error" role="alert" hidden></p>
         <div class="setting-row"><span id="extensions-checked"></span><button type="button" id="extensions-refresh">重新加载清单</button></div>
-        <h3>MCP 服务</h3><p class="settings-path">.mcp.json</p>
+        <h3>工作台内置</h3><p id="extensions-pubmed" class="settings-path"></p>
+        <ul id="extensions-builtin-skills" class="extension-items"></ul>
+        <h3>项目 MCP 清单</h3><p class="settings-path">.mcp.json</p>
         <p id="extensions-mcp-error" role="alert" hidden></p><ul id="extensions-mcp-list" class="extension-items"></ul>
-        <h3>Skills</h3><p class="settings-path">.agents/skills/</p>
+        <h3>项目 Skills 清单</h3><p class="settings-path">.agents/skills/</p>
         <p id="extensions-skills-error" role="alert" hidden></p><ul id="extensions-skills-list" class="extension-items"></ul>
-        <p class="section-intro">清单用于查看项目配置。MCP 连接与技能执行尚未接入。</p>
+        <p class="section-intro">在侧栏选择 MCP 或 Skills，可将内置工具的指令填入对话。项目清单显示当前目录声明的扩展。</p>
       </section>
       <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
         <h2 id="updates-title">软件更新</h2>

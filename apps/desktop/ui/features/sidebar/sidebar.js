@@ -67,10 +67,12 @@
     for (const kind of ["mcp","skills"]) {
       const group = inventory?.[kind];
       const count = get(`sidebar-${kind}-count`);
-      count.textContent = group?.error ? "!" : String(group?.names?.length ?? "—");
+      const builtins = kind === "skills" ? (inventory?.builtinSkills || []).map(skill => skill.title) :
+        (inventory?.pubmedUrl ? ["PubMed"] : []);
+      count.textContent = group?.error ? "!" : group?.names ? String(builtins.length + group.names.length) : "—";
       count.title = group?.error || "";
       const preview = get(`sidebar-${kind}-preview`);
-      preview.textContent = group?.names?.slice(0, 2).join(" · ") || "";
+      preview.textContent = [...builtins, ...(group?.names || [])].slice(0, 2).join(" · ");
       preview.title = preview.textContent;
       preview.hidden = !preview.textContent;
     }
@@ -136,12 +138,43 @@
     });
   }
 
+  function useCommand(command) {
+    const input = get("chat-question");
+    const commands = ["PubMed检索", "PubMed摘要", ...(inventory?.builtinSkills || []).map(skill => skill.command)];
+    const prefix = input.value.match(/^([^：:\n]+)[：:]/u);
+    const material = prefix && commands.includes(prefix[1]) ? input.value.slice(prefix[0].length) : input.value;
+    const needsDivider = command === "论文对读" && !material.split(/\r?\n/).some(line => line.trim() === "---");
+    input.value = command + "：" + material + (needsDivider ? "\n\n---\n" : "");
+    const cursor = command.length + 1 + material.length;
+    dialog.close();
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+    input.focus();
+    input.setSelectionRange(cursor, cursor);
+  }
+
+  function commandButton(command, label, description) {
+    const item = button(label, () => useCommand(command));
+    item.dataset.command = command;
+    if (description) item.append(node("small",description,"library-summary"));
+    return item;
+  }
+
   function showExtensions(kind) {
     if (!project) {
       body.append(node("p","从项目首页打开文件夹后，可查看该项目的配置。","library-summary"));
       return;
     }
     const isMcp = kind === "mcp";
+    if (isMcp && inventory?.pubmedUrl) {
+      body.append(node("h3", "内置 PubMed MCP"),
+        commandButton("PubMed检索", "检索 PubMed", "输入关键词，查看题名与 PMID。"),
+        commandButton("PubMed摘要", "读取论文摘要", "输入 PMID，查看该条目的摘要。"));
+    } else if (!isMcp && inventory?.builtinSkills?.length) {
+      body.append(node("h3", "内置读论文技能"));
+      for (const skill of inventory.builtinSkills) {
+        body.append(commandButton(skill.command, skill.title, skill.description));
+      }
+    }
     body.append(node("p", isMcp ? "项目配置 · .mcp.json" : "项目技能目录 · .agents/skills/", "library-summary"));
     const group = inventory?.[kind];
     const issue = group?.error;
@@ -149,7 +182,6 @@
     if (issue) body.append(node("p",issue,"library-summary"));
     else if (!group?.names) body.append(node("p","正在读取项目目录…"));
     else if (!group.names.length) body.append(node("p", isMcp ? "当前项目没有配置 MCP 服务。" : "当前项目没有发现技能包。"));
-    else body.append(node("p", isMcp ? "此处列出已配置的服务。MCP 客户端尚未接入。" : "此处列出已发现的技能包。当前版本仅展示清单。", "library-summary"));
     body.append(button("刷新清单", window.KagentExtensions.refresh, "library-action"));
   }
 
