@@ -188,6 +188,33 @@ async fn model_receives_split_verdict_without_experiment_records() {
         json!([{"metric":"accuracy", "status":"incompatible", "split_verification":"verified",
                 "observation_verification":"different"}])
     );
+    for step in &mut claim.steps {
+        step.evidence = "metrics.csv · 2 行数据\naccuracy: n=2, mean=0.5, min=0, max=1".into();
+    }
+    for bound in claim.captures.values_mut() {
+        let capture = &mut bound.capture;
+        let manifest = capture.manifest.as_mut().unwrap();
+        manifest.schema_version = 4;
+        manifest.predictions_sha256 = Some("9".repeat(64));
+        capture
+            .observed_samples
+            .as_mut()
+            .unwrap()
+            .get_mut("accuracy")
+            .unwrap()
+            .membership_sha256 = membership.clone();
+        capture.prediction_evidence = Some(kagent_core::agent::comparison::PredictionEvidence {
+            file_sha256: manifest.predictions_sha256.clone(),
+            checked_count: Some(2),
+            mismatch_count: Some(2),
+            issue: None,
+        });
+    }
+    assert_eq!(
+        evidence_context(&claim)["comparisons"],
+        json!([{"metric":"accuracy", "status":"incompatible", "split_verification":"verified",
+                "observation_verification":"verified", "prediction_verification":"different"}])
+    );
 }
 
 #[tokio::test]

@@ -29,11 +29,14 @@ def write_membership(work, host, manifest, changed=False):
     manifest.update(schema_version=2, split_file_sha256=hashlib.sha256(raw).hexdigest())
 
 
-def write_observations(work, host, manifest, changed=False):
+def write_observations(work, host, manifest, changed=False, binary_accuracy=False):
     identifiers = list(samples)
     if changed:
         identifiers[1] = "stage6-private-β"
-    values = ("0.7,0.6", "0.8,0.7", "0.9,0.8") if host == "smoke-a" else ("0.8,0.7", "0.9,0.8", "1.0,0.9")
+    if binary_accuracy:
+        values = ("1,0.6", "0,0.7", "1,0.8")
+    else:
+        values = ("0.7,0.6", "0.8,0.7", "0.9,0.8") if host == "smoke-a" else ("0.8,0.7", "0.9,0.8", "1.0,0.9")
     rows = [f"{sample},{metrics}\n" for sample, metrics in zip(identifiers, values)]
     if host == "smoke-b":
         rows.reverse()
@@ -43,7 +46,18 @@ def write_observations(work, host, manifest, changed=False):
     manifest["metrics"]["accuracy"]["aggregation"] = "per sample"
 
 
-def configure(helpers, comparison=False, split=False, observations=False):
+def write_predictions(work, manifest, changed=False):
+    cat, dog = "stage8-private-label-猫", "stage8-private-label-犬"
+    truth = (cat, dog, dog)
+    predicted = (dog, dog, dog) if changed else (cat, cat, dog)
+    rows = [f"{sample},{label},{prediction}\n" for sample, label, prediction in zip(samples, truth, predicted)]
+    # Independently order the prediction file so the verifier must match by ID.
+    raw = ("sample_id,y_true,y_pred\n" + rows[2] + rows[0] + rows[1]).encode("utf-8")
+    (work / "predictions.csv").write_bytes(raw)
+    manifest.update(schema_version=4, predictions_sha256=hashlib.sha256(raw).hexdigest())
+
+
+def configure(helpers, mode):
     root.mkdir(mode=0o700)
     for host in aliases:
         data = root / host
@@ -53,7 +67,7 @@ def configure(helpers, comparison=False, split=False, observations=False):
         csv.write_text("accuracy,F1\n0.7,0.6\n0.9,0.8\n")
         helper_dir = data / "remote"
         shutil.copytree(helpers, helper_dir)
-        if comparison:
+        if mode != "setup":
             if host == "smoke-b":
                 csv.write_text("accuracy,F1\n0.8,0.7\n1.0,0.9\n")
             manifest = {
@@ -64,10 +78,12 @@ def configure(helpers, comparison=False, split=False, observations=False):
                 "split": "held-out test",
                 "metrics": {"accuracy": {"definition": "correct predictions / total", "unit": "fraction", "aggregation": "per run"}},
             }
-            if split:
+            if mode in ("setup-split", "setup-observations", "setup-predictions"):
                 write_membership(work, host, manifest)
-            if observations:
-                write_observations(work, host, manifest)
+            if mode in ("setup-observations", "setup-predictions"):
+                write_observations(work, host, manifest, binary_accuracy=mode == "setup-predictions")
+            if mode == "setup-predictions":
+                write_predictions(work, manifest)
             (work / "experiment.json").write_text(json.dumps(manifest))
         elif host == "smoke-b":
             (helper_dir / "kagent_metrics.py").rename(helper_dir / "fixture_metrics.py")
@@ -125,14 +141,15 @@ def transport(host):
     subprocess.run(args, env=env, check=True)
 
 
-if mode in ("setup", "setup-comparison", "setup-split", "setup-observations"):
-    configure(Path(sys.argv[3]), comparison=mode != "setup",
-              split=mode in ("setup-split", "setup-observations"), observations=mode == "setup-observations")
-elif mode in ("change-split", "change-sample", "change-observation"):
+if mode in ("setup", "setup-comparison", "setup-split", "setup-observations", "setup-predictions"):
+    configure(Path(sys.argv[3]), mode)
+elif mode in ("change-split", "change-sample", "change-observation", "change-predictions"):
     work = root / "smoke-b" / "experiment"
     manifest_path = work / "experiment.json"
     manifest = json.loads(manifest_path.read_bytes())
-    if mode == "change-observation":
+    if mode == "change-predictions":
+        write_predictions(work, manifest, changed=True)
+    elif mode == "change-observation":
         write_observations(work, "smoke-b", manifest, changed=True)
     elif mode == "change-sample":
         write_membership(work, "smoke-b", manifest, changed=True)
@@ -142,7 +159,8 @@ elif mode in ("change-split", "change-sample", "change-observation"):
 elif mode == "source-digests":
     print(json.dumps({
         alias: [hashlib.sha256((root / alias / "experiment" / name).read_bytes()).hexdigest()
-                for name in ("metrics.csv", "experiment.json", "split.csv") if (root / alias / "experiment" / name).exists()]
+                for name in ("metrics.csv", "experiment.json", "split.csv", "predictions.csv")
+                if (root / alias / "experiment" / name).exists()]
         for alias in aliases
     }))
 elif mode in ("audit","audit-comparison"):

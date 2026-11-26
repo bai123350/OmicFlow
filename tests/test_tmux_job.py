@@ -330,6 +330,132 @@ class TmuxJobTest(unittest.TestCase):
                                 cwd=self.work, env=self.env, capture_output=True, text=True, check=True)
         self.assertIn("sample_id: n=1, mean=8912341", legacy.stdout)
 
+    def test_v4_predictions_check_each_reported_accuracy_even_at_equal_means(self):
+        ids = ("8912341", "8912342")
+        split = ("sample_id,split\n" + "".join(f"{i},test\n" for i in ids)).encode()
+        metrics = f" sample_id ,accuracy,score\n{ids[0]},1,3\n{ids[1]},0,4\nother,NA,5\n".encode()
+        (self.work / "split.csv").write_bytes(split)
+        (self.work / "metrics.csv").write_bytes(metrics)
+        manifest = dict(schema_version=4, dataset="graphs", dataset_version="1", split="test",
+                        metrics_sha256=hashlib.sha256(metrics).hexdigest(),
+                        split_file_sha256=hashlib.sha256(split).hexdigest(),
+                        metrics={"accuracy": dict(definition="correct", unit="fraction", aggregation="per sample")})
+        binding = json.loads(self.catalog("preflight", "metrics_summary", self.work).stdout)["binding"]
+
+        def measure(suffix, predictions):
+            raw = predictions.encode("utf-8-sig")
+            manifest["predictions_sha256"] = hashlib.sha256(raw).hexdigest().upper()
+            (self.work / "predictions.csv").write_bytes(raw)
+            (self.work / "experiment.json").write_text(json.dumps(manifest))
+            op = self.op + suffix
+            self.catalog("dispatch", op, "metrics_summary", self.work, binding)
+            self.catalog("follow", op)
+            receipt = json.loads(self.catalog("status", op).stdout)
+            self.assertEqual(receipt["exit_code"], 0)
+            self.assertIn("accuracy: n=2, mean=0.5", receipt["experiment"]["summary"])
+            job = Path(self.env["KAGENT_STATE_DIR"]) / op
+            for private in (*ids, "类别,猫", "private-dog"):
+                self.assertNotIn(private, json.dumps(receipt, ensure_ascii=False) + (job / "stdout.log").read_text()
+                                 + (job / "stderr.log").read_text())
+            capture = receipt["experiment"]["capture"]
+            self.assertIsNone(capture["issue"])
+            self.assertEqual(capture["observed_samples"]["accuracy"]["membership_sha256"],
+                             capture["split_evidence"]["membership_sha256"])
+            self.assertEqual(capture["prediction_evidence"]["file_sha256"], manifest["predictions_sha256"].lower())
+            return capture["prediction_evidence"]
+
+        header = "sample_id,y_true,y_pred\r\n"
+        correct = measure("", header + f'{ids[1]},private-dog,"类别,猫"\r\n{ids[0]},"类别,猫","类别,猫"\r\n')
+        self.assertEqual((correct["checked_count"], correct["mismatch_count"], correct["issue"]), (2, 0, None))
+        swapped = measure("-swapped", header + f'{ids[1]},private-dog,private-dog\n{ids[0]},"类别,猫",private-dog\n')
+        self.assertEqual((swapped["checked_count"], swapped["mismatch_count"], swapped["issue"]), (2, 2, None))
+        replay = json.loads(self.catalog("status", self.op).stdout)
+        self.assertEqual(replay["experiment"]["capture"]["prediction_evidence"], correct)
+
+    def test_v4_prediction_failures_keep_summaries_and_exclude_unverified_counts(self):
+        with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            import kagent_metrics
+        header = b"sample_id,y_true,y_pred\n"
+        data = b"sample_id,accuracy,score\nsample-A,1,0.3\n"
+        split = b"sample_id,split\nsample-A,test\n"
+        raw = header + b"sample-A,label,label\n"
+        (self.work / "split.csv").write_bytes(split)
+        predictions = self.work / "predictions.csv"
+        predictions.write_bytes(raw)
+        definition = dict(definition="correct", unit="fraction", aggregation="mean")
+        manifest = dict(schema_version=4, dataset="data", dataset_version="1", split="test",
+                        split_file_sha256=hashlib.sha256(split).hexdigest(),
+                        predictions_sha256=hashlib.sha256(raw).hexdigest(), metrics={"accuracy": definition})
+
+        def measure(metric_data=data, **overrides):
+            (self.work / "metrics.csv").write_bytes(metric_data)
+            declaration = dict(manifest, metrics_sha256=hashlib.sha256(metric_data).hexdigest())
+            declaration.update(overrides)
+            (self.work / "experiment.json").write_text(json.dumps(declaration))
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run([sys.executable, str(HELPER.with_name("kagent_metrics.py"))],
+                                        env=dict(self.env, OMICFLOW_METRICS_CAPTURE_FD=str(output.fileno())),
+                                        cwd=self.work, pass_fds=(output.fileno(),), capture_output=True,
+                                        text=True, check=True, timeout=TIMEOUT)
+                output.seek(0)
+                packet = json.load(output)
+            self.assertEqual(result.stdout.strip(), packet["summary"])
+            self.assertIn("score: n=", packet["summary"])
+            return packet["capture"]
+
+        def check_issue(failure, actual_hash, **kwargs):
+            capture = measure(**kwargs)
+            self.assertIsNone(capture["issue"])
+            self.assertIsNone(capture["split_evidence"]["issue"])
+            self.assertEqual(capture["prediction_evidence"], dict(issue=failure, file_sha256=actual_hash,
+                             checked_count=None, mismatch_count=None))
+
+        original_hash = manifest["predictions_sha256"]
+        check_issue("predictions_digest_mismatch", original_hash, predictions_sha256="0"*64)
+        for bad_accuracy in (b"0.8", b"1.00000000000000001", b"1e-400", b"text", b"NA"):
+            with self.subTest(accuracy=bad_accuracy):
+                check_issue("accuracy_invalid", original_hash, metric_data=data.replace(b",1,", b"," + bad_accuracy + b","))
+        check_issue("accuracy_invalid", original_hash, metric_data=data + b"sample-A,0,0.2\n")
+        check_issue("accuracy_invalid", original_hash, metric_data=data.replace(b"accuracy", b"other"))
+        check_issue("predictions_samples_mismatch", original_hash, metric_data=data.replace(b"sample-A", b"sample-B"))
+        for invalid in (header, header + b"sample-A,label,\n", header + b"sample-A,x\n",
+                        header + b"sample-A, x,y\n", header + b"sample-A,x,\xff\n",
+                        raw + b"sample-A,x,x\n", header.replace(b"y_true", b"true") + b"sample-A,x,x\n"):
+            with self.subTest(predictions=invalid):
+                predictions.write_bytes(invalid)
+                digest = hashlib.sha256(invalid).hexdigest()
+                check_issue("predictions_invalid", digest, predictions_sha256=digest)
+        predictions.unlink()
+        check_issue("predictions_missing", None)
+        predictions.symlink_to(self.work / "metrics.csv")
+        check_issue("predictions_invalid", None)
+        predictions.unlink()
+        os.mkfifo(predictions)
+        check_issue("predictions_invalid", None)
+        predictions.unlink()
+        with predictions.open("wb") as out:
+            out.truncate(kagent_metrics.MAX_BYTES + 1)
+        check_issue("predictions_invalid", None)
+
+        rows = b"".join(f"{i},POS,pos\n".encode() for i in range(100_000))
+        results = kagent_metrics.prediction_results(header + rows)
+        self.assertEqual(len(results), 100_000)
+        self.assertFalse(any(results.values()))  # labels are case sensitive
+        with self.assertRaises(ValueError):
+            kagent_metrics.prediction_results(header + rows + b"one-more,x,x\n")
+
+        for overrides in (dict(metrics={"score": definition}), dict(predictions_sha256=None),
+                          dict(metrics={"accuracy": dict(definition, unit="percent")}),
+                          dict(schema_version=3), dict(schema_version=2), dict(schema_version=1)):
+            with self.subTest(manifest=overrides):
+                bad = measure(**overrides)
+                self.assertEqual(bad["issue"], "manifest_invalid")
+                self.assertNotIn("prediction_evidence", bad)
+        manifest.pop("predictions_sha256")
+        legacy = measure(schema_version=3)
+        self.assertIsNone(legacy["issue"])
+        self.assertNotIn("prediction_evidence", legacy)
+
     def test_split_validation_bounds_rows_and_requires_unique_ids_across_groups(self):
         with patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
             import kagent_metrics

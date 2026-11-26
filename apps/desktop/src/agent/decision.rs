@@ -46,6 +46,9 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
         if let Some(observed) = c.observation_verification {
             verdict["observation_verification"] = json!(observed);
         }
+        if let Some(predictions) = c.prediction_verification {
+            verdict["prediction_verification"] = json!(predictions);
+        }
         verdict
     })
     .collect::<Vec<_>>();

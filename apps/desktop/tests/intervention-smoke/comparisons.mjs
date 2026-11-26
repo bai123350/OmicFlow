@@ -5,6 +5,7 @@ import path from "node:path";
 
 const labels = {verified:"样本集合一致", different:"样本集合不同", declaration_only:"仅有划分声明"};
 const observationLabels = {verified:"指标样本与划分一致", different:"指标样本与划分不同"};
+const predictionLabels = {verified:"预测与准确率逐样本一致", different:"预测与准确率逐样本不同"};
 
 function expectedMembership(changed) {
   const ids = ["stage6-private-42", changed ? "stage6-private-β" : "stage6-private-α", "stage6-private-猫"];
@@ -18,11 +19,16 @@ function expectedMembership(changed) {
 }
 
 function checkPrivacy(value) {
-  assert.ok(!JSON.stringify(value).includes("stage6-private-"), "private sample ID reached the desktop");
+  const text = Buffer.isBuffer(value) ? value : JSON.stringify(value);
+  assert.ok(!text.includes("stage6-private-"), "private sample ID reached the desktop");
+  assert.ok(!text.includes("stage8-private-label-"), "private prediction label reached the desktop");
 }
 
 export async function verifyComparisons(harness) {
-  const {project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, split, observations} = harness;
+  const {project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, mode} = harness;
+  const split = mode !== "comparison";
+  const predictions = mode === "predictions";
+  const observations = predictions || mode === "observations";
   const reports = path.join(project, "reports");
   const read = id => invoke("research_plan", {taskId:id});
   const request = goal => "科研计划：" + goal + "；文献：graph neural networks；指标：accuracy；" +
@@ -46,11 +52,14 @@ export async function verifyComparisons(harness) {
     const changed = expected === "incompatible";
     const splitChanged = changed && !observations;
     assert.equal(comparison.split_verification, split ? (splitChanged ? "different" : "verified") : "declaration_only");
-    if (observations) assert.equal(comparison.observation_verification, changed ? "different" : "verified");
+    const observationChanged = changed && mode === "observations";
+    if (observations) assert.equal(comparison.observation_verification, observationChanged ? "different" : "verified");
+    if (predictions) assert.equal(comparison.prediction_verification, changed ? "different" : "verified");
     assert.equal(comparison.metric, "accuracy");
     const n = observations ? 3 : 2;
     assert.deepEqual(comparison.rows.map(r => [r.host,r.stats.n,r.stats.mean,r.stats.min,r.stats.max,r.unit]),
-      [["smoke-a",n,0.8,0.7,0.9,"fraction"], ["smoke-b",n,0.9,0.8,1,"fraction"]]);
+      predictions ? hosts.map(host => [host,3,0.666666666667,0,1,"fraction"]) :
+        [["smoke-a",n,0.8,0.7,0.9,"fraction"], ["smoke-b",n,0.9,0.8,1,"fraction"]]);
     const sourceDigests = harness.sourceDigests();
     for (const row of comparison.rows) {
       assert.deepEqual([row.metrics_sha256, row.manifest_sha256], sourceDigests[row.host].slice(0,2));
@@ -61,7 +70,12 @@ export async function verifyComparisons(harness) {
       }
       if (observations) {
         assert.equal(row.observed_sample_count, n);
-        assert.equal(row.observed_membership_sha256, expectedMembership(changed && row.host === "smoke-b"));
+        assert.equal(row.observed_membership_sha256, expectedMembership(observationChanged && row.host === "smoke-b"));
+      }
+      if (predictions) {
+        assert.equal(row.predictions_file_sha256, sourceDigests[row.host][3]);
+        assert.equal(row.prediction_checked_count, 3);
+        assert.equal(row.prediction_mismatch_count, changed && row.host === "smoke-b" ? 2 : 0);
       }
     }
     assert.notEqual(comparison.rows[0].metrics_sha256, comparison.rows[1].metrics_sha256);
@@ -77,6 +91,10 @@ export async function verifyComparisons(harness) {
         for (const value of [observationLabels[comparison.observation_verification], ...comparison.rows.map(row => row.observed_membership_sha256)]) {
           assert.ok(turn.answer.includes(value), "missing observed membership in chat: " + value);
         }
+      }
+      if (predictions) {
+        assert.ok(turn.answer.includes(predictionLabels[comparison.prediction_verification]));
+        for (const row of comparison.rows) assert.ok(turn.answer.includes(row.predictions_file_sha256));
       }
     }
     return plan;
@@ -96,6 +114,11 @@ export async function verifyComparisons(harness) {
       const badge = selector + ' .comparison-observations[data-verification="' + observation + '"]';
       assert.equal(await evaluate("document.querySelector(" + JSON.stringify(badge) + ")?.innerText"), observationLabels[observation]);
     }
+    const prediction = plan.comparisons[0].prediction_verification;
+    if (predictions) {
+      const badge = selector + ' .comparison-predictions[data-verification="' + prediction + '"]';
+      assert.equal(await evaluate("document.querySelector(" + JSON.stringify(badge) + ")?.innerText"), predictionLabels[prediction]);
+    }
     await click("#plan-export");
     const savedPath = await until(async () => {
       const note = await evaluate("document.querySelector('#plan-export-result').textContent");
@@ -114,6 +137,8 @@ export async function verifyComparisons(harness) {
       const sources = [row.operation,row.workdir,row.metrics_sha256,row.manifest_sha256,row.split];
       if (split) sources.push(row.split_file_sha256, row.membership_sha256, "划分样本数 · " + row.sample_count);
       if (observations) sources.push("指标样本集合 SHA-256 · " + row.observed_membership_sha256, "指标样本数 · " + row.observed_sample_count);
+      if (predictions) sources.push("predictions.csv SHA-256 · " + row.predictions_file_sha256,
+        "预测核对数 · " + row.prediction_checked_count, "预测不符数 · " + row.prediction_mismatch_count);
       for (const source of sources) {
         assert.ok(source && content.includes(source), "missing report source " + source);
       }
@@ -124,6 +149,7 @@ export async function verifyComparisons(harness) {
       checkPrivacy(content);
     }
     if (observations) assert.ok(content.includes(observationLabels[observation]));
+    if (predictions) assert.ok(content.includes(predictionLabels[prediction]));
     if (screenshotName) {
       await evaluate("document.querySelector('#plan-comparison').scrollIntoView({block:'center'})");
       fs.writeFileSync(file(screenshotName),Buffer.from(await harness.screenshot(),"base64"));
@@ -151,14 +177,21 @@ export async function verifyComparisons(harness) {
   assertChatDelivery(original, matched.task_id, first);
   harness.changeFixture();
   assert.deepEqual((await read(matched.task_id)).comparisons, matched.comparisons);
-  const mismatch = await run(observations ? "复核节点 B 指标实际使用的样本" : "复核节点 B 更新的划分", "incompatible");
-  const second = await exportFromPanel(mismatch, observations ? "different-observations.png" : "different-split.png");
+  const secondGoal = {observations:"复核节点 B 指标实际使用的样本", predictions:"复核节点 B 更新后的逐样本预测"};
+  const mismatch = await run(secondGoal[mode] ?? "复核节点 B 更新的划分", "incompatible");
+  const second = await exportFromPanel(mismatch, observations ? "different-" + mode + ".png" : "different-split.png");
   if (observations) {
     const before = matched.comparisons[0].rows;
     const after = mismatch.comparisons[0].rows;
     assert.deepEqual(after.map(row => row.split_file_sha256), before.map(row => row.split_file_sha256));
     assert.equal(after[0].metrics_sha256, before[0].metrics_sha256);
-    assert.notEqual(after[1].metrics_sha256, before[1].metrics_sha256);
+    if (predictions) {
+      assert.equal(after[1].metrics_sha256, before[1].metrics_sha256);
+      assert.equal(after[0].predictions_file_sha256, before[0].predictions_file_sha256);
+      assert.notEqual(after[1].predictions_file_sha256, before[1].predictions_file_sha256);
+    } else {
+      assert.notEqual(after[1].metrics_sha256, before[1].metrics_sha256);
+    }
     assert.deepEqual(after.map(row => row.stats), before.map(row => row.stats));
   }
   assert.notEqual(first.path, second.path);
@@ -177,6 +210,7 @@ export async function verifyComparisons(harness) {
   assert.deepEqual(await exportFromPanel(matched),first);
   assert.deepEqual(await exportFromPanel(mismatch),second);
   checkPrivacy(historyBeforeReplay);
+  if (predictions) checkPrivacy(fs.readFileSync(file("conversation.sqlite3")));
   assert.deepEqual(fs.readdirSync(reports).sort(), [path.basename(first.path),path.basename(second.path)].sort());
   for (let i = 0; i < hosts.length; i++) {
     const ops = [matched,mismatch].map(p => p.comparisons[0].rows[i].operation);
@@ -191,7 +225,7 @@ export async function verifyComparisons(harness) {
       explicit:explicitTurn.answer, replayedRequest:retry.requestId, turnCount:historyBeforeReplay.length},
     remote,
   };
-  const acceptance = file(observations ? "observations-acceptance.json" : split ? "split-acceptance.json" : "comparison-acceptance.json");
+  const acceptance = file(mode + "-acceptance.json");
   fs.writeFileSync(acceptance, JSON.stringify(record,null,2));
   console.log(JSON.stringify({acceptance,first,second,remote}));
 }

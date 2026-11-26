@@ -1,4 +1,4 @@
-# OmicFlow 0.7.0 桌面版快速开始
+# OmicFlow 0.8.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -52,7 +52,7 @@ node-b /srv/experiments/candidate
 
 ## 比较两台服务器的实验指标
 
-将 0.7.0 包内 `remote/` 的四个 Python 脚本一并更新到两台服务器。在每个实验目录中准备指标文件 `metrics.csv`、划分文件 `split.csv` 和清单 `experiment.json`。第 2 版清单记录本机这两个 CSV 各自的 SHA-256。指标作业会在同一 tmux 中读取文件并核对摘要。
+将 0.8.0 包内 `remote/` 的四个 Python 脚本一并更新到两台服务器。在每个实验目录中准备指标文件 `metrics.csv`、划分文件 `split.csv` 和清单 `experiment.json`。第 2 版清单记录本机这两个 CSV 各自的 SHA-256。指标作业会在同一 tmux 中读取文件并核对摘要。
 
 想从头试一次，可以在两台 Linux 节点分别运行下面这段命令。第一台保留首行的 `A`，第二台改为 `B`。脚本用 Python 标准库在当前账号的家目录下新建演示目录，打印其绝对路径。
 
@@ -129,6 +129,23 @@ s03,1,0.27
 
 编号列使用与 `split.csv` 相同的大小写和字符规则，每个编号在指标文件中只出现一次，最多 100,000 行。缺少编号列、编号重复或指标列含非数值时，相应的核验显示证据不足。如果一台使用第 2 版、另一台使用第 3 版，仍可比较划分文件，逐指标样本覆盖会显示待核验。两台都提供有效的第 3 版证据后，面板、对话和导出报告会显示每个指标的核验结果。桌面保存计数和 SHA-256 摘要。核验覆盖这次读取的文件，评测程序的执行过程仍需运行记录佐证。
 
+### 用原始预测复核分类准确率
+
+第 4 版清单支持单标签分类。沿用上一节的 `metrics.csv`，在同一目录增加 UTF-8 文件 `predictions.csv`。表头固定如下，记录的顺序可以与指标文件不同。
+
+```csv
+sample_id,y_true,y_pred
+s03,cat,cat
+s01,dog,dog
+s02,cat,dog
+```
+
+在 `experiment.json` 中将 `schema_version` 改为 `4`，增加 `predictions_sha256`，填入该节点 `sha256sum predictions.csv` 输出的 64 位摘要。保留其他两个文件的摘要。`metrics.accuracy.unit` 填 `fraction`，`accuracy` 列记录每个样本预测正确（1）或错误（0）。提交包含 `指标：accuracy` 的科研计划。
+
+在这个例子中，`s01`、`s03` 预测正确，`s02` 预测错误，与上一节的三个数逐一相符。若将 `s01` 的预测改为 `cat`，同时把 `s02` 的预测改为 `cat`，重新计算预测文件摘要并提交新计划，总准确率仍是 2/3，节点会报告“预测核对数 3，预测不符数 2”。任务面板和报告保留文件摘要及计数，原始预测标签和样本编号留在节点上。
+
+预测文件最大 8 MiB，最多 100,000 条样本记录。样本编号唯一，须与该节点有数值的 `accuracy` 行逐一对应。某行 `accuracy` 为空或 `NA` 时，该行跳过预测核对；如果这个样本属于约定划分，面板还会指出指标样本与划分不同。标签是区分大小写的非空文本，两侧无空白，最多 256 个可打印字符。文件缺失、摘要不符或编号无法对齐时，报告显示“预测证据待核验”，已取得的指标统计仍可查看。第 1 至 3 版清单继续使用原有的核验规则。代码版本和模型执行过程仍需另行举证。
+
 ## 将研究报告保存到项目
 
 在项目对话框打开「任务示例 → 导出研究报告」，或直接输入下面的命令。
@@ -167,4 +184,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.7.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.8.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南及 `remote/` 中的四个辅助脚本。

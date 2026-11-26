@@ -2,6 +2,7 @@
 
 from array import array
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 import csv
 import hashlib
 import io
@@ -52,7 +53,7 @@ def valid_digest(value):
 
 
 def read_evidence_file(name, limit):
-    # Both callers use a fixed filename in the worker's already bound cwd.
+    # Read only fixed filenames in the worker's already bound cwd.
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(fd)
@@ -116,6 +117,47 @@ def capture_split(manifest):
     return evidence
 
 
+def prediction_results(raw):
+    rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(rows, None) != ["sample_id", "y_true", "y_pred"]:
+        raise ValueError("invalid predictions header")
+    results = {}
+    for row in rows:
+        if len(results) >= MAX_SPLIT_ROWS or len(row) != 3 or not all(valid_text(value) for value in row):
+            raise ValueError("invalid prediction row")
+        sample, truth, predicted = row
+        key = sample.encode("utf-8")
+        if key in results:
+            raise ValueError("duplicate prediction sample")
+        results[key] = truth == predicted
+    if not results:
+        raise ValueError("empty predictions")
+    return results
+
+
+def capture_predictions(declared_hash, accuracy):
+    evidence = dict(file_sha256=None, checked_count=None, mismatch_count=None, issue=None)
+    try:
+        raw = read_evidence_file("predictions.csv", MAX_BYTES)
+        evidence["file_sha256"] = hashlib.sha256(raw).hexdigest()
+        if declared_hash.lower() != evidence["file_sha256"]:
+            evidence["issue"] = "predictions_digest_mismatch"
+        elif accuracy is None:
+            evidence["issue"] = "accuracy_invalid"
+        else:
+            results = prediction_results(raw)
+            if results.keys() != accuracy.keys():
+                evidence["issue"] = "predictions_samples_mismatch"
+            else:
+                evidence["checked_count"] = len(results)
+                evidence["mismatch_count"] = sum(value != accuracy[key] for key, value in results.items())
+    except FileNotFoundError:
+        evidence["issue"] = "predictions_missing"
+    except (OSError, ValueError, csv.Error):
+        evidence["issue"] = "predictions_invalid"
+    return evidence
+
+
 def capture_experiment(metrics, read_split=True):
     captured = dict(metrics_sha256=hashlib.sha256(metrics).hexdigest(),
                     manifest_sha256=None, manifest=None, issue=None)
@@ -125,13 +167,17 @@ def capture_experiment(metrics, read_split=True):
         captured["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         manifest = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
         version = manifest.get("schema_version") if isinstance(manifest, dict) else None
-        if type(version) is not int or version not in (1, 2, 3):
+        if type(version) is not int or version not in (1, 2, 3, 4):
             raise ValueError("invalid manifest version")
         keys = {"schema_version", "metrics_sha256", "dataset", "dataset_version", "split", "metrics"}
         if version >= 2:
             keys.add("split_file_sha256")
             if not valid_digest(manifest.get("split_file_sha256")):
                 raise ValueError("invalid split digest")
+        if version == 4:
+            keys.add("predictions_sha256")
+            if not valid_digest(manifest.get("predictions_sha256")):
+                raise ValueError("invalid predictions digest")
         if manifest.keys() != keys:
             raise ValueError("invalid manifest fields")
         digest = manifest["metrics_sha256"]
@@ -141,13 +187,15 @@ def capture_experiment(metrics, read_split=True):
         fields = manifest["metrics"]
         if not isinstance(fields, dict) or not 1 <= len(fields) <= MAX_COLUMNS:
             raise ValueError("invalid metric definitions")
-        if version == 3 and "sample_id" in fields:
+        if version >= 3 and "sample_id" in fields:
             raise ValueError("sample_id is reserved for observation identity")
         for name, spec in fields.items():
             if (not valid_text(name, 100) or not isinstance(spec, dict)
                     or spec.keys() != {"definition", "unit", "aggregation"}
                     or not all(valid_text(v) for v in spec.values())):
                 raise ValueError("invalid metric definition")
+        if version == 4 and ("accuracy" not in fields or fields["accuracy"]["unit"] != "fraction"):
+            raise ValueError("predictions require a per-sample accuracy fraction")
         captured["manifest"] = manifest
         if digest.lower() != captured["metrics_sha256"]:
             captured["issue"] = "metrics_digest_mismatch"
@@ -163,10 +211,12 @@ def capture_experiment(metrics, read_split=True):
 class ObservedSamples:
     """Keep IDs local while recording which finite values enter each metric's summary."""
 
-    def __init__(self, names, metrics):
+    def __init__(self, names, metrics, check_accuracy):
         self.id_column = names.index("sample_id")
         self.seen = set()
         self.by_column = {i: [] for i, name in enumerate(names) if name in metrics}
+        self.accuracy_column = names.index("accuracy") if check_accuracy and "accuracy" in names else None
+        self.binary_accuracy = True
 
     def begin_row(self, row):
         sample = row[self.id_column]
@@ -183,6 +233,23 @@ class ObservedSamples:
             names[i]: dict(membership_sha256=membership_digest(samples), sample_count=len(samples))
             for i, samples in self.by_column.items() if columns[i]
         }
+
+    def record(self, index, sample, cell, number):
+        if index in self.by_column:
+            self.by_column[index].append(sample)
+        if index == self.accuracy_column and self.binary_accuracy:
+            # A decimal very close to 0 or 1 can round to that float. Verify the
+            # reported literal before using a binary observation as evidence.
+            try:
+                self.binary_accuracy = number in (0.0, 1.0) and Decimal(cell) == int(number)
+            except InvalidOperation:
+                self.binary_accuracy = False
+
+    def reported_accuracy(self, columns):
+        i = self.accuracy_column
+        if i is None or not self.binary_accuracy or not columns[i]:
+            return None
+        return dict(zip(self.by_column[i], columns[i]))
 
 
 def summarize():
@@ -206,12 +273,12 @@ def summarize():
     # An unreadable manifest may describe per-sample observations. Keep IDs
     # off stdout even when JSON parsing failed before we could read its version.
     known_legacy = type(version) is int and version in (1, 2)
-    private_ids = version == 3 or (captured["issue"] == "manifest_invalid" and not known_legacy)
+    private_ids = version in (3, 4) or (captured["issue"] == "manifest_invalid" and not known_legacy)
     if private_ids and "sample_id" in names:
         id_column = names.index("sample_id")
         columns[id_column] = None
-        if version == 3 and capture_fd is not None and captured["issue"] is None:
-            observed = ObservedSamples(names, captured["manifest"]["metrics"])
+        if version in (3, 4) and capture_fd is not None and captured["issue"] is None:
+            observed = ObservedSamples(names, captured["manifest"]["metrics"], check_accuracy=version == 4)
     count = 0
     for row in rows:
         if not row:
@@ -235,8 +302,8 @@ def summarize():
                 continue
             if math.isfinite(number):
                 values.append(number)
-                if observed is not None and index in observed.by_column:
-                    observed.by_column[index].append(sample)
+                if observed is not None:
+                    observed.record(index, sample, cell, number)
             else:
                 columns[index] = None
     if not any(columns):
@@ -253,8 +320,11 @@ def summarize():
     summary = "\n".join(lines)
     print(summary)
     if capture_fd is not None and len(summary.encode("utf-8")) <= MAX_SUMMARY:
-        if version == 3 and captured["issue"] is None:
+        if version in (3, 4) and captured["issue"] is None:
             captured["observed_samples"] = observed.evidence(names, columns) if observed is not None else {}
+            if version == 4:
+                accuracy = observed.reported_accuracy(columns) if observed is not None else None
+                captured["prediction_evidence"] = capture_predictions(captured["manifest"]["predictions_sha256"], accuracy)
         try:
             # Both the raw digest and all reported numbers derive from data,
             # independent of later changes to the CSV, manifest or stdout log.

@@ -11,10 +11,9 @@ import {verifyComparisons} from "./comparisons.mjs";
 
 const exe = fs.realpathSync(process.argv[2]);
 const args = process.argv.slice(3);
-const observations = args.includes("--observations");
-const split = observations || args.includes("--split");
-const comparison = split || args.includes("--comparison");
-const helpers = fs.realpathSync(args.find(arg => !["--comparison","--split","--observations"].includes(arg)) || path.join(path.dirname(exe), "remote"));
+const modes = ["predictions", "observations", "split", "comparison"];
+const mode = modes.find(name => args.includes("--" + name));
+const helpers = fs.realpathSync(args.find(arg => !modes.some(name => arg === "--" + name)) || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const run = "omicflow-smoke-" + crypto.randomUUID().replaceAll("-", "");
 const root = path.resolve("target", run);
@@ -26,7 +25,7 @@ const linux = s => wsl("wslpath","-a",s.replaceAll("\\","/"));
 const bridge = linux(path.join(scripts,"nodes.py"));
 const fixture = linux(root);
 execFileSync("rustc",[path.join(scripts,"ssh.rs"),"-o",path.join(root,"ssh.exe")],{windowsHide:true});
-const setup = observations ? "setup-observations" : split ? "setup-split" : comparison ? "setup-comparison" : "setup";
+const setup = mode ? "setup-" + mode : "setup";
 wsl("python3","-B",bridge,setup,fixture,linux(helpers));
 const env = {...process.env,KAGENT_DATA_DIR:root,WEBVIEW2_USER_DATA_FOLDER:path.join(root,"webview"),
   OMICFLOW_SMOKE_FIXTURE:fixture,OMICFLOW_SMOKE_BRIDGE:bridge,KAGENT_TEST_WSL_DISTRO:distro};
@@ -198,9 +197,9 @@ try {
     await evaluate("document.querySelector('#connect-form').requestSubmit()");
     await until(()=>evaluate("document.querySelector('#connection').hidden"),"register "+host);
   }
-  if (comparison) {
-    const changeMode = observations ? "change-observation" : split ? "change-sample" : "change-split";
-    await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, split, observations,
+  if (mode) {
+    const changeMode = {comparison:"change-split", split:"change-sample", observations:"change-observation", predictions:"change-predictions"}[mode];
+    await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, mode,
       changeFixture: () => wsl("python3","-B",bridge,changeMode,fixture),
       sourceDigests: () => JSON.parse(wsl("python3", "-B", bridge, "source-digests", fixture)),
       audit: () => JSON.parse(wsl("python3","-B",bridge,"audit-comparison",fixture)),

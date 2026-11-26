@@ -1,5 +1,7 @@
 use super::*;
 
+mod predictions;
+
 fn step(ordinal: usize) -> MixedStep {
     MixedStep {
         ordinal,
@@ -33,6 +35,7 @@ fn capture(hash_character: &str) -> CapturedExperiment {
             dataset_version: "v2".into(),
             split: "test".into(),
             split_file_sha256: None,
+            predictions_sha256: None,
             metrics: BTreeMap::from([
                 ("accuracy".into(), definition("correct / total")),
                 ("F1".into(), definition("F1 score")),
@@ -41,6 +44,7 @@ fn capture(hash_character: &str) -> CapturedExperiment {
         issue: None,
         split_evidence: None,
         observed_samples: None,
+        prediction_evidence: None,
     }
 }
 

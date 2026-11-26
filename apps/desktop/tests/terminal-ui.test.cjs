@@ -1427,8 +1427,11 @@ async function exerciseChat() {
     split_file_sha256:"c".repeat(64),membership_sha256:"d".repeat(64)};
   const peerMeasurement = {...measured,ordinal:3,host:"node-b",stats:{n:2,mean:0,min:0,max:0},split_file_sha256:"e".repeat(64)};
   const legacyMeasurement = {...peerMeasurement,sample_count:null,split_file_sha256:null,membership_sha256:null};
-  const comparisons = [{metric:"accuracy",status:"comparable",split_verification:"verified",observation_verification:"verified",
-    reasons:[],rows:[measured,peerMeasurement].map(row => ({...row,sample_count:2,observed_sample_count:2,observed_membership_sha256:row.membership_sha256}))},
+  const comparisons = [{metric:"accuracy",status:"incompatible",split_verification:"verified",observation_verification:"verified",
+    prediction_verification:"different", reasons:[], rows:[measured,peerMeasurement].map((row,index) => ({
+      ...row,sample_count:2,observed_sample_count:2,observed_membership_sha256:row.membership_sha256,
+      stats:{n:2,mean:0.5,min:0,max:1},predictions_file_sha256:"9".repeat(64),prediction_checked_count:2,prediction_mismatch_count:index * 2
+    }))},
     {metric:"F1",status:"incompatible",split_verification:"different",observation_verification:"different",reasons:["聚合方式不同"],
       rows:[measured,{...peerMeasurement,aggregation:"macro",membership_sha256:"f".repeat(64)}]},
     {metric:"recall",status:"insufficient",split_verification:"insufficient",observation_verification:"insufficient",reasons:["步骤 3 缺少口径文件"],
@@ -1459,9 +1462,9 @@ async function exerciseChat() {
   const metricSource = sel("#plan-source-2");
   const comparison = sel("#plan-comparison");
   const metricCards = comparison.querySelectorAll("article");
-  check(!comparison.hidden && metricCards.length === 5 && metricCards[0].textContent.includes("口径一致") &&
+  check(!comparison.hidden && metricCards.length === 5 && metricCards[0].textContent.includes("口径不同") &&
     metricCards[1].textContent.includes("聚合方式不同") && metricCards[2].textContent.includes("步骤 3 缺少口径文件") &&
-    metricCards[0].querySelectorAll("tbody tr")[1].cells[2].textContent === "0" &&
+    metricCards[0].querySelectorAll("tbody tr")[1].cells[3].textContent === "0" &&
     metricCards[2].querySelectorAll("tbody tr")[1].cells[2].textContent === "—",
     "show all comparability outcomes and preserve measured zero separately from missing observations");
   check([...metricCards].map(card => card.querySelector(".comparison-split").textContent).join(",") ===
@@ -1474,6 +1477,11 @@ async function exerciseChat() {
   check(records.textContent.includes("a".repeat(64)) && records.textContent.includes("benchmark <img>") && !records.querySelector("img"),
     "allow inspection of verified dataset, split, metric definition and source file hashes as text");
   const nodeRecords = [...records.querySelectorAll("dl")];
+  check(comparison.querySelectorAll(".comparison-predictions").length === 1 &&
+    metricCards[0].querySelector(".comparison-predictions").textContent === "预测与准确率逐样本不同" &&
+    nodeRecords.every(row => row.textContent.includes("预测核对数2") && row.textContent.includes("predictions.csv SHA-256" + "9".repeat(64))) &&
+    nodeRecords[0].textContent.includes("预测不符数0") && nodeRecords[1].textContent.includes("预测不符数2"),
+    "show the prediction verdict and each node's checked and mismatched rows, including zero");
   check(nodeRecords.every(row => row.textContent.includes("划分样本数2") && row.textContent.includes("指标样本数2") &&
     row.textContent.includes("指标样本集合 SHA-256" + "d".repeat(64)) && row.textContent.includes("样本集合 SHA-256" + "d".repeat(64))) &&
     nodeRecords[0].textContent.includes("split.csv SHA-256" + "c".repeat(64)) &&

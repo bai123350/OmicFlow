@@ -48,6 +48,10 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
             "逐台核对 metrics.csv 中该指标有数值的样本编号与 split.csv 中所选划分的样本编号。\n",
         );
     }
+    if let Some(verification) = c.prediction_verification {
+        writeln!(body, "\n**预测文件核验 · {}**\n", verification.label()).unwrap();
+        body.push_str("按样本编号对齐两份文件。predictions.csv 中预测标签与真实标签相同记为 1，不同记为 0，逐行与 metrics.csv 中的 accuracy 核对。\n");
+    }
     body.push_str("\n| 步骤 | 节点 | 观测数 | 均值 | 最小值 | 最大值 | 单位 |\n|---|---|---:|---:|---:|---:|---|\n");
     for row in &c.rows {
         let host = table_cell(&row.host);
@@ -79,6 +83,7 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
             ("split.csv SHA-256", &row.split_file_sha256),
             ("样本集合 SHA-256", &row.membership_sha256),
             ("指标样本集合 SHA-256", &row.observed_membership_sha256),
+            ("predictions.csv SHA-256", &row.predictions_file_sha256),
         ] {
             if let Some(value) = value {
                 lines.push(format!("{label} · {value}"));
@@ -89,6 +94,12 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
         }
         if let Some(count) = row.observed_sample_count {
             lines.push(format!("指标样本数 · {count}"));
+        }
+        if let (Some(checked), Some(different)) =
+            (row.prediction_checked_count, row.prediction_mismatch_count)
+        {
+            lines.push(format!("预测核对数 · {checked}"));
+            lines.push(format!("预测不符数 · {different}"));
         }
         evidence_block(body, &lines.join("\n"));
     }

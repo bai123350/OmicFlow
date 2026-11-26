@@ -45,7 +45,7 @@ fn model() -> ModelSelection {
 async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays_bound() {
     use kagent_core::agent::comparison::CapturedExperiment;
     use kagent_core::agent::execution::{CancelReceipt, MetricArtifactReceipt};
-    let expected = "metrics.csv · 1 行数据\nscore: n=1, mean=0.8, min=0.8, max=0.8";
+    let expected = "metrics.csv · 1 行数据\nscore: n=1, mean=0.8, min=0.8, max=0.8\naccuracy: n=1, mean=1, min=1, max=1";
     let capture = |host: &str| {
         MetricArtifactReceipt {
         workdir: "/lab".into(),
@@ -55,23 +55,31 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
             metrics_sha256: "a".repeat(64),
             manifest_sha256: (host == "node-a").then(|| "b".repeat(64)),
             manifest: (host == "node-a").then(|| serde_json::from_value(serde_json::json!({
-                "schema_version": 3, "metrics_sha256": "A".repeat(64),
+                "schema_version": 4, "metrics_sha256": "A".repeat(64),
                 "dataset":"study", "dataset_version":"v1", "split":"test",
                 "split_file_sha256":"C".repeat(64),
-                "metrics":{"score":{"definition":"fraction correct", "unit":"fraction", "aggregation":"mean"}}
+                "predictions_sha256":"E".repeat(64),
+                "metrics":{
+                    "score":{"definition":"score", "unit":"fraction", "aggregation":"mean"},
+                    "accuracy":{"definition":"correct label", "unit":"fraction", "aggregation":"mean"}
+                }
             })).unwrap()),
             issue: (host == "node-b").then(|| "manifest_missing".into()),
             split_evidence: Some(kagent_core::agent::comparison::SplitEvidence {
                 file_sha256: Some("c".repeat(64)), membership_sha256: Some("d".repeat(64)),
-                sample_count: Some(5), issue: None,
+                sample_count: Some(1), issue: None,
             }),
             observed_samples: Some(std::collections::BTreeMap::from([(
-                "score".into(),
+                "accuracy".into(),
                 kagent_core::agent::comparison::ObservedSamples {
-                    membership_sha256: "f".repeat(64),
+                    membership_sha256: "d".repeat(64),
                     sample_count: 1,
                 },
             )])),
+            prediction_evidence: Some(kagent_core::agent::comparison::PredictionEvidence {
+                file_sha256: Some("e".repeat(64)), checked_count: Some(1),
+                mismatch_count: Some(0), issue: None,
+            }),
         },
     }
     };
@@ -145,6 +153,11 @@ async fn experiment_metadata_survives_natural_completion_during_cancel_and_stays
         capture("node-a").capture.observed_samples
     );
     assert!(captures[&b].capture.observed_samples.is_none());
+    assert_eq!(
+        captures[&a].capture.prediction_evidence,
+        capture("node-a").capture.prediction_evidence
+    );
+    assert!(captures[&b].capture.prediction_evidence.is_none());
     assert_eq!(
         captures[&b].capture.issue.as_deref(),
         Some("manifest_missing")

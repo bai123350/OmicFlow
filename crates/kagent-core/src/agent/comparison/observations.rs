@@ -57,6 +57,7 @@ impl ObservationVerification {
 pub(super) fn compare(
     rows: &[ComparisonRow],
     metric: &str,
+    proof_version: u32,
     reasons: &mut Vec<String>,
 ) -> ObservationVerification {
     let mut complete = reasons.is_empty();
@@ -68,7 +69,11 @@ pub(super) fn compare(
             .as_ref()
             .zip(row.observed_sample_count)
         else {
-            reasons.push(format!("{prefix} 缺少第 3 版清单对应的指标样本证据。"));
+            if proof_version == 3 {
+                reasons.push(format!("{prefix} 缺少第 3 版清单对应的指标样本证据。"));
+            } else {
+                reasons.push(format!("{prefix} 缺少与原作业清单匹配的指标样本证据。"));
+            }
             complete = false;
             continue;
         };
