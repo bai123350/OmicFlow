@@ -744,10 +744,15 @@
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
       const reading = /^(?:论文精读|方法审读|论文对读)\s*[:：]/u.test(draft);
       const research = reading || review || planPrefix.test(draft);
-      const changedScope = draftRequest && (
-        ((research || exportPrefix.test(draft)) && draftRequest.projectPath !== projectPath) ||
-        (research && !sameModel(draftRequest.modelSelection, modelSelection))
-      );
+      const projectChanged = draftRequest && draftRequest.projectPath !== projectPath;
+      const modelChanged = draftRequest && !sameModel(draftRequest.modelSelection, modelSelection);
+      let changedScope = (research && (projectChanged || modelChanged)) || (projectChanged && exportPrefix.test(draft));
+      if (!changedScope && draftRequest?.question === draft && (projectChanged || modelChanged)) {
+        // A lost reply can belong to a model-selected reading or to a remote job.
+        // Only the saved reading needs a fresh identity for the new scope.
+        const receipts = await invoke("chat_history", {requestId:draftRequest.requestId});
+        changedScope = receipts.some(turn => turn.request_id === draftRequest.requestId && turn.action === "research");
+      }
       if (draftRequest?.question !== draft || draftRequest.maxIterations !== maxIterations || changedScope) {
         draftRequest = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }

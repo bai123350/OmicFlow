@@ -87,8 +87,20 @@ fn unwatch_resources(id: u64, fleet: State<'_, FleetMonitor>, routes: State<'_, 
 }
 
 #[tauri::command]
-async fn chat_history(store: State<'_, ChatStore>) -> Result<Vec<ChatTurn>, String> {
-    Ok(store.load().await?.1.history().to_vec())
+async fn chat_history(
+    request_id: Option<String>,
+    store: State<'_, ChatStore>,
+) -> Result<Vec<ChatTurn>, String> {
+    let (_, chat) = store.load().await?;
+    if let Some(id) = request_id {
+        let receipt = chat
+            .history()
+            .iter()
+            .chain(chat.latest_task())
+            .find(|turn| turn.request_id.as_deref() == Some(id.as_str()));
+        return Ok(receipt.cloned().into_iter().collect());
+    }
+    Ok(chat.history().to_vec())
 }
 
 #[tauri::command]

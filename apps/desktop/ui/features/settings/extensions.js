@@ -2,28 +2,36 @@
 
 (() => {
   const get = id => document.getElementById(id);
-  const auto = get("extensions-auto");
-  const reload = get("extensions-refresh");
+  const all = selector => document.querySelectorAll(selector);
+  const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
   const kinds = ["mcp", "skills"];
   const preference = "kagent.preferences.extensionAutoRefresh";
   const interval = 5000;
   let current;
   let reading = false;
   let timer;
+  let automatic = true;
+  let prefs;
+  let catalogKey;
+  let loadingPreferences = false;
+  let saving;
+  let readError = "";
+  const saveErrors = {mcp:"", skills:""};
 
   try {
-    auto.checked = localStorage.getItem(preference) !== "off";
+    automatic = localStorage.getItem(preference) !== "off";
   } catch { /* User preferences can still be applied to this window. */ }
 
   function schedule() {
     clearTimeout(timer);
-    if (auto.checked && current && !reading) timer = setTimeout(refresh, interval);
+    if (automatic && current && !reading) timer = setTimeout(refresh, interval);
   }
 
   function showStatus() {
-    reload.disabled = !current || reading;
-    get("extensions-checked").textContent = !current ? "请先打开项目" :
+    for (const button of all("[data-extension-refresh]")) button.disabled = !current || reading;
+    const status = !current ? "请先打开项目" :
       reading ? "正在检查…" : current.checkedAt ? "最近检查 " + current.checkedAt.toLocaleTimeString() : "等待检查";
+    for (const item of all("[data-extension-checked]")) item.textContent = status;
   }
 
   function renderGroup(kind) {
@@ -50,32 +58,93 @@
     list.replaceChildren(...entries);
   }
 
-  function renderBuiltins() {
-    get("extensions-pubmed").textContent = current?.pubmedUrl ? "PubMed · " + current.pubmedUrl : "";
-    const skills = (current?.builtinSkills || []).map(skill => {
-      const item = document.createElement("li");
-      item.textContent = skill.title + " · " + skill.description;
-      return item;
-    });
-    get("extensions-builtin-skills").replaceChildren(...skills);
+  function switchRow(kind, id, title, description) {
+    const row = document.createElement("label");
+    row.className = "setting-row";
+    const text = document.createElement("div");
+    const label = document.createElement("strong");
+    label.textContent = title;
+    const hint = document.createElement("p");
+    hint.textContent = description;
+    text.append(label, hint);
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = "extension-" + id;
+    input.dataset.extensionId = id;
+    row.htmlFor = input.id;
+    input.setAttribute("aria-label", title);
+    input.addEventListener("change", () => savePreference(kind, id, input.checked));
+    row.append(text, input);
+    return row;
+  }
+
+  function renderPreferences() {
+    const key = prefs && JSON.stringify([prefs.builtin_skills, prefs.pubmed_url]);
+    if (key && key !== catalogKey) {
+      get("extensions-mcp-builtins").replaceChildren(switchRow("mcp", "pubmed", "PubMed", prefs.pubmed_url));
+      get("extensions-skills-builtins").replaceChildren(...prefs.builtin_skills.map(skill =>
+        switchRow("skills", skill.name, skill.title, skill.description)));
+      catalogKey = key;
+    }
+    for (const input of all("[data-extension-id]")) {
+      const id = input.dataset.extensionId;
+      input.checked = saving?.id === id ? saving.enabled : prefs?.enabled[id] === true;
+      input.disabled = loadingPreferences || Boolean(saving) || Boolean(readError);
+    }
+    for (const kind of kinds) {
+      const error = get("extensions-" + kind + "-preference-error");
+      error.textContent = readError || saveErrors[kind];
+      error.hidden = !error.textContent;
+    }
+    for (const button of all("[data-retry-extension-preferences]")) {
+      button.hidden = !readError;
+      button.disabled = loadingPreferences;
+    }
+  }
+
+  async function readPreferences() {
+    if (loadingPreferences || saving) return;
+    loadingPreferences = true;
+    renderPreferences();
+    try {
+      prefs = await invoke("read_extension_preferences");
+      readError = "";
+      publish();
+    } catch (error) {
+      readError = "读取全局开关失败 · " + error;
+    } finally {
+      loadingPreferences = false;
+      renderPreferences();
+    }
+  }
+
+  async function savePreference(kind, id, enabled) {
+    if (loadingPreferences || saving || !prefs) return;
+    saving = {id, enabled};
+    saveErrors[kind] = "";
+    renderPreferences();
+    try {
+      prefs = await invoke("set_extension_enabled", {id, enabled});
+      publish();
+    } catch (error) {
+      saveErrors[kind] = "保存开关失败 · " + error;
+    } finally {
+      saving = null;
+      renderPreferences();
+    }
   }
 
   function publish() {
-    renderBuiltins();
     for (const kind of kinds) renderGroup(kind);
-    document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:current}));
+    const skills = prefs?.builtin_skills || [];
+    document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:{
+      ...current, builtinSkills:skills.filter(skill => prefs.enabled[skill.name]),
+      skillCommands:skills.map(skill => skill.command), pubmedUrl:prefs?.enabled.pubmed ? prefs.pubmed_url : null,
+    }}));
   }
 
   function apply(target, result) {
     let changed = false;
-    if (result.pubmed_url && result.pubmed_url !== target.pubmedUrl) {
-      target.pubmedUrl = result.pubmed_url;
-      changed = true;
-    }
-    if (result.builtin_skills && JSON.stringify(result.builtin_skills) !== JSON.stringify(target.builtinSkills)) {
-      target.builtinSkills = result.builtin_skills;
-      changed = true;
-    }
     for (const kind of kinds) {
       const previous = target[kind];
       const issue = result[kind + "_error"];
@@ -97,7 +166,7 @@
     reading = true;
     showStatus();
     try {
-      const result = await window.__TAURI__.core.invoke("project_extensions", {projectPath:target.path});
+      const result = await invoke("project_extensions", {projectPath:target.path});
       if (current === target) apply(target, result);
     } catch (error) {
       if (current === target) apply(target, {mcp_error:String(error), skills_error:String(error)});
@@ -115,29 +184,39 @@
   function openProject(path) {
     clearTimeout(timer);
     current = path ? {path, mcp:{}, skills:{}, checkedAt:null} : null;
-    get("extensions-project").textContent = path || "尚未选择项目目录";
+    for (const item of all("[data-extension-project]")) item.textContent = path || "尚未选择项目目录";
     publish();
     showStatus();
     if (current) refresh();
   }
 
-  auto.addEventListener("change", () => {
-    try {
-      localStorage.setItem(preference, auto.checked ? "on" : "off");
-      get("extensions-save-error").hidden = true;
-    } catch {
-      const error = get("extensions-save-error");
-      error.textContent = "本次已生效，保存自动刷新偏好失败。";
-      error.hidden = false;
-    }
-    if (auto.checked) refresh();
-    else clearTimeout(timer);
-  });
-  reload.addEventListener("click", refresh);
+  const automaticInputs = all("[data-extension-auto]");
+  for (const input of automaticInputs) {
+    input.checked = automatic;
+    input.addEventListener("change", () => {
+      automatic = input.checked;
+      for (const other of automaticInputs) other.checked = automatic;
+      let message = "";
+      try { localStorage.setItem(preference, automatic ? "on" : "off"); }
+      catch { message = "本次已生效，保存自动刷新偏好失败。"; }
+      for (const error of all("[data-extension-save-error]")) {
+        error.textContent = message;
+        error.hidden = !message;
+      }
+      if (automatic) refresh();
+      else clearTimeout(timer);
+    });
+  }
+  for (const button of all("[data-extension-refresh]")) button.addEventListener("click", refresh);
+  for (const button of all("[data-retry-extension-preferences]")) button.addEventListener("click", readPreferences);
   document.addEventListener("kagent:project-opened", event => openProject(event.detail?.path));
   document.addEventListener("kagent:workspace-left", () => openProject(null));
   document.addEventListener("kagent:settings-tab", event => {
-    if (event.detail === "extensions" && auto.checked) refresh();
+    if (kinds.includes(event.detail)) {
+      readPreferences();
+      if (automatic) refresh();
+    }
   });
   window.KagentExtensions = {refresh};
+  readPreferences();
 })();

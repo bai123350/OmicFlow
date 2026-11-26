@@ -69,7 +69,7 @@
       const count = get(`sidebar-${kind}-count`);
       const builtins = kind === "skills" ? (inventory?.builtinSkills || []).map(skill => skill.title) :
         (inventory?.pubmedUrl ? ["PubMed"] : []);
-      count.textContent = group?.error ? "!" : group?.names ? String(builtins.length + group.names.length) : "—";
+      count.textContent = group?.error ? "!" : group && !group.names ? "—" : String(builtins.length + (group?.names?.length || 0));
       count.title = group?.error || "";
       const preview = get(`sidebar-${kind}-preview`);
       preview.textContent = [...builtins, ...(group?.names || [])].slice(0, 2).join(" · ");
@@ -140,7 +140,7 @@
 
   function useCommand(command) {
     const input = get("chat-question");
-    const commands = ["PubMed检索", "PubMed摘要", ...(inventory?.builtinSkills || []).map(skill => skill.command)];
+    const commands = ["PubMed检索", "PubMed摘要", ...(inventory?.skillCommands || [])];
     const prefix = input.value.match(/^([^：:\n]+)[：:]/u);
     const material = prefix && commands.includes(prefix[1]) ? input.value.slice(prefix[0].length) : input.value;
     const needsDivider = command === "论文对读" && !material.split(/\r?\n/).some(line => line.trim() === "---");
@@ -160,10 +160,6 @@
   }
 
   function showExtensions(kind) {
-    if (!project) {
-      body.append(node("p","从项目首页打开文件夹后，可查看该项目的配置。","library-summary"));
-      return;
-    }
     const isMcp = kind === "mcp";
     if (isMcp && inventory?.pubmedUrl) {
       body.append(node("h3", "内置 PubMed MCP"),
@@ -176,6 +172,10 @@
       }
     }
     body.append(node("p", isMcp ? "项目配置 · .mcp.json" : "项目技能目录 · .agents/skills/", "library-summary"));
+    if (!project) {
+      body.append(node("p","从项目首页打开文件夹后，可查看该项目的配置。","library-summary"));
+      return;
+    }
     const group = inventory?.[kind];
     const issue = group?.error;
     for (const name of group?.names || []) body.append(node("div",name,"library-item"));

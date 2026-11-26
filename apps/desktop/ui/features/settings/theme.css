@@ -15,7 +15,7 @@
   #project-new { background: linear-gradient(110deg, #f0eaf8, #faf8fc); border-color: #cbbbdc; }
   #project-new:hover:enabled { background: #eee6f7; }
   #project-dialog, #project-form input, .project-action { background: var(--panel); border-color: var(--line); }
-  #workspace-tab, .project-action small, #project-manual, #project-dialog label { color: var(--dim); }
+  #home-settings, #workspace-tab, .project-action small, #project-manual, #project-dialog label { color: var(--dim); }
   #project-error, #project-form-error { color: #a63739; }
   .action-icon, #job-count, #total, .sidebar-count { background: #e8e4ee; color: var(--accent); }
   #workspace-sidebar, .appbar, .settings-rail { background: #f1f0f4; }

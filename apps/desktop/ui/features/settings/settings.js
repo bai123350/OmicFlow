@@ -400,11 +400,18 @@
       open();
     }
   });
-  get("library-model").addEventListener("click", () => {
+  function returnToWorkspace() {
     dialog.close();
+    if (document.body.dataset.view === "home") window.KagentNavigation.openWorkspace();
+  }
+  get("library-model").addEventListener("click", () => {
+    returnToWorkspace();
     const toggle = get("chat-model-toggle");
     toggle.focus();
     if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   });
-  get("library-servers").addEventListener("click", () => { dialog.close(); get("add").click(); });
+  get("library-servers").addEventListener("click", () => {
+    returnToWorkspace();
+    get("add").click();
+  });
 })();

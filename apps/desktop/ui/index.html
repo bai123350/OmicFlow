@@ -167,7 +167,7 @@
   </dialog>
   <dialog id="workspace-settings" aria-labelledby="settings-heading">
     <aside class="settings-rail">
-      <button id="settings-back" type="button"><span aria-hidden="true">←</span> 返回工作台</button>
+      <button id="settings-back" type="button"><span aria-hidden="true">←</span> 返回</button>
       <h2 id="settings-heading">设置</h2>
       <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置…" autocomplete="off" spellcheck="false">
       <nav aria-label="设置分类">
@@ -179,7 +179,8 @@
         <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
         <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
         <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
-        <button type="button" data-settings-tab="extensions"><span aria-hidden="true">⊞</span>项目扩展</button>
+        <button type="button" data-settings-tab="mcp"><span aria-hidden="true">⊞</span>MCP</button>
+        <button type="button" data-settings-tab="skills"><span aria-hidden="true">▤</span>Skills</button>
         <button type="button" data-settings-tab="updates"><span aria-hidden="true">↓</span>软件更新<small id="updates-indicator" hidden>有新版</small></button>
       </nav>
     </aside>
@@ -343,20 +344,33 @@
         <h3>本机</h3>
         <div class="setting-row"><div><strong>Windows 本机</strong><p>负责文献调研与目录整理，桌面运行期间保持监测。</p></div></div>
       </section>
-      <section data-settings-section="extensions" data-search-terms="MCP Skills 技能包 清单 热更新 重新加载 自动刷新" aria-labelledby="extensions-title" hidden>
-        <h2 id="extensions-title">项目扩展</h2>
-        <p class="section-intro settings-path" id="extensions-project"></p>
-        <div class="setting-row"><div><label for="extensions-auto">自动刷新扩展清单</label><p>在项目工作台每 5 秒检查配置，侧栏同步显示变更。</p></div>
-          <input type="checkbox" id="extensions-auto" checked></div>
-        <p id="extensions-save-error" role="alert" hidden></p>
-        <div class="setting-row"><span id="extensions-checked"></span><button type="button" id="extensions-refresh">重新加载清单</button></div>
-        <h3>工作台内置</h3><p id="extensions-pubmed" class="settings-path"></p>
-        <ul id="extensions-builtin-skills" class="extension-items"></ul>
+      <section data-settings-section="mcp" data-search-terms="PubMed 文献 摘要 检索 服务 项目扩展 全局开关 配置 清单 自动刷新" aria-labelledby="extensions-mcp-title" hidden>
+        <h2 id="extensions-mcp-title">MCP</h2>
+        <h3>全局服务</h3>
+        <div id="extensions-mcp-builtins"></div>
+        <p id="extensions-mcp-preference-error" role="alert" hidden></p>
+        <button type="button" data-retry-extension-preferences hidden>重试读取开关</button>
         <h3>项目 MCP 清单</h3><p class="settings-path">.mcp.json</p>
+        <p class="settings-path" id="extensions-project" data-extension-project></p>
         <p id="extensions-mcp-error" role="alert" hidden></p><ul id="extensions-mcp-list" class="extension-items"></ul>
+        <div class="setting-row"><div><label for="extensions-auto">自动刷新项目扩展清单</label><p>每 5 秒检查当前项目的 MCP 和 Skills。</p></div>
+          <input type="checkbox" id="extensions-auto" data-extension-auto checked></div>
+        <p data-extension-save-error role="alert" hidden></p>
+        <div class="setting-row"><span id="extensions-checked" data-extension-checked></span><button type="button" id="extensions-refresh" data-extension-refresh>重新加载清单</button></div>
+      </section>
+      <section data-settings-section="skills" data-search-terms="技能包 论文精读 方法审读 论文对读 阅读 项目扩展 全局开关 清单 自动刷新" aria-labelledby="extensions-skills-title" hidden>
+        <h2 id="extensions-skills-title">Skills</h2>
+        <h3>全局读论文技能</h3>
+        <div id="extensions-skills-builtins"></div>
+        <p id="extensions-skills-preference-error" role="alert" hidden></p>
+        <button type="button" data-retry-extension-preferences hidden>重试读取开关</button>
         <h3>项目 Skills 清单</h3><p class="settings-path">.agents/skills/</p>
+        <p class="settings-path" data-extension-project></p>
         <p id="extensions-skills-error" role="alert" hidden></p><ul id="extensions-skills-list" class="extension-items"></ul>
-        <p class="section-intro">在侧栏选择 MCP 或 Skills，可将内置工具的指令填入对话。项目清单显示当前目录声明的扩展。</p>
+        <div class="setting-row"><div><label for="skills-auto">自动刷新项目扩展清单</label><p>每 5 秒检查当前项目的 MCP 和 Skills。</p></div>
+          <input type="checkbox" id="skills-auto" data-extension-auto checked></div>
+        <p data-extension-save-error role="alert" hidden></p>
+        <div class="setting-row"><span data-extension-checked></span><button type="button" data-extension-refresh>重新加载清单</button></div>
       </section>
       <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
         <h2 id="updates-title">软件更新</h2>

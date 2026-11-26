@@ -30,6 +30,16 @@ function mockTransport() {
   window.extensionQueries = [];
   window.sessionSelections = [];
   window.extensions = {skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null};
+  const builtinSkills = [
+    {name:"paper-close-reading",title:"论文精读",command:"论文精读",description:"定位关键论据。"},
+    {name:"paper-methods-review",title:"方法审读",command:"方法审读",description:"审读研究方法。"},
+    {name:"paper-comparison",title:"论文对读",command:"论文对读",description:"逐项核对两篇材料。"}
+  ];
+  const extensionPreferences = {
+    enabled:JSON.parse(sessionStorage.getItem("fixture.extensionPreferences")) ??
+      Object.fromEntries(["pubmed",...builtinSkills.map(skill => skill.name)].map(id => [id,true])),
+    builtin_skills:builtinSkills, pubmed_url:"https://pubmed.mcp.claude.com/mcp",
+  };
   window.chatRequests = [];
   window.openedDois = [];
   window.jobChecks = [];
@@ -100,14 +110,18 @@ function mockTransport() {
       window.researchCalls.push({name,...args});
       return Promise.resolve();
     }
+    if (name === "read_extension_preferences") return Promise.resolve(structuredClone(extensionPreferences));
+    if (name === "set_extension_enabled") {
+      return Promise.resolve().then(() => window.extensionWrite?.()).then(() => {
+        extensionPreferences.enabled[args.id] = args.enabled;
+        sessionStorage.setItem("fixture.extensionPreferences", JSON.stringify(extensionPreferences.enabled));
+        return structuredClone(extensionPreferences);
+      });
+    }
     if (name === "project_extensions") {
       window.extensionQueries.push(args.projectPath);
       const result = window.extensionRead ? window.extensionRead(args.projectPath) : Promise.resolve(window.extensions);
-      return result.then(project => ({...project, pubmed_url:"https://pubmed.mcp.claude.com/mcp", builtin_skills:[
-        {name:"paper-close-reading",title:"论文精读",command:"论文精读",description:"定位关键论据。"},
-        {name:"paper-methods-review",title:"方法审读",command:"方法审读",description:"审读研究方法。"},
-        {name:"paper-comparison",title:"论文对读",command:"论文对读",description:"逐项核对两篇材料。"}
-      ]}));
+      return result.then(project => ({...project, builtin_skills:builtinSkills, pubmed_url:extensionPreferences.pubmed_url}));
     }
     if (name === "chat_sessions") {
       sessions.set(activeSession, window.turns);
@@ -293,6 +307,12 @@ async function exercise() {
       "the next launch starts on the project home with its saved folders");
     check(!document.getElementById("extensions-auto").checked && !window.extensionQueries.length,
       "reopen retains the opt-out and performs no extension reads on the project home");
+    home.getElementById("home-settings").click();
+    document.querySelector('[data-settings-tab="skills"]').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(!document.getElementById("extension-paper-methods-review").checked &&
+      document.getElementById("extension-paper-comparison").checked, "reopen restores individual global skill preferences on home");
+    document.getElementById("settings-back").click();
     home.querySelector("#workspace-tab").click();
     if (sessionStorage.getItem("fixture.testReopen")) {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -557,13 +577,45 @@ async function checkProjectHome() {
     !workspace("projects-back").getClientRects().length &&
     window.resourceCalls.some(call => call.name === "watch_local_resources"),
     "projects.html occupies the entire window on launch while monitoring continues in the background");
-  for (const id of ["project-new", "project-open", "project-manual", "workspace-tab"]) {
+  for (const id of ["project-new", "project-open", "project-manual", "workspace-tab", "home-settings"]) {
     const button = sel(id);
     button.scrollIntoView({block:"nearest"});
     const rect = button.getBoundingClientRect();
     check(rect.height > 0 && button.contains(home.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
       "home action must be reachable at this window size: " + id);
   }
+  sel("home-settings").click(); await settle();
+  check(workspace("workspace-settings").open && workspace("extension-pubmed").checked &&
+    workspace("extensions-refresh").disabled, "home settings exposes the global PubMed switch without a project");
+  const search = workspace("settings-search");
+  for (const [query,tab] of [["PubMed","mcp"],["方法审读","skills"]]) {
+    search.value = query;
+    search.dispatchEvent(new Event("input"));
+    const matches = [...workspace("settings-search-results").querySelectorAll("button")];
+    check(matches.length && matches.every(item => item.dataset.resultTab === tab), "search routes separately to " + tab);
+    matches[0].click();
+    await settle();
+  }
+  const skills = [...document.querySelectorAll("#extensions-skills-builtins input")];
+  check(skills.length === 3 && skills.every(input=>input.checked), "all three reading skills start enabled");
+  workspace("extension-paper-methods-review").click(); await settle();
+  check(!workspace("extension-paper-methods-review").checked && workspace("extension-paper-comparison").checked &&
+    !window.extensionQueries.length, "home can save an individual skill without opening a project or refreshing its inventory");
+  workspace("settings-back").click();
+  sel("home-settings").click();
+  document.querySelector('[data-settings-tab="general"]').click();
+  workspace("library-model").click();
+  check(document.body.dataset.view === "workspace" && !workspace("chat-model-picker").hidden,
+    "the home settings model shortcut opens the workspace picker");
+  workspace("chat-model-toggle").click();
+  await backToHome();
+  sel("home-settings").click();
+  document.querySelector('[data-settings-tab="servers"]').click();
+  workspace("library-servers").click();
+  check(document.body.dataset.view === "workspace" && !workspace("connection").hidden,
+    "the home settings server shortcut opens the workspace connection form");
+  workspace("cancel").click();
+  await backToHome();
   sel("project-open").click();
   await settle();
   check(!window.projectCalls.length && document.body.dataset.view === "home", "cancelling folder selection leaves home intact");
@@ -895,7 +947,33 @@ async function checkSidebar() {
     check(select("#workspace-settings").open, "open the full settings view");
   };
   await openSettings();
-  select('[data-settings-tab="extensions"]').click(); await settle();
+  select('[data-settings-tab="mcp"]').click(); await settle();
+  const pubmed = select("#extension-pubmed");
+  window.extensionWrite = () => Promise.reject("磁盘写入失败");
+  pubmed.click(); await settle();
+  check(pubmed.checked && select("#extensions-mcp-preference-error").textContent.includes("磁盘写入失败") &&
+    select("#extensions-skills-preference-error").hidden && select("#sidebar-mcp-count").textContent === "2",
+    "a failed global write restores the saved checkbox and sidebar and reports the error on its own page");
+  let finishWrite;
+  window.extensionWrite = () => new Promise(resolve => {finishWrite = resolve;});
+  pubmed.click(); await settle();
+  select('[data-settings-tab="skills"]').click();
+  select("#settings-back").click();
+  finishWrite(); await settle();
+  window.extensionWrite = null;
+  await open("mcp");
+  check(!body.querySelector("[data-command]") && body.textContent.includes("lab-index") &&
+    select("#sidebar-mcp-count").textContent === "1" && select("#sidebar-mcp-preview").textContent === "lab-index",
+    "a write finishing after switching tabs and closing settings updates only the matching built-in");
+  close();
+  await open("skills");
+  check(!body.querySelector('[data-command="方法审读"]') && body.querySelector('[data-command="论文对读"]') &&
+    select("#sidebar-skills-count").textContent === "3" && !select("#sidebar-skills-preview").textContent.includes("方法审读"),
+    "disabled skills are removed from sidebar actions, previews and counts while project skills remain listed");
+  close();
+  await openSettings();
+  select('[data-settings-tab="mcp"]').click(); await settle();
+  pubmed.click(); await settle();
   const refresh = select("#extensions-refresh");
   const automatic = select("#extensions-auto");
   check(automatic.checked && select("#extensions-project").textContent === projectPath &&
@@ -925,8 +1003,8 @@ async function checkSidebar() {
   select("#settings-back").click();
   select("#projects-back").click();
   window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
-  check(window.extensionQueries.length === beforeSwitch && !select("#sidebar-mcp-preview").textContent,
-    "changing projects clears the prior inventory while its read is pending");
+  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-preview").textContent === "PubMed",
+    "changing projects clears the prior project inventory and retains global services while the read is pending");
   window.extensionRead = null;
   window.extensions = {...oldInventory, mcp:["other-project"]};
   finishOld(oldInventory); await settle();
@@ -1339,6 +1417,24 @@ async function exerciseChat() {
     "export from a different project gets a new delivery identity");
   otherExport.reject("没有科研计划");
   await settle();
+  history.replaceState(originalWorkspace, "");
+  const naturalReading = "这篇研究的证据支持作者的解释吗？\n论文材料";
+  type(naturalReading);
+  enter();
+  const inFirstProject = window.chatRequests.shift();
+  window.turns.push({user:naturalReading, request_id:inFirstProject.requestId, action:"research",
+    answer:"第一项目的阅读结果", mode:"model", evidence:[]});
+  inFirstProject.reject("回执连接中断");
+  await settle();
+  history.replaceState({...originalWorkspace, project:{path:otherProject}}, "");
+  enter();
+  await settle();
+  const inSecondProject = window.chatRequests.shift();
+  check(inSecondProject.projectPath === otherProject && inSecondProject.requestId !== inFirstProject.requestId,
+    "a saved, model-selected reading receives a new identity after a project change");
+  inSecondProject.reject("测试结束");
+  await settle();
+  window.turns.pop();
   history.replaceState(originalWorkspace, "");
   type("哪台内存最多？");
   input.dispatchEvent(new CompositionEvent("compositionstart"));

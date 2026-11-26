@@ -160,6 +160,7 @@
   find("project-cancel").addEventListener("click", () => dialog.close());
   dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   workspaceTab.addEventListener("click", () => window.parent.KagentNavigation.openWorkspace());
+  find("home-settings").addEventListener("click", () => window.parent.KagentSettings.open("mcp"));
   window.addEventListener("kagent:home-shown", () => {
     refresh();
     find("project-heading").focus();
