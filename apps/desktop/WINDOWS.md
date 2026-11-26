@@ -1,4 +1,4 @@
-# OmicFlow 0.9.0 桌面版快速开始
+# OmicFlow 0.10.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -10,7 +10,9 @@
 
 打开项目，在侧栏「MCP」选择 PubMed 检索或摘要，补全草稿后发送。可以用 `PubMed检索：forecasting accuracy` 查找最多五条记录，用 `PubMed摘要：33241247` 读取一篇的题名和摘要，点击 PMID 回到 PubMed 原始记录。部分记录没有摘要。联网访问 Anthropic 托管的 PubMed MCP 即可检索，无需配置模型或 NCBI 密钥。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed)
 
-要解读结果，在「设置 → 模型与服务」选好模型，从侧栏「Skills」选择技能，再把摘要、方法段或结果段粘贴到草稿。每次可提交最多 16 KiB 的 UTF-8 文本，长文可按章节分次发送。发送后，所选模型会收到该技能的说明和本次粘贴的材料。
+三个阅读技能默认已接入 Agent。在「设置 → 模型与服务」选好模型，在对话中说明想怎样读论文，另起一行粘贴摘要、方法段或结果段。也可以从侧栏点选技能。每次可提交最多 16 KiB 的 UTF-8 材料，长文可按章节分次发送。
+
+例如，输入「请帮我审查这篇论文的方法」，换行粘贴方法段落并发送。刚在同一项目的会话里读过 PubMed 摘要时，也可以接着问「请解读这篇论文」。
 
 | 技能 | 适用材料和结果 |
 |---|---|
@@ -18,7 +20,7 @@
 | 方法审读 | 给出研究设计、方法或统计段落，核对对照、偏倚、不确定性和复核所需信息。 |
 | 论文对读 | 给出两篇论文的材料，中间用单独一行 `---` 分开，对照研究条件、结果和证据来源。 |
 
-桌面端内置这些入口。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`，可以用于支持相应格式的其他工具。
+在「设置 → Skills」可以分别关闭或重新启用三个技能。在「设置 → MCP」可以单独控制 PubMed。开关适用于本机工作台的所有项目，重启后继续生效。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`。
 
 ## 连接 Linux 服务器
 
@@ -198,4 +200,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.9.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.10.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
