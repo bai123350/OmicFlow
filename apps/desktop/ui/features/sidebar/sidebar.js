@@ -69,10 +69,17 @@
       const count = get(`sidebar-${kind}-count`);
       const builtins = kind === "skills" ? (inventory?.builtinSkills || []).map(skill => skill.title) :
         (inventory?.pubmedUrl ? ["PubMed"] : []);
-      count.textContent = group?.error ? "!" : group && !group.names ? "—" : String(builtins.length + (group?.names?.length || 0));
-      count.title = group?.error || "";
+      const names = [...builtins, ...(group?.names || [])];
+      const projectPending = group && !group.names;
+      const unloaded = !inventory.preferencesLoaded;
+      const unavailable = group?.error || (unloaded && inventory.preferencesError);
+      if (unavailable) count.textContent = "!";
+      else if (unloaded || (projectPending && !names.length)) count.textContent = "—";
+      else count.textContent = String(names.length);
+      count.title = group?.error || inventory.preferencesError ||
+        (unloaded || projectPending ? "正在读取扩展清单…" : "");
       const preview = get(`sidebar-${kind}-preview`);
-      preview.textContent = [...builtins, ...(group?.names || [])].slice(0, 2).join(" · ");
+      preview.textContent = names.slice(0, 2).join(" · ");
       preview.title = preview.textContent;
       preview.hidden = !preview.textContent;
     }
@@ -161,6 +168,13 @@
 
   function showExtensions(kind) {
     const isMcp = kind === "mcp";
+    if (inventory?.preferencesError) {
+      const retry = button("重新读取启用状态", () => window.KagentExtensions.readPreferences(), "library-action");
+      retry.id = "library-retry-extensions";
+      body.append(node("p", inventory.preferencesError, "library-summary"), retry);
+    } else if (!inventory?.preferencesLoaded) {
+      body.append(node("p", "正在读取内置扩展…", "library-summary"));
+    }
     if (isMcp && inventory?.pubmedUrl) {
       body.append(node("h3", "内置 PubMed MCP"),
         commandButton("PubMed检索", "检索 PubMed", "输入关键词，查看题名与 PMID。"),

@@ -7,7 +7,7 @@ const http = require("node:http");
 const {spawn} = require("node:child_process");
 const {test} = require("node:test");
 
-function mockTransport() {
+function mockTransport(deferExtensionPreferences) {
   const firstRun = !sessionStorage.getItem("fixture.seeded");
   const reopened = Boolean(sessionStorage.getItem("fixture.testReopen"));
   window.previousSample = Date.now() - 90_000;
@@ -28,6 +28,8 @@ function mockTransport() {
   const sessions = new Map([[1, window.turns]]);
   let activeSession = 1;
   window.extensionQueries = [];
+  window.extensionPreferenceReads = [];
+  if (deferExtensionPreferences) localStorage.setItem("kagent.preferences.extensionAutoRefresh", "off");
   window.sessionSelections = [];
   window.extensions = {skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null};
   const builtinSkills = [
@@ -110,7 +112,13 @@ function mockTransport() {
       window.researchCalls.push({name,...args});
       return Promise.resolve();
     }
-    if (name === "read_extension_preferences") return Promise.resolve(structuredClone(extensionPreferences));
+    if (name === "read_extension_preferences") {
+      const snapshot = () => structuredClone(extensionPreferences);
+      if (!deferExtensionPreferences) return Promise.resolve(snapshot());
+      return new Promise((resolve, reject) => window.extensionPreferenceReads.push({
+        resolve: () => resolve(snapshot()), reject,
+      }));
+    }
     if (name === "set_extension_enabled") {
       return Promise.resolve().then(() => window.extensionWrite?.()).then(() => {
         extensionPreferences.enabled[args.id] = args.enabled;
@@ -1801,7 +1809,85 @@ async function exerciseChat() {
   checkWorkspace("empty conversation and no receipts");
 }
 
-async function runConsoleRegression(windowSize) {
+async function checkExtensionStartup() {
+  const kinds = ["mcp", "skills"];
+  const count = kind => document.getElementById("sidebar-" + kind + "-count");
+  const counts = (mcp, skills) => count("mcp").textContent === mcp && count("skills").textContent === skills;
+  const reads = window.extensionPreferenceReads;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  async function waitFor(check, label) {
+    const deadline = Date.now() + 3000;
+    while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    if (!check()) throw Error(label);
+  }
+  const check = (result, label) => { if (!result) throw Error(label); };
+  try {
+    await projectDocument();
+    check(reads.length === 1, "startup begins one global extension preference read");
+    window.KagentNavigation.openWorkspace();
+    check(counts("—", "—") && !window.extensionQueries.length, "workspace without a project keeps unconfirmed counts pending");
+
+    const path = "C:\\research\\empty";
+    window.extensions = {skills:[], mcp:[], skills_error:null, mcp_error:null};
+    window.KagentNavigation.openWorkspace({name:"empty", path});
+    await settle();
+    check(reads.length === 1 && window.extensionQueries[0] === path && counts("—", "—"),
+      "an empty project's confirmed inventory cannot turn pending global entries into zero");
+    reads[0].reject("模拟启动设置暂不可用");
+    await settle();
+    check(counts("!", "!") && kinds.every(kind => count(kind).title.includes("模拟启动设置暂不可用")),
+      "both sidebar groups explain a failed initial global read");
+
+    await waitFor(() => reads.length === 2, "global preferences retry with project auto-refresh disabled");
+    reads[1].resolve();
+    await settle();
+    check(counts("1", "3") && window.extensionQueries.length === 1,
+      "retry restores PubMed and three skills without refreshing the project");
+
+    document.querySelector('[data-library="settings"]').click();
+    document.querySelector('[data-settings-tab="mcp"]').click();
+    check(reads.length === 3, "opening MCP settings refreshes global preferences");
+    reads[2].reject("模拟后续读取失败");
+    await settle();
+    document.getElementById("settings-back").click();
+    document.querySelector('[data-library="mcp"]').click();
+    check(counts("1", "3"), "a failed refresh keeps the last confirmed counts");
+    document.getElementById("library-retry-extensions").click();
+    check(reads.length === 4 && window.extensionQueries.length === 1,
+      "sidebar retry reads global preferences independently of project inventory");
+    reads[3].resolve();
+    await settle();
+    document.getElementById("library-close").click();
+
+    document.querySelector('[data-library="settings"]').click();
+    for (const kind of kinds) {
+      document.querySelector('[data-settings-tab="' + kind + '"]').click();
+      reads.at(-1).resolve();
+      await settle();
+      for (const input of document.querySelectorAll('[data-settings-section="' + kind + '"] [data-extension-id]')) {
+        input.click();
+        await settle();
+      }
+    }
+    check(counts("0", "0"), "with every built-in explicitly off and empty project lists, both counts are zero");
+
+    document.getElementById("settings-back").click();
+    window.extensions = {skills:["project-reading"], mcp:["project-index"], skills_error:null, mcp_error:null};
+    document.querySelector('[data-library="mcp"]').click();
+    await settle();
+    check(counts("0", "0") && window.extensionQueries.length === 1, "opening the sidebar respects paused project scanning");
+    const refresh = [...document.querySelectorAll("#library-body button")].find(button => button.textContent === "刷新清单");
+    refresh.click();
+    await settle();
+    check(counts("1", "1") && window.extensionQueries.length === 2 && reads.length === 6,
+      "a manual project refresh adds project entries without altering saved global switches");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
+async function runConsoleRegression(windowSize, scenario = exercise) {
   const ui = path.join(__dirname, "../ui");
   const exe = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "kagent-browser-test-"));
@@ -1815,7 +1901,7 @@ async function runConsoleRegression(windowSize) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${exercise});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);
@@ -1856,3 +1942,5 @@ async function runConsoleRegression(windowSize) {
 test("desktop console keeps simultaneous terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
 test("narrow console keeps equal terminal columns and the Agent composer accessible", () => runConsoleRegression("580,720"));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
+  runConsoleRegression("1200,820", checkExtensionStartup));

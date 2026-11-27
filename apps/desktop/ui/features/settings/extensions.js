@@ -7,6 +7,7 @@
   const kinds = ["mcp", "skills"];
   const preference = "kagent.preferences.extensionAutoRefresh";
   const interval = 5000;
+  const preferenceRetryDelay = 1000;
   let current;
   let reading = false;
   let timer;
@@ -14,6 +15,7 @@
   let prefs;
   let catalogKey;
   let loadingPreferences = false;
+  let preferenceRetry;
   let saving;
   let readError = "";
   const saveErrors = {mcp:"", skills:""};
@@ -102,19 +104,23 @@
     }
   }
 
-  async function readPreferences() {
+  async function readPreferences(retry = true) {
     if (loadingPreferences || saving) return;
+    clearTimeout(preferenceRetry);
     loadingPreferences = true;
     renderPreferences();
     try {
       prefs = await invoke("read_extension_preferences");
       readError = "";
-      publish();
     } catch (error) {
       readError = "读取全局开关失败 · " + error;
+      if (!prefs && retry) {
+        preferenceRetry = setTimeout(() => readPreferences(false), preferenceRetryDelay);
+      }
     } finally {
       loadingPreferences = false;
       renderPreferences();
+      publish();
     }
   }
 
@@ -138,7 +144,8 @@
     for (const kind of kinds) renderGroup(kind);
     const skills = prefs?.builtin_skills || [];
     document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:{
-      ...current, builtinSkills:skills.filter(skill => prefs.enabled[skill.name]),
+      ...current, preferencesLoaded:Boolean(prefs), preferencesError:readError,
+      builtinSkills:skills.filter(skill => prefs.enabled[skill.name]),
       skillCommands:skills.map(skill => skill.command), pubmedUrl:prefs?.enabled.pubmed ? prefs.pubmed_url : null,
     }}));
   }
@@ -208,8 +215,11 @@
     });
   }
   for (const button of all("[data-extension-refresh]")) button.addEventListener("click", refresh);
-  for (const button of all("[data-retry-extension-preferences]")) button.addEventListener("click", readPreferences);
-  document.addEventListener("kagent:project-opened", event => openProject(event.detail?.path));
+  for (const button of all("[data-retry-extension-preferences]")) button.addEventListener("click", () => readPreferences());
+  document.addEventListener("kagent:project-opened", event => {
+    openProject(event.detail?.path);
+    if (!prefs) readPreferences();
+  });
   document.addEventListener("kagent:workspace-left", () => openProject(null));
   document.addEventListener("kagent:settings-tab", event => {
     if (kinds.includes(event.detail)) {
@@ -217,6 +227,6 @@
       if (automatic) refresh();
     }
   });
-  window.KagentExtensions = {refresh};
+  window.KagentExtensions = {refresh, readPreferences};
   readPreferences();
 })();

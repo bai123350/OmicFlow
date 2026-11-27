@@ -1,4 +1,4 @@
-# OmicFlow 0.10.0 桌面版快速开始
+# OmicFlow 0.10.1 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -20,7 +20,7 @@
 | 方法审读 | 给出研究设计、方法或统计段落，核对对照、偏倚、不确定性和复核所需信息。 |
 | 论文对读 | 给出两篇论文的材料，中间用单独一行 `---` 分开，对照研究条件、结果和证据来源。 |
 
-在「设置 → Skills」可以分别关闭或重新启用三个技能。在「设置 → MCP」可以单独控制 PubMed。开关适用于本机工作台的所有项目，重启后继续生效。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`。
+在「设置 → Skills」可以分别关闭或重新启用三个技能。在「设置 → MCP」可以单独控制 PubMed。开关适用于本机工作台的所有项目，重启后继续生效。空项目的侧栏默认显示 MCP 1、Skills 3。若状态读取失败，可以打开对应的侧栏清单，点击「重新读取启用状态」。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`。
 
 ## 连接 Linux 服务器
 
@@ -200,4 +200,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.10.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.10.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
