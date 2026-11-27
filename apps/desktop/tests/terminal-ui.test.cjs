@@ -919,6 +919,16 @@ async function checkSidebar() {
       "sidebar destination remains visible and clickable to the left of the workspace: " + control.textContent.trim());
   }
   const projectPath = history.state.project.path;
+  const sidebarExtensions = select(".sidebar-extensions");
+  check(sidebarExtensions.children.length === 2 && !sidebarExtensions.querySelector(".sidebar-preview") &&
+    ["mcp", "skills"].every(section => {
+      const control = button(section);
+      const count = select("#sidebar-" + section + "-count");
+      const bounds = count.getBoundingClientRect();
+      return control.parentElement === sidebarExtensions && bounds.width > 0 && bounds.height > 0 &&
+        getComputedStyle(count).visibility === "visible" &&
+        control.textContent.trim() === (section === "mcp" ? "MCP" : "Skills") + count.textContent;
+    }), "MCP and Skills navigation shows only each label and its visible count at this window size");
   for (const [section, entry] of [["skills", "paper-review"], ["mcp", "lab-index"]]) {
     await open(section);
     check(body.textContent.includes(entry) && window.extensionQueries.at(-1) === projectPath,
@@ -971,13 +981,13 @@ async function checkSidebar() {
   window.extensionWrite = null;
   await open("mcp");
   check(!body.querySelector("[data-command]") && body.textContent.includes("lab-index") &&
-    select("#sidebar-mcp-count").textContent === "1" && select("#sidebar-mcp-preview").textContent === "lab-index",
+    select("#sidebar-mcp-count").textContent === "1",
     "a write finishing after switching tabs and closing settings updates only the matching built-in");
   close();
   await open("skills");
   check(!body.querySelector('[data-command="方法审读"]') && body.querySelector('[data-command="论文对读"]') &&
-    select("#sidebar-skills-count").textContent === "3" && !select("#sidebar-skills-preview").textContent.includes("方法审读"),
-    "disabled skills are removed from sidebar actions, previews and counts while project skills remain listed");
+    body.textContent.includes("paper-review") && select("#sidebar-skills-count").textContent === "3",
+    "disabled skills are removed from the available actions and counts while project skills remain listed");
   close();
   await openSettings();
   select('[data-settings-tab="mcp"]').click(); await settle();
@@ -988,13 +998,13 @@ async function checkSidebar() {
     select("#extensions-skills-list").textContent.includes(".agents/skills/paper-review/SKILL.md") &&
     select("#extensions-mcp-list").textContent.includes("lab-index") &&
     select("#extensions-mcp-error").hidden, "settings inventory recovers and shows source paths");
-  window.extensions = {...oldInventory, mcp:["hot-added"]};
+  window.extensions = {...oldInventory, mcp:["lab-index", "hot-added"]};
   const autoDeadline = Date.now() + 7500;
-  while (!select("#sidebar-mcp-preview").textContent.includes("hot-added") && Date.now() < autoDeadline) {
+  while (select("#sidebar-mcp-count").textContent !== "3" && Date.now() < autoDeadline) {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
-    select("#sidebar-mcp-preview").textContent.includes("hot-added") &&
+    select("#sidebar-mcp-count").textContent === "3" &&
     select("#extensions-checked").textContent.includes("最近检查"), "periodic scan updates both views without reopening");
   automatic.click();
   check(localStorage.getItem("kagent.preferences.extensionAutoRefresh") === "off", "persist the refresh preference");
@@ -1011,13 +1021,16 @@ async function checkSidebar() {
   select("#settings-back").click();
   select("#projects-back").click();
   window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
-  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-preview").textContent === "PubMed",
+  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "1",
     "changing projects clears the prior project inventory and retains global services while the read is pending");
   window.extensionRead = null;
   window.extensions = {...oldInventory, mcp:["other-project"]};
   finishOld(oldInventory); await settle();
+  await open("mcp");
   check(window.extensionQueries.length === beforeSwitch + 1 &&
-    select("#sidebar-mcp-preview").textContent === "PubMed · other-project", "discard stale reads before scanning the new project once");
+    select("#sidebar-mcp-count").textContent === "2" && body.textContent.includes("other-project") &&
+    !body.textContent.includes("lab-index"), "discard stale reads before scanning the new project once");
+  close();
   window.extensions = oldInventory;
   window.KagentNavigation.openWorkspace(original); await settle();
   await openSettings();

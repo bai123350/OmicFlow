@@ -67,21 +67,16 @@
     for (const kind of ["mcp","skills"]) {
       const group = inventory?.[kind];
       const count = get(`sidebar-${kind}-count`);
-      const builtins = kind === "skills" ? (inventory?.builtinSkills || []).map(skill => skill.title) :
-        (inventory?.pubmedUrl ? ["PubMed"] : []);
-      const names = [...builtins, ...(group?.names || [])];
+      const builtins = kind === "skills" ? inventory.builtinSkills.length : Number(Boolean(inventory.pubmedUrl));
+      const total = builtins + (group?.names?.length ?? 0);
       const projectPending = group && !group.names;
       const unloaded = !inventory.preferencesLoaded;
       const unavailable = group?.error || (unloaded && inventory.preferencesError);
       if (unavailable) count.textContent = "!";
-      else if (unloaded || (projectPending && !names.length)) count.textContent = "—";
-      else count.textContent = String(names.length);
+      else if (unloaded || (projectPending && total === 0)) count.textContent = "—";
+      else count.textContent = String(total);
       count.title = group?.error || inventory.preferencesError ||
         (unloaded || projectPending ? "正在读取扩展清单…" : "");
-      const preview = get(`sidebar-${kind}-preview`);
-      preview.textContent = names.slice(0, 2).join(" · ");
-      preview.title = preview.textContent;
-      preview.hidden = !preview.textContent;
     }
     if (dialog.open && (section === "mcp" || section === "skills")) render();
   });
