@@ -187,7 +187,10 @@
     }
     const group = inventory?.[kind];
     const issue = group?.error;
-    for (const name of group?.names || []) body.append(node("div",name,"library-item"));
+    for (const name of group?.names || []) {
+      const item = node("div",name,"library-item");
+      body.append(isMcp ? item : window.KagentExtensions.projectSkillRow(item, name, group.details?.get(name)));
+    }
     if (issue) body.append(node("p",issue,"library-summary"));
     else if (!group?.names) body.append(node("p","正在读取项目目录…"));
     else if (!group.names.length) body.append(node("p", isMcp ? "当前项目没有配置 MCP 服务。" : "当前项目没有发现技能包。"));

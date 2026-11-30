@@ -7,12 +7,16 @@ use std::{
     path::Path,
 };
 
+mod skill_metadata;
+use skill_metadata::SkillDetails;
+
 const MAX_ENTRIES: usize = 512;
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
 #[derive(Default, Serialize)]
 pub(crate) struct Extensions {
     skills: Vec<String>,
+    skill_details: Vec<SkillDetails>,
     mcp: Vec<String>,
     builtin_skills: &'static [crate::research::paper_skills::PaperSkill],
     pubmed_url: Option<&'static str>,
@@ -60,7 +64,10 @@ fn displayable(name: &str, credentials: &CredentialSnapshot) -> bool {
         && !credentials.contains_key(name)
 }
 
-fn skill_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
+fn project_skills(
+    root: &Path,
+    credentials: &CredentialSnapshot,
+) -> Result<Vec<SkillDetails>, String> {
     let agents = root.join(".agents");
     if metadata(&agents)?.is_none() {
         return Ok(Vec::new());
@@ -72,7 +79,7 @@ fn skill_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<Stri
     }
     let _skills = guard_directory(&skills)?;
     let entries = fs::read_dir(skills).map_err(|e| format!("无法打开 Skills 目录：{e}"))?;
-    let mut names = Vec::new();
+    let mut details = Vec::new();
     for (index, entry) in entries.enumerate() {
         if index == MAX_ENTRIES {
             return Err(format!("Skills 目录超过 {MAX_ENTRIES} 项。"));
@@ -91,12 +98,23 @@ fn skill_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<Stri
             continue;
         }
         let _package = guard_directory(&folder)?;
-        if metadata(&folder.join("SKILL.md"))?.is_some_and(|m| m.is_file() && !linked(&m)) {
-            names.push(name);
-        }
+        let path = folder.join("SKILL.md");
+        let Some(initial) = metadata(&path)?.filter(|m| m.is_file() && !linked(m)) else {
+            continue;
+        };
+        let info = skill_metadata::describe(&path, &initial, &name, credentials);
+        let (description, issue) = match info {
+            Ok(description) => (Some(description), None),
+            Err(issue) => (None, Some(issue)),
+        };
+        details.push(SkillDetails {
+            name,
+            description,
+            issue,
+        });
     }
-    names.sort();
-    Ok(names)
+    details.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(details)
 }
 
 #[derive(Deserialize)]
@@ -105,13 +123,9 @@ struct McpFile {
     servers: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
 }
 
-fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
-    let path = root.join(".mcp.json");
-    let Some(initial) = metadata(&path)? else {
-        return Ok(Vec::new());
-    };
-    if !initial.is_file() || linked(&initial) {
-        return Err(".mcp.json 需要是项目内的普通文件。".into());
+fn open_regular(path: &Path, initial: &fs::Metadata, label: &str) -> Result<fs::File, String> {
+    if !initial.is_file() || linked(initial) {
+        return Err(format!("{label} 需要是项目内的普通文件。"));
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -125,22 +139,36 @@ fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     let file = options
-        .open(&path)
-        .map_err(|e| format!("无法打开 .mcp.json：{e}"))?;
+        .open(path)
+        .map_err(|e| format!("无法打开 {label}：{e}"))?;
     let opened = file
         .metadata()
-        .map_err(|e| format!("无法检查 .mcp.json：{e}"))?;
+        .map_err(|e| format!("无法检查 {label}：{e}"))?;
     if !opened.is_file() || linked(&opened) {
-        return Err(".mcp.json 需要是项目内的普通文件。".into());
+        return Err(format!("{label} 需要是项目内的普通文件。"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if initial.dev() != opened.dev() || initial.ino() != opened.ino() {
-            return Err(".mcp.json 读取期间发生变化，请重试。".into());
+            return Err(format!("{label} 读取期间发生变化，请重试。"));
         }
     }
+    Ok(file)
+}
+
+fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
+    let path = root.join(".mcp.json");
+    let Some(initial) = metadata(&path)? else {
+        return Ok(Vec::new());
+    };
+    let file = open_regular(&path, &initial, ".mcp.json")?;
     let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -181,8 +209,11 @@ fn discover(project: Option<&str>) -> Result<Extensions, String> {
         ..Extensions::default()
     };
     let credentials = CredentialSnapshot::read();
-    match skill_names(root, &credentials) {
-        Ok(names) => found.skills = names,
+    match project_skills(root, &credentials) {
+        Ok(details) => {
+            found.skills = details.iter().map(|skill| skill.name.clone()).collect();
+            found.skill_details = details;
+        }
         Err(error) => found.skills_error = Some(error),
     }
     match mcp_names(root, &credentials) {
@@ -234,6 +265,48 @@ mod tests {
         assert_eq!(found.mcp, ["papers", "zotero"]);
         assert!(found.skills_error.is_none() && found.mcp_error.is_none());
         assert!(!serde_json::to_string(&found).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn skill_metadata_reports_local_errors_and_serializes_only_public_fields() {
+        let tmp = tempdir().unwrap();
+        let skills = tmp.path().join(".agents/skills");
+        for (name, header, body) in [
+            ("forecast-review", "\u{feff}---\r\nname: forecast-review\r\ndescription: >-\r\n  检查数据划分\r\n  并记录基线。\r\nmetadata: {internal: 'hidden extra field'}\r\n---\r\n", vec![0xff; 32768]),
+            ("mismatch", "---\nname: other-name\ndescription: hidden mismatch value\n---\n", Vec::new()),
+            ("legacy", "", b"hidden body without frontmatter".to_vec()),
+            ("paper-close-reading", "---\nname: paper-close-reading\ndescription: hidden collision value\n---\n", Vec::new()),
+        ] {
+            let folder = skills.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            let mut content = header.as_bytes().to_vec();
+            content.extend(body);
+            fs::write(folder.join("SKILL.md"), content).unwrap();
+        }
+        let found = discover(tmp.path().to_str()).unwrap();
+        assert_eq!(
+            found.skills,
+            [
+                "forecast-review",
+                "legacy",
+                "mismatch",
+                "paper-close-reading"
+            ]
+        );
+        assert!(found.skills_error.is_none());
+        let rows = &found.skill_details;
+        assert_eq!(
+            rows[0].description.as_deref(),
+            Some("检查数据划分 并记录基线。")
+        );
+        assert!(rows[0].issue.is_none());
+        for (row, issue) in rows[1..].iter().zip(["YAML 头部", "不一致", "冲突"]) {
+            assert!(row.issue.unwrap().contains(issue));
+            assert!(row.description.is_none());
+        }
+        let response = serde_json::to_string(&found).unwrap();
+        assert!(!response.contains("hidden"));
+        assert!(response.contains("skill_details"));
     }
 
     #[test]

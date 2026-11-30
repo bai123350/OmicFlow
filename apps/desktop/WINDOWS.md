@@ -1,4 +1,4 @@
-# OmicFlow 0.10.2 桌面版快速开始
+# OmicFlow 0.11.0 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -21,6 +21,21 @@
 | 论文对读 | 给出两篇论文的材料，中间用单独一行 `---` 分开，对照研究条件、结果和证据来源。 |
 
 在「设置 → Skills」可以分别关闭或重新启用三个技能。在「设置 → MCP」可以单独控制 PubMed。开关适用于本机工作台的所有项目，重启后继续生效。空项目的侧栏默认显示 MCP 1、Skills 3，点击入口可查看具体条目。若状态读取失败，可以在侧栏清单点击「重新读取启用状态」。压缩包的 `extensions/` 附有可复用的 `.mcp.json` 和三个 `.agents/skills/<名称>/SKILL.md`。
+
+## 查看项目技能
+
+在项目目录创建 `.agents/skills/forecast-review/SKILL.md`，填入下面的内容。
+
+```markdown
+---
+name: forecast-review
+description: 核对预测实验的数据划分、评价指标和对照基线。
+---
+
+先确认训练集和测试集的日期范围，再记录各基线的误差口径。
+```
+
+打开「设置 → Skills」或点击侧栏的 Skills 入口，即可在项目清单查看技能名称、用途和项目内路径。文件缺少有效元数据，或者与内置技能同名时，问题会显示在对应条目。扫描只索引 `SKILL.md` 开头的 YAML 头部，最多读取 16 KiB。
 
 ## 连接 Linux 服务器
 
@@ -200,4 +215,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.10.2-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。

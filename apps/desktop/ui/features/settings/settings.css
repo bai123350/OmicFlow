@@ -105,7 +105,11 @@ html[data-terminal-size] .screen { font-size: var(--settings-terminal-size); }
 #settings-hosts { margin: 12px 0; padding-inline-start: 20px; }
 .extension-items { margin: 10px 0 20px; padding: 0; list-style: none; }
 .extension-items li { padding: 8px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
-.extension-items code { display: block; margin-top: 3px; color: var(--dim); font: 12px/1.5 var(--mono); }
+.project-skill { overflow-wrap: anywhere; }
+.project-skill code { display: block; margin-top: 3px; color: var(--dim); font: 12px/1.5 var(--mono); }
+.project-skill-description, .project-skill-issue { margin: 3px 0 0; font-size: 13px; line-height: 1.5; }
+.project-skill-description { color: var(--dim); }
+.project-skill-issue { color: var(--amber); }
 [data-extension-checked] { color: var(--dim); }
 #chat-model-search { display: block; width: calc(100% - 16px); margin: 8px; font-size: 13px; }
 #chat-model-settings { display: block; width: 100%; padding: 8px 12px; border-width: 1px 0 0; border-radius: 0; text-align: left; font-size: 12px; }

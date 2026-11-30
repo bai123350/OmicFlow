@@ -31,7 +31,10 @@ function mockTransport(deferExtensionPreferences) {
   window.extensionPreferenceReads = [];
   if (deferExtensionPreferences) localStorage.setItem("kagent.preferences.extensionAutoRefresh", "off");
   window.sessionSelections = [];
-  window.extensions = {skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null};
+  window.extensions = {
+    skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null,
+    skill_details:[{name:"paper-review", description:"项目论文审读 <em data-skill-fixture>来源说明</em>", issue:null}],
+  };
   const builtinSkills = [
     {name:"paper-close-reading",title:"论文精读",command:"论文精读",description:"定位关键论据。"},
     {name:"paper-methods-review",title:"方法审读",command:"方法审读",description:"审读研究方法。"},
@@ -936,6 +939,33 @@ async function checkSidebar() {
     close();
   }
   const oldInventory = window.extensions;
+  const skillDescription = oldInventory.skill_details[0].description;
+  const settingsSkills = select("#extensions-skills-list");
+  const relativeSkillPath = ".agents/skills/paper-review/SKILL.md";
+  await open("skills");
+  check([body, settingsSkills].every(area => area.textContent.includes(skillDescription) &&
+    [...area.querySelectorAll("code")].some(code => code.textContent === relativeSkillPath) &&
+    !area.querySelector("[data-skill-fixture]")), "project skill description and source are rendered as text in both views");
+  const originalSkillCount = select("#sidebar-skills-count").textContent;
+  window.extensions = {...oldInventory, skill_details:[
+    {name:"paper-review", description:null, issue:"项目技能缺少有效说明"},
+  ]};
+  await window.KagentExtensions.refresh();
+  check([body, settingsSkills].every(area => area.textContent.includes("项目技能缺少有效说明") &&
+    !area.textContent.includes(skillDescription)) && select("#sidebar-skills-count").textContent === originalSkillCount &&
+    body.querySelector('[data-command="论文精读"]'),
+    "a metadata-only refresh displays the individual issue and preserves the count and built-in actions");
+  window.extensions = {...oldInventory, skills:[], skills_error:"无法读取 Skills 目录", skill_details:[]};
+  await window.KagentExtensions.refresh();
+  check([body, settingsSkills].every(area => area.textContent.includes("项目技能缺少有效说明")) &&
+    select("#sidebar-skills-count").textContent === "!", "a whole scan error preserves the last known skill details");
+  window.extensions = {skills:["paper-review"], mcp:["lab-index"], skills_error:null, mcp_error:null};
+  await window.KagentExtensions.refresh();
+  check([body, settingsSkills].every(area => area.textContent.includes(relativeSkillPath)) &&
+    select("#sidebar-skills-count").textContent === originalSkillCount,
+    "an older inventory response with only names still lists project skills");
+  close();
+  window.extensions = oldInventory;
   const composer = select("#chat-question");
   composer.value = "已有论文段落";
   await open("skills");
@@ -1023,13 +1053,23 @@ async function checkSidebar() {
   window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
   check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "1",
     "changing projects clears the prior project inventory and retains global services while the read is pending");
+  await open("skills");
+  check(!body.textContent.includes(skillDescription) && !body.textContent.includes(relativeSkillPath),
+    "changing projects immediately clears the previous skill metadata");
+  close();
   window.extensionRead = null;
-  window.extensions = {...oldInventory, mcp:["other-project"]};
+  window.extensions = {...oldInventory, mcp:["other-project"], skill_details:[
+    {name:"paper-review", description:"另一个项目的论文审读方法", issue:null},
+  ]};
   finishOld(oldInventory); await settle();
   await open("mcp");
   check(window.extensionQueries.length === beforeSwitch + 1 &&
     select("#sidebar-mcp-count").textContent === "2" && body.textContent.includes("other-project") &&
     !body.textContent.includes("lab-index"), "discard stale reads before scanning the new project once");
+  close();
+  await open("skills");
+  check(body.textContent.includes("另一个项目的论文审读方法") && !body.textContent.includes(skillDescription),
+    "the same skill name in another project receives only the new project's metadata");
   close();
   window.extensions = oldInventory;
   window.KagentNavigation.openWorkspace(original); await settle();

@@ -36,6 +36,27 @@
     for (const item of all("[data-extension-checked]")) item.textContent = status;
   }
 
+  function projectSkillRow(row, name, detail) {
+    row.classList.add("project-skill");
+    row.textContent = name;
+    if (detail?.description) {
+      const description = document.createElement("p");
+      description.className = "project-skill-description";
+      description.textContent = detail.description;
+      row.append(description);
+    }
+    const source = document.createElement("code");
+    source.textContent = ".agents/skills/" + name + "/SKILL.md";
+    row.append(source);
+    if (detail?.issue) {
+      const issue = document.createElement("p");
+      issue.className = "project-skill-issue";
+      issue.textContent = detail.issue;
+      row.append(issue);
+    }
+    return row;
+  }
+
   function renderGroup(kind) {
     const group = current?.[kind];
     const error = get("extensions-" + kind + "-error");
@@ -44,12 +65,8 @@
     const list = get("extensions-" + kind + "-list");
     const entries = (group?.names || []).map(name => {
       const item = document.createElement("li");
+      if (kind === "skills") return projectSkillRow(item, name, group.details?.get(name));
       item.textContent = name;
-      if (kind === "skills") {
-        const path = document.createElement("code");
-        path.textContent = ".agents/skills/" + name + "/SKILL.md";
-        item.append(path);
-      }
       return item;
     });
     if (group?.names && !entries.length) {
@@ -150,6 +167,11 @@
     }}));
   }
 
+  function sameSkillDetail(first, second) {
+    return (first?.description ?? null) === (second?.description ?? null) &&
+      (first?.issue ?? null) === (second?.issue ?? null);
+  }
+
   function apply(target, result) {
     let changed = false;
     for (const kind of kinds) {
@@ -157,9 +179,20 @@
       const issue = result[kind + "_error"];
       const names = issue ? previous.names : result[kind];
       const error = issue && previous.names ? issue + " 显示上次成功读取的清单。" : issue;
+      let details = previous.details;
+      if (kind === "skills" && !issue) {
+        const source = Array.isArray(result.skill_details)
+          ? new Map(result.skill_details.map(detail => [detail.name, detail]))
+          : previous.details;
+        details = new Map();
+        for (const name of names || []) {
+          if (source?.has(name)) details.set(name, source.get(name));
+        }
+      }
       if (error === previous.error && names?.length === previous.names?.length &&
-          (!names || names.every((value, i) => value === previous.names[i]))) continue;
-      target[kind] = {names, error};
+          (!names || names.every((name, i) => name === previous.names[i] &&
+            sameSkillDetail(details?.get(name), previous.details?.get(name))))) continue;
+      target[kind] = {names, error, details};
       changed = true;
     }
     target.checkedAt = new Date();
@@ -227,6 +260,6 @@
       if (automatic) refresh();
     }
   });
-  window.KagentExtensions = {refresh, readPreferences};
+  window.KagentExtensions = {refresh, readPreferences, projectSkillRow};
   readPreferences();
 })();
