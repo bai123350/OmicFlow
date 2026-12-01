@@ -42,12 +42,13 @@ pub(super) async fn search(
     source: &str,
     query: &str,
     page_index: u32,
+    papers_only: bool,
 ) -> Result<SearchPage, String> {
     let limit = LIMIT.to_string();
     let offset = (u64::from(page_index) * LIMIT as u64).to_string();
     let page = (u64::from(page_index) + 1).to_string();
     match source {
-        "crossref" => crossref_search(query, page_index).await,
+        "crossref" => crossref_search(query, page_index, papers_only).await,
         "open-library" => {
             let _permit = wait_for_slot(&OPEN_LIBRARY_REQUEST, Duration::from_secs(1)).await;
             let response = json(client()?.get(OPEN_LIBRARY).query(&[
@@ -97,12 +98,22 @@ async fn wait_for_slot(
     next
 }
 
-async fn crossref_search(query: &str, page_index: u32) -> Result<SearchPage, String> {
+async fn crossref_search(
+    query: &str,
+    page_index: u32,
+    papers_only: bool,
+) -> Result<SearchPage, String> {
     let settings = LiteratureSettings {
         rows: LIMIT as u8,
         ..LiteratureSettings::default()
     };
-    let page = crossref::search_page(query, &settings, page_index).await?;
+    let scope = if papers_only {
+        crossref::Scope::Papers
+    } else {
+        crossref::Scope::Bibliography
+    };
+    let offset = u64::from(page_index) * u64::from(settings.rows);
+    let page = crossref::search(query, &settings, offset, scope).await?;
     let records = page
         .records
         .iter()

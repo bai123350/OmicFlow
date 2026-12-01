@@ -93,7 +93,12 @@ pub(crate) fn supports_paging(source: &Source) -> bool {
         || matches!(source.id, "doaj" | "nasa-ntrs")
 }
 
-async fn lookup(source: &Source, query: &str, page_index: u32) -> Result<SearchPage, String> {
+async fn lookup(
+    source: &Source,
+    query: &str,
+    page_index: u32,
+    papers_only: bool,
+) -> Result<SearchPage, String> {
     if !public_query(query) {
         return Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into());
     }
@@ -104,7 +109,7 @@ async fn lookup(source: &Source, query: &str, page_index: u32) -> Result<SearchP
         .iter()
         .any(|entry| entry.id == source.id)
     {
-        literature::search(source.id, query, page_index).await?
+        literature::search(source.id, query, page_index, papers_only).await?
     } else if datasets::SOURCES.iter().any(|entry| entry.id == source.id) {
         SearchPage {
             records: datasets::search(source.id, query).await?,

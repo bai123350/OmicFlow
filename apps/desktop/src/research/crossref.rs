@@ -1,4 +1,4 @@
-//! Explicit bibliographic searches from the desktop using the user's Crossref search preferences.
+//! Crossref bibliography and article searches from the desktop.
 use super::doi::resolver_url;
 use super::preferences::{LiteratureSettings, SortOrder, WorkType};
 use kagent_core::agent::research_loop::{Citation, Page};
@@ -9,6 +9,12 @@ use std::{collections::HashSet, time::Duration};
 const WORKS_URL: &str = "https://api.crossref.org/works";
 const FIELDS: &str = "DOI,title,author,issued,container-title";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Bibliography,
+    Papers,
+}
 
 pub(super) async fn search_page(
     query: &str,
@@ -23,19 +29,28 @@ pub(super) async fn search_window(
     settings: &LiteratureSettings,
     offset: u64,
 ) -> Result<Page, String> {
+    search(query, settings, offset, Scope::Bibliography).await
+}
+
+pub(super) async fn search(
+    query: &str,
+    settings: &LiteratureSettings,
+    offset: u64,
+    scope: Scope,
+) -> Result<Page, String> {
     #[cfg(test)]
     if let Ok(endpoint) = super::CROSSREF_ENDPOINT.try_with(Clone::clone) {
         let client = client_builder()
             .no_proxy()
             .build()
             .map_err(|_| "无法初始化 Crossref 连接")?;
-        return page_at(&client, &endpoint, query, settings, offset).await;
+        return page_at(&client, &endpoint, query, settings, offset, scope).await;
     }
     let client = client_builder()
         .https_only(true)
         .build()
         .map_err(|_| "无法初始化 Crossref 连接")?;
-    page_at(&client, WORKS_URL, query, settings, offset).await
+    page_at(&client, WORKS_URL, query, settings, offset, scope).await
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
@@ -55,12 +70,17 @@ async fn page_at(
     query: &str,
     settings: &LiteratureSettings,
     offset: u64,
+    scope: Scope,
 ) -> Result<Page, String> {
     let mut request = client.get(endpoint).query(&[
         ("query.bibliographic", query),
         ("rows", &settings.rows.to_string()),
-        ("select", FIELDS),
     ]);
+    // Crossref exposes posted-content subtype in complete work records, but
+    // does not support it as a select field. A letter is not a preprint.
+    if scope == Scope::Bibliography {
+        request = request.query(&[("select", FIELDS)]);
+    }
     if offset > 0 {
         request = request.query(&[("offset", offset)]);
     }
@@ -77,6 +97,17 @@ async fn page_at(
     match settings.work_type {
         WorkType::Journal => filters.push("type:journal-article".into()),
         WorkType::Conference => filters.push("type:proceedings-article".into()),
+        WorkType::All if scope == Scope::Papers => {
+            // Repeated type filters are OR'ed; date filters still intersect.
+            filters.extend(
+                [
+                    "type:journal-article",
+                    "type:proceedings-article",
+                    "type:posted-content",
+                ]
+                .map(String::from),
+            );
+        }
         WorkType::All => {}
     }
     if !filters.is_empty() {
@@ -115,7 +146,7 @@ async fn page_at(
     }
     let response: Value =
         serde_json::from_slice(&bytes).map_err(|_| "Crossref 未返回有效的书目数据")?;
-    parse_results(&response, settings.rows, offset)
+    parse_results(&response, settings.rows, offset, scope)
 }
 
 pub(super) fn format_search(page: &Page, settings: &LiteratureSettings) -> String {
@@ -208,7 +239,20 @@ fn citation_details(item: &Value) -> String {
     fields.join(" · ")
 }
 
-fn parse_results(response: &Value, rows: u8, offset: u64) -> Result<Page, String> {
+fn paper_kind(item: &Value) -> Option<&'static str> {
+    match item["type"].as_str()? {
+        "journal-article" => Some("期刊文章"),
+        "proceedings-article" => Some("会议论文"),
+        "posted-content" => match item["subtype"].as_str()? {
+            "preprint" => Some("预印本"),
+            "working-paper" | "working_paper" => Some("工作论文"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_results(response: &Value, rows: u8, offset: u64, scope: Scope) -> Result<Page, String> {
     if response["status"] != "ok" || response["message-type"] != "work-list" {
         return Err("Crossref 未返回有效的书目列表".into());
     }
@@ -218,6 +262,10 @@ fn parse_results(response: &Value, rows: u8, offset: u64) -> Result<Page, String
     let mut records = Vec::new();
     let mut seen = HashSet::new();
     for item in items.iter().take(usize::from(rows)) {
+        let kind = paper_kind(item);
+        if scope == Scope::Papers && kind.is_none() {
+            continue;
+        }
         let Some(url) = item["DOI"].as_str().and_then(resolver_url) else {
             continue;
         };
@@ -227,9 +275,17 @@ fn parse_results(response: &Value, rows: u8, offset: u64) -> Result<Page, String
         if !seen.insert(url.as_str().to_ascii_lowercase()) {
             continue;
         }
+        let mut details = citation_details(item);
+        if let Some(kind) = kind.filter(|_| scope == Scope::Papers) {
+            details = if details.is_empty() {
+                kind.to_owned()
+            } else {
+                format!("{kind} · {details}")
+            };
+        }
         records.push(Citation {
             title,
-            details: citation_details(item),
+            details,
             doi_url: url.to_string(),
         });
     }
@@ -284,7 +340,12 @@ mod tests {
     };
 
     fn format_results(response: &Value, rows: u8) -> Result<String, String> {
-        Ok(super::format_results(&parse_results(response, rows, 0)?))
+        Ok(super::format_results(&parse_results(
+            response,
+            rows,
+            0,
+            Scope::Bibliography,
+        )?))
     }
 
     async fn search_at(
@@ -293,7 +354,7 @@ mod tests {
         query: &str,
         settings: &LiteratureSettings,
     ) -> Result<String, String> {
-        let page = page_at(client, endpoint, query, settings, 0).await?;
+        let page = page_at(client, endpoint, query, settings, 0, Scope::Bibliography).await?;
         Ok(format_search(&page, settings))
     }
 
@@ -304,11 +365,62 @@ mod tests {
     #[test]
     fn sparse_offset_page_uses_authoritative_total_before_stopping() {
         let mut response = works(json!([{"DOI":"invalid","title":["Unusable record"]}]));
-        assert!(!parse_results(&response, 5, 5).unwrap().has_more);
+        assert!(
+            !parse_results(&response, 5, 5, Scope::Bibliography)
+                .unwrap()
+                .has_more
+        );
         response["message"]["total-results"] = json!(11);
-        let middle = parse_results(&response, 5, 5).unwrap();
+        let middle = parse_results(&response, 5, 5, Scope::Bibliography).unwrap();
         assert!(middle.has_more && middle.records.is_empty());
-        assert!(!parse_results(&response, 5, 10).unwrap().has_more);
+        assert!(
+            !parse_results(&response, 5, 10, Scope::Bibliography)
+                .unwrap()
+                .has_more
+        );
+    }
+
+    #[test]
+    fn paper_scope_counts_individual_papers_and_preserves_the_physical_window() {
+        let items = [
+            ("10.1159/issn.1664-5553", "journal", ""),
+            ("10.1234/issue", "journal-issue", ""),
+            ("10.1234/volume", "journal-volume", ""),
+            ("10.1234/conference", "proceedings", ""),
+            ("10.1234/book", "book", ""),
+            ("10.1234/letter", "posted-content", "letter"),
+            ("10.1234/unknown", "posted-content", ""),
+            ("10.1234/article", "journal-article", ""),
+            ("10.1234/conference-paper", "proceedings-article", ""),
+            ("10.1234/preprint", "posted-content", "preprint"),
+            ("10.1234/working", "posted-content", "working_paper"),
+        ];
+        let mut response = works(json!(items.map(|(doi, ty, subtype)|
+            json!({"DOI": doi, "type": ty, "subtype": subtype, "title": ["Liver Cancer"]}))));
+        response["message"]["total-results"] = json!(17);
+        let sparse = parse_results(&response, 5, 0, Scope::Papers).unwrap();
+        assert!(sparse.records.is_empty() && sparse.has_more);
+        assert_eq!(sparse.advanced_by, 5);
+        let papers = parse_results(&response, 15, 5, Scope::Papers).unwrap();
+        assert_eq!(papers.advanced_by, 11);
+        assert!(papers.has_more);
+        let actual = papers
+            .records
+            .iter()
+            .map(|r| (r.doi_url.as_str(), r.details.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                ("https://doi.org/10.1234/article", "期刊文章"),
+                ("https://doi.org/10.1234/conference-paper", "会议论文"),
+                ("https://doi.org/10.1234/preprint", "预印本"),
+                ("https://doi.org/10.1234/working", "工作论文")
+            ]
+        );
+        let bibliography = parse_results(&response, 15, 5, Scope::Bibliography).unwrap();
+        assert_eq!(bibliography.records.len(), items.len());
+        assert!(bibliography.records[0].doi_url.ends_with("issn.1664-5553"));
     }
 
     #[test]
@@ -365,6 +477,56 @@ mod tests {
             request
         });
         (endpoint, server)
+    }
+
+    #[tokio::test]
+    async fn paper_requests_keep_the_same_type_filter_across_offsets_and_respect_work_type_preferences(
+    ) {
+        let client = client_builder().no_proxy().build().unwrap();
+        let all_papers = "type:journal-article,type:proceedings-article,type:posted-content";
+        for (work_type, offset, types) in [
+            (WorkType::All, 0, all_papers),
+            (WorkType::All, 5, all_papers),
+            (WorkType::Journal, 0, "type:journal-article"),
+            (WorkType::Conference, 5, "type:proceedings-article"),
+        ] {
+            let settings = LiteratureSettings {
+                work_type,
+                from_year: Some(2020),
+                ..Default::default()
+            };
+            let (endpoint, witness) = mock(200, works(json!([])).to_string());
+            page_at(
+                &client,
+                &endpoint,
+                "liver cancer",
+                &settings,
+                offset,
+                Scope::Papers,
+            )
+            .await
+            .unwrap();
+            let request = witness.join().unwrap();
+            let url = reqwest::Url::parse(&endpoint)
+                .unwrap()
+                .join(request.split_whitespace().nth(1).unwrap())
+                .unwrap();
+            let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(
+                params["filter"],
+                format!("from-pub-date:2020-01-01,{types}")
+            );
+            assert_eq!(
+                params
+                    .get("offset")
+                    .map(|n| n.parse::<u64>().unwrap())
+                    .unwrap_or(0),
+                offset
+            );
+            assert_eq!(params["rows"], "5");
+            assert_eq!(params["query.bibliographic"], "liver cancer");
+            assert!(!params.contains_key("select"));
+        }
     }
 
     #[tokio::test]
@@ -470,6 +632,7 @@ mod tests {
             "a b",
             &settings,
             u64::from(u32::MAX) * 2,
+            Scope::Bibliography,
         )
         .await
         .unwrap();

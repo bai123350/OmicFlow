@@ -11,7 +11,7 @@ tokio::task_local! {
 
 fn crossref(source: &str, args: &Value) -> Value {
     assert_eq!(source, "crossref");
-    assert_eq!(args, &json!({"query":"liver cancer"}));
+    assert_eq!(args, &json!({"query":"liver cancer","papers_only":true}));
     CROSSREF_CALLS.with(|calls| *calls.borrow_mut() += 1);
     let records: Vec<_> = [(SHARED, "Crossref title for the shared work"), ("10.1234/extra-a", "Only in Crossref A"), ("10.1234/extra-b", "Only in Crossref B")]
         .into_iter().map(|(doi,title)| json!({"id":doi,"title":title,"url":format!("https://doi.org/{doi}"),"detail":null})).collect();
@@ -434,8 +434,9 @@ async fn a_failed_secondary_lookup_never_claims_credit_for_a_primary_record() {
     let review = configured(2).await;
     SEARCH_PAGE_FIXTURE
         .scope(
-            |source, _| {
+            |source, args| {
                 assert_eq!(source, "crossref");
+                assert_eq!(args["papers_only"], true);
                 json!({"invalid":"no bibliography returned"})
             },
             async {

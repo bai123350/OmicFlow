@@ -72,6 +72,7 @@ struct Query {
     query: String,
     #[serde(default)]
     page_index: u32,
+    papers_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +128,10 @@ impl Server {
                     properties["page_index"] = json!({"type":"integer","minimum":0,"maximum":u32::MAX,
                         "description":"从 0 开始的页码。has_more 为 true 时可递增页码继续检索。"});
                 }
+                if self.source.id == "crossref" {
+                    properties["papers_only"] = json!({"type":"boolean","default":false,
+                        "description":"仅检索期刊文章、会议论文、预印本与工作论文。"});
+                }
                 let mut tools = vec![json!({
                     "name":TOOL,"title":self.source.title,"description":self.source.description,
                     "inputSchema":{"type":"object","properties":properties,
@@ -155,9 +160,17 @@ impl Server {
                         let Ok(query) = serde_json::from_value::<Query>(call.arguments) else {
                             return Some(error(id, -32602, "Invalid search parameters"));
                         };
-                        lookup(self.source, query.query.trim(), query.page_index)
-                            .await
-                            .map(|page| json!(page))
+                        if query.papers_only.is_some() && self.source.id != "crossref" {
+                            return Some(error(id, -32602, "Unknown search parameter"));
+                        }
+                        lookup(
+                            self.source,
+                            query.query.trim(),
+                            query.page_index,
+                            query.papers_only.unwrap_or(false),
+                        )
+                        .await
+                        .map(|page| json!(page))
                     }
                     CITATIONS if self.source.id == "openalex" => {
                         let Ok(query) = serde_json::from_value::<CitationQuery>(call.arguments)
@@ -217,6 +230,9 @@ async fn search_process(
     page_index: u32,
 ) -> Result<SearchPage, String> {
     let mut arguments = json!({"query": query});
+    if source.id == "crossref" {
+        arguments["papers_only"] = json!(true);
+    }
     if page_index > 0 {
         arguments["page_index"] = json!(page_index);
     }
@@ -395,6 +411,10 @@ mod tests {
             assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
             let schema = &tools[0]["inputSchema"];
             assert_eq!(schema["required"], json!(["query"]));
+            assert_eq!(
+                schema["properties"]["papers_only"].is_object(),
+                source.id == "crossref"
+            );
             assert_eq!(
                 schema["properties"]["page_index"].is_object(),
                 supports_paging(source)

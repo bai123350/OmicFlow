@@ -3,6 +3,7 @@ use crate::research::sources::SEARCH_PAGE_FIXTURE;
 
 fn fixed_crossref_page(source: &str, arguments: &Value) -> Value {
     assert_eq!(source, "crossref");
+    assert_eq!(arguments["papers_only"], true);
     assert_eq!(arguments["query"], "图神经网络");
     let index = arguments["page_index"].as_u64().unwrap_or(0);
     assert!(index < 2, "queried past the last page");
