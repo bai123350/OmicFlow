@@ -1,6 +1,7 @@
 use super::DesktopAgent;
 use crate::{
     models::{self, ModelSelection, ResearchTool},
+    projects::extensions::{self, ResearchSkill},
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
@@ -20,16 +21,21 @@ const MAX_SOURCE_TEXT: usize = 1400;
 pub(super) struct Catalog {
     pubmed: bool,
     builtin: Vec<&'static BuiltinSkill>,
+    project: Vec<ResearchSkill>,
 }
 
 impl Catalog {
-    pub(super) async fn load(_project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
+    pub(super) async fn load(project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
+        let project = extensions::project_research_skills(project)
+            .await
+            .unwrap_or_default();
         Self {
             pubmed: preferences.enabled("pubmed"),
             builtin: AUTOMATIC_SKILLS
                 .iter()
                 .filter(|skill| preferences.enabled(skill.name))
                 .collect(),
+            project,
         }
     }
 
@@ -46,11 +52,18 @@ impl Catalog {
                 "description":skill.description}),
             );
         }
+        for skill in &self.project {
+            entries.push(
+                json!({"type":"research_skill","name":format!("project:{}", skill.name),
+                "description":skill.description}),
+            );
+        }
     }
 
-    fn load_skill(
+    async fn load_skill(
         &self,
         name: &str,
+        project: Option<&str>,
         preferences: &ExtensionPreferences,
         uses_mcp: bool,
     ) -> Result<(String, String), String> {
@@ -63,7 +76,12 @@ impl Catalog {
             }
             return Ok((skill.title.into(), skill.instructions.into()));
         }
-        Err("模型选择了未启用或未知的科研技能。".into())
+        let selected = name
+            .strip_prefix("project:")
+            .and_then(|key| self.project.iter().find(|skill| skill.name == key))
+            .ok_or("模型选择了未启用或未知的科研技能。")?;
+        let instructions = extensions::load_project_research_skill(project, selected).await?;
+        Ok((selected.name.clone(), instructions))
     }
 
     fn prepare_tool<'a>(
@@ -315,7 +333,11 @@ pub(super) async fn execute(
         .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
         .transpose()?;
     let skill = match skill {
-        Some(name) => Some(catalog.load_skill(&name, &preferences, call.is_some())?),
+        Some(name) => Some(
+            catalog
+                .load_skill(&name, agent.console.project, &preferences, call.is_some())
+                .await?,
+        ),
         None => None,
     };
     agent.store.model_for_turn(Some(model)).await?;

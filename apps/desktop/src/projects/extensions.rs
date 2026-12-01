@@ -12,6 +12,13 @@ use skill_metadata::SkillDetails;
 
 const MAX_ENTRIES: usize = 512;
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_RESEARCH_SKILLS: usize = 8;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ResearchSkill {
+    pub name: String,
+    pub description: String,
+}
 
 #[derive(Default, Serialize)]
 pub(crate) struct Extensions {
@@ -103,14 +110,15 @@ fn project_skills(
             continue;
         };
         let info = skill_metadata::describe(&path, &initial, &name, credentials);
-        let (description, issue) = match info {
-            Ok(description) => (Some(description), None),
-            Err(issue) => (None, Some(issue)),
+        let (description, issue, research) = match info {
+            Ok(metadata) => (Some(metadata.text), None, metadata.research),
+            Err(issue) => (None, Some(issue), false),
         };
         details.push(SkillDetails {
             name,
             description,
             issue,
+            research,
         });
     }
     details.sort_by(|a, b| a.name.cmp(&b.name));
@@ -193,15 +201,74 @@ fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String
         .collect())
 }
 
-fn discover(project: Option<&str>) -> Result<Extensions, String> {
-    let Some(project) = project else {
-        return Ok(Extensions::default());
+pub(crate) async fn project_research_skills(
+    project: Option<&str>,
+) -> Result<Vec<ResearchSkill>, String> {
+    let Some(project) = project.map(str::to_owned) else {
+        return Ok(Vec::new());
     };
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = project_root(&project)?;
+        let _root = guard_directory(root)?;
+        let credentials = CredentialSnapshot::read();
+        Ok(project_skills(root, &credentials)?
+            .into_iter()
+            .filter(|details| details.research)
+            .filter_map(|details| {
+                Some(ResearchSkill {
+                    name: details.name,
+                    description: details.description?,
+                })
+            })
+            .take(MAX_RESEARCH_SKILLS)
+            .collect())
+    })
+    .await
+    .map_err(|_| "项目科研技能清单读取中断。".to_string())?
+}
+
+pub(crate) async fn load_project_research_skill(
+    project: Option<&str>,
+    chosen: &ResearchSkill,
+) -> Result<String, String> {
+    let project = project
+        .ok_or("请先打开项目以使用项目科研技能。")?
+        .to_owned();
+    let chosen = chosen.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let credentials = CredentialSnapshot::read();
+        if !skill_metadata::valid_name(&chosen.name) || !displayable(&chosen.name, &credentials) {
+            return Err("项目科研技能名称无效。".into());
+        }
+        let root = project_root(&project)?;
+        let _root = guard_directory(root)?;
+        let agents = root.join(".agents");
+        let _agents = guard_directory(&agents)?;
+        let skills = agents.join("skills");
+        let _skills = guard_directory(&skills)?;
+        let package = skills.join(&chosen.name);
+        let _package = guard_directory(&package)?;
+        let path = package.join("SKILL.md");
+        let initial = metadata(&path)?.ok_or("项目科研技能已经移除。")?;
+        skill_metadata::load_research(&path, &initial, &chosen, &credentials).map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "项目科研技能正文读取中断。".to_string())?
+}
+
+fn project_root(project: &str) -> Result<&Path, String> {
     #[cfg(windows)]
     if !kagent_core::agent::research::valid_local_research_path(project) {
         return Err("请选择带盘符的本机项目目录。".into());
     }
-    let root = Path::new(project);
+    Ok(Path::new(project))
+}
+
+fn discover(project: Option<&str>) -> Result<Extensions, String> {
+    let Some(project) = project else {
+        return Ok(Extensions::default());
+    };
+    let root = project_root(project)?;
     let _root = guard_directory(root)?;
     let mut found = Extensions {
         builtin_skills: crate::research::paper_skills::all().collect(),
@@ -234,6 +301,68 @@ pub(crate) async fn project_extensions(project_path: Option<String>) -> Result<E
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn research_skill_catalog_only_offers_opted_in_metadata_and_loads_one_body() {
+        let root = tempdir().unwrap();
+        let skills = root.path().join(".agents/skills");
+        for (name, header, body) in [
+            ("manual-review", "", "仅在项目清单中显示"),
+            (
+                "research-review",
+                "metadata: {omicflow-research: \"true\"}\r\n",
+                "按数据划分检查实验偏差。",
+            ),
+            (
+                "broken-body",
+                "metadata: {omicflow-research: \"true\"}\r\n",
+                "",
+            ),
+        ] {
+            fs::create_dir_all(skills.join(name)).unwrap();
+            fs::write(
+                skills.join(name).join("SKILL.md"),
+                format!("---\r\nname: {name}\r\ndescription: 研究流程\r\n{header}---\r\n{body}"),
+            )
+            .unwrap();
+        }
+        let project = root.path().to_str();
+        let candidates = project_research_skills(project).await.unwrap();
+        let selected = candidates
+            .iter()
+            .find(|skill| skill.name == "research-review")
+            .unwrap();
+        assert_eq!(selected.description, "研究流程");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            load_project_research_skill(project, selected)
+                .await
+                .unwrap(),
+            "按数据划分检查实验偏差。"
+        );
+        let mut stale = selected.clone();
+        stale.description = "过期的描述".into();
+        assert!(load_project_research_skill(project, &stale).await.is_err());
+        stale.name = "../../outside".into();
+        assert!(load_project_research_skill(project, &stale).await.is_err());
+        let bad = candidates
+            .iter()
+            .find(|skill| skill.name == "broken-body")
+            .unwrap();
+        assert!(load_project_research_skill(project, bad).await.is_err());
+
+        let path = skills.join("research-review/SKILL.md");
+        let header = "---\nname: research-review\ndescription: 研究流程\nmetadata: {omicflow-research: \"true\"}\n---\n";
+        fs::write(&path, format!("{header}{}", "x".repeat(8 * 1024 + 1))).unwrap();
+        assert!(load_project_research_skill(project, selected)
+            .await
+            .unwrap_err()
+            .contains("8 KiB"));
+        fs::write(&path, header.replace("\"true\"", "\"false\"") + "正常正文").unwrap();
+        assert!(load_project_research_skill(project, selected)
+            .await
+            .is_err());
+    }
 
     #[test]
     fn empty_project_and_unselected_workspace_are_read_only() {

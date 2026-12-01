@@ -8,6 +8,8 @@ use std::{
 };
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 8 * 1024;
+const MAX_RESEARCH_DESCRIPTION_BYTES: usize = 768;
 const INVALID_YAML: &str = "SKILL.md 头部需要有效的 YAML，并提供 name 和 description。";
 
 #[derive(Serialize)]
@@ -15,12 +17,22 @@ pub(super) struct SkillDetails {
     pub(super) name: String,
     pub(super) description: Option<String>,
     pub(super) issue: Option<&'static str>,
+    #[serde(skip)]
+    pub(super) research: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Description {
+    pub(super) text: String,
+    pub(super) research: bool,
 }
 
 #[derive(Deserialize)]
 struct Header {
     name: String,
     description: String,
+    #[serde(default)]
+    metadata: serde_json::Value,
 }
 
 // Agent Skills frontmatter is a mapping. Serde structs also accept sequences by default.
@@ -41,8 +53,8 @@ fn mapping<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Header, D::Erro
 #[derive(Deserialize)]
 struct Frontmatter(#[serde(deserialize_with = "mapping")] Header);
 
-fn frontmatter(file: impl Read) -> Result<Vec<u8>, &'static str> {
-    let mut reader = BufReader::new(file.take(MAX_HEADER_BYTES as u64 + 1));
+fn frontmatter(file: &mut impl BufRead) -> Result<Vec<u8>, &'static str> {
+    let mut reader = file.take(MAX_HEADER_BYTES as u64 + 1);
     let mut line = Vec::new();
     let mut header = Vec::new();
     let mut used = 0;
@@ -72,7 +84,7 @@ fn frontmatter(file: impl Read) -> Result<Vec<u8>, &'static str> {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && !name.starts_with('-')
         && !name.ends_with('-')
@@ -82,11 +94,16 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+fn unsupported_text_char(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn parse(
-    file: impl Read,
+    file: &mut impl BufRead,
     name: &str,
     credentials: &CredentialSnapshot,
-) -> Result<String, &'static str> {
+) -> Result<Description, &'static str> {
     let header = frontmatter(file)?;
     let yaml =
         std::str::from_utf8(&header).map_err(|_| "SKILL.md 的 YAML 头部需要 UTF-8 编码。")?;
@@ -108,17 +125,32 @@ fn parse(
     if !(1..=1024).contains(&description.chars().count()) {
         return Err("技能 description 须为 1–1024 个字符。");
     }
-    if description.chars().any(|c| {
-        (c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) {
+    if description.chars().any(unsupported_text_char) {
         return Err("技能说明包含不适合显示的字符。");
     }
     let normalized = description.split_whitespace().collect::<Vec<_>>().join(" ");
     if credentials.contains_key(description) || credentials.contains_key(&normalized) {
         return Err("技能说明包含模型凭据。");
     }
-    Ok(normalized)
+    let research = header.metadata["omicflow-research"].as_str() == Some("true")
+        && normalized.len() <= MAX_RESEARCH_DESCRIPTION_BYTES;
+    Ok(Description {
+        text: normalized,
+        research,
+    })
+}
+
+fn open(
+    path: &Path,
+    initial: &fs::Metadata,
+    name: &str,
+) -> Result<BufReader<fs::File>, &'static str> {
+    if paper_skills::all().any(|skill| skill.name.eq_ignore_ascii_case(name)) {
+        return Err("项目技能与同名内置技能冲突。");
+    }
+    super::open_regular(path, initial, "SKILL.md")
+        .map(BufReader::new)
+        .map_err(|_| "无法打开项目内的 SKILL.md。")
 }
 
 pub(super) fn describe(
@@ -126,13 +158,38 @@ pub(super) fn describe(
     initial: &fs::Metadata,
     name: &str,
     credentials: &CredentialSnapshot,
+) -> Result<Description, &'static str> {
+    parse(&mut open(path, initial, name)?, name, credentials)
+}
+
+pub(super) fn load_research(
+    path: &Path,
+    initial: &fs::Metadata,
+    chosen: &super::ResearchSkill,
+    credentials: &CredentialSnapshot,
 ) -> Result<String, &'static str> {
-    if paper_skills::all().any(|skill| skill.name.eq_ignore_ascii_case(name)) {
-        return Err("项目技能与同名内置技能冲突。");
+    let mut file = open(path, initial, &chosen.name)?;
+    let metadata = parse(&mut file, &chosen.name, credentials)?;
+    if !metadata.research || metadata.text != chosen.description {
+        return Err("项目科研技能的元数据已变化，请重新选择。");
     }
-    let file = super::open_regular(path, initial, "SKILL.md")
-        .map_err(|_| "无法打开项目内的 SKILL.md。")?;
-    parse(file, name, credentials)
+    let mut bytes = Vec::new();
+    file.take(MAX_BODY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取项目科研技能正文。")?;
+    if bytes.len() > MAX_BODY_BYTES {
+        return Err("项目科研技能正文超过 8 KiB。");
+    }
+    let body = std::str::from_utf8(&bytes)
+        .map_err(|_| "项目科研技能正文须为 UTF-8。")?
+        .trim();
+    if body.is_empty() || body.chars().any(unsupported_text_char) {
+        return Err("项目科研技能正文为空或含有不适合使用的字符。");
+    }
+    if credentials.contains_key(body) {
+        return Err("项目科研技能正文包含模型凭据。");
+    }
+    Ok(body.into())
 }
 
 #[cfg(test)]
@@ -146,7 +203,7 @@ mod tests {
             "---\nname: analysis\ndescription: {}\n---\n",
             "x".repeat(MAX_HEADER_BYTES)
         );
-        assert!(parse(oversized.as_bytes(), "analysis", &creds)
+        assert!(parse(&mut oversized.as_bytes(), "analysis", &creds)
             .unwrap_err()
             .contains("16 KiB"));
         for malformed in [
@@ -156,21 +213,23 @@ mod tests {
             "---\nname: analysis\n---",
         ] {
             assert_eq!(
-                parse(malformed.as_bytes(), "analysis", &creds),
+                parse(&mut malformed.as_bytes(), "analysis", &creds),
                 Err(INVALID_YAML)
             );
         }
         assert_eq!(
             parse(
-                b"---\nname: analysis\ndescription: 'summary: with punctuation'\n---".as_slice(),
+                &mut b"---\nname: analysis\ndescription: 'summary: with punctuation'\n---"
+                    .as_slice(),
                 "analysis",
                 &creds
             )
-            .unwrap(),
+            .unwrap()
+            .text,
             "summary: with punctuation"
         );
         let controls = "---\nname: analysis\ndescription: \"trusted \\u202ename\"\n---";
-        assert!(parse(controls.as_bytes(), "analysis", &creds)
+        assert!(parse(&mut controls.as_bytes(), "analysis", &creds)
             .unwrap_err()
             .contains("字符"));
         for invalid in ["Upper", "-lead", "repeat--dash", "tail-", "中文"] {

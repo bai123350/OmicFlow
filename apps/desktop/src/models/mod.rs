@@ -791,7 +791,7 @@ mod tests {
                 r#"{"action":"research","skill":"literature-evidence","tool":{"name":"pubmed_search","query":"sleep and memory"}}"#,
                 r#"{"answer":"题录 [1] 对应睡眠与记忆的研究。"}"#,
                 r#"{"action":"research","tool":{"name":"pubmed_search","query":"sleep and memory"}}"#,
-                r#"{"action":"research","skill":"search-strategy"}"#,
+                r#"{"action":"research","skill":"project:fixture-strategy"}"#,
                 r#"{"answer":"先登记检索式，再记录筛选口径。"}"#,
             ]
             .map(|text| {
@@ -833,6 +833,13 @@ mod tests {
         let store = ChatStore::new(root.path().into());
         let projects = ProjectStore::new(root.path().into());
         let project = projects.test_project(root.path(), "project-a");
+        let package = std::path::Path::new(&project).join(".agents/skills/fixture-strategy");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            "---\nname: fixture-strategy\ndescription: 设计图分类综述的检索方法\nmetadata: {omicflow-research: \"true\"}\n---\n登记查询和筛选口径。",
+        )
+        .unwrap();
         let selected = ModelPicker::default()
             .add(
                 &store,
@@ -892,7 +899,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert!(skill_only.answer.contains("文献检索策略"));
+                assert!(skill_only.answer.contains("fixture-strategy"));
                 assert_eq!(skill_only.agent_run.unwrap().tool_calls, 0);
                 assert_eq!(console.snapshot(Some(&project)).len(), 1);
             })
@@ -926,16 +933,14 @@ mod tests {
         let skill_selection = input(skill_selection);
         assert!(skill_selection["context"]["research_extensions"]
             .to_string()
-            .contains("search-strategy"));
-        assert!(!skill_selection
-            .to_string()
-            .contains("为关键概念分别列出同义词"));
+            .contains("project:fixture-strategy"));
+        assert!(!skill_selection.to_string().contains("登记查询和筛选口径"));
         let skill_synthesis = input(skill_synthesis);
         assert_eq!(skill_synthesis["context"]["observations"], json!([]));
         assert!(skill_synthesis["context"]["skill_instructions"]
             .as_str()
             .unwrap()
-            .contains("为关键概念分别列出同义词"));
+            .contains("登记查询和筛选口径"));
     }
 
     #[tokio::test]
