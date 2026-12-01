@@ -62,6 +62,7 @@ fn numbered_abstract_reads_retain_their_bibliography_until_the_topic_changes() {
     assert_eq!(mapping.sources, [source(1, "100"), source(6, "600")]);
     let mut chat = Conversation::default();
     let mut tool = ResearchToolActivity {
+        source_providers: Vec::new(),
         label: "PubMed".into(),
         status: ResearchToolStatus::Succeeded,
         pubmed_bibliography: Some(mapping.clone()),

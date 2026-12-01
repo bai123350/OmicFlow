@@ -60,9 +60,7 @@ impl SearchProgress {
         maximum: usize,
     ) {
         for record in std::mem::take(&mut self.pending) {
-            if evidence.len() < maximum {
-                search.add(evidence, record, [], maximum);
-            } else if search.add(evidence, record.clone(), [], maximum).is_none() {
+            if let Err(record) = search.add_bounded(evidence, record, [], maximum) {
                 self.pending.push(record);
             }
         }
@@ -148,6 +146,7 @@ impl Retrieved {
         let label = call.label();
         self.research_tool
             .get_or_insert_with(|| ResearchToolActivity {
+                source_providers: Vec::new(),
                 pubmed_bibliography: None,
                 pubmed_read: None,
                 label: label.into(),
@@ -581,6 +580,7 @@ impl Retrieved {
         ));
         for (id, text) in source_ids.iter().zip(batch.texts) {
             let row = &mut self.evidence[id - 1];
+            row.record_provider("pubmed");
             row.level = if text.is_some() {
                 "摘要"
             } else {
@@ -601,6 +601,8 @@ mod tests {
 
     fn paper(id: usize) -> Evidence {
         Evidence {
+            identity_urls: Vec::new(),
+            providers: vec!["crossref".into()],
             pmid: None,
             locator: format!("文献 {id}"),
             level: "题录".into(),

@@ -206,7 +206,8 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
             } else {
                 operation.finish(Ok(&answer));
             }
-            conversation.record_literature_search(question, answer)
+            let urls = page.records.into_iter().map(|r| r.doi_url).collect();
+            conversation.record_crossref_search(question, answer, urls)
         }
         LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
@@ -297,6 +298,10 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(result.action, Action::LiteratureSearch);
+        assert_eq!(
+            result.research_tool.as_ref().unwrap().source_providers[0].providers,
+            ["crossref"]
+        );
         let transcript = serde_json::to_value(console.snapshot(None)).unwrap();
         assert_eq!(transcript[0]["source"], "research");
         assert_eq!(transcript[0]["state"], "failed");

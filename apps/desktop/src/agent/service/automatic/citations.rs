@@ -97,6 +97,20 @@ impl LiteratureSearch {
         aliases: impl IntoIterator<Item = String>,
         limit: usize,
     ) -> Option<usize> {
+        self.add_bounded(evidence, row, aliases, limit)
+            .ok()
+            .flatten()
+    }
+
+    /// Return the unconsumed row only for a capacity limit. A contradictory
+    /// identity cannot become valid by replaying it at a larger limit.
+    pub(super) fn add_bounded(
+        &mut self,
+        evidence: &mut Vec<Evidence>,
+        row: Evidence,
+        aliases: impl IntoIterator<Item = String>,
+        limit: usize,
+    ) -> Result<Option<usize>, Evidence> {
         let keys: Vec<_> = std::iter::once(row.locator.clone())
             .chain(
                 row.urls
@@ -105,21 +119,68 @@ impl LiteratureSearch {
                     .map(|s| s.to_ascii_lowercase()),
             )
             .chain(aliases)
+            .chain(row.identity_urls.iter().map(|url| url.to_ascii_lowercase()))
+            .chain(
+                row.pmid
+                    .as_ref()
+                    .map(|id| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")),
+            )
+            .map(|key| match crate::research::pubmed::id_from_url(&key) {
+                Some(id) => format!("https://pubmed.ncbi.nlm.nih.gov/{id}/"),
+                None => key,
+            })
             .collect();
-        let id = if let Some(existing) = keys
+        let mut owners = keys
             .iter()
-            .find_map(|key| self.identities.get(key))
-            .copied()
-        {
+            .filter_map(|key| self.identities.get(key).copied());
+        let existing = owners.next();
+        if owners.any(|owner| Some(owner) != existing) {
+            return Ok(None);
+        }
+        // A matching DOI does not establish identity when the two records
+        // explicitly disagree on PMID (and conversely). Include older aliases
+        // from previous observations, even when the first display row lacks them.
+        let mut identifiers = [None; 3];
+        let prior = existing.into_iter().flat_map(|owner| {
+            self.identities
+                .iter()
+                .filter_map(move |(key, &id)| (id == owner).then_some(key))
+        });
+        for key in keys.iter().chain(prior) {
+            let kind = if key.starts_with("https://doi.org/") {
+                0
+            } else if key.starts_with("https://pubmed.ncbi.nlm.nih.gov/") {
+                1
+            } else if key.starts_with("https://openalex.org/") {
+                2
+            } else {
+                continue;
+            };
+            let identity = if kind == 1 {
+                key.trim_end_matches('/')
+            } else {
+                key.as_str()
+            };
+            if identifiers[kind]
+                .replace(identity)
+                .is_some_and(|old| old != identity)
+            {
+                return Ok(None);
+            }
+        }
+        let id = if let Some(existing) = existing {
             // A work first found via OpenAlex can later enter the PubMed
             // cursor's metadata cache and become eligible for abstract reading.
             if let Some(pmid) = row.pmid {
                 evidence[existing - 1].pmid = Some(pmid);
             }
+            for provider in &row.providers {
+                evidence[existing - 1].record_provider(provider);
+            }
             existing
         } else {
             if evidence.len() >= limit {
-                return None;
+                return Err(row);
             }
             evidence.push(row);
             evidence.len()
@@ -127,7 +188,7 @@ impl LiteratureSearch {
         for key in keys {
             self.identities.insert(key, id);
         }
-        Some(id)
+        Ok(Some(id))
     }
 
     fn add_linked(
@@ -143,6 +204,8 @@ impl LiteratureSearch {
         let aliases = std::iter::once(work)
             .chain(pmid.map(|id| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
         let row = Evidence {
+            identity_urls: record.identity_urls,
+            providers: vec!["openalex".into()],
             pmid: None,
             locator: format!("OpenAlex · {}", record.id),
             level: "目录元数据".into(),
@@ -227,6 +290,9 @@ impl LiteratureSearch {
         let mut pending_count = 0;
         match result {
             Ok(neighbors) => {
+                // OpenAlex returned a work whose identifier the adapter checked
+                // against the seed before issuing either directional query.
+                retrieved.evidence[seed - 1].record_provider("openalex");
                 for (batch, relation, name) in [
                     (
                         neighbors.references,
@@ -265,7 +331,7 @@ impl LiteratureSearch {
                                     .unwrap_or_else(|| "未知".into())
                             ),
                             CitationCheckReason::ConflictingIdentifiers => {
-                                "同一作品关联多个出版 DOI 和 PMID，版本待核".into()
+                                "同一作品的出版标识存在冲突，版本待核".into()
                             }
                         };
                         op.append(&format!("{name} · {issue}\n{}\n{}", check.title, check.url));
@@ -374,6 +440,8 @@ mod tests {
             let mut search = LiteratureSearch::default();
             let mut evidence = Vec::new();
             let keyword = Evidence {
+                identity_urls: Vec::new(),
+                providers: vec!["openalex".into()],
                 pmid: None,
                 locator: "作品 W104".into(),
                 level: "目录元数据".into(),
@@ -382,6 +450,7 @@ mod tests {
                 urls: vec!["https://openalex.org/W104".into()],
             };
             let linked = sources::Record {
+                identity_urls: Vec::new(),
                 id: "W104".into(),
                 title: "Citation metadata".into(),
                 url: "https://doi.org/10.1234/foo".into(),
@@ -399,6 +468,7 @@ mod tests {
             };
             assert_eq!(ids, (Some(1), Some(1)));
             assert_eq!(evidence.len(), 1);
+            assert_eq!(evidence[0].providers, ["openalex"]);
             let bibliography = search
                 .pubmed_bibliography(Some("project-a"), &evidence)
                 .unwrap();
@@ -413,5 +483,84 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn ambiguous_identifiers_do_not_move_aliases_or_publish_a_second_provider() {
+        let record = |id: &str, doi: &str, provider: &str| Evidence {
+            identity_urls: Vec::new(),
+            pmid: Some(id.into()),
+            locator: format!("{provider} · {id}"),
+            level: "题录".into(),
+            title: "An identical title".into(),
+            text: None,
+            urls: vec![format!("https://doi.org/10.1234/{doi}")],
+            providers: vec![provider.into()],
+        };
+        let mut search = LiteratureSearch::default();
+        let mut items = Vec::new();
+        assert_eq!(
+            search.add(&mut items, record("101", "a", "pubmed"), [], 8),
+            Some(1)
+        );
+        assert_eq!(
+            search.add(&mut items, record("102", "b", "pubmed"), [], 8),
+            Some(2)
+        );
+        for (id, doi) in [("101", "b"), ("101", "c"), ("103", "a")] {
+            assert_eq!(
+                search.add(&mut items, record(id, doi, "openalex"), [], 8),
+                None
+            );
+        }
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|r| r.providers == ["pubmed"]));
+        assert_eq!(
+            search.add(&mut items, record("101", "a", "openalex"), [], 8),
+            Some(1)
+        );
+        assert_eq!(
+            search.add(&mut items, record("101", "a", "openalex"), [], 8),
+            Some(1)
+        );
+        assert_eq!(items[0].providers, ["pubmed", "openalex"]);
+        assert_eq!(items[1].providers, ["pubmed"]);
+        let mut reopened: Vec<Evidence> = serde_json::from_value(json!(&items)).unwrap();
+        let mut restored: LiteratureSearch = serde_json::from_value(json!(&search)).unwrap();
+        assert_eq!(
+            restored.add(&mut reopened, record("101", "a", "crossref"), [], 8),
+            Some(1)
+        );
+        let window = super::super::observations(
+            &reopened,
+            None,
+            "肝癌",
+            None,
+            super::super::ObservationWindow::Synthesis(&[1]),
+            &[],
+        );
+        assert_eq!(
+            window[0]["providers"],
+            json!(["pubmed", "openalex", "crossref"])
+        );
+    }
+
+    #[test]
+    fn legacy_checkpoints_do_not_get_a_provider_from_a_locator_or_an_identifier() {
+        let row: Evidence = serde_json::from_value(
+            json!({"pmid":"123","locator":"PubMed · 123","title":"Paper","level":"题录","text":null,
+            "urls":["https://pubmed.ncbi.nlm.nih.gov/123/","https://doi.org/10.1234/foo"]}),
+        )
+        .unwrap();
+        assert!(row.providers.is_empty());
+        let observations = super::super::observations(
+            &[row],
+            None,
+            "肝癌",
+            None,
+            super::super::ObservationWindow::Synthesis(&[]),
+            &[],
+        );
+        assert!(observations[0].get("providers").is_none());
     }
 }

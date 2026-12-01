@@ -76,7 +76,7 @@ pub(super) async fn search(
                 ("search", query),
                 ("per_page", limit.as_str()),
                 ("page", page.as_str()),
-                ("select", "id,title,publication_year,type"),
+                ("select", "id,title,publication_year,type,doi,ids,locations"),
             ]))
             .await?;
             parse_openalex(&response, page_index)
@@ -253,7 +253,9 @@ fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> 
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        record(id, row["title"].as_str()?, url, Some(&detail))
+        let mut result = record(id, row["title"].as_str()?, url, Some(&detail))?;
+        result.identity_urls = super::citations::identity_urls(row);
+        Some(result)
     });
     Ok(SearchPage::from_batch(
         unique(records),
@@ -375,13 +377,28 @@ mod tests {
             .records
             .is_empty());
         let openalex = parse_openalex(&json!({"results":[
-            {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article"},
+            {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article",
+             "ids":{"doi":"https://doi.org/10.1234/fixture","pmid":"https://pubmed.ncbi.nlm.nih.gov/104"}},
             {"id":"https://openalex.org/W12","title":"Duplicate"},
             {"id":"https://openalex.org/W12?next=bad","title":"Invalid identifier"},
             {"id":"https://outside.invalid/W12","title":"Untrusted origin"}
         ]}), 0).unwrap().records;
         assert_eq!(openalex.len(), 1);
         assert_eq!(openalex[0].id, "W12");
+        assert_eq!(
+            openalex[0].identity_urls,
+            [
+                "https://doi.org/10.1234/fixture",
+                "https://pubmed.ncbi.nlm.nih.gov/104/"
+            ]
+        );
+        let conflict = json!({"results":[{
+            "id":"https://openalex.org/W12", "title":"Conflicting identity", "doi":"https://doi.org/10.1234/another",
+            "ids":{"doi":"https://doi.org/10.1234/fixture","pmid":"https://pubmed.ncbi.nlm.nih.gov/104"}
+        }]});
+        assert!(parse_openalex(&conflict, 0).unwrap().records[0]
+            .identity_urls
+            .is_empty());
         assert!(parse_open_library(&json!({"error":"offline"}), 0).is_err());
         assert!(parse_openalex(&json!({"error":"offline"}), 0).is_err());
     }

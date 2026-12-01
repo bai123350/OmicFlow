@@ -152,6 +152,22 @@ pub struct SynthesisSource {
     pub text_truncated: bool,
 }
 
+/// Adapters that actually returned this one-based bibliography entry.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SourceProviders {
+    pub id: usize,
+    pub providers: Vec<String>,
+}
+
+impl SourceProviders {
+    pub fn single(id: usize, provider: &str) -> Self {
+        Self {
+            id,
+            providers: vec![provider.to_owned()],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PubmedSource {
     pub id: usize,
@@ -219,6 +235,8 @@ pub struct PubmedRead {
 pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_providers: Vec<SourceProviders>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubmed_bibliography: Option<PubmedBibliography>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +254,9 @@ pub struct ResearchToolActivity {
 
 pub trait ResearchTools: Sync {
     fn tool_label(&self) -> &str;
+    fn provider_id(&self) -> Option<&'static str> {
+        None
+    }
     fn coverage(&self) -> coverage::Coverage {
         coverage::Coverage::default()
     }
@@ -468,11 +489,20 @@ pub async fn run_research(
             answer.push_str(&format!("DOI：{}", source.doi_url));
         }
     }
+    let source_providers = tools
+        .provider_id()
+        .map(|provider| {
+            (1..=sources.len())
+                .map(|id| SourceProviders::single(id, provider))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(ResearchOutcome {
         run,
         answer,
         source_urls: sources.into_iter().map(|item| item.doi_url).collect(),
         research_tool: tool_status.map(|status| ResearchToolActivity {
+            source_providers,
             pubmed_bibliography: None,
             pubmed_read: None,
             label: tools.tool_label().into(),

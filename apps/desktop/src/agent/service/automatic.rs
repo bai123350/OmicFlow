@@ -12,7 +12,7 @@ use crate::{
 use kagent_core::{
     agent::research_loop::{
         cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
-        ResearchToolStatus, StopReason, SynthesisSource,
+        ResearchToolStatus, SourceProviders, StopReason, SynthesisSource,
     },
     chat::ChatTurn,
 };
@@ -252,6 +252,8 @@ impl Call<'_> {
                 Page::single(
                     rows.into_iter()
                         .map(|row| Evidence {
+                            providers: vec!["wisp-study".into()],
+                            identity_urls: Vec::new(),
                             pmid: None,
                             locator: match row.page {
                                 Some(page) => format!("WispStudy · {} · 第 {page} 页", row.id),
@@ -279,6 +281,8 @@ impl Call<'_> {
                         .records
                         .into_iter()
                         .map(|row| Evidence {
+                            providers: vec![source.id.into()],
+                            identity_urls: row.identity_urls,
                             pmid: None,
                             locator: format!("{} · {}", source.title, row.id),
                             level: "目录元数据".into(),
@@ -294,6 +298,10 @@ impl Call<'_> {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Evidence {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    identity_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    providers: Vec<String>,
     pmid: Option<String>,
     locator: String,
     level: String,
@@ -303,6 +311,11 @@ struct Evidence {
 }
 
 impl Evidence {
+    fn record_provider(&mut self, provider: &str) {
+        if !self.providers.iter().any(|known| known == provider) {
+            self.providers.push(provider.to_owned());
+        }
+    }
     fn console_output(&self, number: usize) -> String {
         let mut text = format!(
             "[{number}] {} · {}\n{}",
@@ -329,6 +342,8 @@ impl Evidence {
 impl From<pubmed::Evidence> for Evidence {
     fn from(row: pubmed::Evidence) -> Self {
         Self {
+            providers: vec!["pubmed".into()],
+            identity_urls: Vec::new(),
             locator: format!("PMID {}", row.id),
             pmid: Some(row.id),
             level: if row.text.is_some() {
@@ -397,6 +412,9 @@ fn observations(
             .map(|text| bounded(text, MAX_SOURCE_TEXT));
         let mut observation =
             json!({"id":id,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
+        if !row.providers.is_empty() {
+            observation["providers"] = json!(row.providers);
+        }
         if excerpt != row.text.as_deref() {
             observation["text_truncated"] = true.into();
         }
@@ -735,6 +753,7 @@ pub(super) async fn execute(
             fetched.note = None;
             if fetched.research_tool.is_none() {
                 fetched.research_tool = call.as_ref().map(|call| ResearchToolActivity {
+                    source_providers: Vec::new(),
                     pubmed_bibliography: None,
                     pubmed_read: None,
                     label: call.label().into(),
@@ -784,6 +803,17 @@ pub(super) async fn execute(
             }
         });
     if let Some(tool) = state.collected.research_tool.as_mut() {
+        tool.source_providers = state
+            .collected
+            .evidence
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.providers.is_empty())
+            .map(|(index, row)| SourceProviders {
+                id: index + 1,
+                providers: row.providers.clone(),
+            })
+            .collect();
         tool.pubmed_bibliography = state
             .search
             .pubmed_bibliography(agent.console.project, &state.collected.evidence);
@@ -839,6 +869,8 @@ mod tests {
     #[test]
     fn synthesis_only_links_observed_sources_and_preserves_them_on_bad_citations() {
         let row = || Evidence {
+            identity_urls: Vec::new(),
+            providers: vec!["pubmed".into()],
             pmid: Some("33241247".into()),
             locator: "PMID 33241247".into(),
             level: "题录".into(),
@@ -848,6 +880,7 @@ mod tests {
         };
         let run = AgentRun::single_decision(AgentSettings::default());
         let tool = ResearchToolActivity {
+            source_providers: Vec::new(),
             pubmed_bibliography: None,
             pubmed_read: None,
             label: "PubMed MCP".into(),

@@ -29,6 +29,7 @@ struct Observation<'a> {
     source: SynthesisSource,
     title: &'a str,
     details: &'a str,
+    providers: [&'static str; 1],
 }
 
 fn excerpt(text: &str, characters: usize) -> &str {
@@ -48,6 +49,7 @@ fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Observa
         let title = excerpt(&source.title, 180);
         let details = excerpt(&source.details, 120);
         let observation = Observation {
+            providers: ["crossref"],
             source: SynthesisSource {
                 id: index + 1,
                 level: "题录".into(),
@@ -70,6 +72,9 @@ fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Observa
 }
 
 impl ResearchTools for LiteratureReview<'_, '_> {
+    fn provider_id(&self) -> Option<&'static str> {
+        Some("crossref")
+    }
     fn tool_label(&self) -> &str {
         "Crossref"
     }
@@ -350,6 +355,7 @@ mod tests {
             assert_eq!(source.source.text_truncated, index != 0);
             assert_eq!(sent[index]["id"], source.source.id);
             assert_eq!(sent[index]["level"], "题录");
+            assert_eq!(sent[index]["providers"], json!(["crossref"]));
             assert_eq!(sent[index]["text_truncated"], source.source.text_truncated);
         }
         assert_eq!(sent[1]["title"].as_str().unwrap().chars().count(), 180);

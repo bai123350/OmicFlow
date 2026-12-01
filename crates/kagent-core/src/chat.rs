@@ -5,7 +5,9 @@ mod planner;
 mod tests;
 pub mod trace;
 
-use crate::agent::research_loop::{PubmedBibliography, ResearchToolActivity};
+use crate::agent::research_loop::{
+    PubmedBibliography, ResearchToolActivity, ResearchToolStatus, SourceProviders,
+};
 use crate::monitor::{Availability, HostStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -526,6 +528,34 @@ impl Conversation {
         self.local_turn(Action::LiteratureSearch, question, answer)
     }
 
+    pub fn record_crossref_search(
+        &mut self,
+        question: &str,
+        answer: String,
+        source_urls: Vec<String>,
+    ) -> ChatTurn {
+        let tool = (!source_urls.is_empty()).then(|| ResearchToolActivity {
+            label: "Crossref".into(),
+            status: ResearchToolStatus::Succeeded,
+            source_providers: (1..=source_urls.len())
+                .map(|id| SourceProviders::single(id, "crossref"))
+                .collect(),
+            pubmed_bibliography: None,
+            pubmed_read: None,
+            can_continue: false,
+            continuation_project: None,
+            source_relations: Vec::new(),
+            synthesis_sources: None,
+        });
+        self.local_turn_with_sources(
+            Action::LiteratureSearch,
+            question,
+            answer,
+            source_urls,
+            tool,
+        )
+    }
+
     pub fn record_literature_review(
         &mut self,
         request_id: &str,
@@ -626,7 +656,7 @@ impl Conversation {
     }
 
     fn local_turn(&mut self, action: Action, question: &str, answer: String) -> ChatTurn {
-        self.local_turn_with_sources(action, question, answer, Vec::new())
+        self.local_turn_with_sources(action, question, answer, Vec::new(), None)
     }
 
     pub fn record_plan_report(
@@ -635,7 +665,7 @@ impl Conversation {
         answer: String,
         sources: Vec<String>,
     ) -> ChatTurn {
-        self.local_turn_with_sources(Action::JobReport, question, answer, sources)
+        self.local_turn_with_sources(Action::JobReport, question, answer, sources, None)
     }
 
     fn local_turn_with_sources(
@@ -644,12 +674,13 @@ impl Conversation {
         question: &str,
         answer: String,
         source_urls: Vec<String>,
+        research_tool: Option<ResearchToolActivity>,
     ) -> ChatTurn {
         self.remember(ChatTurn {
             source_urls,
             agent_run: None,
             execution_trace: None,
-            research_tool: None,
+            research_tool,
             request_id: None,
             action,
             user: question.to_owned(),

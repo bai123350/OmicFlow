@@ -342,6 +342,11 @@ async fn fetch_pubmed(
             .map(|id| (id, json!(["pubmed", agent.console.project]).to_string()))
     });
     let activity = bibliography.map(|bib| ResearchToolActivity {
+        source_providers: bib
+            .sources
+            .iter()
+            .map(|row| kagent_core::agent::research_loop::SourceProviders::single(row.id, "pubmed"))
+            .collect(),
         label: label.into(),
         status: ResearchToolStatus::Succeeded,
         pubmed_bibliography: Some(bib),

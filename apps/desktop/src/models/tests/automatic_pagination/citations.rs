@@ -88,12 +88,25 @@ async fn verified_reference_edges_keep_numbering_and_the_original_pubmed_cursor(
     // Linked entries [6] and [7] are visible here, but their seed [4] is not.
     for row in contexts[2]["observations"].as_array().unwrap() {
         assert!(row.get("source_relations").is_none());
+        assert_eq!(row["providers"], json!(["openalex"]));
     }
     assert!(contexts[3]["observations"][0]
         .get("source_relations")
         .is_none());
     assert!(turn.answer.contains("[8] Article 106"));
-    let edges = &turn.research_tool.unwrap().source_relations;
+    let activity = turn.research_tool.unwrap();
+    let providers = &activity.source_providers;
+    assert_eq!(
+        providers.iter().map(|s| s.id).collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>()
+    );
+    assert_eq!(providers[0].providers, ["pubmed"]);
+    assert_eq!(providers[3].providers, ["pubmed", "openalex"]);
+    assert_eq!(providers[4].providers, ["pubmed", "openalex"]);
+    assert_eq!(providers[5].providers, ["openalex"]);
+    assert_eq!(providers[6].providers, ["openalex"]);
+    assert_eq!(providers[7].providers, ["pubmed"]);
+    let edges = &activity.source_relations;
     for related in [5, 6, 7] {
         assert!(edges.contains(&SourceRelation {
             seed: 4,
@@ -136,6 +149,8 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
     let visible = &contexts.last().unwrap()["observations"];
     assert_eq!(visible[0]["id"], 4);
     assert_eq!(visible[1]["id"], 6);
+    assert_eq!(visible[0]["providers"], json!(["pubmed", "openalex"]));
+    assert_eq!(visible[1]["providers"], json!(["openalex"]));
     assert_eq!(
         visible[1]["source_relations"],
         json!([{"seed":4,"related":6,"direction":"cited_by"}])

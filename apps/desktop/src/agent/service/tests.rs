@@ -388,6 +388,7 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
             answer: "仅取自 project A 的已保存回执".into(),
             source_urls: vec!["https://doi.org/10.1234/one".into()],
             research_tool: Some(ResearchToolActivity {
+                source_providers: Vec::new(),
                 pubmed_bibliography: None,
                 pubmed_read: None,
                 label: "Crossref".into(),

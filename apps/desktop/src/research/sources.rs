@@ -40,6 +40,8 @@ pub(crate) struct Record {
     pub title: String,
     pub url: String,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_urls: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -217,6 +219,7 @@ fn record(id: &str, title: &str, url: &str, detail: Option<&str>) -> Option<Reco
         return None;
     }
     Some(Record {
+        identity_urls: Vec::new(),
         id: id.into(),
         title,
         url: url.into(),

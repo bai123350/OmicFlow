@@ -43,6 +43,7 @@ pub(in crate::agent::service) fn include_numbered_abstract(
         return Err("保存的检索与当前文献编号不一致，请重新查询。".into());
     }
     let row = &mut state.collected.evidence[number - 1];
+    row.record_provider("pubmed");
     row.level = if article.text.is_some() {
         "摘要"
     } else {

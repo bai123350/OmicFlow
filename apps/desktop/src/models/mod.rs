@@ -1068,6 +1068,7 @@ mod tests {
                     serde_json::to_value(&turn).unwrap()["research_tool"],
                     json!({"label": "PubMed MCP · 查题录", "status": "succeeded",
                         "pubmed_bibliography":{"project":project, "sources":[{"id":1,"pmid":"21"}]},
+                        "source_providers":[{"id":1,"providers":["pubmed"]}],
                         "synthesis_sources": [{"id": 1, "level": "题录", "text_truncated": false}]})
                 );
                 assert!(turn.answer.contains("文献证据综述") && turn.answer.contains("题录 [1]"));
@@ -1161,7 +1162,7 @@ mod tests {
         assert_eq!(
             synthesis["context"]["observations"],
             json!([{
-                "id":1,"title":"Sleep and memory fixture","level":"题录","text":null
+                "id":1,"title":"Sleep and memory fixture","level":"题录","text":null,"providers":["pubmed"]
             }])
         );
         assert!(!input(disabled)["context"]["research_extensions"]

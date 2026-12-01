@@ -224,10 +224,16 @@ async fn search_process(
     let page = serde_json::from_value::<SearchPage>(result)
         .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
     if page.records.len() > LIMIT
-        || page
-            .records
-            .iter()
-            .any(|row| super::citation_url(&row.url).is_none())
+        || page.records.iter().any(|row| {
+            super::citation_url(&row.url).is_none()
+                || (!row.identity_urls.is_empty()
+                    && (source.id != "openalex"
+                        || row.identity_urls.len() > 2
+                        || row
+                            .identity_urls
+                            .iter()
+                            .any(|url| !citations::is_paper_alias(url))))
+        })
     {
         return Err("科研 MCP 返回超量或无法核验的来源。".into());
     }
@@ -262,10 +268,14 @@ pub(crate) async fn expand_mounted_citations(
                         .pending_checks
                         .iter()
                         .any(|check| !citations::citation_seed_supported(&check.url))
-                    || batch
-                        .records
-                        .iter()
-                        .any(|r| super::citation_url(&r.record.url).is_none())
+                    || batch.records.iter().any(|r| {
+                        super::citation_url(&r.record.url).is_none()
+                            || r.record.identity_urls.len() > 2
+                            || r.record
+                                .identity_urls
+                                .iter()
+                                .any(|url| !citations::is_paper_alias(url))
+                    })
             })
     {
         return Err("OpenAlex MCP 引文与指定来源或方向不符。".into());

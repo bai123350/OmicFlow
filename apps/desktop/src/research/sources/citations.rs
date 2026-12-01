@@ -116,7 +116,9 @@ impl<'a> Seed<'a> {
             .and_then(work_id)
             .ok_or("OpenAlex 未返回可核验的作品标识。")?;
         if conflicting_identifiers(identity) {
-            return Err("OpenAlex 返回的作品关联同一期刊的多个已出版 DOI 和多个 PMID，种子文献身份待核，未查询其引文关系。".into());
+            return Err(
+                "OpenAlex 返回的作品标识存在冲突，种子文献身份待核，未查询其引文关系。".into(),
+            );
         }
         let matches = match self {
             Self::Work(id) => found == *id,
@@ -136,10 +138,47 @@ pub(crate) fn citation_seed_supported(url: &str) -> bool {
     Seed::parse(url).is_some()
 }
 
+/// Stable cross-index aliases for an OpenAlex search result. Its record link
+/// stays the OpenAlex work even when separate identifiers refer to the paper.
+pub(super) fn identity_urls(work: &Value) -> Vec<String> {
+    let ids = &work["ids"];
+    if conflicting_identifiers(work) {
+        return Vec::new();
+    }
+    let doi = work["doi"].as_str().and_then(doi_path);
+    let other = ids["doi"].as_str().and_then(doi_path);
+    doi.or(other)
+        .map(|id| format!("https://doi.org/{id}"))
+        .into_iter()
+        .chain(
+            ids["pmid"]
+                .as_str()
+                .and_then(pmid)
+                .map(|id| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")),
+        )
+        .collect()
+}
+
+pub(super) fn is_paper_alias(url: &str) -> bool {
+    pmid(url).is_some() || doi_path(url).is_some()
+}
+
 // OpenAlex can merge distinct journal publications into one work. Require two
 // separate publisher DOIs in the same journal AND two different PubMed records.
 // Preprint, archive and mirror locations alone cannot establish that conflict.
 fn conflicting_identifiers(work: &Value) -> bool {
+    let ids = &work["ids"];
+    if ids["openalex"]
+        .as_str()
+        .is_some_and(|url| work["id"] != url)
+        || work["doi"]
+            .as_str()
+            .and_then(doi_path)
+            .zip(ids["doi"].as_str().and_then(doi_path))
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+    {
+        return true;
+    }
     let mut journal_dois: HashMap<&str, HashSet<String>> = HashMap::new();
     let mut pmids = HashSet::new();
     for location in work["locations"].as_array().into_iter().flatten() {
@@ -223,7 +262,7 @@ fn rows(
             .unwrap_or(url);
         let related_year = publication_year(item);
         let detail = related_year.map(|n| n.to_string());
-        let record =
+        let mut record =
             record(id, title, source_url, detail.as_deref()).ok_or("OpenAlex 引文题录无效。")?;
         let reversed = seed_year
             .zip(related_year)
@@ -248,6 +287,7 @@ fn rows(
             });
             continue;
         }
+        record.identity_urls = identity_urls(item);
         records.push(CitationRecord {
             record,
             pmid: item["ids"]["pmid"]
