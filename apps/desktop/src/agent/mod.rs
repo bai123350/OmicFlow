@@ -1,6 +1,8 @@
 pub(crate) mod decision;
 mod diagnosis;
 pub(crate) mod dispatcher;
+#[cfg(test)]
+mod loop_tests;
 pub(crate) mod memory;
 pub(crate) mod mixed;
 pub(crate) mod plans;

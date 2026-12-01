@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::task::JoinSet;
 
-trait ResearchIo: Sync + Send + 'static {
+pub(super) trait ResearchIo: Sync + Send + 'static {
     fn bibliography(
         &self,
         work: &MixedWork,
@@ -102,7 +102,7 @@ async fn advance(store: ChatStore, work: MixedWork, io: &impl ResearchIo) -> Res
     Ok(())
 }
 
-async fn tick(store: &ChatStore, io: &Arc<impl ResearchIo>) -> Result<(), String> {
+pub(super) async fn tick(store: &ChatStore, io: &Arc<impl ResearchIo>) -> Result<(), String> {
     let mut pending = store.mixed_pending().await?.into_iter();
     let mut tasks = JoinSet::new();
     loop {

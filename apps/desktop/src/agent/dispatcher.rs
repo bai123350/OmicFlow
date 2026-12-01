@@ -211,7 +211,7 @@ async fn preflight(
     Ok(checked)
 }
 
-async fn advance(
+pub(super) async fn advance(
     store: ChatStore,
     mut job: Job,
     backend: &impl kagent_core::agent::execution::JobBackend,

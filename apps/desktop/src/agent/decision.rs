@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{future::Future, time::Duration};
 use tokio::task::JoinSet;
 
-trait DecisionProvider: Sync {
+pub(super) trait DecisionProvider: Sync {
     fn propose(
         &self,
         goal: &str,
@@ -97,7 +97,7 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
     })
 }
 
-async fn evaluate(
+pub(super) async fn evaluate(
     store: &ChatStore,
     claim: DecisionClaim,
     provider: &impl DecisionProvider,
