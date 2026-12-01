@@ -18,6 +18,18 @@ impl Page {
     }
 }
 
+struct PageProgress {
+    pages_read: u32,
+    new_sources: usize,
+    total: Option<u64>,
+    has_more: bool,
+}
+
+enum Next {
+    Page(usize),
+    Finish(StopReason, Option<String>),
+}
+
 #[derive(Default)]
 pub(super) struct Retrieved {
     pub evidence: Vec<Evidence>,
@@ -41,8 +53,10 @@ impl Retrieved {
         };
         let label = call.label();
         let mut status = ResearchToolStatus::Succeeded;
+        let mut pages_read = 0;
+        let mut abstracts_attempted = HashSet::new();
         let (reason, note) = loop {
-            let page_number = run.tool_calls + 1;
+            let page_number = pages_read + 1;
             let command = if page_number == 1 {
                 label.to_owned()
             } else {
@@ -64,7 +78,8 @@ impl Retrieved {
                     break (StopReason::ToolError, Some(error));
                 }
             }
-            run.tool_calls = page_number;
+            run.tool_calls += 1;
+            pages_read = page_number;
             agent.report_progress(run, Phase::Searching, Some(&command));
             let page = match call.fetch(page_number - 1, count).await {
                 Ok(page) => page,
@@ -105,29 +120,95 @@ impl Retrieved {
                 op.append(&row.console_output(previous + index + 1));
             }
             op.finish(Ok(""));
-            if !page.has_more {
-                break (StopReason::Completed, None);
-            }
-            if run
-                .max_search_pages
-                .is_some_and(|pages| run.tool_calls >= pages)
+            let progress = PageProgress {
+                pages_read,
+                new_sources: added,
+                total: page.total,
+                has_more: page.has_more,
+            };
+            match result
+                .review_page(
+                    agent,
+                    call,
+                    run,
+                    question,
+                    model,
+                    progress,
+                    &mut abstracts_attempted,
+                )
+                .await
             {
-                break (
-                    StopReason::SearchPageLimit,
-                    Some(format!("已达到本次检索页数上限，收录 {collected} 篇。")),
-                );
+                Next::Page(size) => count = size,
+                Next::Finish(reason, note) => {
+                    if reason == StopReason::ToolError {
+                        status = ResearchToolStatus::Failed;
+                    }
+                    break (reason, note);
+                }
+            }
+        };
+        run.stop_reason = reason;
+        result.note = note;
+        result.research_tool = Some(ResearchToolActivity {
+            label: label.into(),
+            status,
+        });
+        Ok(result)
+    }
+
+    async fn review_page(
+        &mut self,
+        agent: &DesktopAgent<'_>,
+        call: &mut Call<'_>,
+        run: &mut AgentRun,
+        question: &str,
+        model: &ModelSelection,
+        mut progress: PageProgress,
+        abstracts_attempted: &mut HashSet<usize>,
+    ) -> Next {
+        let collected = self.evidence.len();
+        let capped = progress.has_more
+            && run
+                .max_search_pages
+                .is_some_and(|limit| progress.pages_read >= limit);
+        let can_read_next = progress.has_more && !capped;
+        loop {
+            let window = observations(
+                &self.evidence,
+                run.max_context_sources,
+                question,
+                None,
+                false,
+            );
+            let available: Vec<usize> = if matches!(call, Call::PubmedSearch(pages, _) if pages.can_read_abstracts())
+            {
+                (collected - window.len() + 1..=collected)
+                    .filter(|id| !abstracts_attempted.contains(id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !can_read_next && available.is_empty() {
+                if capped {
+                    return Next::Finish(
+                        StopReason::SearchPageLimit,
+                        Some(format!("已达到本次检索页数上限，收录 {collected} 篇。")),
+                    );
+                }
+                return Next::Finish(StopReason::Completed, None);
             }
             // Leave the last model call available for the cited answer.
             if run.max_iterations - run.iterations <= 1 {
-                break (
+                return Next::Finish(
                     StopReason::IterationLimit,
                     Some(format!("已在本次运行预算内收录 {collected} 篇。")),
                 );
             }
             let context = json!({
-                "source":label, "pages_read":run.tool_calls, "source_count":collected,
-                "total_matches":page.total, "new_sources":added, "supports_count":matches!(call, Call::PubmedSearch(..)),
-                "observations":observations(&result.evidence, run.max_context_sources, question, None),
+                "source":call.label(), "pages_read":progress.pages_read, "source_count":collected,
+                "total_matches":progress.total, "new_sources":progress.new_sources, "supports_count":matches!(call, Call::PubmedSearch(..)),
+                "can_read_next":can_read_next, "available_abstract_sources": available,
+                "observations":window,
             });
             let decision = match agent.store.model_for_turn(Some(model)).await {
                 Ok(_) => {
@@ -140,24 +221,98 @@ impl Retrieved {
                 Err(error) => Err(error),
             };
             match decision {
-                Ok(PageAction::ReadNext { count: requested }) => {
-                    count = requested.unwrap_or(pubmed::PAGE_SIZE);
+                Ok(PageAction::ReadNext { count: requested }) if can_read_next => {
+                    return Next::Page(requested.unwrap_or(pubmed::PAGE_SIZE));
                 }
-                Ok(PageAction::Finish {}) => break (StopReason::Completed, None),
+                Ok(PageAction::ReadNext { .. }) => {
+                    return if capped {
+                        Next::Finish(
+                            StopReason::SearchPageLimit,
+                            Some(format!("已达到本次检索页数上限，收录 {collected} 篇。")),
+                        )
+                    } else {
+                        Next::Finish(
+                            StopReason::EvidenceExhausted,
+                            Some("已读完当前来源的匹配题录。".into()),
+                        )
+                    };
+                }
+                Ok(PageAction::ReadAbstracts { source_ids }) => {
+                    let ids: HashSet<_> = source_ids.iter().copied().collect();
+                    if !(1..=pubmed::PAGE_SIZE).contains(&source_ids.len())
+                        || ids.len() != source_ids.len()
+                        || !ids.iter().all(|id| available.contains(id))
+                    {
+                        return Next::Finish(
+                            StopReason::ModelError,
+                            Some("模型选择的摘要编号无效、不可见或已读取。".into()),
+                        );
+                    }
+                    if let Err(error) = self.read_abstracts(agent, call, run, &source_ids).await {
+                        return Next::Finish(StopReason::ToolError, Some(error));
+                    }
+                    abstracts_attempted.extend(ids);
+                    progress.new_sources = 0;
+                }
+                Ok(PageAction::Finish {}) => return Next::Finish(StopReason::Completed, None),
                 Err(error) => {
-                    break (
+                    return Next::Finish(
                         StopReason::ModelError,
                         Some(format!("未能判断是否继续检索。{error}")),
                     )
                 }
             }
+        }
+    }
+
+    async fn read_abstracts(
+        &mut self,
+        agent: &DesktopAgent<'_>,
+        call: &mut Call<'_>,
+        run: &mut AgentRun,
+        source_ids: &[usize],
+    ) -> Result<(), String> {
+        call.recheck_source(agent).await?;
+        let Call::PubmedSearch(pages, _) = call else {
+            return Err("当前来源无法读取 PubMed 摘要。".into());
         };
-        run.stop_reason = reason;
-        result.note = note;
-        result.research_tool = Some(ResearchToolActivity {
-            label: label.into(),
-            status,
-        });
-        Ok(result)
+        let pmids = source_ids
+            .iter()
+            .map(|id| {
+                self.evidence[id - 1]
+                    .pmid
+                    .as_deref()
+                    .ok_or("来源缺少 PMID。")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let label = "PubMed MCP · 选读摘要";
+        let op = agent.console.start(Source::Research, label)?;
+        op.append(&format!("PMID · {}", pmids.join("、")));
+        run.tool_calls += 1;
+        agent.report_progress(run, Phase::Searching, Some(label));
+        let batch = match pages.read_abstracts(&pmids).await {
+            Ok(batch) => batch,
+            Err(error) => {
+                op.finish(Err(&error));
+                return Err(error);
+            }
+        };
+        op.append(&format!(
+            "复用检索回执 {} 条，按 PMID 补取 {} 条",
+            source_ids.len() - batch.fetched,
+            batch.fetched
+        ));
+        for (id, text) in source_ids.iter().zip(batch.texts) {
+            let row = &mut self.evidence[id - 1];
+            row.level = if text.is_some() {
+                "摘要"
+            } else {
+                "题录（未收录摘要）"
+            };
+            row.text = text;
+            op.append(&row.console_output(*id));
+        }
+        op.finish(Ok(""));
+        Ok(())
     }
 }

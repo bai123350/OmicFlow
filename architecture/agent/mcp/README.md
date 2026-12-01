@@ -10,6 +10,8 @@ Wisp Science 将每次工具结果按调用 ID 写回模型上下文。它的 Pu
 
 ### 核对回答中的引文
 
+需要比较研究方法或结果时，模型可在 PubMed 检索中启用摘要阅读，并选择本次已取得的来源编号。宿主把编号映射回 PMID，优先使用检索回执中的摘要，缺少字段时再补取。来源从题录升级为摘要后沿用原编号，整理答复的记录显示模型实际读到的编号范围。Wisp Science 也按 PMID 将书目与摘要关联。[Wisp Science PubMed 元数据实现](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-bio/src/pubmed.rs#L85-L125)
+
 点击正文中的 `[3]` 会定位到同一条回答的第 3 条书目。可在书目里打开来源，也可选择“返回引用处”回到刚才那句话。每条回答各自解析编号，历史会话使用相同的规则。Wisp Science 的研究历程支持从摘要定位到对应的研究记录，OmicFlow 将这个设计用于文献综述与书目之间的核对。[Wisp Science 研究历程](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/ui/src/research_journey.rs#L646-L653) · [回答与书目视图](../../../apps/desktop/ui/features/chat/answer-view.js)
 
 ## 内置科研 MCP 目录

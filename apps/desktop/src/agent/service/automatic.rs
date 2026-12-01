@@ -11,7 +11,7 @@ use crate::{
 };
 use kagent_core::{
     agent::research_loop::{
-        cites_sources_in, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
+        cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
         ResearchToolStatus, StopReason,
     },
     chat::ChatTurn,
@@ -58,7 +58,7 @@ impl Catalog {
     pub(super) fn publish(&self, entries: &mut Vec<Value>) {
         if self.pubmed {
             entries.extend([
-                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇。"}),
+                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
         }
@@ -115,18 +115,21 @@ impl Catalog {
         preferences: &ExtensionPreferences,
     ) -> Result<Call<'a>, String> {
         match proposal {
-            ResearchTool::PubmedSearch { query, count }
-                if self.pubmed && preferences.enabled("pubmed") =>
-            {
+            ResearchTool::PubmedSearch {
+                query,
+                count,
+                include_abstracts,
+            } if self.pubmed && preferences.enabled("pubmed") => {
                 validate_query(query, question)?;
                 let count = count.unwrap_or(pubmed::PAGE_SIZE);
                 if !(1..=pubmed::PAGE_SIZE).contains(&count) {
                     return Err("PubMed 每批可读取 1 至 5 篇。".into());
                 }
-                Ok(Call::PubmedSearch(
-                    pubmed::SearchPages::new(pubmed::Query::new(query)?),
-                    count,
-                ))
+                let mut pages = pubmed::SearchPages::new(pubmed::Query::new(query)?);
+                if *include_abstracts {
+                    pages.enable_abstracts();
+                }
+                Ok(Call::PubmedSearch(pages, count))
             }
             ResearchTool::PubmedAbstract { pmid }
                 if self.pubmed && preferences.enabled("pubmed") =>
@@ -238,6 +241,7 @@ impl Call<'_> {
                 Page::single(
                     rows.into_iter()
                         .map(|row| Evidence {
+                            pmid: None,
                             locator: match row.page {
                                 Some(page) => format!("WispStudy · {} · 第 {page} 页", row.id),
                                 None => format!("WispStudy · {}", row.id),
@@ -263,6 +267,7 @@ impl Call<'_> {
                         .records
                         .into_iter()
                         .map(|row| Evidence {
+                            pmid: None,
                             locator: format!("{} · {}", source.title, row.id),
                             level: "目录元数据",
                             title: row.title,
@@ -276,6 +281,7 @@ impl Call<'_> {
 }
 
 struct Evidence {
+    pmid: Option<String>,
     locator: String,
     level: &'static str,
     title: String,
@@ -311,6 +317,7 @@ impl From<pubmed::Evidence> for Evidence {
     fn from(row: pubmed::Evidence) -> Self {
         Self {
             locator: format!("PMID {}", row.id),
+            pmid: Some(row.id),
             level: if row.text.is_some() {
                 "摘要"
             } else {
@@ -336,6 +343,7 @@ fn observations(
     limit: Option<u32>,
     question: &str,
     skill: Option<&str>,
+    prefer_read_abstracts: bool,
 ) -> Vec<Value> {
     // The provider embeds these fields as JSON inside a message string.
     let overhead = json!(json!([question, skill]).to_string())
@@ -343,14 +351,22 @@ fn observations(
         .len();
     let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead);
     let mut window = Vec::new();
-    for (index, row) in evidence
-        .iter()
-        .enumerate()
-        .rev()
-        .take(limit.map_or(usize::MAX, |n| n as usize))
-    {
-        let observation = json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,
-                "text":row.text.as_deref().map(|text| bounded(text, MAX_SOURCE_TEXT))});
+    let recent = evidence.iter().enumerate().rev();
+    let priority =
+        |row: &Evidence| prefer_read_abstracts && row.pmid.is_some() && row.text.is_some();
+    let ordered = recent
+        .clone()
+        .filter(|(_, row)| priority(row))
+        .chain(recent.filter(|(_, row)| !priority(row)));
+    for (index, row) in ordered.take(limit.map_or(usize::MAX, |n| n as usize)) {
+        let excerpt = row
+            .text
+            .as_deref()
+            .map(|text| bounded(text, MAX_SOURCE_TEXT));
+        let mut observation = json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
+        if excerpt != row.text.as_deref() {
+            observation["text_truncated"] = true.into();
+        }
         let size = json!(observation.to_string()).to_string().len() + 1;
         let Some(left) = remaining.checked_sub(size) else {
             break;
@@ -358,7 +374,7 @@ fn observations(
         remaining = left;
         window.push(observation);
     }
-    window.reverse();
+    window.sort_unstable_by_key(|row| row["id"].as_u64());
     window
 }
 
@@ -381,7 +397,7 @@ fn outcome(
     answer: Result<String, String>,
     fetched: Retrieved,
     skill: Option<&str>,
-    first_visible: usize,
+    visible: &[usize],
 ) -> ResearchOutcome {
     let Retrieved {
         evidence,
@@ -398,7 +414,7 @@ fn outcome(
     match answer {
         Ok(answer)
             if evidence.is_empty()
-                || (cites_sources_in(&answer, first_visible..=evidence.len())
+                || (cites_known_sources(&answer, |n| visible.contains(&n))
                     && !mentions_source_identifier(&answer)) =>
         {
             text.push_str(&answer);
@@ -552,8 +568,12 @@ pub(super) async fn execute(
         run.max_context_sources,
         question,
         instructions,
+        true,
     );
-    let first_visible = fetched.evidence.len() - window.len() + 1;
+    let visible: Vec<_> = window
+        .iter()
+        .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+        .collect();
     let fetch_error = if fetched.evidence.is_empty() {
         fetched.note.take()
     } else {
@@ -579,7 +599,7 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(run, answer, fetched, skill_label, first_visible),
+        outcome(run, answer, fetched, skill_label, &visible),
     );
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
@@ -623,6 +643,7 @@ mod tests {
     #[test]
     fn synthesis_only_links_observed_sources_and_preserves_them_on_bad_citations() {
         let row = || Evidence {
+            pmid: Some("33241247".into()),
             locator: "PMID 33241247".into(),
             level: "题录",
             title: "Graph benchmarks".into(),
@@ -643,7 +664,7 @@ mod tests {
                 note: None,
             },
             Some("文献证据综述"),
-            1,
+            &[1],
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -660,7 +681,7 @@ mod tests {
                     note: None,
                 },
                 None,
-                1,
+                &[1],
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));

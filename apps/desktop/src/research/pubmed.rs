@@ -8,7 +8,7 @@ pub(crate) use query::Query;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use transport::Session;
 
 pub(crate) const ENDPOINT: &str = "https://pubmed.mcp.claude.com/mcp";
@@ -139,6 +139,9 @@ pub(crate) struct SearchPages<'a> {
     offset: u64,
     seen: HashSet<String>,
     finished: bool,
+    // Metadata tools can return abstracts with the initial title lookup.
+    // Keep these out of model observations until it selects the source.
+    abstracts: Option<HashMap<String, Option<String>>>,
 }
 
 impl<'a> SearchPages<'a> {
@@ -148,11 +151,52 @@ impl<'a> SearchPages<'a> {
             offset: 0,
             seen: HashSet::new(),
             finished: false,
+            abstracts: None,
         }
     }
 
     pub(crate) fn query(&self) -> &Query<'a> {
         &self.query
+    }
+
+    pub(crate) fn enable_abstracts(&mut self) {
+        self.abstracts = Some(HashMap::new());
+    }
+
+    pub(crate) fn can_read_abstracts(&self) -> bool {
+        self.abstracts.is_some()
+    }
+
+    pub(crate) async fn read_abstracts(&mut self, ids: &[&str]) -> Result<AbstractBatch, String> {
+        let cache = self.abstracts.as_mut().ok_or("此检索未启用摘要阅读。")?;
+        if ids.is_empty() || ids.len() > PAGE_SIZE || ids.iter().any(|id| !self.seen.contains(*id))
+        {
+            return Err("只能读取本次检索已取得的文献摘要。".into());
+        }
+        let missing: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !cache.contains_key(*id))
+            .collect();
+        let fetched = missing.len();
+        if !missing.is_empty() {
+            let (client, endpoint) = connection()?;
+            let mut session = Session::open(client, &endpoint).await?;
+            let result = articles(&mut session, &missing).await;
+            session.close().await;
+            let metadata = result?;
+            for id in missing {
+                let row = metadata
+                    .iter()
+                    .find(|row| row["identifiers"]["pmid"] == id)
+                    .ok_or_else(|| format!("PubMed 未返回 PMID {id} 的文献记录。"))?;
+                cache.insert(id.into(), abstract_text(row, MAX_EVIDENCE_ABSTRACT)?);
+            }
+        }
+        Ok(AbstractBatch {
+            texts: ids.iter().map(|id| cache[*id].clone()).collect(),
+            fetched,
+        })
     }
 
     pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
@@ -206,6 +250,13 @@ impl<'a> SearchPages<'a> {
                 let article = metadata
                     .iter()
                     .find(|row| row["identifiers"]["pmid"].as_str() == Some(id));
+                if let (Some(cache), Some(row)) = (&mut self.abstracts, article) {
+                    if row.get("abstract").is_some() {
+                        if let Ok(text) = abstract_text(row, MAX_EVIDENCE_ABSTRACT) {
+                            cache.insert(id.into(), text);
+                        }
+                    }
+                }
                 records.push(Evidence::from_article(id, article));
             }
         }
@@ -221,6 +272,11 @@ impl<'a> SearchPages<'a> {
             has_more: !self.finished,
         })
     }
+}
+
+pub(crate) struct AbstractBatch {
+    pub texts: Vec<Option<String>>,
+    pub fetched: usize,
 }
 
 async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, String> {
@@ -244,15 +300,25 @@ async fn abstract_in(
         .find(|row| row["identifiers"]["pmid"].as_str() == Some(id))
         .ok_or_else(|| format!("PubMed 未返回 PMID {id} 的文献记录。"))?;
     let mut evidence = Evidence::from_article(id, Some(row));
-    evidence.text = match &row["abstract"] {
+    evidence.text = abstract_text(row, limit)?;
+    Ok(evidence)
+}
+
+fn abstract_text(row: &Value, limit: usize) -> Result<Option<String>, String> {
+    Ok(match &row["abstract"] {
         Value::Null => None,
         Value::String(raw) => {
             let text = plain_text(raw, limit);
-            (!text.is_empty()).then_some(text)
+            // The hosted connector also uses a literal placeholder for some
+            // PubMed records whose abstract is absent (e.g. PMID 25470192).
+            let marker = text.trim_matches(['[', ']', '.']);
+            let unavailable = ["abstract not available", "no abstract available"]
+                .iter()
+                .any(|missing| marker.eq_ignore_ascii_case(missing));
+            (!text.is_empty() && !unavailable).then_some(text)
         }
         _ => return Err("PubMed 返回的摘要格式无法读取。".into()),
-    };
-    Ok(evidence)
+    })
 }
 
 fn plain_text(raw: &str, limit: usize) -> String {

@@ -20,9 +20,16 @@ const SELECT: &str = r#"{"action":"research","tool":{"name":"pubmed_search","que
 const NEXT: &str = r#"{"action":"read_next","count":2}"#;
 const FINISH: &str = r#"{"action":"finish"}"#;
 const SUMMARY: &str = r#"{"answer":"第二批取得的新题录见 [7]。"}"#;
+const SELECT_ABSTRACTS: &str = r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌","include_abstracts":true}}"#;
+const READ_FOUR: &str = r#"{"action":"read_abstracts","source_ids":[4]}"#;
 
 // For each expected request, check the offset and fetch metadata only for its own PMIDs.
-fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
+fn serve_pages(
+    listener: TcpListener,
+    pages: Vec<(usize, usize, bool)>,
+    supplement: Option<Value>,
+    total: usize,
+) {
     let rpc = |method: &str, result: Value, expected: Option<Value>| {
         mock_exchange(&listener, "200 OK", |_, packet| {
             assert_eq!(packet["method"], method);
@@ -32,7 +39,7 @@ fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
             json!({"id":packet["id"],"jsonrpc":"2.0","result":result}).to_string()
         });
     };
-    for (offset, size, fail) in pages {
+    let initialize = || {
         rpc(
             "initialize",
             json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
@@ -44,6 +51,9 @@ fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
             json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
             None,
         );
+    };
+    for (offset, size, fail) in pages {
+        initialize();
         let mut arguments = json!({"query":"liver cancer","max_results":size});
         if offset > 0 {
             arguments["retstart"] = offset.into();
@@ -54,7 +64,7 @@ fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
         let found = if fail {
             json!({"isError":true})
         } else {
-            json!({"structuredContent":{"pmids":ids,"total_count":50}})
+            json!({"structuredContent":{"pmids":ids,"total_count":total}})
         };
         rpc(
             "tools/call",
@@ -64,7 +74,18 @@ fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
         if !fail {
             let articles = ids
                 .iter()
-                .map(|id| json!({"identifiers":{"pmid":id},"title":format!("Article {id}")}))
+                .map(|id| {
+                    let mut row =
+                        json!({"identifiers":{"pmid":id},"title":format!("Article {id}")});
+                    if id == "101" {
+                        row["abstract"] = json!("Verified abstract. ".repeat(100));
+                    } else if id == "104" {
+                        row["abstract"] = json!(format!("Verified abstract for {id}"));
+                    } else if id == "105" && supplement.is_none() {
+                        row["abstract"] = json!("[Abstract not available]");
+                    }
+                    row
+                })
                 .collect::<Vec<_>>();
             rpc(
                 "tools/call",
@@ -73,6 +94,14 @@ fn serve_pages(listener: TcpListener, pages: Vec<(usize, usize, bool)>) {
             );
         }
     }
+    if let Some(result) = supplement {
+        initialize();
+        rpc(
+            "tools/call",
+            result,
+            Some(json!({"name":"get_article_metadata","arguments":{"pmids":["105"]}})),
+        );
+    }
 }
 
 async fn run(
@@ -80,6 +109,18 @@ async fn run(
     answers: Vec<&'static str>,
     pages: Vec<(usize, usize, bool)>,
     page_budget: Option<u32>,
+) -> (ChatTurn, Vec<Value>) {
+    run_scenario(question, answers, pages, page_budget, 0, None, 50).await
+}
+
+async fn run_scenario(
+    question: &str,
+    answers: Vec<&'static str>,
+    pages: Vec<(usize, usize, bool)>,
+    page_budget: Option<u32>,
+    abstract_calls: usize,
+    supplement: Option<Value>,
+    total: usize,
 ) -> (ChatTurn, Vec<Value>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}/v1/", server.local_addr().unwrap());
@@ -98,13 +139,13 @@ async fn run(
     });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let expected_calls = pages.len();
+    let expected_calls = pages.len() + abstract_calls;
     let expected_sources: usize = pages
         .iter()
         .filter(|(_, _, fail)| !fail)
         .map(|(_, size, _)| *size)
         .sum();
-    let mcp = thread::spawn(move || serve_pages(listener, pages));
+    let mcp = thread::spawn(move || serve_pages(listener, pages, supplement, total));
     let root = tempfile::tempdir().unwrap();
     let store = ChatStore::new(root.path().into());
     store
@@ -204,6 +245,154 @@ async fn model_reads_second_batch_then_finishes_with_a_new_source() {
         Some("已收录 7 条来源，本次整理可见 2 条（[6]–[7]）")
     );
     assert!(!synthesis.output.contains("Article 107"));
+}
+
+#[tokio::test]
+async fn selective_read_reuses_metadata_and_keeps_earlier_abstract_in_the_final_window() {
+    let answer = r#"{"answer":"根据摘要 [4] 和后续题录 [7] 整理。"}"#;
+    let (turn, contexts) = run_scenario(
+        "调研肝癌相关论文的研究结果",
+        vec![SELECT_ABSTRACTS, READ_FOUR, NEXT, FINISH, answer],
+        vec![(0, 5, false), (5, 2, false)],
+        None,
+        1,
+        None,
+        50,
+    )
+    .await;
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert_eq!(contexts[1]["available_abstract_sources"], json!([4, 5]));
+    assert!(contexts[1]["observations"][0]["text"].is_null());
+    assert_eq!(
+        contexts[2]["observations"][0]["text"],
+        "Verified abstract for 104"
+    );
+    assert_eq!(contexts[2]["available_abstract_sources"], json!([5]));
+    assert_eq!(contexts[3]["pages_read"], 2);
+    let prepared = &contexts.last().unwrap()["observations"];
+    assert_eq!(prepared[0]["id"], 4);
+    assert_eq!(prepared[0]["level"], "摘要");
+    assert_eq!(prepared[1]["id"], 7);
+    assert!(turn.answer.contains("根据摘要 [4]") && turn.answer.contains("[4] Article 104 · 摘要"));
+    let step = turn
+        .execution_trace
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|step| step.label.contains("选读摘要"))
+        .unwrap();
+    assert!(step.output.contains("PMID · 104") && step.output.contains("复用检索回执 1 条"));
+}
+
+#[tokio::test]
+async fn single_last_result_can_be_read_and_page_cap_does_not_block_abstracts() {
+    let select_one = r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌","include_abstracts":true,"count":1}}"#;
+    let read_one = r#"{"action":"read_abstracts","source_ids":[1]}"#;
+    let answer = r#"{"answer":"摘要提供了背景资料 [1]。"}"#;
+    let (turn, contexts) = run_scenario(
+        "调研一篇肝癌研究",
+        vec![select_one, read_one, answer],
+        vec![(0, 1, false)],
+        None,
+        1,
+        None,
+        1,
+    )
+    .await;
+    assert_eq!(contexts[1]["can_read_next"], false);
+    let abstract_row = &contexts[2]["observations"][0];
+    assert!(abstract_row["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Verified abstract."));
+    assert_eq!(abstract_row["text_truncated"], true);
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    let read = r#"{"action":"read_abstracts","source_ids":[4,5]}"#;
+    let answer = r#"{"answer":"选读结果见 [4] [5]。"}"#;
+    let (turn, contexts) = run_scenario(
+        "调研肝癌摘要",
+        vec![SELECT_ABSTRACTS, read, answer],
+        vec![(0, 5, false)],
+        Some(1),
+        1,
+        None,
+        50,
+    )
+    .await;
+    assert_eq!(contexts[1]["can_read_next"], false);
+    assert_eq!(
+        contexts[2]["observations"][1]["level"],
+        "题录（未收录摘要）"
+    );
+    assert!(contexts[2]["observations"][1]["text"].is_null());
+    assert!(turn.answer.contains("选读结果见 [4] [5]"));
+}
+
+#[tokio::test]
+async fn missing_abstract_field_triggers_only_the_selected_pmid_and_lookup_errors_keep_the_bibliography(
+) {
+    let read = r#"{"action":"read_abstracts","source_ids":[5]}"#;
+    let answer = r#"{"answer":"题名出现在本次检索中 [5]。"}"#;
+    for (result, ok) in [
+        (
+            json!({"structuredContent":{"articles":[
+                {"identifiers":{"pmid":"99"},"abstract":"foreign"},
+                {"identifiers":{"pmid":"105"},"abstract":"Selected abstract"}
+            ]}}),
+            true,
+        ),
+        (json!({"isError":true}), false),
+    ] {
+        let answers = if ok {
+            vec![SELECT_ABSTRACTS, read, FINISH, answer]
+        } else {
+            vec![SELECT_ABSTRACTS, read, answer]
+        };
+        let (turn, contexts) = run_scenario(
+            "调研肝癌文献摘要",
+            answers,
+            vec![(0, 5, false)],
+            Some(1),
+            1,
+            Some(result),
+            50,
+        )
+        .await;
+        let row = &contexts.last().unwrap()["observations"][1];
+        if ok {
+            assert_eq!(row["text"], "Selected abstract");
+        } else {
+            assert!(row["text"].is_null());
+            assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+        }
+        assert_eq!(turn.source_urls.len(), 5);
+    }
+}
+
+#[tokio::test]
+async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
+    let answer = r#"{"answer":"本次收录的题录见 [5]。"}"#;
+    for (actions, reads) in [
+        (vec![r#"{"action":"read_abstracts","source_ids":[1]}"#], 0),
+        (vec![r#"{"action":"read_abstracts","source_ids":[5,5]}"#], 0),
+        (vec![READ_FOUR, READ_FOUR], 1),
+    ] {
+        let mut sequence = vec![SELECT_ABSTRACTS];
+        sequence.extend(actions);
+        sequence.push(answer);
+        let (turn, _) = run_scenario(
+            "调研肝癌",
+            sequence,
+            vec![(0, 5, false)],
+            None,
+            reads,
+            None,
+            50,
+        )
+        .await;
+        assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ModelError);
+        assert!(turn.answer.contains("摘要编号无效"));
+    }
 }
 
 #[tokio::test]

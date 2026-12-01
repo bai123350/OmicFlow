@@ -145,6 +145,10 @@ pub struct ResearchOutcome {
 
 /// The model protocol reserves square brackets for one-based IDs in its source window.
 pub fn cites_sources_in(summary: &str, ids: RangeInclusive<usize>) -> bool {
+    cites_known_sources(summary, |id| ids.contains(&id))
+}
+
+pub fn cites_known_sources(summary: &str, visible: impl Fn(usize) -> bool) -> bool {
     let mut remaining = summary;
     let mut cited = false;
     while let Some((before, reference)) = remaining.split_once('[') {
@@ -154,7 +158,7 @@ pub fn cites_sources_in(summary: &str, ids: RangeInclusive<usize>) -> bool {
         if before.contains(']')
             || id.starts_with('0')
             || !id.bytes().all(|b| b.is_ascii_digit())
-            || !id.parse::<usize>().is_ok_and(|n| ids.contains(&n))
+            || !id.parse::<usize>().is_ok_and(&visible)
         {
             return false;
         }
