@@ -185,7 +185,7 @@ mod tests {
     fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
         let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
         assert_eq!(ids.len(), all().count());
-        assert_eq!(ids.len(), 8);
+        assert_eq!(ids.len(), 9);
         assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
         assert!(public_query("graph classification"));
         assert!(!public_query("C:\\private\\experiment"));
