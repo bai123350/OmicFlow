@@ -4,6 +4,7 @@ pub(crate) mod decision;
 pub(crate) mod literature_paging;
 pub(crate) mod picker;
 mod provider;
+mod source_window;
 pub(crate) use catalog::Keys as CredentialSnapshot;
 pub use catalog::{
     default_selection, discover_catalog, initial_catalog, validate_selection, ModelCatalog,
@@ -412,7 +413,7 @@ pub(crate) async fn answer_research(
         question,
         context,
         selected,
-        "整理科研答复",
+        source_window::SYNTHESIS,
         prompt,
         decode_answer,
         on_send,
@@ -571,6 +572,11 @@ async fn model_call<T: ModelOutput>(
         return Ok(None);
     };
     let endpoint = settings.provider.completion_url(settings.base_url)?;
+    let source_note = if purpose == source_window::SYNTHESIS {
+        source_window::describe(&context)
+    } else {
+        None
+    };
     let body = body_with_prompt(question, context, &settings, &keys, prompt)?;
     let builder = if endpoint.scheme() == "http" {
         transport().no_proxy()
@@ -591,7 +597,13 @@ async fn model_call<T: ModelOutput>(
             )
             .ok()
     });
-    let result = request_as(&client, endpoint.as_str(), &settings, body, decode, on_send).await;
+    let result = request_as(&client, endpoint.as_str(), &settings, body, decode, || {
+        if let (Some(op), Some(note)) = (&operation, source_note) {
+            op.append(&note);
+        }
+        on_send();
+    })
+    .await;
     if let Some(op) = operation {
         match &result {
             Ok(output) => op.finish(Ok(&output.console_result())),

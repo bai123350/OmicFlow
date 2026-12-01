@@ -4,7 +4,7 @@ use crate::{
     models::picker::ModelPicker,
     projects::ProjectStore,
     research::pubmed::FIXTURE_ENDPOINT,
-    servers::local_console::{LocalConsole, Scope},
+    servers::local_console::{trace::Recorder, LocalConsole, Scope},
     storage::chat::ChatStore,
 };
 use kagent_core::{
@@ -146,11 +146,11 @@ async fn run(
     let turn = FIXTURE_ENDPOINT
         .scope(
             endpoint,
-            respond(
+            Recorder::new(agent.console.console.clone(), None, |_| {}).run(respond(
                 &agent,
                 question,
                 Some("00000000-0000-4000-8000-000000000025"),
-            ),
+            )),
         )
         .await
         .unwrap();
@@ -164,6 +164,11 @@ async fn run(
     let persisted = saved.history().last().unwrap();
     assert_eq!(persisted.source_urls, turn.source_urls);
     assert_eq!(persisted.answer, turn.answer);
+    let saved_trace = persisted.execution_trace.as_ref().unwrap();
+    assert_eq!(
+        serde_json::to_value(saved_trace).unwrap(),
+        serde_json::to_value(&turn.execution_trace).unwrap()
+    );
     mcp.join().unwrap();
     (turn, model.join().unwrap())
 }
@@ -191,6 +196,14 @@ async fn model_reads_second_batch_then_finishes_with_a_new_source() {
         turn.answer.contains("第二批取得的新题录见 [7]") && turn.answer.contains("[7] Article 107")
     );
     assert_eq!(turn.source_urls.len(), 7);
+    let trace = turn.execution_trace.unwrap();
+    let synthesis = trace.steps.last().unwrap();
+    assert!(synthesis.label.starts_with("整理科研答复"));
+    assert_eq!(
+        synthesis.output.lines().next(),
+        Some("已收录 7 条来源，本次整理可见 2 条（[6]–[7]）")
+    );
+    assert!(!synthesis.output.contains("Article 107"));
 }
 
 #[tokio::test]
