@@ -253,7 +253,15 @@ pub(crate) async fn expand_mounted_citations(
             .into_iter()
             .flatten()
             .any(|batch| {
-                batch.records.len() > LIMIT
+                batch
+                    .records
+                    .len()
+                    .saturating_add(batch.pending_checks.len())
+                    > LIMIT
+                    || batch
+                        .pending_checks
+                        .iter()
+                        .any(|check| !citations::citation_seed_supported(&check.url))
                     || batch
                         .records
                         .iter()

@@ -3,7 +3,7 @@ use crate::{
     agent::service::DesktopAgent,
     research::{
         extensions::ExtensionPreferences,
-        sources::{self, CitationBatch, CitationDirection},
+        sources::{self, CitationBatch, CitationCheckReason, CitationDirection},
     },
     servers::local_console::Source,
 };
@@ -182,6 +182,8 @@ impl LiteratureSearch {
         let previous = retrieved.evidence.len();
         let mut errors = Vec::new();
         let mut confirmed = Vec::new();
+        let mut pending = Vec::new();
+        let mut pending_count = 0;
         match result {
             Ok(neighbors) => {
                 for (batch, relation, name) in [
@@ -196,9 +198,37 @@ impl LiteratureSearch {
                         "引用此文献的研究",
                     ),
                 ] {
-                    let Some(CitationBatch { records, error }) = batch else {
+                    let Some(CitationBatch {
+                        records,
+                        error,
+                        pending_checks,
+                    }) = batch
+                    else {
                         continue;
                     };
+                    if !pending_checks.is_empty() {
+                        pending_count += pending_checks.len();
+                        pending.push(json!({"direction":relation, "count":pending_checks.len()}));
+                    }
+                    for check in pending_checks {
+                        let issue = match check.reason {
+                            CitationCheckReason::YearOrder => format!(
+                                "年份顺序待核（起始论文 {} 年，关联论文 {} 年）",
+                                check
+                                    .seed_year
+                                    .map(|y| y.to_string())
+                                    .unwrap_or_else(|| "未知".into()),
+                                check
+                                    .related_year
+                                    .map(|y| y.to_string())
+                                    .unwrap_or_else(|| "未知".into())
+                            ),
+                            CitationCheckReason::ConflictingIdentifiers => {
+                                "同一作品关联多个出版 DOI 和 PMID，版本待核".into()
+                            }
+                        };
+                        op.append(&format!("{name} · {issue}\n{}\n{}", check.title, check.url));
+                    }
                     if let Some(error) = error {
                         errors.push(format!("{name}：{error}"));
                     }
@@ -230,7 +260,7 @@ impl LiteratureSearch {
         }
         let added = retrieved.evidence.len() - previous;
         let summary = format!(
-            "本批新增 {added} 条，累计取得 {} 条，确认引文关系 {} 条。",
+            "本批新增 {added} 条，累计取得 {} 条，OpenAlex 收录的引文关系 {} 条。",
             retrieved.evidence.len(),
             confirmed.len()
         );
@@ -238,23 +268,30 @@ impl LiteratureSearch {
         for (i, row) in retrieved.evidence[previous..].iter().enumerate() {
             op.append(&row.console_output(previous + i + 1));
         }
+        let mut notes = Vec::new();
+        if !pending.is_empty() {
+            notes.push(format!("沿来源 [{seed}] 追引时，有 {pending_count} 条记录的出版年份或版本标识待核，已从本次追引结果中排除。可在执行记录中查看题名与链接。"));
+        }
         self.last_expansion = Some(
-            json!({"source_id":seed, "direction":direction, "source_relations":confirmed, "new_sources":added, "errors":errors}),
+            json!({"source_id":seed, "direction":direction, "source_relations":confirmed, "new_sources":added, "pending_checks":pending, "errors":errors}),
         );
         if errors.is_empty() {
-            if confirmed.is_empty() {
+            if confirmed.is_empty() && pending.is_empty() {
                 op.no_results("没有取得新的引文关系。");
             } else {
-                op.finish(Ok(""));
+                op.finish(Ok(&notes.join("\n")));
             }
         } else {
             let message = format!("来源 [{seed}] 的引文查询未完整返回：{}", errors.join("；"));
             op.finish(Err(&message));
+            notes.push(message);
+        }
+        if !notes.is_empty() {
             let note = retrieved.note.get_or_insert_with(String::new);
             if !note.is_empty() {
                 note.push('\n');
             }
-            note.push_str(&message);
+            note.push_str(&notes.join("\n"));
         }
         Ok(())
     }

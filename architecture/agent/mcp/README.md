@@ -14,6 +14,10 @@ Wisp Science 将每次工具结果按调用 ID 写回模型上下文。它的 Pu
 
 点击正文中的 `[3]` 会定位到同一条回答的第 3 条书目。可在书目里打开来源，也可选择“返回引用处”回到刚才那句话。每条回答各自解析编号，历史会话使用相同的规则。Wisp Science 的研究历程支持从摘要定位到对应的研究记录，OmicFlow 将这个设计用于文献综述与书目之间的核对。[Wisp Science 研究历程](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/ui/src/research_journey.rs#L646-L653) · [回答与书目视图](../../../apps/desktop/ui/features/chat/answer-view.js)
 
+Wisp Science 的文献综述 Skill 建议从关键词结果中选出有关论文，追查它引用的研究和后续引用它的研究。OmicFlow 的模型用当前书目的来源编号选择起点与方向，每个方向最多返回五条候选。每条收录的关系与书目一起保存，来源旁的发现途径可以定位到起始论文。OpenAlex 的引用关系来自书目索引，研究结论还需查阅相应的摘要或原文。[Wisp Science 文献综述](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/skills/literature-review/SKILL.md#L69-L82) · [OpenAlex 引文覆盖与匹配](https://help.openalex.org/data/works/citations/)
+
+追引时，若两端的出版年与引用方向冲突，或一个作品合并了同刊多个已出版 DOI 和多个 PMID，桌面端把有疑问的条目留在可展开的执行记录中，摘要统计和正式书目中只收录通过检查的关系。例如一篇 2023 年的肝癌综述引用的是 Sung 等人的 2021 年全球癌症统计。实测时，OpenAlex 把另一版 2026 年论文的 DOI 放在同一作品记录中。执行记录保留该作品链接，研究者可对照出版方原文核对版本。[原文参考文献](https://www.frontiersin.org/journals/cellular-and-infection-microbiology/articles/10.3389/fcimb.2023.1140126/full) · [2021 年论文](https://pubmed.ncbi.nlm.nih.gov/33538338/) · [2026 年论文](https://pubmed.ncbi.nlm.nih.gov/42417444/)
+
 ## 内置科研 MCP 目录
 
 wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)

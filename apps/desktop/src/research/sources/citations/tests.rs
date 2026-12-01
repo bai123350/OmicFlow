@@ -47,7 +47,8 @@ fn filters_self_links_duplicates_and_binds_neighbor_metadata_to_real_ids() {
     let data = json!({"results":[{"id":"https://openalex.org/W10"}, hit, hit,
         {"id":"https://openalex.org/W30", "title":"Second", "doi":"https://othersite.test/path",
          "ids":{"pmid":"https://othersite.test/123"}}]});
-    let found = rows(&data, "W10").unwrap();
+    let parse = |data: &Value| rows(data, "W10", None, RelationDirection::References);
+    let found = parse(&data).unwrap().records;
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].record.title, "Sample");
     assert_eq!(found[0].record.url, "https://doi.org/10.1234/abc");
@@ -55,13 +56,14 @@ fn filters_self_links_duplicates_and_binds_neighbor_metadata_to_real_ids() {
     assert_eq!(found[0].pmid.as_deref(), Some("123"));
     assert_eq!(found[1].record.url, "https://openalex.org/W30");
     assert_eq!(found[1].pmid, None);
-    assert!(rows(&json!({"results":[]}), "W10").unwrap().is_empty());
+    let empty = parse(&json!({"results":[]})).unwrap();
+    assert!(empty.records.is_empty() && empty.pending_checks.is_empty() && empty.error.is_none());
     for invalid in [
         json!({}),
         json!({"results":[{"id":"https://openalex.org/W5"}]}),
         json!({"results":vec![hit; 6]}),
     ] {
-        assert!(rows(&invalid, "W10").is_err());
+        assert!(parse(&invalid).is_err());
     }
 }
 
@@ -130,6 +132,119 @@ async fn both_directions_keep_success_when_the_other_direction_is_rate_limited()
     assert!(cited_by.records.is_empty() && cited_by.error.is_none());
     assert!(graph.references.unwrap().error.unwrap().contains("429"));
     server.join().unwrap();
+}
+
+#[test]
+fn checks_reversed_years_but_keeps_same_year_and_unknown_year() {
+    let mut items = Vec::new();
+    for (id, year) in [
+        ("W1", json!(2021)),
+        ("W2", json!(2022)),
+        ("W3", json!(2023)),
+        ("W4", Value::Null),
+        ("W5", json!(9999)),
+    ] {
+        items.push(
+            json!({"id":format!("https://openalex.org/{id}"),"title":id,"publication_year":year}),
+        );
+    }
+    let page = json!({"results":items});
+    for (dir, withheld, year) in [
+        (RelationDirection::References, "W3", 2023),
+        (RelationDirection::CitedBy, "W1", 2021),
+    ] {
+        let batch = rows(&page, "W10", Some(2022), dir).unwrap();
+        assert_eq!(batch.records.len(), 4);
+        assert!(batch.error.is_none());
+        assert!(batch.records.iter().all(|r| r.record.id != withheld));
+        assert_eq!(batch.pending_checks.len(), 1);
+        let check = &batch.pending_checks[0];
+        assert_eq!(check.reason, CitationCheckReason::YearOrder);
+        assert_eq!(check.title, withheld);
+        assert_eq!(check.seed_year, Some(2022));
+        assert_eq!(check.related_year, Some(year));
+        let missing = rows(&page, "W10", None, dir).unwrap();
+        assert!(missing.pending_checks.is_empty());
+        assert_eq!(missing.records.len(), 5);
+    }
+}
+
+fn merged_work() -> Value {
+    let mut locations = Vec::new();
+    for suffix in ["caac.70090", "caac.21660"] {
+        locations.push(json!({"doi":format!("https://doi.org/10.3322/{suffix}"),"version":"publishedVersion","is_published":true,"source":{"type":"journal","id":"https://openalex.org/S126094547"}}));
+    }
+    for id in ["33538338", "42417444"] {
+        locations.push(json!({"id":format!("pmid:{id}"),"landing_page_url":format!("https://pubmed.ncbi.nlm.nih.gov/{id}"),"version":"publishedVersion","is_published":true,"source":{"type":"repository"}}));
+    }
+    json!({"id":"https://openalex.org/W3128646645","doi":"https://doi.org/10.3322/caac.70090","title":"Global Cancer Statistics 2020","publication_year":2021,"locations":locations})
+}
+
+#[test]
+fn treats_a_multiple_publication_identity_as_pending_even_when_its_work_year_looks_consistent() {
+    let merged = merged_work();
+    assert!(Seed::parse("https://openalex.org/W3128646645")
+        .unwrap()
+        .verified_work(&merged)
+        .unwrap_err()
+        .contains("种子文献身份待核"));
+    let page = rows(
+        &json!({"results":[merged]}),
+        "W4323665841",
+        Some(2023),
+        RelationDirection::References,
+    )
+    .unwrap();
+    assert!(page.records.is_empty() && page.error.is_none());
+    let pending = &page.pending_checks[0];
+    assert_eq!(pending.reason, CitationCheckReason::ConflictingIdentifiers);
+    assert_eq!(pending.url, "https://openalex.org/W3128646645");
+    assert_eq!(pending.related_year, Some(2021));
+    for (loc, field, value) in [
+        (1, "version", "submittedVersion"),
+        (2, "id", "pmid:42417444"),
+    ] {
+        let mut work = merged.clone();
+        work["locations"][loc][field] = json!(value);
+        assert!(!conflicting_identifiers(&work));
+    }
+    let mut work = merged.clone();
+    work["locations"][1]["source"]["id"] = json!("https://openalex.org/S2");
+    assert!(!conflicting_identifiers(&work));
+    let mut work = merged;
+    work["locations"][1]["source"]["type"] = json!("repository");
+    assert!(!conflicting_identifiers(&work));
+}
+
+#[tokio::test]
+#[ignore = "requires the public OpenAlex API"]
+async fn live_openalex_merged_globocan_record_is_excluded_from_the_2023_bibliography() {
+    let graph = expand(
+        "https://pubmed.ncbi.nlm.nih.gov/36968098/",
+        CitationDirection::References,
+    )
+    .await
+    .unwrap();
+    let batch = graph.references.unwrap();
+    assert!(batch.error.is_none());
+    assert!(!batch.records.is_empty());
+    assert!(batch
+        .records
+        .iter()
+        .all(|r| r.record.url != "https://doi.org/10.3322/caac.70090"));
+    eprintln!(
+        "References returned: {}; pending: {}",
+        batch.records.len(),
+        batch.pending_checks.len()
+    );
+    for check in batch.pending_checks {
+        eprintln!(
+            "Pending {:?}: {} {:?} -> {:?}",
+            check.reason, check.url, check.seed_year, check.related_year
+        );
+    }
+    // If OpenAlex separates its two records in the future, the assertion above
+    // still checks that the later publication is absent from the earlier paper.
 }
 
 #[tokio::test]

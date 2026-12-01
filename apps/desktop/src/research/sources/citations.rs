@@ -1,9 +1,10 @@
 use super::{json, literature::OPENALEX, record, Record, LIMIT};
 use crate::research::{doi, pubmed};
+use kagent_core::agent::research_loop::RelationDirection;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod tests;
@@ -32,21 +33,35 @@ pub(crate) struct CitationRecord {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CitationBatch {
     pub records: Vec<CitationRecord>,
+    #[serde(default)]
+    pub pending_checks: Vec<CitationCheck>,
     pub error: Option<String>,
 }
 
-impl From<Result<Vec<CitationRecord>, String>> for CitationBatch {
-    fn from(result: Result<Vec<CitationRecord>, String>) -> Self {
-        match result {
-            Ok(records) => Self {
-                records,
-                error: None,
-            },
-            Err(error) => Self {
-                records: vec![],
-                error: Some(error),
-            },
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CitationCheckReason {
+    YearOrder,
+    ConflictingIdentifiers,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CitationCheck {
+    pub title: String,
+    pub url: String,
+    pub seed_year: Option<u64>,
+    pub related_year: Option<u64>,
+    pub reason: CitationCheckReason,
+}
+
+impl CitationBatch {
+    fn from_result(result: Result<Self, String>) -> Self {
+        result.unwrap_or_else(|error| Self {
+            records: vec![],
+            pending_checks: vec![],
+            error: Some(error),
+        })
     }
 }
 
@@ -59,8 +74,12 @@ pub(crate) struct CitationNeighbors {
 }
 
 pub(super) fn work_id(url: &str) -> Option<&str> {
+    openalex_id(url, 'W')
+}
+
+fn openalex_id(url: &str, prefix: char) -> Option<&str> {
     let id = url.strip_prefix("https://openalex.org/")?;
-    let n = id.strip_prefix('W')?;
+    let n = id.strip_prefix(prefix)?;
     ((1..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
@@ -102,6 +121,9 @@ impl<'a> Seed<'a> {
             .as_str()
             .and_then(work_id)
             .ok_or("OpenAlex 未返回可核验的作品标识。")?;
+        if conflicting_identifiers(identity) {
+            return Err("OpenAlex 返回的作品关联同一期刊的多个已出版 DOI 和多个 PMID，种子文献身份待核，未查询其引文关系。".into());
+        }
         let matches = match self {
             Self::Work(id) => found == *id,
             Self::Pmid(id) => identity["ids"]["pmid"].as_str().and_then(pmid) == Some(*id),
@@ -120,7 +142,71 @@ pub(crate) fn citation_seed_supported(url: &str) -> bool {
     Seed::parse(url).is_some()
 }
 
-fn rows(value: &Value, seed_id: &str) -> Result<Vec<CitationRecord>, String> {
+// OpenAlex can merge distinct journal publications into one work. Require two
+// separate publisher DOIs in the same journal AND two different PubMed records.
+// Preprint, archive and mirror locations alone cannot establish that conflict.
+fn conflicting_identifiers(work: &Value) -> bool {
+    let mut journal_dois: HashMap<&str, HashSet<String>> = HashMap::new();
+    let mut pmids = HashSet::new();
+    for location in work["locations"].as_array().into_iter().flatten() {
+        if location["version"] != "publishedVersion" || location["is_published"] != true {
+            continue;
+        }
+        if location["source"]["type"] == "journal" {
+            if let (Some(journal), Some(doi)) = (
+                location["source"]["id"]
+                    .as_str()
+                    .and_then(|url| openalex_id(url, 'S')),
+                location["doi"].as_str().and_then(doi_path),
+            ) {
+                journal_dois
+                    .entry(journal)
+                    .or_default()
+                    .insert(doi.to_ascii_lowercase());
+            }
+        }
+        if let Some(id) = location["landing_page_url"].as_str().and_then(pmid) {
+            if location["id"]
+                .as_str()
+                .and_then(|key| key.strip_prefix("pmid:"))
+                == Some(id)
+            {
+                pmids.insert(id);
+            }
+        }
+    }
+    pmids.len() > 1 && journal_dois.values().any(|dois| dois.len() > 1)
+}
+
+fn publication_year(work: &Value) -> Option<u64> {
+    let year = work["publication_year"]
+        .as_u64()
+        .filter(|n| (1000..=9999).contains(n))?;
+    if year > 1971 {
+        // A forthcoming issue may already have metadata for next year. Treat
+        // dates further in the future as unknown rather than evidence of an edge.
+        let previous = year - 1;
+        let leap_days_before = |y: u64| (y - 1) / 4 - (y - 1) / 100 + (y - 1) / 400;
+        let first_possible_day =
+            (previous - 1970) * 365 + leap_days_before(previous) - leap_days_before(1970);
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs()
+            / 86_400;
+        if first_possible_day > today {
+            return None;
+        }
+    }
+    Some(year)
+}
+
+fn rows(
+    value: &Value,
+    seed_id: &str,
+    seed_year: Option<u64>,
+    direction: RelationDirection,
+) -> Result<CitationBatch, String> {
     let items = value["results"]
         .as_array()
         .ok_or("OpenAlex 未返回引文列表。")?;
@@ -128,6 +214,7 @@ fn rows(value: &Value, seed_id: &str) -> Result<Vec<CitationRecord>, String> {
         return Err("OpenAlex 返回的引文数量超出本次请求。".into());
     }
     let mut records = Vec::new();
+    let mut pending_checks = Vec::new();
     let mut seen = HashSet::new();
     for item in items {
         let url = item["id"].as_str().ok_or("OpenAlex 引文缺少作品标识。")?;
@@ -136,15 +223,37 @@ fn rows(value: &Value, seed_id: &str) -> Result<Vec<CitationRecord>, String> {
             continue;
         }
         let title = item["title"].as_str().ok_or("OpenAlex 引文缺少题名。")?;
-        let url = item["doi"]
+        let source_url = item["doi"]
             .as_str()
             .filter(|url| doi_path(url).is_some())
             .unwrap_or(url);
-        let detail = item["publication_year"]
-            .as_u64()
-            .filter(|n| (1..=9999).contains(n))
-            .map(|n| n.to_string());
-        let record = record(id, title, url, detail.as_deref()).ok_or("OpenAlex 引文题录无效。")?;
+        let related_year = publication_year(item);
+        let detail = related_year.map(|n| n.to_string());
+        let record =
+            record(id, title, source_url, detail.as_deref()).ok_or("OpenAlex 引文题录无效。")?;
+        let reversed = seed_year
+            .zip(related_year)
+            .is_some_and(|(seed, related)| match direction {
+                RelationDirection::References => related > seed,
+                RelationDirection::CitedBy => related < seed,
+            });
+        let check = if conflicting_identifiers(item) {
+            Some((CitationCheckReason::ConflictingIdentifiers, url.to_owned()))
+        } else if reversed {
+            Some((CitationCheckReason::YearOrder, record.url.clone()))
+        } else {
+            None
+        };
+        if let Some((reason, url)) = check {
+            pending_checks.push(CitationCheck {
+                title: record.title,
+                url,
+                seed_year,
+                related_year,
+                reason,
+            });
+            continue;
+        }
         records.push(CitationRecord {
             record,
             pmid: item["ids"]["pmid"]
@@ -153,23 +262,32 @@ fn rows(value: &Value, seed_id: &str) -> Result<Vec<CitationRecord>, String> {
                 .map(str::to_owned),
         });
     }
-    Ok(records)
+    Ok(CitationBatch {
+        records,
+        pending_checks,
+        error: None,
+    })
 }
 
 async fn listing(
     client: &Client,
     endpoint: &Url,
-    filter: &str,
     id: &str,
-) -> Result<Vec<CitationRecord>, String> {
+    year: Option<u64>,
+    direction: RelationDirection,
+) -> Result<CitationBatch, String> {
+    let filter = match direction {
+        RelationDirection::References => "cited_by",
+        RelationDirection::CitedBy => "cites",
+    };
     let value = json(client.get(endpoint.clone()).query(&[
         ("filter", format!("{filter}:{id}").as_str()),
         ("per_page", &LIMIT.to_string()),
-        ("select", "id,doi,ids,title,publication_year"),
+        ("select", "id,doi,ids,title,publication_year,locations"),
         ("sort", "cited_by_count:desc"),
     ]))
     .await?;
-    rows(&value, id)
+    rows(&value, id, year, direction)
 }
 
 pub(super) async fn expand(
@@ -195,18 +313,27 @@ pub(super) async fn expand(
         Seed::Doi(id) => format!("doi:{id}"),
     };
     location.set_path(&format!("{}/{path}", endpoint.path()));
-    let identity = json(client.get(location).query(&[("select", "id,ids")])).await?;
+    let identity = json(
+        client
+            .get(location)
+            .query(&[("select", "id,ids,publication_year,locations")]),
+    )
+    .await?;
     let id = seed.verified_work(&identity)?;
+    let year = publication_year(&identity);
     let (references, cited_by) = match direction {
         CitationDirection::References => (
-            Some(listing(&client, &endpoint, "cited_by", id).await),
+            Some(listing(&client, &endpoint, id, year, RelationDirection::References).await),
             None,
         ),
-        CitationDirection::CitedBy => (None, Some(listing(&client, &endpoint, "cites", id).await)),
+        CitationDirection::CitedBy => (
+            None,
+            Some(listing(&client, &endpoint, id, year, RelationDirection::CitedBy).await),
+        ),
         CitationDirection::Both => {
             let (a, b) = tokio::join!(
-                listing(&client, &endpoint, "cited_by", id),
-                listing(&client, &endpoint, "cites", id)
+                listing(&client, &endpoint, id, year, RelationDirection::References),
+                listing(&client, &endpoint, id, year, RelationDirection::CitedBy)
             );
             (Some(a), Some(b))
         }
@@ -220,7 +347,7 @@ pub(super) async fn expand(
     }
     Ok(CitationNeighbors {
         seed_url: seed_url.into(),
-        references: references.map(Into::into),
-        cited_by: cited_by.map(Into::into),
+        references: references.map(CitationBatch::from_result),
+        cited_by: cited_by.map(CitationBatch::from_result),
     })
 }

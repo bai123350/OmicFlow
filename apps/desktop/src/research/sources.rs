@@ -14,7 +14,8 @@ use std::time::Duration;
 #[cfg(test)]
 pub(crate) use citations::CITATION_FIXTURE_ENDPOINT;
 pub(crate) use citations::{
-    citation_seed_supported, CitationBatch, CitationDirection, CitationNeighbors,
+    citation_seed_supported, CitationBatch, CitationCheckReason, CitationDirection,
+    CitationNeighbors,
 };
 pub(crate) use stdio::{expand_mounted_citations, search_mounted_page, serve};
 

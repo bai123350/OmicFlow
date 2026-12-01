@@ -29,7 +29,7 @@ fn citation_server(
                 assert_eq!(url.path(), "/works/pmid:104");
                 (
                     "200 OK",
-                    json!({"id":"https://openalex.org/W104","ids":{"pmid":"https://pubmed.ncbi.nlm.nih.gov/104","openalex":"https://openalex.org/W104"}}),
+                    json!({"id":"https://openalex.org/W104","publication_year":2024,"ids":{"pmid":"https://pubmed.ncbi.nlm.nih.gov/104","openalex":"https://openalex.org/W104"}}),
                 )
             } else {
                 assert_eq!(url.path(), "/works");
@@ -132,6 +132,52 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
         }));
     let trace = turn.execution_trace.unwrap();
     assert!(trace.steps.iter().any(|s| s.output.contains("503")));
+}
+
+#[tokio::test]
+async fn chronologically_conflicting_references_are_traceable_but_never_citable() {
+    let mut questionable = work(211);
+    questionable["publication_year"] = json!(2026);
+    let (endpoint, server) = citation_server(vec![(
+        "cited_by:W104",
+        "200 OK",
+        json!({"results":[questionable, work(208)]}),
+    )]);
+    let (turn, contexts) = CITATION_FIXTURE_ENDPOINT
+        .scope(
+            endpoint,
+            run_fixture(
+                "追查肝癌相关文献的参考文献",
+                vec![
+                    SELECT,
+                    REFERENCES,
+                    FINISH,
+                    r#"{"answer":"新取得的参考文献见 [6]。"}"#,
+                ],
+                None,
+                2,
+                6,
+                |mcp| serve_pages(mcp, vec![(0, 5, false)], None, 50),
+            ),
+        )
+        .await;
+    server.join().unwrap();
+    assert_eq!(
+        contexts[2]["last_citation_search"]["pending_checks"],
+        json!([{"direction":"references","count":1}])
+    );
+    assert!(turn.answer.contains("1 条记录") && turn.answer.contains("待核"));
+    assert!(!turn.answer.contains("Linked work 211"));
+    assert!(!turn.source_urls.iter().any(|url| url.ends_with("/W211")));
+    assert!(!contexts[2].to_string().contains("Linked work 211"));
+    assert!(turn
+        .execution_trace
+        .unwrap()
+        .steps
+        .iter()
+        .any(|step| step.output.contains("2024")
+            && step.output.contains("2026")
+            && step.output.contains("https://openalex.org/W211")));
 }
 
 #[tokio::test]
