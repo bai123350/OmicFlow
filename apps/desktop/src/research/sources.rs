@@ -5,12 +5,14 @@ mod specialized;
 mod stdio;
 
 use kagent_core::agent::research::{self, LocalResearch};
-use reqwest::Url;
+use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 pub(crate) use stdio::{search_mounted, serve};
 
 const LIMIT: usize = 5;
+const MAX_REPLY: usize = 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Source {
@@ -64,6 +66,50 @@ async fn lookup(source: &Source, query: &str) -> Result<Vec<Record>, String> {
     rows.retain(|row| ids.insert(row.id.clone()));
     rows.truncate(LIMIT);
     Ok(rows)
+}
+
+fn client() -> Result<Client, String> {
+    Client::builder()
+        .user_agent(concat!(
+            "OmicFlow/",
+            env!("CARGO_PKG_VERSION"),
+            " (read-only scholarly search)"
+        ))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| "无法初始化科研数据连接。".into())
+}
+
+async fn response(request: RequestBuilder) -> Result<Vec<u8>, String> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| "科研数据服务连接失败或超时。")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "科研数据服务返回 HTTP {}。",
+            response.status().as_u16()
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "科研数据响应读取中断。")?
+    {
+        if chunk.len() > MAX_REPLY - bytes.len() {
+            return Err("科研数据响应超过 1 MiB。".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn text(request: RequestBuilder) -> Result<String, String> {
+    String::from_utf8(response(request).await?).map_err(|_| "科研数据编码无效。".into())
 }
 
 pub(crate) fn citation_url(value: &str) -> Option<Url> {
@@ -130,7 +176,7 @@ mod tests {
     fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
         let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
         assert_eq!(ids.len(), all().count());
-        assert_eq!(ids.len(), 1);
+        assert_eq!(ids.len(), 2);
         assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
         assert!(public_query("graph classification"));
         assert!(!public_query("C:\\private\\experiment"));
