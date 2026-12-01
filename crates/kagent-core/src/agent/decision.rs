@@ -1,11 +1,16 @@
 //! Bounded decisions for explicitly bound research projects.
-use super::mixed::{self, MixedStep};
+use super::{
+    comparison::BoundExperiment,
+    mixed::{self, MixedStep},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
+
+const MAX_STALLED_PROPOSALS: usize = 8;
 
 /// Proposal fields are closed: models reference existing step ordinals, never commands or paths.
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -76,7 +81,7 @@ impl DecisionStatus {
 
 /// Hash only decision-relevant facts. SSH polls, elapsed time and ordinary output during
 /// execution must not invalidate a pending proposal or grant it another round.
-pub fn evidence_key(steps: &[MixedStep]) -> String {
+pub fn evidence_key(steps: &[MixedStep], captures: &BTreeMap<String, BoundExperiment>) -> String {
     let mut ordered: Vec<_> = steps.iter().collect();
     ordered.sort_unstable_by_key(|s| s.ordinal);
     let mut hash = Sha256::new();
@@ -97,6 +102,10 @@ pub fn evidence_key(steps: &[MixedStep]) -> String {
             terminal.then_some((&step.operation, step.exit_code, &step.evidence)),
         );
         hash.update(serde_json::to_vec(&fact).expect("serializable evidence fields"));
+    }
+    for (operation, bound) in captures {
+        let artifact = (operation, &bound.fingerprint, &bound.capture);
+        hash.update(serde_json::to_vec(&artifact).expect("serializable artifact evidence"));
     }
     format!("{:x}", hash.finalize())
 }
@@ -138,6 +147,8 @@ pub struct Checkpoint {
     pub answers: BTreeMap<Slot, String>,
     pub detail: String,
     last_stall: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stalled_proposals: Vec<String>,
 }
 
 impl Checkpoint {
@@ -155,6 +166,7 @@ impl Checkpoint {
             answers: BTreeMap::new(),
             detail: "等待研究计划提案。".into(),
             last_stall: None,
+            stalled_proposals: Vec::new(),
         })
     }
 
@@ -240,18 +252,40 @@ impl Checkpoint {
         }
     }
 
-    fn stall(&mut self, action: String, steps: &[MixedStep], reason: &str) {
-        let identity = (action, evidence_key(steps));
-        if self.last_stall.as_ref() == Some(&identity) {
+    fn clear_stalls(&mut self) {
+        self.last_stall = None;
+        self.stalled_proposals.clear();
+    }
+
+    fn stall(&mut self, action: String, evidence: &str, reason: &str) {
+        if let Some((previous, observed)) = &self.last_stall {
+            if observed != evidence {
+                self.stalled_proposals.clear();
+            } else if self.stalled_proposals.is_empty() {
+                // Checkpoints written before cycle detection retained one stalled action.
+                self.stalled_proposals.push(previous.clone());
+            }
+        }
+        if self.stalled_proposals.len() == MAX_STALLED_PROPOSALS {
+            self.stalled_proposals.remove(0);
+        }
+        self.stalled_proposals.push(action.clone());
+        self.last_stall = Some((action, evidence.to_owned()));
+
+        let count = self.stalled_proposals.len();
+        let repeated = (1..=count / 2).any(|len| {
+            self.stalled_proposals[count - 2 * len..count - len]
+                == self.stalled_proposals[count - len..]
+        });
+        if repeated {
             self.status = DecisionStatus::NoProgress;
-            self.detail = format!("连续两次等价提案均未推进研究。{reason}");
+            self.detail = format!("相同证据下反复出现同一组无效提案，模型决策已停止。{reason}");
         } else {
-            self.last_stall = Some(identity);
             self.ready(reason);
         }
     }
 
-    pub fn apply(&mut self, proposal: Proposal, steps: &[MixedStep]) {
+    pub fn apply(&mut self, proposal: Proposal, steps: &[MixedStep], evidence: &str) {
         // The storage adapter also compares the claimed revision, model and evidence key.
         if self.status != DecisionStatus::Thinking {
             return;
@@ -269,7 +303,7 @@ impl Checkpoint {
                 {
                     self.stall(
                         format!("plan:{requested:?}"),
-                        steps,
+                        evidence,
                         "提案须选择原计划中有效的书目或指标步骤编号。",
                     );
                     return;
@@ -282,14 +316,14 @@ impl Checkpoint {
                 if new.is_empty() {
                     self.stall(
                         format!("plan:{requested:?}"),
-                        steps,
+                        evidence,
                         "这些步骤已经放行。请复核现有证据或选择未放行的步骤。",
                     );
                     return;
                 }
                 self.approved.extend(&new);
                 self.approved.sort_unstable();
-                self.last_stall = None;
+                self.clear_stalls();
                 self.status = DecisionStatus::WaitingEvidence;
                 self.detail = format!("已放行步骤 {new:?}，等待执行证据。");
                 self.reconcile(steps);
@@ -303,7 +337,7 @@ impl Checkpoint {
                 {
                     self.stall(
                         format!("clarify:{slot:?}"),
-                        steps,
+                        evidence,
                         "澄清问题必须针对尚未回答的研究条件，且应为一条简短问题。",
                     );
                     return;
@@ -312,7 +346,7 @@ impl Checkpoint {
                     self.ready("继续澄清需要额外的决策轮次。");
                     return;
                 }
-                self.last_stall = None;
+                self.clear_stalls();
                 self.status = DecisionStatus::NeedsClarification;
                 self.detail = question.into();
                 self.question = Some(Clarification {
@@ -322,11 +356,11 @@ impl Checkpoint {
             }
             Proposal::Finish {} => {
                 if !self.verified(steps) {
-                    self.stall("finish".into(), steps, &self.evidence_gap(steps));
+                    self.stall("finish".into(), evidence, &self.evidence_gap(steps));
                     return;
                 }
                 self.status = DecisionStatus::Completed;
-                self.last_stall = None;
+                self.clear_stalls();
                 self.detail = "已核实本机书目和各指定节点的指标产物。".into();
             }
         }
@@ -343,7 +377,7 @@ impl Checkpoint {
         }
         let question = self.question.take().ok_or("缺少待回答的问题。")?;
         self.answers.insert(question.slot, text.into());
-        self.last_stall = None;
+        self.clear_stalls();
         self.ready("已记录本次澄清，可以继续决策。");
         Ok(())
     }
@@ -355,7 +389,7 @@ impl Checkpoint {
     }
 
     pub fn supplement(&mut self) {
-        self.last_stall = None;
+        self.clear_stalls();
         self.question = None;
         if self.status == DecisionStatus::WaitingEvidence {
             self.detail = "已记录补充要求，等待已放行步骤的证据。".into();

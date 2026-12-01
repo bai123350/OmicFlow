@@ -20,12 +20,16 @@ fn steps(state: &str) -> Vec<MixedStep> {
         .collect()
 }
 
+fn apply(cp: &mut Checkpoint, proposal: Proposal, steps: &[MixedStep]) {
+    cp.apply(proposal, steps, &evidence_key(steps, &BTreeMap::new()));
+}
+
 #[test]
 fn a_batch_can_wait_without_spending_rounds_and_all_artifacts_gate_completion() {
     let mut cp = Checkpoint::new(3).unwrap();
     let mut rows = steps("waiting");
     cp.begin_round().unwrap();
-    cp.apply(Proposal::Plan { steps: vec![1] }, &rows);
+    apply(&mut cp, Proposal::Plan { steps: vec![1] }, &rows);
     assert_eq!(cp.approved, [1]);
     for state in ["waiting", "running", "running"] {
         rows[0].state = state.into();
@@ -37,7 +41,7 @@ fn a_batch_can_wait_without_spending_rounds_and_all_artifacts_gate_completion() 
     rows[0].evidence = "1. Paper\nDOI：https://doi.org/10.1234/paper".into();
     cp.reconcile(&rows);
     cp.begin_round().unwrap();
-    cp.apply(Proposal::Plan { steps: vec![2] }, &rows);
+    apply(&mut cp, Proposal::Plan { steps: vec![2] }, &rows);
     rows[1].state = "succeeded".into();
     rows[1].operation = Some("op-2".into());
     rows[1].evidence = "metrics.csv · 2 行数据\nx: n=2, mean=2, min=1, max=3".into();
@@ -45,7 +49,7 @@ fn a_batch_can_wait_without_spending_rounds_and_all_artifacts_gate_completion() 
     rows[2].state = "succeeded".into();
     cp.reconcile(&rows);
     cp.begin_round().unwrap();
-    cp.apply(Proposal::Finish {}, &rows);
+    apply(&mut cp, Proposal::Finish {}, &rows);
     assert_eq!(cp.status, DecisionStatus::Completed);
     rows[1].evidence.clear();
     cp.reconcile(&rows);
@@ -58,11 +62,48 @@ fn same_proposal_without_evidence_cannot_loop_or_complete() {
     let rows = steps("succeeded"); // terminal receipt without evidence
     for _ in 0..2 {
         cp.begin_round().unwrap();
-        cp.apply(Proposal::Finish {}, &rows);
+        apply(&mut cp, Proposal::Finish {}, &rows);
     }
     assert_eq!(cp.status, DecisionStatus::NoProgress);
     assert!(!cp.needs_decision(&rows));
     assert_eq!(cp.rounds, 2);
+}
+
+#[test]
+fn a_legacy_checkpoint_retains_its_last_stalled_proposal() {
+    let rows = steps("waiting");
+    let mut cp = Checkpoint::new(10).unwrap();
+    cp.begin_round().unwrap();
+    apply(&mut cp, Proposal::Finish {}, &rows);
+    let mut json = serde_json::to_value(&cp).unwrap();
+    json.as_object_mut().unwrap().remove("stalled_proposals");
+    let mut reopened: Checkpoint = serde_json::from_value(json).unwrap();
+    reopened.begin_round().unwrap();
+    apply(&mut reopened, Proposal::Finish {}, &rows);
+    assert_eq!(reopened.status, DecisionStatus::NoProgress);
+    assert_eq!(reopened.rounds, 2);
+}
+
+#[test]
+fn new_evidence_and_user_requirements_start_a_fresh_cycle_window() {
+    let mut rows = steps("waiting");
+    let mut cp = Checkpoint::new(10).unwrap();
+    for proposal in [Proposal::Finish {}, Proposal::Plan { steps: vec![3] }] {
+        cp.begin_round().unwrap();
+        apply(&mut cp, proposal, &rows);
+    }
+    rows[0].state = "succeeded".into();
+    rows[0].evidence = "1. Paper\nDOI：https://doi.org/10.1234/paper".into();
+    for proposal in [Proposal::Finish {}, Proposal::Plan { steps: vec![3] }] {
+        cp.begin_round().unwrap();
+        apply(&mut cp, proposal, &rows);
+    }
+    assert_eq!(cp.status, DecisionStatus::Ready);
+    cp.supplement();
+    cp.begin_round().unwrap();
+    apply(&mut cp, Proposal::Plan { steps: vec![3] }, &rows);
+    assert_eq!(cp.status, DecisionStatus::Ready);
+    assert_eq!(cp.rounds, 5);
 }
 
 #[test]
@@ -74,7 +115,7 @@ fn a_clarification_is_bound_to_one_slot_and_survives_a_model_change() {
         question: question.into(),
     };
     cp.begin_round().unwrap();
-    cp.apply(clarification("准确率是百分数吗？"), &rows);
+    apply(&mut cp, clarification("准确率是百分数吗？"), &rows);
     cp.retry_model();
     assert_eq!(cp.status, DecisionStatus::NeedsClarification);
     assert!(cp.answer("   ").is_err());
@@ -85,7 +126,7 @@ fn a_clarification_is_bound_to_one_slot_and_survives_a_model_change() {
     assert!(cp.answer("重复提交").is_err());
     for question in ["单位是什么？", "请确认单位。"] {
         cp.begin_round().unwrap();
-        cp.apply(clarification(question), &rows);
+        apply(&mut cp, clarification(question), &rows);
     }
     assert_eq!(cp.status, DecisionStatus::NoProgress);
     assert!(cp.question.is_none());
@@ -97,7 +138,7 @@ fn only_bound_steps_can_be_approved_and_equivalent_requests_are_canonical() {
     let mut cp = Checkpoint::new(6).unwrap();
     for request in [vec![3, 99], vec![99, 3, 3]] {
         cp.begin_round().unwrap();
-        cp.apply(Proposal::Plan { steps: request }, &rows);
+        apply(&mut cp, Proposal::Plan { steps: request }, &rows);
     }
     assert!(cp.approved.is_empty());
     assert_eq!(cp.status, DecisionStatus::NoProgress);
@@ -117,7 +158,7 @@ fn budget_is_durable_and_permits_the_final_authorized_batch_to_finish() {
     assert!(Checkpoint::new(0).is_err());
     let mut cp = Checkpoint::new(1).unwrap();
     cp.begin_round().unwrap();
-    cp.apply(Proposal::Plan { steps: vec![1, 2] }, &rows);
+    apply(&mut cp, Proposal::Plan { steps: vec![1, 2] }, &rows);
     assert_eq!(cp.status, DecisionStatus::WaitingEvidence);
     assert_eq!(cp.approved, [1, 2]);
     let saved = serde_json::to_string(&cp).unwrap();
@@ -140,7 +181,7 @@ fn stale_replies_and_transport_errors_cannot_dispatch_or_restore_spent_rounds() 
     let mut cp = Checkpoint::new(3).unwrap();
     cp.begin_round().unwrap();
     cp.discard_stale();
-    cp.apply(Proposal::Plan { steps: vec![1, 2] }, &rows);
+    apply(&mut cp, Proposal::Plan { steps: vec![1, 2] }, &rows);
     assert!(cp.approved.is_empty());
     cp.begin_round().unwrap();
     cp.model_error("模型请求中断".into());
@@ -153,21 +194,42 @@ fn stale_replies_and_transport_errors_cannot_dispatch_or_restore_spent_rounds() 
 }
 
 #[test]
-fn decision_identity_ignores_poll_chatter_and_includes_real_receipts() {
+fn decision_identity_ignores_poll_chatter_and_includes_receipts_and_bound_artifacts() {
     let mut rows = steps("waiting");
-    let before = evidence_key(&rows);
+    let no_captures = BTreeMap::new();
+    let before = evidence_key(&rows, &no_captures);
     rows[1].state = "running".into();
     rows[1].evidence = "training...".into();
     rows[1].reason = "latest sample".into();
-    assert_eq!(evidence_key(&rows), before);
+    assert_eq!(evidence_key(&rows, &no_captures), before);
     rows.reverse();
-    assert_eq!(evidence_key(&rows), before);
+    assert_eq!(evidence_key(&rows, &no_captures), before);
     rows[1].state = "succeeded".into();
     rows[1].operation = Some("one".into());
-    let after = evidence_key(&rows);
+    let after = evidence_key(&rows, &no_captures);
     assert_ne!(after, before);
     rows[1].operation = Some("two".into());
-    assert_ne!(evidence_key(&rows), after);
+    let without_capture = evidence_key(&rows, &no_captures);
+    assert_ne!(without_capture, after);
+    let mut captures = BTreeMap::from([(
+        "two".into(),
+        BoundExperiment {
+            fingerprint: "recorded-workdir".into(),
+            capture: super::super::comparison::CapturedExperiment {
+                metrics_sha256: "a".repeat(64),
+                manifest_sha256: None,
+                manifest: None,
+                issue: Some("manifest_missing".into()),
+                split_evidence: None,
+                observed_samples: None,
+                prediction_evidence: None,
+            },
+        },
+    )]);
+    let with_capture = evidence_key(&rows, &captures);
+    assert_ne!(with_capture, without_capture);
+    captures.get_mut("two").unwrap().capture.metrics_sha256 = "b".repeat(64);
+    assert_ne!(evidence_key(&rows, &captures), with_capture);
 }
 
 #[test]
@@ -187,7 +249,7 @@ fn a_required_metric_must_be_numeric_on_each_bound_node_even_after_reopening() {
     let mut cp = Checkpoint::adopt(5, &rows).unwrap();
     cp.required_metrics = vec!["accuracy".into(), "F1".into()];
     cp.begin_round().unwrap();
-    cp.apply(Proposal::Finish {}, &rows);
+    apply(&mut cp, Proposal::Finish {}, &rows);
     assert_eq!(cp.status, DecisionStatus::Completed);
     let mut cp: Checkpoint = serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
     for wrong_column in [
@@ -208,7 +270,7 @@ fn a_required_metric_must_be_numeric_on_each_bound_node_even_after_reopening() {
     assert!(cp.detail.contains("步骤 3 · F1"));
     cp.begin_round().unwrap();
     assert!(cp.detail.contains("步骤 3 · F1"));
-    cp.apply(Proposal::Finish {}, &rows);
+    apply(&mut cp, Proposal::Finish {}, &rows);
     assert_ne!(cp.status, DecisionStatus::Completed);
     assert!(cp.detail.contains("F1"));
     // Pre-field checkpoint JSON retains the original collect-all-numeric-columns contract.

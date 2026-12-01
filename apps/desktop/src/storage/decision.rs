@@ -312,11 +312,12 @@ impl ChatStore {
                 ).map_err(db)?;
                 let requirements = super::control::requirements(&tx, &id)?;
                 let captures = super::artifacts::read(&tx,&id)?;
+                let evidence = evidence_key(&plan.steps, &captures);
                 tx.commit().map_err(db)?;
                 return Ok(Some(DecisionClaim {
                     requirements, captures,
                     id, goal: plan.goal, topic: plan.topic,
-                    evidence: evidence_key(&plan.steps), steps: plan.steps,
+                    evidence, steps: plan.steps,
                     state: view.checkpoint, selection: view.model, revision, token,
                 }));
             }
@@ -334,7 +335,6 @@ impl ChatStore {
         let revision = claim.revision;
         let token = claim.token.clone();
         let evidence = claim.evidence.clone();
-        let captures = claim.captures.clone();
         self.run(move |mut conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -352,11 +352,11 @@ impl ChatStore {
             }
             let mut view = read(&tx, &id)?.ok_or("研究决策缺失。")?;
             let plan = mixed::read_plan(&tx, &id)?.ok_or("研究计划缺失。")?;
-            let matches = evidence == evidence_key(&plan.steps)
-                && captures == super::artifacts::read(&tx, &id)?;
+            let captures = super::artifacts::read(&tx, &id)?;
+            let matches = evidence == evidence_key(&plan.steps, &captures);
             if matches {
                 match result {
-                    Ok(proposal) => view.checkpoint.apply(proposal, &plan.steps),
+                    Ok(proposal) => view.checkpoint.apply(proposal, &plan.steps, &evidence),
                     Err(error) => view.checkpoint.model_error(error),
                 }
             } else {

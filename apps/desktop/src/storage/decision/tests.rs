@@ -108,6 +108,32 @@ async fn only_committed_proposals_release_work_and_model_switch_revokes_the_old_
 }
 
 #[tokio::test]
+async fn alternating_stalled_proposals_stop_after_reopening_the_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    reserve(&store, Some((model("scripted"), 10))).await;
+    for (index, proposal) in [
+        Proposal::Finish {},
+        Proposal::Plan { steps: vec![3] },
+        Proposal::Finish {},
+        Proposal::Plan { steps: vec![3] },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reopened = ChatStore::new(dir.path().into());
+        let claim = reopened.decision_claim().await.unwrap().unwrap();
+        assert_eq!(claim.state.rounds, index as u32 + 1);
+        assert!(reopened.decision_apply(&claim, Ok(proposal)).await.unwrap());
+        assert!(reopened.mixed_pending().await.unwrap().is_empty());
+    }
+    let view = store.decision_view(ID.into()).await.unwrap().unwrap();
+    assert_eq!(view.checkpoint.status, DecisionStatus::NoProgress);
+    assert_eq!(view.checkpoint.rounds, 4);
+    assert!(store.decision_claim().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn local_model_runs_without_charging_and_switching_waits_for_the_already_authorized_branches()
 {
     let dir = tempfile::tempdir().unwrap();
