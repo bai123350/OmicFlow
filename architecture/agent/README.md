@@ -2,6 +2,8 @@
 
 从任务循环开始，可以沿着一次科研需求找到规划、执行、取证和交付各阶段的设计。当前对话从桌面的 `chat_send` 进入共享核心 `respond`，再由桌面适配器提供存储、研究工具、模型和服务器连接。[共享驱动](../../crates/kagent-core/src/agent/runtime.rs) · [桌面适配器](../../apps/desktop/src/agent/service.rs)
 
+[科研 Agent 与工具选型](research-tooling.md) 对照 WispStudy、wisp-science 和同类项目的 Agent、MCP 与 Skills 实现。
+
 | 设计目录 | 负责的问题 | 当前进度 |
 |---|---|---|
 | [settings/](settings/README.md) | 科研设置应该放在哪里，用户如何验证效果？ | 十个设置入口和另外十三个科研 Agent 的循环设计，以及在 Kagent 的实际操作。 |
@@ -16,4 +18,4 @@
 
 以“先为这个项目查文献，再汇总指定目录的实验指标”为例。未来的 Skill 可描述两个步骤各自的输入和完成条件。文献步骤在 Windows 本机使用内置检索或已配置的外部书目服务。计算步骤沿用远端主机预检、工作目录绑定、tmux 执行和回执核对。中途切换模型时，上下文应从已保存的任务状态恢复当前步骤与证据引用。若用户已为该项目保存“保留 DOI”的偏好，组装报告上下文时按项目范围读取。
 
-在工作台发送 `跨节点研究：graph neural networks；node-a /srv/a；node-b /srv/b`，可以用一条指令验证本机检索、两个远端实验目录和结果汇合。科研对话可按阅读意图选用内置技能，也支持显式使用技能与 PubMed 工具。各项目声明的其他 MCP 服务仍由工作台列出，通用服务调用属于后续设计。[项目指南](../../agent.md)
+在工作台发送 `跨节点研究：graph neural networks；node-a /srv/a；node-b /srv/b`，可以用一条指令验证本机检索、两个远端实验目录和结果汇合。普通科研对话也可让模型按需选择已启用的 PubMed、已挂载的 WispStudy 和适合的科研 Skill。选中后，宿主核对参数并保存题录或证据位置。[项目指南](../../agent.md) · [科研 MCP](mcp/README.md)

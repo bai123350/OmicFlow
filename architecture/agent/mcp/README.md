@@ -2,13 +2,36 @@
 
 桌面端通过 Streamable HTTP 连接 Anthropic 托管的 PubMed MCP。用户发送检索或摘要指令后，客户端执行 `initialize` 握手并按协商版本调用工具。检索使用 `search_articles`，按 PMID 获取记录使用 `get_article_metadata`。对话保留题名、PMID 和 PubMed 记录链接。仓库的 `.mcp.json` 提供同一服务的客户端配置。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed) · [客户端实现](../../../apps/desktop/src/research/pubmed.rs) · [MCP 配置](../../../.mcp.json)
 
-PubMed 默认启用。「设置 → MCP」提供独立开关，并列出当前项目 `.mcp.json` 声明的服务名。关闭 PubMed 后，新的科研请求会在连接前检查设置。下面的通用宿主设计用于后续接入任意项目服务。Crossref 书目检索和 SSH/tmux 实验继续使用各自的适配器。[项目清单读取](../../../apps/desktop/src/projects/extensions.rs) · [Crossref](../../../apps/desktop/src/research/crossref.rs)
+PubMed 默认启用。选好模型后，每个问题先把已挂载能力的名称和用途交给模型判断。若模型选中 PubMed，Rust 再次核对开关，检索词必须取自本轮问题，PMID 也必须由用户在本轮给出。执行后的题录或摘要进入第二轮，只由宿主提供编号、PMID 和 DOI。失败或零结果保存实际停止原因。同一请求的完成回执可直接重用。[对话选择](../../../apps/desktop/src/agent/service/automatic.rs) · [项目清单](../../../apps/desktop/src/projects/extensions.rs)
 
-## 通用宿主的角色与调用路径
+项目 `.mcp.json` 可直接挂载 `wisp-study`，指定库 ID。本机环境变量 `OMICFLOW_WISP_STUDY` 选择已安装的 CLI。模型选中且配置仍匹配时，宿主按需启动固定的 `mcp --read-only`，通过 stdio 核对库 ID，先查询全文后按需查询题录。论文 ID 和页码由宿主生成回执。设置与侧栏显示挂载就绪状态。Crossref 书目检索和 SSH/tmux 实验沿用各自的适配器。[WispStudy 实现](../../../apps/desktop/src/research/wisp_study.rs) · [配置示例](../../../apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
 
-Kagent 桌面端充当 MCP 宿主，每个已启用的文献服务有自己的客户端和稳定的服务标识。首版拟先用标准输入输出接入本机的只读文献索引。Windows 本机承担调研，Linux 计算步骤沿用现有按主机、目录和操作 ID 绑定的作业流程。[MCP 架构](https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture) · [桌面 Agent 服务入口](../../../apps/desktop/src/agent/service.rs)
+## 内置科研 MCP 目录
 
-1. **发现。** 首版协议目标为 `2026-07-28`。客户端主动调用 `server/discover`，从服务声明中选择支持的版本和能力，每次请求携带协议规定的元数据。服务仅支持其他版本时，在对话里标出该索引不兼容。客户端按声明分页读取 `tools/list` 或 `resources/list`，按服务标识区分同名条目。[版本兼容](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) · [服务发现](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
+wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务只提供一个 `search`，底层连接该来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
+
+| 服务 ID | 用途与上游 |
+|---|---|
+| `pubmed` | 生命科学和医学题录、摘要。[连接器](https://claude.com/marketplace/connectors/pubmed) |
+| `crossref` | 跨学科 DOI 出版题录。[Crossref REST](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) |
+| `open-library` | 学术图书、专著与版本题录。[Open Library 搜索 API](https://openlibrary.org/dev/docs/api/search) |
+| `arxiv` | 数学、物理、统计和计算机等方向的预印本。调用按上游要求串行限速。[arXiv API](https://info.arxiv.org/help/api/user-manual.html) · [速率条款](https://info.arxiv.org/help/api/tou.html#rate-limits) |
+| `openalex` | 跨学科学术作品发现。[OpenAlex 搜索](https://help.openalex.org/api/searching/) · [匿名访问](https://help.openalex.org/api/authentication/) |
+| `doaj` | 开放获取期刊的文章题录。[DOAJ API](https://doaj.org/docs/api/) |
+| `datacite` | 带 DOI 的数据集、软件和研究产物。[DataCite REST](https://support.datacite.org/docs/rest-api) |
+| `zenodo` | 开放研究仓储中的数据、软件和提交记录。[Zenodo Records](https://developers.zenodo.org/#records) |
+| `figshare` | 已公开的科研数据与图表记录。[Figshare API](https://docs.figshare.com/v2/) |
+| `dryad` | 专门的数据集仓储。[Dryad 搜索](https://github.com/datadryad/dryad-app/blob/main/documentation/apis/search.md) |
+| `nasa-ntrs` | NASA 公开技术报告和科研会议文献。[NASA NTRS OpenAPI](https://ntrs.nasa.gov/api/openapi/) |
+| `loc-archives` | 美国国会图书馆的历史地图、照片和手稿目录。[Library of Congress API](https://www.loc.gov/apis/json-and-yaml/requests/parameters/) |
+
+启动对话时只提供启用服务的名称和用途。模型选择 `source_search` 后，宿主核对所选服务仍启用、检索词来自当前问题，再启动具体的 stdio 服务。模型收到最多五条编号后的目录元数据。回执保存来源、记录标识和可信链接。内置 MCP 可用 `OmicFlow.exe --mcp-source arxiv` 作为外部 MCP 客户端的 stdio 命令，选项值使用表中的本机服务 ID。PubMed 仍使用原上游地址。[目录代码](../../../apps/desktop/src/research/sources.rs) · [选择与回执](../../../apps/desktop/src/agent/service/automatic.rs)
+
+## 后续通用宿主的调用路径
+
+Kagent 桌面端充当 MCP 宿主，按稳定服务标识发现和调用各文献服务。当前 PubMed 与 WispStudy 使用固定的科研工具合同。后续可按以下约定扩展逐服务授权、目录发现和资源读取。Windows 本机承担调研，Linux 计算步骤沿用现有作业流程。[接入选型](../research-tooling.md#mcp-选型) · [桌面 Agent 服务入口](../../../apps/desktop/src/agent/service.rs)
+
+1. **发现。** WispStudy 试点用 `initialize` 协商兼容版本。支持 `2026-07-28` 的服务可使用 `server/discover`，从服务声明选择支持的版本和能力，并在请求中携带协议规定的元数据。客户端按服务声明分页读取 `tools/list` 或 `resources/list`，按服务标识区分同名条目。没有兼容版本时给出诊断。[WispStudy 握手](https://github.com/xuzhougeng/WispStudy/blob/9c53597e8541bb7628104900aa37f331732205d0/crates/core/src/mcp.rs#L9-L54) · [服务发现](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
 2. **检索。** 用户选用某个索引后，宿主将当前调研步骤绑定到服务和工具。Rust 检查工具是否属于该步骤允许的只读操作，并依照 `inputSchema` 校验查询参数，再调用 `tools/call`。如果服务支持资源读取，用户选择该服务列出的资料时，客户端向同一来源发送 `resources/read` 并传入条目 URI。工具目录和资料内容都带来源标记。[工具协议](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) · [资源协议](https://modelcontextprotocol.io/specification/2026-07-28/server/resources)
 3. **返回证据。** 对话显示服务名、题名、标识符（有 DOI 时显示 DOI）和读取时间。任务记录关联服务标识、工具名或资源 URI、任务步骤及调用结果。交给模型的是当前步骤需要的引文或摘要。后续查询“任务结果”读取已保存的来源记录。[上下文设计](../context/) · [记忆设计](../memory/)
 4. **中断与恢复。** 只读检索可在限定次数内重试，重新连接后刷新能力目录。服务返回工具执行错误时，保存错误类别和所属步骤。将来接入有副作用的操作时，发送后失去响应会使该步骤进入待核对状态，由操作编号或外部回执确认执行结果。[现有操作引用与回执](../../../crates/kagent-core/src/agent/execution.rs)

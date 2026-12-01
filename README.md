@@ -20,6 +20,10 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 
 0.10.0 默认向 Agent 提供「论文精读」「方法审读」和「论文对读」。选好模型后，在对话中说明阅读目的并粘贴原文，Agent 会使用相应技能。在「设置 → Skills」可逐项关闭或重新启用。PubMed 有独立的「设置 → MCP」开关，默认开启。发送 `PubMed检索：forecasting accuracy` 或 `PubMed摘要：33241247` 即可联网检索，无需配置模型。[Windows 操作示例](apps/desktop/WINDOWS.md#通过-pubmed-找论文并审读)
 
+在侧栏 Skills 选择「论文筛选」，用独占一行的 `---` 分隔筛选标准和一篇论文的摘要或原文。工作台给出纳入、排除或待核实的建议，并核对引文出现在所给论文材料中。[筛选示例](apps/desktop/WINDOWS.md#通过-pubmed-找论文并审读)
+
+选好模型后，可在普通对话中直接请求查论文、预印本、数据集或技术报告。默认启用 12 项只读科研 MCP，可在「设置 → MCP」单独开关。项目挂载的 WispStudy 和已启用的科研 Skill 也可由模型选用。回执列出实际取得的来源。[科研 MCP 目录](apps/desktop/WINDOWS.md#默认科研-mcp) · [挂载 WispStudy](apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
+
 MCP 设置页展示当前项目 `.mcp.json` 的服务名。0.11.0 在 Skills 设置页和侧栏清单中展示项目技能的名称、用途、相对路径和配置问题。修改 `SKILL.md` 的用途说明后，手动刷新或等待自动检查即可看到更新。内置服务和技能的启用状态保存于本机，对各项目生效。「设置 → 模型与服务」可重新读取已配置服务的模型目录。[项目技能示例](apps/desktop/WINDOWS.md#查看项目技能)
 
 「设置 → 软件更新」可查看当前版本。已接入发布通道的构建支持检查新版、查看更新说明、下载验签并手动安装。源码构建会显示发布通道的实际配置状态。[桌面发布与签名更新](apps/desktop/UPDATES.md)
