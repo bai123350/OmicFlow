@@ -196,7 +196,9 @@
     const issue = group?.error;
     for (const name of group?.names || []) {
       const item = node("div",name,"library-item");
-      body.append(isMcp ? item : window.KagentExtensions.projectSkillRow(item, name, group.details?.get(name)));
+      body.append(isMcp
+        ? window.KagentExtensions.projectMcpRow(item, name, group)
+        : window.KagentExtensions.projectSkillRow(item, name, group.details?.get(name)));
     }
     if (issue) body.append(node("p",issue,"library-summary"));
     else if (!group?.names) body.append(node("p","正在读取项目目录…"));

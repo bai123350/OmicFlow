@@ -2,10 +2,12 @@ mod crossref;
 pub(crate) mod doi;
 pub(crate) mod extensions;
 pub(crate) mod local;
+mod mcp_stdio;
 pub(crate) mod paper_skills;
 pub(crate) mod preferences;
 pub(crate) mod pubmed;
 pub(crate) mod review;
+pub(crate) mod wisp_study;
 
 /// A mixed research plan requires a verifiable bibliography for its join step.
 pub(crate) async fn plan_bibliography(

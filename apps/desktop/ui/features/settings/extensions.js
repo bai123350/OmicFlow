@@ -57,6 +57,19 @@
     return row;
   }
 
+  function projectMcpRow(row, name, group) {
+    row.textContent = name;
+    if (name === "wisp-study" && typeof group?.wispMounted === "boolean") {
+      const status = document.createElement("small");
+      status.className = "library-summary";
+      status.textContent = group.wispMounted
+        ? "WispStudy 本地文献库可按需调用"
+        : group.wispError || "WispStudy 已声明，挂载尚未就绪";
+      row.append(" · ", status);
+    }
+    return row;
+  }
+
   function renderGroup(kind) {
     const group = current?.[kind];
     const error = get("extensions-" + kind + "-error");
@@ -66,8 +79,7 @@
     const entries = (group?.names || []).map(name => {
       const item = document.createElement("li");
       if (kind === "skills") return projectSkillRow(item, name, group.details?.get(name));
-      item.textContent = name;
-      return item;
+      return projectMcpRow(item, name, group);
     });
     if (group?.names && !entries.length) {
       const empty = document.createElement("li");
@@ -179,6 +191,9 @@
       const issue = result[kind + "_error"];
       const names = issue ? previous.names : result[kind];
       const error = issue && previous.names ? issue + " 显示上次成功读取的清单。" : issue;
+      const wispMounted = kind === "mcp" && !issue && typeof result.wisp_mounted === "boolean"
+        ? result.wisp_mounted : null;
+      const wispError = kind === "mcp" && !issue ? result.wisp_error ?? null : null;
       let details = previous.details;
       if (kind === "skills" && !issue) {
         const source = Array.isArray(result.skill_details)
@@ -189,10 +204,11 @@
           if (source?.has(name)) details.set(name, source.get(name));
         }
       }
-      if (error === previous.error && names?.length === previous.names?.length &&
+      if (error === previous.error && wispMounted === previous.wispMounted && wispError === previous.wispError &&
+          names?.length === previous.names?.length &&
           (!names || names.every((name, i) => name === previous.names[i] &&
             sameSkillDetail(details?.get(name), previous.details?.get(name))))) continue;
-      target[kind] = {names, error, details};
+      target[kind] = {names, error, details, wispMounted, wispError};
       changed = true;
     }
     target.checkedAt = new Date();
@@ -260,6 +276,6 @@
       if (automatic) refresh();
     }
   });
-  window.KagentExtensions = {refresh, readPreferences, projectSkillRow};
+  window.KagentExtensions = {refresh, readPreferences, projectSkillRow, projectMcpRow};
   readPreferences();
 })();

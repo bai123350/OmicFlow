@@ -996,7 +996,22 @@ async function checkSidebar() {
   check(body.textContent.includes("paper-review") && !body.textContent.includes(window.extensions.mcp_error),
     "independent skill discovery stays available after an MCP read failure");
   close();
+  const settingsMcp = select("#extensions-mcp-list");
+  window.extensions = {
+    ...oldInventory, mcp:["lab-index", "wisp-study"],
+    wisp_mounted:false, wisp_error:"请设置 WispStudy CLI 路径。",
+  };
+  await open("mcp");
+  check([body, settingsMcp].every(area => area.textContent.includes(window.extensions.wisp_error)),
+    "both MCP views explain why the configured WispStudy mount is unavailable");
+  window.extensions = {...window.extensions, wisp_mounted:true, wisp_error:null};
+  await window.KagentExtensions.refresh();
+  check([body, settingsMcp].every(area => area.textContent.includes("WispStudy 本地文献库可按需调用") &&
+    !area.textContent.includes("请设置 WispStudy CLI 路径")),
+    "a status-only refresh makes the same mount ready in both MCP views");
+  close();
   window.extensions = oldInventory;
+  await window.KagentExtensions.refresh();
   const draft = select("#chat-question");
   draft.value = "接着核对实验";
   draft.dispatchEvent(new Event("input", {bubbles:true}));

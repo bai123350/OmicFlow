@@ -5,7 +5,7 @@ use crate::{
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
-        pubmed,
+        pubmed, wisp_study,
     },
     servers::local_console::Source,
 };
@@ -20,17 +20,23 @@ const MAX_SOURCE_TEXT: usize = 1400;
 #[derive(Default)]
 pub(super) struct Catalog {
     pubmed: bool,
+    wisp_study: Option<wisp_study::Mount>,
     builtin: Vec<&'static BuiltinSkill>,
     project: Vec<ResearchSkill>,
 }
 
 impl Catalog {
     pub(super) async fn load(project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
+        let path = project.map(str::to_owned);
+        let mount = tauri::async_runtime::spawn_blocking(move || {
+            wisp_study::Mount::for_project(path.as_deref())
+        });
         let project = extensions::project_research_skills(project)
             .await
             .unwrap_or_default();
         Self {
             pubmed: preferences.enabled("pubmed"),
+            wisp_study: mount.await.ok().and_then(Result::ok).flatten(),
             builtin: AUTOMATIC_SKILLS
                 .iter()
                 .filter(|skill| preferences.enabled(skill.name))
@@ -45,6 +51,10 @@ impl Catalog {
                 json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录。参数 query。"}),
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
+        }
+        if self.wisp_study.is_some() {
+            entries.push(json!({"type":"mcp","name":"wisp_study_search",
+                "description":"在本项目绑定的 WispStudy 文献库查全文命中及页码。无全文命中时查题录。参数 query。"}));
         }
         for skill in &self.builtin {
             entries.push(
@@ -105,6 +115,14 @@ impl Catalog {
                 }
                 Ok(Call::PubmedAbstract(pmid))
             }
+            ResearchTool::WispStudySearch { query } => {
+                let mount = self
+                    .wisp_study
+                    .as_ref()
+                    .ok_or("当前项目没有挂载 WispStudy MCP。")?;
+                validate_query(query, question)?;
+                Ok(Call::WispStudy(mount, query.trim()))
+            }
             _ => Err("模型选择的 PubMed MCP 未开启。".into()),
         }
     }
@@ -138,6 +156,7 @@ fn valid_pmid(pmid: &str, question: &str) -> bool {
 enum Call<'a> {
     PubmedSearch(&'a str),
     PubmedAbstract(&'a str),
+    WispStudy(&'a wisp_study::Mount, &'a str),
 }
 
 impl Call<'_> {
@@ -145,6 +164,7 @@ impl Call<'_> {
         match self {
             Self::PubmedSearch(_) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
+            Self::WispStudy(..) => "WispStudy MCP · 查文献库",
         }
     }
 
@@ -156,6 +176,24 @@ impl Call<'_> {
             Self::PubmedAbstract(pmid) => pubmed::abstract_evidence(pmid)
                 .await
                 .map(|row| vec![Evidence::from(row)]),
+            Self::WispStudy(mount, query) => mount.search(query).await.map(|rows| {
+                rows.into_iter()
+                    .map(|row| Evidence {
+                        locator: match row.page {
+                            Some(page) => format!("WispStudy · {} · 第 {page} 页", row.id),
+                            None => format!("WispStudy · {}", row.id),
+                        },
+                        level: if row.text.is_some() {
+                            "全文节选"
+                        } else {
+                            "题录"
+                        },
+                        title: row.title,
+                        text: row.text,
+                        urls: Vec::new(),
+                    })
+                    .collect()
+            }),
         }
     }
 }
@@ -332,6 +370,17 @@ pub(super) async fn execute(
         .as_ref()
         .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
         .transpose()?;
+    if let Some(Call::WispStudy(mount, _)) = &call {
+        let project = agent.console.project.map(str::to_owned);
+        let current = tauri::async_runtime::spawn_blocking(move || {
+            wisp_study::Mount::for_project(project.as_deref())
+        })
+        .await
+        .map_err(|_| "读取 WispStudy MCP 配置时中断。")??;
+        if current.as_ref() != Some(*mount) {
+            return Err("项目的 WispStudy 挂载已更新，请重新发送。".into());
+        }
+    }
     let skill = match skill {
         Some(name) => Some(
             catalog

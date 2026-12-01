@@ -1,5 +1,6 @@
 use crate::models::CredentialSnapshot;
-use serde::{de::IgnoredAny, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
@@ -9,6 +10,8 @@ use std::{
 
 mod skill_metadata;
 use skill_metadata::SkillDetails;
+#[cfg(test)]
+mod mcp_mount_tests;
 
 const MAX_ENTRIES: usize = 512;
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -27,6 +30,8 @@ pub(crate) struct Extensions {
     mcp: Vec<String>,
     builtin_skills: Vec<&'static crate::research::paper_skills::BuiltinSkill>,
     pubmed_url: Option<&'static str>,
+    wisp_mounted: bool,
+    wisp_error: Option<String>,
     skills_error: Option<String>,
     mcp_error: Option<String>,
 }
@@ -128,7 +133,7 @@ fn project_skills(
 #[derive(Deserialize)]
 struct McpFile {
     #[serde(rename = "mcpServers", default)]
-    servers: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
+    servers: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 fn open_regular(path: &Path, initial: &fs::Metadata, label: &str) -> Result<fs::File, String> {
@@ -171,10 +176,10 @@ fn open_regular(path: &Path, initial: &fs::Metadata, label: &str) -> Result<fs::
     Ok(file)
 }
 
-fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
+fn mcp_file(root: &Path) -> Result<Option<McpFile>, String> {
     let path = root.join(".mcp.json");
     let Some(initial) = metadata(&path)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let file = open_regular(&path, &initial, ".mcp.json")?;
     let mut bytes = Vec::new();
@@ -194,11 +199,55 @@ fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String
     if config.servers.len() > MAX_ENTRIES {
         return Err(format!(".mcp.json 包含超过 {MAX_ENTRIES} 个服务。"));
     }
+    Ok(Some(config))
+}
+
+fn mcp_names(root: &Path, credentials: &CredentialSnapshot) -> Result<Vec<String>, String> {
+    let Some(config) = mcp_file(root)? else {
+        return Ok(Vec::new());
+    };
     Ok(config
         .servers
         .into_keys()
         .filter(|name| displayable(name, credentials))
         .collect())
+}
+
+pub(crate) fn wisp_study_library(project: Option<&str>) -> Result<Option<String>, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Transport {
+        Stdio,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WispStudy {
+        #[serde(rename = "type")]
+        _transport: Transport,
+        library: String,
+    }
+
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let root = project_root(project)?;
+    let _root = guard_directory(root)?;
+    let Some(mut config) = mcp_file(root)? else {
+        return Ok(None);
+    };
+    let Some(server) = config.servers.remove("wisp-study") else {
+        return Ok(None);
+    };
+    let settings: WispStudy = serde_json::from_value(Value::Object(server.into_iter().collect()))
+        .map_err(|_| "WispStudy 挂载需要 type 为 stdio，并填写 library。")?;
+    let library = &settings.library;
+    if !library.strip_prefix("L-").is_some_and(|id| {
+        (1..=80).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) || CredentialSnapshot::read().contains_key(library)
+    {
+        return Err("请输入 WispStudy 返回的文献库 ID。".into());
+    }
+    Ok(Some(settings.library))
 }
 
 pub(crate) async fn project_research_skills(
@@ -287,6 +336,19 @@ fn discover(project: Option<&str>) -> Result<Extensions, String> {
         Ok(names) => found.mcp = names,
         Err(error) => found.mcp_error = Some(error),
     }
+    if found.mcp.iter().any(|name| name == "wisp-study") {
+        match crate::research::wisp_study::Mount::for_project(Some(project)) {
+            Ok(Some(_)) => found.wisp_mounted = true,
+            Ok(None) => {
+                found.wisp_error =
+                    Some("请将 OMICFLOW_WISP_STUDY 设置为本机 WispStudy CLI 的绝对路径。".into());
+            }
+            Err(_) => {
+                found.wisp_error =
+                    Some("请检查本机 WispStudy CLI 路径及 .mcp.json 的 stdio 文献库配置。".into());
+            }
+        }
+    }
     Ok(found)
 }
 
@@ -301,6 +363,20 @@ pub(crate) async fn project_extensions(project_path: Option<String>) -> Result<E
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn invalid_wisp_mount_is_reported_without_revealing_configuration() {
+        let root = tempdir().unwrap();
+        fs::write(
+            root.path().join(".mcp.json"),
+            r#"{"mcpServers":{"wisp-study":{"command":"private command"}}}"#,
+        )
+        .unwrap();
+        let found = discover(root.path().to_str()).unwrap();
+        assert_eq!(found.mcp, ["wisp-study"]);
+        assert!(!found.wisp_mounted && found.wisp_error.is_some());
+        assert!(!serde_json::to_string(&found).unwrap().contains("private"));
+    }
 
     #[tokio::test]
     async fn research_skill_catalog_only_offers_opted_in_metadata_and_loads_one_body() {
