@@ -10,6 +10,7 @@
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const pending = new Set();
   const states = {running:"执行中", succeeded:"完成", failed:"失败"};
+  const prompts = {powershell:"PS>", research:"[科研工具]", model:"[模型]", local:"[本机]"};
   let view;
 
   function setStatus(value) {
@@ -31,7 +32,7 @@
     const summary = document.createElement("summary");
     const command = document.createElement("code");
     command.className = "local-operation-command";
-    const prompt = entry.source === "powershell" ? "PS>" : "[科研工具]";
+    const prompt = prompts[entry.source] || "[操作]";
     command.textContent = command.title = `${prompt} ${entry.command}`;
     const state = document.createElement("span");
     state.className = "local-operation-state";
@@ -113,8 +114,17 @@
 
   function leave() {
     clearTimeout(view?.timer);
+    cancelAnimationFrame(view?.refreshFrame);
     view = null;
   }
+  document.addEventListener("kagent:console-updated", () => {
+    const context = view;
+    if (!context || context.refreshFrame) return;
+    context.refreshFrame = requestAnimationFrame(() => {
+      context.refreshFrame = 0;
+      refresh(context);
+    });
+  });
   pwd.addEventListener("click", () => run("location"));
   list.addEventListener("click", () => run("list"));
   document.addEventListener("kagent:workspace-left", leave);

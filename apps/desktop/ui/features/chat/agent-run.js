@@ -8,87 +8,202 @@
     model_error:"整理结果失败",
   };
   const outcomes = {succeeded:"已返回结果", no_results:"未找到匹配资料", failed:"检索失败"};
+  const states = {running:"运行中", succeeded:"已完成", failed:"失败", interrupted:"状态待确认"};
+  const subscriptions = new Map();
   let active;
-  let subscribed = false;
-  let listening;
 
-  function step(label, state, result) {
-    const line = document.createElement("p");
-    line.className = "agent-run-step";
-    line.dataset.state = state;
-    const title = document.createElement("span");
-    title.textContent = label;
-    line.append(title);
-    if (result) {
-      const status = document.createElement("span");
-      status.className = "agent-run-result";
-      status.textContent = result;
-      line.append(status);
-    }
-    return line;
+  function element(tag, className, text = "") {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
   }
-  function showProgress(...steps) {
-    let panel = active.row.querySelector(".agent-run-progress");
-    if (!panel) {
-      panel = document.createElement("div");
-      panel.className = "agent-run-progress";
-      panel.setAttribute("role", "status");
-      active.row.append(panel);
-    }
-    panel.replaceChildren(...steps);
+
+  function group(live) {
+    const panel = element("details", live ? "agent-run-progress" : "agent-run-receipt");
+    panel.open = true;
+    const summary = element("summary", "agent-trace-summary");
+    const title = element("span", "agent-trace-title", live ? "正在执行" : "执行记录");
+    const time = element("span", "agent-trace-time");
+    const list = element("div", "agent-trace-steps");
+    const message = element("p", "agent-trace-message");
+    message.hidden = true;
+    summary.append(title, time);
+    panel.append(summary, list, message);
+    return {panel, title, time, list, message, rows:new Map()};
   }
-  function progress({payload}) {
-    if (!active || payload?.request_id !== active.id) return;
-    const log = active.row.parentElement;
-    const following = log && log.scrollTop + log.clientHeight >= log.scrollHeight - 2;
-    if (payload.phase === "searching") {
-      active.tool = payload.tool || "检索资料";
-      showProgress(payload.tool ? step(active.tool, "running", "检索中") : step("正在检索资料", "running"));
-    } else if (payload.phase === "thinking") {
-      if (active.tool) {
-        showProgress(step(active.tool, "succeeded", "已返回"), step("正在整理结果", "running"));
-      } else {
-        showProgress(step("正在分析请求", "running"));
+
+  function showTime(view, milliseconds) {
+    if (!Number.isFinite(milliseconds)) return;
+    const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+    const duration = seconds < 60 ? seconds + " 秒" :
+      Math.floor(seconds / 60) + " 分 " + String(seconds % 60).padStart(2, "0") + " 秒";
+    const text = "用时 " + duration;
+    if (view.time.textContent !== text) view.time.textContent = text;
+  }
+
+  function note(view, message) {
+    view.message.hidden = !message;
+    if (view.message.textContent !== message) view.message.textContent = message;
+  }
+
+  function renderSteps(view, steps, live) {
+    const ids = new Set();
+    for (const entry of steps) {
+      if (entry.id == null || !entry.label || !Object.hasOwn(states, entry.state)) continue;
+      const id = String(entry.id);
+      ids.add(id);
+      let row = view.rows.get(id);
+      if (!row) {
+        const details = element("details", "agent-trace-step");
+        details.dataset.stepId = id;
+        details.open = live && entry.state === "running";
+        const summary = element("summary", "agent-trace-action");
+        const label = element("span", "agent-trace-label");
+        const status = element("span", "agent-trace-state");
+        const output = element("pre", "agent-trace-output");
+        summary.append(label, status);
+        details.append(summary, output);
+        view.list.append(details);
+        row = {details, label, status, output};
+        view.rows.set(id, row);
       }
+      row.details.dataset.state = entry.state;
+      if (row.label.textContent !== entry.label) row.label.textContent = entry.label;
+      const status = entry.result || states[entry.state];
+      if (row.status.textContent !== status) row.status.textContent = status;
+      const output = entry.output || (entry.state === "running" ? "等待输出…" : "此步骤没有附加输出。");
+      if (row.output.textContent !== output) row.output.textContent = output;
     }
+    for (const [id, row] of view.rows) {
+      if (ids.has(id)) continue;
+      row.details.remove();
+      view.rows.delete(id);
+    }
+  }
+
+  function update(view, steps, live) {
+    const log = view.panel.closest("#chat-log");
+    const following = log && log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
+    renderSteps(view, steps, live);
     if (following) log.scrollTop = log.scrollHeight;
   }
-  function listen() {
-    if (!listening) {
-      listening = window.__TAURI__.event.listen("agent-run-progress", progress).then(() => {
-        subscribed = true;
-      }).catch(() => {
-        listening = null;
-        if (active) {
-          showProgress(step("实时进度暂不可用", "stopped"));
-        }
-      });
+
+  function traceEvent({payload}) {
+    if (!active?.id || payload?.request_id !== active.id || !Array.isArray(payload.steps)) return;
+    if (active.trace && payload.elapsed_ms < active.trace.elapsed_ms) return;
+    active.trace = payload;
+    if (Number.isFinite(payload.elapsed_ms)) {
+      active.started = Math.min(active.started, performance.now() - payload.elapsed_ms);
+      showTime(active.view, performance.now() - active.started);
     }
-    return listening;
+    update(active.view, payload.steps, true);
+    note(active.view, payload.omitted_steps ? "较早的步骤已省略" : "");
+    document.dispatchEvent(new Event("kagent:console-updated"));
   }
+
+  function progressEvent({payload}) {
+    if (!active?.id || active.trace || payload?.request_id !== active.id) return;
+    const view = active.view;
+    if (payload.phase === "searching") {
+      active.tool = payload.tool || "正在检索资料";
+      active.progressSteps = [{id:"search", label:active.tool, state:"running", result:"检索中"}];
+      update(view, active.progressSteps, true);
+      note(view, "");
+    } else if (payload.phase === "thinking") {
+      if (active.tool) {
+        active.progressSteps = [{id:"search", label:active.tool, state:"succeeded", result:"已返回"}];
+        update(view, active.progressSteps, true);
+      }
+      note(view, active.tool ? "正在整理结果" : "正在分析请求");
+    }
+  }
+
+  function subscribe(name, callback) {
+    let pending = subscriptions.get(name);
+    if (pending === true) return null;
+    if (!pending) {
+      pending = window.__TAURI__.event.listen(name, callback).then(() => {
+        subscriptions.set(name, true);
+      }).catch(() => {
+        subscriptions.delete(name);
+        if (active && !active.trace) note(active.view, "实时进度暂不可用");
+      });
+      subscriptions.set(name, pending);
+    }
+    return pending;
+  }
+  function listen() {
+    const pending = [subscribe("agent-run-trace", traceEvent), subscribe("agent-run-progress", progressEvent)].filter(Boolean);
+    return pending.length ? Promise.all(pending) : null;
+  }
+
+  function legacySteps(turn) {
+    const tool = turn.research_tool;
+    if (tool?.label && Object.hasOwn(outcomes, tool.status)) {
+      return [{id:"search", label:tool.label, state:tool.status === "failed" ? "failed" : "succeeded",
+        result:outcomes[tool.status], output:turn.answer}];
+    }
+    if (turn.mode === "model") {
+      return [{id:"model", label:"模型回复", state:turn.agent_run?.stop_reason === "model_error" ? "failed" : "succeeded",
+        output:turn.answer}];
+    }
+    return [];
+  }
+
   listen();
   window.KagentRun = {
-    begin(id, row) {
-      active = {id, row};
-      // Subscribe before issuing the native command so the first phase is visible.
-      return subscribed ? null : listen();
+    start(row) {
+      const view = group(true);
+      row.append(view.panel);
+      note(view, "正在发送请求…");
+      const started = performance.now();
+      showTime(view, 0);
+      active = {view, started, id:null, trace:null, tool:null, progressSteps:[]};
+      active.timer = setInterval(() => showTime(view, performance.now() - active.started), 1000);
     },
-    end() { active = null; },
-    receipt(run, tool) {
-      const steps = [];
-      const result = tool?.label && Object.hasOwn(outcomes, tool.status) ? outcomes[tool.status] : null;
-      if (result) steps.push(step(tool.label, tool.status, result));
-      const reason = run?.stop_reason;
-      const toolErrorShown = result && tool.status === "failed" && reason === "tool_error";
-      if (Object.hasOwn(interruptions, reason) && !toolErrorShown) {
-        const failed = reason === "tool_error" || reason === "model_error";
-        steps.push(step(interruptions[reason], failed ? "failed" : "stopped"));
+    begin(id) {
+      active.id = id;
+      return listen();
+    },
+    end() {
+      if (active) clearInterval(active.timer);
+      active = null;
+    },
+    fail(reason) {
+      if (!active) return;
+      const {view, trace, started} = active;
+      view.panel.className = "agent-run-receipt";
+      view.title.textContent = "执行中断";
+      const steps = (trace?.steps || active.progressSteps).map(step => step.state === "running" ?
+        {...step, state:"interrupted", result:states.interrupted} : step);
+      const message = String(reason);
+      let error = steps.findLast(step => step.state === "failed" && step.output?.includes(message));
+      if (!error) {
+        error = {id:"send-error", label:"请求失败", state:"failed", output:message};
+        steps.push(error);
       }
-      if (!steps.length) return null;
-      const panel = document.createElement("div");
-      panel.className = "agent-run-receipt";
-      panel.append(...steps);
-      return panel;
+      update(view, steps, false);
+      view.rows.get(String(error.id)).details.open = true;
+      showTime(view, performance.now() - started);
+      note(view, "");
+    },
+    receipt(turn, finishLive = false) {
+      const live = finishLive && active;
+      const trace = turn.execution_trace || live?.trace;
+      if (turn.mode === "replay" && !trace?.steps?.length) return null;
+      const steps = trace?.steps?.length ? trace.steps : legacySteps(turn);
+      const reason = interruptions[turn.agent_run?.stop_reason];
+      if (!steps.length && !reason) return null;
+      const view = live ? live.view : group(false);
+      view.panel.className = "agent-run-receipt";
+      view.title.textContent = "执行记录";
+      update(view, steps, false);
+      const duplicateError = turn.agent_run?.stop_reason === "tool_error" && steps.some(step => step.state === "failed");
+      const notes = [trace?.omitted_steps && "较早的步骤已省略", !duplicateError && reason].filter(Boolean);
+      note(view, notes.join(" · "));
+      showTime(view, trace?.elapsed_ms ?? (live ? performance.now() - live.started : undefined));
+      return view.panel;
     },
   };
 })();

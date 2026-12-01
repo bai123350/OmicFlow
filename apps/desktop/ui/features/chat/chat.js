@@ -50,6 +50,8 @@
   const drafts = new Map();
   let composing = false;
   let draftRequest;
+  let failedAttempt;
+  const renderedTurns = new WeakMap();
   let turnsByRequest = new Map();
   let receipts = [];
   let jobsTimer;
@@ -341,10 +343,10 @@
     return body;
   }
 
-  function renderTurn(turn) {
+  function renderTurn(turn, finishLive = false) {
     const row = turnNode(turn.user);
     const hasVerifiedSources = Array.isArray(turn.source_urls) && turn.source_urls.length > 0;
-    const replay = turn.mode === "replay" && turn.action === "literature_search";
+    const replay = turn.mode === "replay";
     const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
     const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
@@ -354,7 +356,7 @@
       ? literatureAnswer(turn.answer, verified, null, pubmed || researchSources)
       : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "OmicFlow"));
-    const activity = replay ? null : runView.receipt(turn.agent_run, turn.research_tool);
+    const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
     row.append(body);
     const plan = turn.mode === "research_plan" && turn.request_id;
@@ -380,7 +382,24 @@
       meta.append(sources);
     }
     if (meta.hasChildNodes()) row.append(meta);
+    renderedTurns.set(row, JSON.stringify(turn));
     return row;
+  }
+
+  // A history refresh immediately follows a successful reply. Reuse the same
+  // turn when its saved data matches, including its disclosure and focus state.
+  function renderHistory(turns) {
+    const existing = new Map();
+    for (const row of log.children) {
+      const key = renderedTurns.get(row);
+      if (!key) continue;
+      if (!existing.has(key)) existing.set(key, []);
+      existing.get(key).push(row);
+    }
+    const rows = turns.map(turn => existing.get(JSON.stringify(turn))?.shift() || renderTurn(turn));
+    if (log.children.length !== rows.length + 1 || rows.some((row, i) => log.children[i + 1] !== row)) {
+      log.replaceChildren(empty, ...rows);
+    }
   }
 
   async function loadHistory() {
@@ -390,14 +409,15 @@
     controls();
     try {
       const turns = await invoke("chat_history");
+      const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest = new Map(turns.map(turn => [turn.request_id, turn.user]));
       historyFailed = false;
-      log.replaceChildren(empty, ...turns.map(renderTurn));
+      renderHistory(turns);
       empty.hidden = turns.length > 0;
       renderReceipts();
       reload.hidden = true;
       showError();
-      log.scrollTop = log.scrollHeight;
+      if (following) log.scrollTop = log.scrollHeight;
       document.dispatchEvent(new Event("kagent:history-updated"));
     } catch (reason) {
       historyFailed = true;
@@ -752,7 +772,10 @@
     showError();
     empty.hidden = true;
     const pending = turnNode(draft);
+    failedAttempt?.remove();
+    failedAttempt = null;
     log.append(pending);
+    runView.start(pending);
     log.scrollTop = log.scrollHeight;
     try {
       const modelSelection = selectedModel ?? {provider:"local", model:null};
@@ -772,21 +795,24 @@
       if (draftRequest?.question !== draft || draftRequest.maxIterations !== maxIterations || changedScope) {
         draftRequest = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }
-      const subscription = runView.begin(draftRequest.requestId, pending);
+      const subscription = runView.begin(draftRequest.requestId);
       if (subscription) await subscription;
       const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath, sessionId:activeSession});
+      const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
       draftRequest = undefined;
-      pending.replaceWith(renderTurn(turn));
+      pending.replaceWith(renderTurn(turn, true));
       clear.hidden = false;
       question.value = "";
       reviewLimit.value = "";
       document.dispatchEvent(new Event("kagent:history-updated"));
       if (turn.action === "job_report") document.dispatchEvent(new Event("kagent:task-receipt"));
       refreshJobs();
-      log.scrollTop = log.scrollHeight;
+      if (following) log.scrollTop = log.scrollHeight;
     } catch (reason) {
-      pending.remove();
+      runView.fail(reason);
+      pending.dataset.failedRequest = draftRequest?.requestId || "";
+      failedAttempt = pending;
       empty.hidden = log.childElementCount > 1;
       reload.hidden = false;
       showError(`发送失败 · ${reason}`);

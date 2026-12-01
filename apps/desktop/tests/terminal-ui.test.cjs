@@ -101,6 +101,7 @@ function mockTransport(deferExtensionPreferences) {
   window.researchCalls = [];
   const eventHandlers = new Map();
   window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
+  window.emitAgentTrace = payload => eventHandlers.get("agent-run-trace")?.({payload});
   window.__TAURI__ = {event: {async listen(name, callback) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
@@ -349,12 +350,20 @@ async function exercise() {
         /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
         "reopen restores the saved provider and model without contacting the providers");
       const links = document.querySelectorAll(".chat-turn .doi-source");
-      const receipts = [...document.querySelectorAll(".agent-run-receipt")].map(row => row.textContent);
+      const receipts = [...document.querySelectorAll("details.agent-run-receipt")].map(row => row.textContent);
       check(links.length === 2 && !window.openedDois.length &&
         receipts.some(text => text.includes("Crossref") && text.includes("已达到检索范围上限")) &&
         receipts.some(text => text.includes("PubMed MCP") && text.includes("未找到匹配资料")) &&
-        receipts.every(text => !/模型决策|工具调用|检索请求|每轮上下文|\d+\s*\/\s*\d+/.test(text)),
+        receipts.every(text => !/模型决策\s*\d|工具调用\s*\d|检索请求\s*\d|每轮上下文/.test(text)),
         "reopen restores named tool outcomes and confirmed sources without the former counters");
+      const reopened = [...document.querySelectorAll(".chat-turn")];
+      const continuation = reopened.find(row => row.querySelector(".chat-user").textContent === "继续");
+      const savedTrace = continuation?.querySelector("details.agent-run-receipt");
+      check(savedTrace?.querySelector(".agent-trace-time")?.textContent &&
+        savedTrace.querySelector("details.agent-trace-step")?.textContent.includes("已生成方向说明"),
+        "the ordinary continuation keeps its actual model output and duration after reopening");
+      check(reopened.some(row => row.querySelector("details.agent-run-receipt pre") &&
+        row.textContent.includes("图文献记录 <em>原文</em>")), "reopen restores the actual multiline tool transcript");
       links[0].click();
       await Promise.resolve();
       check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
@@ -912,7 +921,13 @@ async function checkFirstRun() {
   sel("#chat-send").click();
   const first = window.chatRequests.shift();
   check(first.maxIterations === 32 && limit.disabled, "capture and lock a per-run budget above 20");
+  window.emitAgentTrace({request_id:first.requestId,elapsed_ms:300,steps:[
+    {id:1,label:"连接检索服务",state:"running",output:"正在连接本机模拟服务"}
+  ]});
   first.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
+  const failedTrace = [...log.querySelectorAll("details.agent-run-receipt")].at(-1);
+  check(failedTrace?.textContent.includes("正在连接本机模拟服务") && failedTrace.textContent.includes("临时失败"),
+    "a failed send exposes the error and the tool output already observed");
   sel("#chat-send").click();
   const retry = window.chatRequests.shift();
   check(retry.requestId === first.requestId && retry.maxIterations === 32, "retry an identical request with the same snapshot");
@@ -923,14 +938,21 @@ async function checkFirstRun() {
     "changing the budget starts a distinct request");
   const event = {request_id:review.requestId, iteration:2, max_iterations:8, max_search_pages:2,
     max_context_sources:3, tool_calls:1, phase:"thinking"};
-  const hasCounters = text => /模型决策|工具调用|检索请求|每轮上下文|\d+\s*\/\s*\d+/.test(text);
+  const hasCounters = text => /模型决策\s*\d|工具调用\s*\d|检索请求\s*\d|每轮上下文/.test(text);
   const progressText = () => log.querySelector(".agent-run-progress")?.textContent ?? "";
   const findTurn = user => [...log.querySelectorAll(".chat-turn")]
-    .find(row => row.querySelector(".chat-user").textContent === user);
+    .findLast(row => row.querySelector(".chat-user").textContent === user);
   const checkProgress = (text, message) =>
     check(progressText().includes(text) && !hasCounters(progressText()), message);
+  const pendingTrace = log.querySelector("details.agent-run-progress");
+  check(pendingTrace?.open && pendingTrace.querySelector("summary")?.textContent.trim(),
+    "sending immediately opens an execution transcript before the first IPC event");
+  const initialTrace = pendingTrace.textContent;
+  window.emitAgentTrace({request_id:"another-session",elapsed_ms:10,steps:[
+    {id:1,label:"其他会话",state:"running",output:"错误的输出"}
+  ]});
   window.emitAgentProgress({...event, request_id:"another-session"});
-  check(!log.querySelector(".agent-run-progress"), "ignore unrelated requests in the active window");
+  check(pendingTrace.textContent === initialTrace, "ignore unrelated requests in the active window");
   window.emitAgentProgress(event);
   checkProgress("正在分析请求", "show the current activity without accounting details");
   window.emitAgentProgress({...event, phase:"searching", tool_calls:1});
@@ -941,23 +963,46 @@ async function checkFirstRun() {
   window.emitAgentProgress({...event, tool_calls:2});
   checkProgress("正在整理结果", "show synthesis after a named search");
   check(progressText().includes("Crossref"), "keep the source visible while organizing its results");
+  const queryStep = {id:2,label:"Crossref · 查询书目",state:"running",output:"检索词 · 文献图谱"};
+  const decisionStep = {id:1,label:"分析请求",state:"succeeded",output:"已选择 Crossref"};
+  const completedQuery = {...queryStep,state:"succeeded",output:queryStep.output + "\n图文献记录 <em>原文</em>"};
+  const namedStep = id => pendingTrace.querySelector('details.agent-trace-step[data-step-id="' + id + '"]');
+  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:1200,steps:[decisionStep,queryStep]});
+  const liveQuery = namedStep(queryStep.id);
+  check(liveQuery?.open && liveQuery.querySelector("pre")?.textContent === queryStep.output,
+    "show the running tool and its actual input inside the conversation");
+  liveQuery.querySelector("summary").click();
+  pendingTrace.querySelector("summary").click();
+  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:6400,steps:[decisionStep,completedQuery]});
+  check(!pendingTrace.open && namedStep(queryStep.id) === liveQuery && !liveQuery.open &&
+    liveQuery.querySelector("pre").textContent === completedQuery.output,
+    "updates retain the user's group and operation folds while new output arrives");
+  pendingTrace.querySelector("summary").click();
+  liveQuery.querySelector("summary").click();
+  check(!liveQuery.querySelector("em") && liveQuery.innerText.includes("图文献记录 <em>原文</em>"),
+    "expanding a finished command exposes the complete output as literal text");
   window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"},
     {user:"旧版调研", mode:"model", action:"literature_search", answer:"服务暂时不可用。",
-      agent_run:{iterations:2,max_iterations:8,tool_calls:1,stop_reason:"model_error"}});
+      agent_run:{iterations:2,max_iterations:8,tool_calls:1,stop_reason:"model_error"}},
+    {user:"旧版普通对话", mode:"model", action:"discuss", answer:"可以继续。",
+      agent_run:{iterations:1,max_iterations:10,tool_calls:0,stop_reason:"completed"}});
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
     answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
     research_tool:{label:"Crossref",status:"succeeded"},
+    execution_trace:{elapsed_ms:6400,steps:[decisionStep,completedQuery]},
     source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,
       max_search_pages:2,max_context_sources:3,tool_calls:2,stop_reason:"search_page_limit"}});
   await new Promise(resolve => setTimeout(resolve, 0));
   const savedReview = findTurn(review.question);
-  const receipt = savedReview?.querySelector(".agent-run-receipt");
+  const receipt = savedReview?.querySelector("details.agent-run-receipt");
   const replay = findTurn("上次结果");
   check(replay?.querySelector(".turn-meta").textContent === "历史调研回执" && !replay.querySelector(".agent-run-receipt,.doi-source"),
     "a replay with no sources is a historical receipt without a new run or invented citations");
   check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("Crossref") &&
-    receipt.textContent.includes("已返回结果") && receipt.textContent.includes("已达到检索范围上限") && !hasCounters(receipt.textContent),
-    "the completed turn replaces transient progress with a named tool outcome and its stop reason");
+    receipt.textContent.includes("已达到检索范围上限") && !hasCounters(receipt.textContent) &&
+    receipt.querySelector(".agent-trace-time")?.textContent &&
+    receipt.querySelector('details[data-step-id="2"] pre')?.textContent === completedQuery.output,
+    "the saved transcript keeps actual command output, elapsed time and the stop reason");
   const reviewAnswer = savedReview.querySelector(".chat-body:not(.chat-user)");
   check(receipt.compareDocumentPosition(reviewAnswer) & Node.DOCUMENT_POSITION_FOLLOWING,
     "the activity receipt appears before the assistant's answer");
@@ -966,6 +1011,9 @@ async function checkFirstRun() {
   const old = findTurn("旧版调研")?.querySelector(".agent-run-receipt");
   check(old?.textContent.includes("整理结果失败") && !hasCounters(old.textContent),
     "older runs keep an explanatory stop reason without an invented tool or counters");
+  const oldChat = findTurn("旧版普通对话")?.querySelector("details.agent-run-receipt");
+  check(oldChat?.textContent.includes("模型回复") && !oldChat.textContent.includes("用时") &&
+    !oldChat.textContent.includes("Crossref"), "legacy ordinary turns convey model work without inventing timing or tools");
   window.emitAgentProgress(event);
   check(!log.querySelector(".agent-run-progress"), "ignore progress delivered after completion");
 
@@ -985,12 +1033,30 @@ async function checkFirstRun() {
 
   input.value = "继续"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
   const discussion = window.chatRequests.shift();
+  check(log.querySelector("details.agent-run-progress")?.open, "a plain continuation has a console from the start");
+  const modelStep = {id:1,label:"生成模型回复",state:"succeeded",output:"已生成方向说明"};
+  // A completed console command starts a fresh one-second polling interval.
+  sel("#local-list").click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const modelEntry = {id:201,source:"model",command:modelStep.label,state:"running",output:"已接收继续请求"};
+  window.setLocalConsoleEntry(discussion.projectPath, modelEntry);
+  window.emitAgentTrace({request_id:discussion.requestId,elapsed_ms:650,steps:[{...modelStep,state:"running",output:""}]});
+  await new Promise(requestAnimationFrame);
+  const consoleModel = sel('#local-output [data-operation-id="201"]');
+  check(consoleModel?.querySelector("summary").textContent.includes("[模型]") &&
+    consoleModel.querySelector("pre").textContent === modelEntry.output,
+    "a live chat trace refreshes the project terminal on the next frame without waiting for a poll");
+  check(progressText().includes(modelStep.label), "the actual model-only work is visible while waiting");
   discussion.complete({request_id:discussion.requestId, user:discussion.question, action:"discuss", mode:"model",
-    answer:"可以补充希望关注的方向。", agent_run:{iterations:1,max_iterations:10,tool_calls:0,stop_reason:"completed"}});
+    answer:"可以补充希望关注的方向。", execution_trace:{elapsed_ms:1700,steps:[modelStep]},
+    agent_run:{iterations:1,max_iterations:10,tool_calls:0,stop_reason:"completed"}});
   await new Promise(resolve => setTimeout(resolve, 0));
   const ordinary = findTurn(discussion.question);
+  const modelReceipt = ordinary?.querySelector("details.agent-run-receipt");
   check(ordinary?.querySelector(".chat-body:not(.chat-user)").textContent.includes("关注的方向") &&
-    !ordinary.querySelector(".agent-run-progress,.agent-run-receipt"), "ordinary replies carry no generic run receipt");
+    modelReceipt?.querySelector("details.agent-trace-step pre")?.textContent === modelStep.output &&
+    !modelReceipt.textContent.includes("PubMed") && !hasCounters(modelReceipt.textContent),
+    "ordinary replies keep their real model-only transcript without fabricating a research call");
 
   sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
   check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
@@ -1652,7 +1718,8 @@ async function exerciseChat() {
   first.reject("记录已修改，请重新读取");
   await settle();
   check(input.value === "哪台内存最多？" && !input.readOnly && !sel("#chat-error").hidden &&
-    log.querySelectorAll(".chat-turn").length === 1, "retain failed draft without inserting duplicate history");
+    [...log.querySelectorAll("details.agent-run-receipt")].at(-1)?.textContent.includes("记录已修改"),
+    "retain the draft and failed execution");
   check(!sel("#chat-reload").hidden && !sel("#chat-reload").disabled, "reload available after failed send");
   window.turns[0].answer = "其他窗口更新了回复";
   sel("#chat-reload").click();
@@ -1672,7 +1739,7 @@ async function exerciseChat() {
   check(log.querySelectorAll(".chat-turn").length === 2 && !input.value &&
     log.textContent.includes("模型回复") && log.textContent.includes("<strong>node-b</strong>") &&
     !log.querySelector("strong"), "multi-turn chat, literal model text and mode");
-  log.querySelector("summary").click();
+  log.querySelector(".turn-sources summary").click();
   check(log.querySelector(".turn-sources").open && log.textContent.includes("样本陈旧") &&
     log.textContent.includes("采样成功") && log.textContent.includes("2023"), "source host/time/health is readable");
   type("在全部服务器的 /srv/project 执行目录巡检");
