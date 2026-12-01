@@ -557,6 +557,7 @@ impl Conversation {
     ) -> Result<ChatTurn, String> {
         let q = validate_question(question)?;
         let local = self.local_plan(q, sources);
+        let general_discussion = local.action == Action::Discuss;
         let plan = match local.action {
             Action::Discuss
                 if crate::agent::memory::is_scoped_discussion(q)
@@ -595,6 +596,11 @@ impl Conversation {
                 None => "本地模式支持检索 Crossref 书目、整理本机文献目录和派发已支持的远端科研任务。可从任务示例选择一个需求，或选择云端模型讨论实验设计和分析方法。".into(),
             },
             Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "本机监测随 Windows 桌面端启动；当前还没有本机样本，请查看本机采样状态后重试。".into(),
+            Action::Clarify if general_discussion => plan.message.as_deref()
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("请说明希望继续哪项工作。")
+                .chars().take(1400).collect(),
             Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),
             _ if sources.is_empty() => "当前没有已添加的监测主机。添加服务器并取得样本后，就可以查询状态和资源。".into(),
             Action::ListHosts => {

@@ -30,6 +30,15 @@ fn ask(chat: &mut Conversation, q: &str, hosts: &Fleet) -> ChatTurn {
 }
 
 #[test]
+fn generic_continuation_displays_the_models_clarifying_question() {
+    let mut chat = Conversation::default();
+    let mut plan = Plan::new(Action::Clarify);
+    plan.message = Some("希望继续检索哪方面的文献？".into());
+    let turn = chat.apply(plan, "继续", &fleet(), "model").unwrap();
+    assert_eq!(turn.answer, "希望继续检索哪方面的文献？");
+}
+
+#[test]
 fn historical_turns_without_tool_activity_keep_their_saved_agent_run() {
     let turn: ChatTurn = serde_json::from_value(json!({
         "action": "literature_search",
