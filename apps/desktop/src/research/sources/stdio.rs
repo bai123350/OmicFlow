@@ -1,4 +1,4 @@
-use super::{find, lookup, Record, Source, LIMIT};
+use super::{find, lookup, supports_paging, SearchPage, Source, LIMIT};
 use crate::research::mcp_stdio::{Session, MAX_FRAME, VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -66,6 +66,8 @@ struct Call {
 #[serde(deny_unknown_fields)]
 struct Query {
     query: String,
+    #[serde(default)]
+    page_index: u32,
 }
 
 struct Server {
@@ -107,12 +109,20 @@ impl Server {
             }
             "ping" => json!({}),
             _ if !self.ready => return Some(error(id, -32002, "Server not initialized")),
-            "tools/list" => json!({"tools":[{
-                "name":TOOL,"title":self.source.title,"description":self.source.description,
-                "inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":256}},
-                    "required":["query"],"additionalProperties":false},
-                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
-            }]}),
+            "tools/list" => {
+                let mut properties =
+                    json!({"query":{"type":"string","minLength":1,"maxLength":256}});
+                if supports_paging(self.source) {
+                    properties["page_index"] = json!({"type":"integer","minimum":0,"maximum":u32::MAX,
+                        "description":"从 0 开始的页码。has_more 为 true 时可递增页码继续检索。"});
+                }
+                json!({"tools":[{
+                    "name":TOOL,"title":self.source.title,"description":self.source.description,
+                    "inputSchema":{"type":"object","properties":properties,
+                        "required":["query"],"additionalProperties":false},
+                    "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
+                }]})
+            }
             "tools/call" => {
                 let Ok(call) = serde_json::from_value::<Call>(request["params"].clone()) else {
                     return Some(error(id, -32602, "Invalid tool parameters"));
@@ -120,9 +130,15 @@ impl Server {
                 if call.name != TOOL {
                     return Some(error(id, -32602, "Unknown tool"));
                 }
-                match lookup(self.source, call.arguments.query.trim()).await {
-                    Ok(rows) => {
-                        let result = json!({"records":rows});
+                match lookup(
+                    self.source,
+                    call.arguments.query.trim(),
+                    call.arguments.page_index,
+                )
+                .await
+                {
+                    Ok(page) => {
+                        let result = json!(page);
                         json!({"structuredContent":result,"content":[{"type":"text","text":result.to_string()}],"isError":false})
                     }
                     Err(message) => {
@@ -136,7 +152,18 @@ impl Server {
     }
 }
 
-pub(crate) async fn search_mounted(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+pub(crate) async fn search_mounted(
+    source: &Source,
+    query: &str,
+) -> Result<Vec<super::Record>, String> {
+    Ok(search_mounted_page(source, query, 0).await?.records)
+}
+
+pub(crate) async fn search_mounted_page(
+    source: &Source,
+    query: &str,
+    page_index: u32,
+) -> Result<SearchPage, String> {
     // These public servers require pacing across desktop conversations, even
     // though each selected MCP call runs in its own child process.
     type Slot = tokio::sync::Mutex<Option<tokio::time::Instant>>;
@@ -147,18 +174,22 @@ pub(crate) async fn search_mounted(source: &Source, query: &str) -> Result<Vec<R
         "arxiv" => (&ARXIV, 3),
         "open-library" => (&OPEN_LIBRARY, 1),
         "loc-archives" => (&LOC, 3),
-        _ => return search_process(source, query).await,
+        _ => return search_process(source, query, page_index).await,
     };
     let mut last = slot.lock().await;
     if let Some(previous) = *last {
         tokio::time::sleep_until(previous + Duration::from_secs(seconds)).await;
     }
-    let result = search_process(source, query).await;
+    let result = search_process(source, query, page_index).await;
     *last = Some(tokio::time::Instant::now());
     result
 }
 
-async fn search_process(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+async fn search_process(
+    source: &Source,
+    query: &str,
+    page_index: u32,
+) -> Result<SearchPage, String> {
     let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
     let mut command = Command::new(executable);
     command
@@ -184,17 +215,22 @@ async fn search_process(source: &Source, query: &str) -> Result<Vec<Record>, Str
         if !read_only {
             return Err("科研 MCP 缺少注册的只读检索能力。".into());
         }
-        let result = session.call(TOOL, json!({"query":query}), true).await?;
-        let rows = serde_json::from_value::<Vec<Record>>(result["records"].clone())
+        let mut arguments = json!({"query": query});
+        if page_index > 0 {
+            arguments["page_index"] = json!(page_index);
+        }
+        let result = session.call(TOOL, arguments, true).await?;
+        let page = serde_json::from_value::<SearchPage>(result)
             .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
-        if rows.len() > LIMIT
-            || rows
+        if page.records.len() > LIMIT
+            || page
+                .records
                 .iter()
                 .any(|row| super::citation_url(&row.url).is_none())
         {
             return Err("科研 MCP 返回超量或无法核验的来源。".into());
         }
-        Ok(rows)
+        Ok(page)
     })
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
@@ -236,6 +272,12 @@ mod tests {
             let tools = catalog["result"]["tools"].as_array().unwrap();
             assert_eq!(tools.len(), 1);
             assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+            let schema = &tools[0]["inputSchema"];
+            assert_eq!(schema["required"], json!(["query"]));
+            assert_eq!(
+                schema["properties"]["page_index"].is_object(),
+                supports_paging(source)
+            );
             let blocked = server
                 .handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
                 "params":{"name":"search","arguments":{"query":"C:\\private"}}}))

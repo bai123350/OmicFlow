@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub(crate) use stdio::{search_mounted, serve};
+pub(crate) use stdio::{search_mounted, search_mounted_page, serve};
 
 const LIMIT: usize = 5;
 const MAX_REPLY: usize = 1024 * 1024;
@@ -31,6 +31,30 @@ pub(crate) struct Record {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct SearchPage {
+    pub records: Vec<Record>,
+    pub has_more: bool,
+    pub total: Option<u64>,
+}
+
+impl SearchPage {
+    fn from_batch(
+        records: Vec<Record>,
+        page_index: u32,
+        raw_count: usize,
+        total: Option<u64>,
+    ) -> Self {
+        let next = (u64::from(page_index) + 1) * LIMIT as u64;
+        let has_more = raw_count == LIMIT && total.is_none_or(|total| next < total);
+        Self {
+            records,
+            has_more,
+            total,
+        }
+    }
+}
+
 pub(crate) fn all() -> impl Iterator<Item = &'static Source> {
     literature::SOURCES
         .iter()
@@ -49,24 +73,38 @@ pub(crate) fn public_query(query: &str) -> bool {
     ) && !crate::models::contains_provider_key(query)
 }
 
-async fn lookup(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+fn supports_paging(source: &Source) -> bool {
+    literature::SOURCES
+        .iter()
+        .any(|entry| entry.id == source.id)
+        || matches!(source.id, "doaj" | "nasa-ntrs")
+}
+
+async fn lookup(source: &Source, query: &str, page_index: u32) -> Result<SearchPage, String> {
     if !public_query(query) {
         return Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into());
     }
-    let mut rows = if literature::SOURCES
+    if page_index > 0 && !supports_paging(source) {
+        return Err("该科研来源未提供分页检索。".into());
+    }
+    let mut page = if literature::SOURCES
         .iter()
         .any(|entry| entry.id == source.id)
     {
-        literature::search(source.id, query).await?
+        literature::search(source.id, query, page_index).await?
     } else if datasets::SOURCES.iter().any(|entry| entry.id == source.id) {
-        datasets::search(source.id, query).await?
+        SearchPage {
+            records: datasets::search(source.id, query).await?,
+            has_more: false,
+            total: None,
+        }
     } else {
-        specialized::search(source.id, query).await?
+        specialized::search(source.id, query, page_index).await?
     };
     let mut ids = std::collections::HashSet::new();
-    rows.retain(|row| ids.insert(row.id.clone()));
-    rows.truncate(LIMIT);
-    Ok(rows)
+    page.records.retain(|row| ids.insert(row.id.clone()));
+    page.records.truncate(LIMIT);
+    Ok(page)
 }
 
 fn client() -> Result<Client, String> {

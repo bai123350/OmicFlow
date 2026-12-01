@@ -1,4 +1,4 @@
-use super::{client, json, record, text, Record, Source, LIMIT};
+use super::{client, json, record, text, Record, SearchPage, Source, LIMIT};
 use crate::research::{crossref, preferences::LiteratureSettings};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
@@ -38,40 +38,48 @@ pub(super) const SOURCES: &[Source] = &[
     },
 ];
 
-pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
+pub(super) async fn search(
+    source: &str,
+    query: &str,
+    page_index: u32,
+) -> Result<SearchPage, String> {
     let limit = LIMIT.to_string();
+    let offset = (u64::from(page_index) * LIMIT as u64).to_string();
+    let page = (u64::from(page_index) + 1).to_string();
     match source {
-        "crossref" => crossref_search(query).await,
+        "crossref" => crossref_search(query, page_index).await,
         "open-library" => {
             let _permit = wait_for_slot(&OPEN_LIBRARY_REQUEST, Duration::from_secs(1)).await;
             let response = json(client()?.get(OPEN_LIBRARY).query(&[
                 ("q", query),
                 ("fields", "key,title,author_name,first_publish_year"),
                 ("limit", limit.as_str()),
+                ("offset", offset.as_str()),
             ]))
             .await?;
-            parse_open_library(&response)
+            parse_open_library(&response, page_index)
         }
         "arxiv" => {
             let phrase = format!("all:\"{}\"", query.replace('"', " "));
             let request = client()?.get(ARXIV).query(&[
                 ("search_query", phrase.as_str()),
-                ("start", "0"),
+                ("start", offset.as_str()),
                 ("max_results", limit.as_str()),
             ]);
             let permit = wait_for_slot(&ARXIV_REQUEST, Duration::from_secs(3)).await;
             let body = text(request).await?;
             drop(permit);
-            parse_arxiv(&body)
+            parse_arxiv(&body, page_index)
         }
         "openalex" => {
             let response = json(client()?.get(OPENALEX).query(&[
                 ("search", query),
                 ("per_page", limit.as_str()),
+                ("page", page.as_str()),
                 ("select", "id,title,publication_year,type"),
             ]))
             .await?;
-            parse_openalex(&response)
+            parse_openalex(&response, page_index)
         }
         _ => Err("未知的文献来源。".into()),
     }
@@ -89,23 +97,28 @@ async fn wait_for_slot(
     next
 }
 
-async fn crossref_search(query: &str) -> Result<Vec<Record>, String> {
+async fn crossref_search(query: &str, page_index: u32) -> Result<SearchPage, String> {
     let settings = LiteratureSettings {
         rows: LIMIT as u8,
         ..LiteratureSettings::default()
     };
-    let page = crossref::search_page(query, &settings, 0).await?;
-    Ok(page
+    let page = crossref::search_page(query, &settings, page_index).await?;
+    let records = page
         .records
         .iter()
         .filter_map(|entry| {
             let id = entry.doi_url.strip_prefix("https://doi.org/")?;
             record(id, &entry.title, &entry.doi_url, Some(&entry.details))
         })
-        .collect())
+        .collect();
+    Ok(SearchPage {
+        records,
+        has_more: page.has_more,
+        total: None,
+    })
 }
 
-fn parse_open_library(value: &Value) -> Result<Vec<Record>, String> {
+fn parse_open_library(value: &Value, page_index: u32) -> Result<SearchPage, String> {
     let rows = value["docs"]
         .as_array()
         .ok_or("Open Library 未返回书目列表。")?;
@@ -139,7 +152,15 @@ fn parse_open_library(value: &Value) -> Result<Vec<Record>, String> {
             .join(" · ");
         record(id, row["title"].as_str()?, &url, Some(&detail))
     });
-    Ok(unique(records))
+    let total = value["numFound"]
+        .as_u64()
+        .or_else(|| value["num_found"].as_u64());
+    Ok(SearchPage::from_batch(
+        unique(records),
+        page_index,
+        rows.len(),
+        total,
+    ))
 }
 
 fn valid_arxiv_id(value: &str) -> bool {
@@ -165,14 +186,21 @@ fn valid_arxiv_id(value: &str) -> bool {
     })
 }
 
-fn parse_arxiv(body: &str) -> Result<Vec<Record>, String> {
+fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
     let document = dom_query::Document::fragment(body);
     let feed = document.select("feed");
     if feed.is_empty() {
         return Err("arXiv 未返回有效的 Atom 书目列表。".into());
     }
     let mut records = Vec::new();
-    for entry in feed.select("feed > entry").iter().take(LIMIT) {
+    let entries = feed.select("feed > entry");
+    let total = feed
+        .select(r"opensearch\:totalresults")
+        .text()
+        .trim()
+        .parse()
+        .ok();
+    for entry in entries.iter().take(LIMIT) {
         let locator = entry.select("entry > id").text();
         let locator = locator.trim();
         if locator.starts_with("https://arxiv.org/api/errors")
@@ -200,10 +228,15 @@ fn parse_arxiv(body: &str) -> Result<Vec<Record>, String> {
             records.push(row);
         }
     }
-    Ok(unique(records.into_iter()))
+    Ok(SearchPage::from_batch(
+        unique(records.into_iter()),
+        page_index,
+        entries.length(),
+        total,
+    ))
 }
 
-fn parse_openalex(value: &Value) -> Result<Vec<Record>, String> {
+fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> {
     let rows = value["results"]
         .as_array()
         .ok_or("OpenAlex 未返回学术作品列表。")?;
@@ -226,7 +259,12 @@ fn parse_openalex(value: &Value) -> Result<Vec<Record>, String> {
         .join(" · ");
         record(id, row["title"].as_str()?, url, Some(&detail))
     });
-    Ok(unique(records))
+    Ok(SearchPage::from_batch(
+        unique(records),
+        page_index,
+        rows.len(),
+        value["meta"]["count"].as_u64(),
+    ))
 }
 
 fn unique(records: impl Iterator<Item = Record>) -> Vec<Record> {
@@ -265,28 +303,61 @@ mod tests {
                 <title>Invalid identifier</title>
             </entry>
           </feed>"#;
-        let rows = parse_arxiv(body).unwrap();
+        let rows = parse_arxiv(body, 0).unwrap().records;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "2009.09863v1");
         assert_eq!(rows[0].title, "Graph & structure");
         assert_eq!(rows[0].url, "https://arxiv.org/abs/2009.09863v1");
         assert_eq!(rows[1].id, "hep-ex/0307015v1");
         assert!(parse_arxiv(
-            "<feed><entry><id>http://arxiv.org/api/errors#bad</id></entry></feed>"
+            "<feed><entry><id>http://arxiv.org/api/errors#bad</id></entry></feed>",
+            0
         )
         .is_err());
-        assert!(parse_arxiv("<html><body>unavailable</body></html>").is_err());
+        assert!(parse_arxiv("<html><body>unavailable</body></html>", 0).is_err());
+    }
+
+    #[test]
+    fn uses_upstream_counts_to_advance_past_duplicates_and_stop_at_the_last_page() {
+        let item = json!({"id":"https://openalex.org/W12","title":"Repeated hit"});
+        let payload = json!({"results":vec![item; LIMIT], "meta":{"count":10}});
+        let first = parse_openalex(&payload, 0).unwrap();
+        assert_eq!(first.records.len(), 1);
+        assert!(first.has_more);
+        assert_eq!(first.total, Some(10));
+        assert!(!parse_openalex(&payload, 1).unwrap().has_more);
+
+        let book = json!({"key":"/works/OL12W","title":"A book"});
+        let payload = json!({"docs":vec![book; LIMIT], "numFound":7});
+        assert!(parse_open_library(&payload, 0).unwrap().has_more);
+        let last = parse_open_library(&json!({"docs":[],"numFound":7}), 2).unwrap();
+        assert_eq!(last.total, Some(7));
+        assert!(!last.has_more);
+
+        let entry = "<entry><id>http://arxiv.org/abs/2009.09863v1</id><title>Graph</title></entry>";
+        let feed = format!(
+            "<feed><opensearch:totalResults>10</opensearch:totalResults>{}</feed>",
+            entry.repeat(LIMIT)
+        );
+        let first = parse_arxiv(&feed, 0).unwrap();
+        assert_eq!(first.total, Some(10));
+        assert!(first.has_more);
+        assert!(!parse_arxiv(&feed, 1).unwrap().has_more);
     }
 
     #[test]
     fn uses_only_valid_provider_identifiers_and_deduplicates_hits() {
         let work = json!({"key":"/works/OL4617810W","title":"Graph theory","author_name":["Ronald Gould"],"first_publish_year":1988});
-        let monographs = parse_open_library(&json!({"docs":[
-            work.clone(),work,{"key":"/works/../OL4617810W","title":"Traversal"},
-            {"key":"/books/OL4617810W","title":"Wrong collection"},
-            {"key":"/works/OL4617810M","title":"Not a work key"}
-        ]}))
-        .unwrap();
+        let monographs = parse_open_library(
+            &json!({"docs":[
+                work.clone(),work,{"key":"/works/../OL4617810W","title":"Traversal"},
+                {"key":"/books/OL4617810W","title":"Wrong collection"},
+                {"key":"/works/OL4617810M","title":"Not a work key"}
+            ]}),
+            0,
+        )
+        .unwrap()
+        .records;
         assert_eq!(monographs.len(), 1);
         assert_eq!(monographs[0].id, "OL4617810W");
         assert_eq!(
@@ -297,16 +368,19 @@ mod tests {
             monographs[0].detail.as_deref(),
             Some("图书 · Ronald Gould · 首版 1988")
         );
-        assert!(parse_open_library(&json!({"docs":[]})).unwrap().is_empty());
+        assert!(parse_open_library(&json!({"docs":[]}), 0)
+            .unwrap()
+            .records
+            .is_empty());
         let openalex = parse_openalex(&json!({"results":[
             {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article"},
             {"id":"https://openalex.org/W12","title":"Duplicate"},
             {"id":"https://openalex.org/W12?next=bad","title":"Invalid identifier"},
             {"id":"https://outside.invalid/W12","title":"Untrusted origin"}
-        ]})).unwrap();
+        ]}), 0).unwrap().records;
         assert_eq!(openalex.len(), 1);
         assert_eq!(openalex[0].id, "W12");
-        assert!(parse_open_library(&json!({"error":"offline"})).is_err());
-        assert!(parse_openalex(&json!({"error":"offline"})).is_err());
+        assert!(parse_open_library(&json!({"error":"offline"}), 0).is_err());
+        assert!(parse_openalex(&json!({"error":"offline"}), 0).is_err());
     }
 }

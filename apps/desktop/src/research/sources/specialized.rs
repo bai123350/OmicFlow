@@ -1,4 +1,4 @@
-use super::{client, doi_url, json, record, Record, Source, LIMIT};
+use super::{client, doi_url, json, record, Record, SearchPage, Source, LIMIT};
 use reqwest::{RequestBuilder, Url};
 use serde_json::Value;
 
@@ -21,7 +21,11 @@ pub(super) const SOURCES: &[Source] = &[
     },
 ];
 
-pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
+pub(super) async fn search(
+    source: &str,
+    query: &str,
+    page_index: u32,
+) -> Result<SearchPage, String> {
     let limit = LIMIT.to_string();
     let http = client()?;
     let (request, parse): (RequestBuilder, fn(&Value) -> Result<Vec<Record>, String>) = match source
@@ -35,11 +39,23 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
                 .map_err(|_| "DOAJ 检索地址无效。")?
                 .pop_if_empty()
                 .push(&literal);
-            (http.get(url).query(&[("pageSize", limit.as_str())]), doaj)
+            let number = (u64::from(page_index) + 1).to_string();
+            (
+                http.get(url)
+                    .query(&[("pageSize", limit.as_str()), ("page", &number)]),
+                doaj,
+            )
         }
         "nasa-ntrs" => (
             http.get("https://ntrs.nasa.gov/api/citations/search")
-                .query(&[("q", query), ("page.size", limit.as_str())]),
+                .query(&[
+                    ("q", query),
+                    ("page.size", limit.as_str()),
+                    (
+                        "page.from",
+                        &(u64::from(page_index) * LIMIT as u64).to_string(),
+                    ),
+                ]),
             ntrs,
         ),
         "loc-archives" => (
@@ -53,7 +69,24 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
         ),
         _ => return Err("未知的专业科研来源。".into()),
     };
-    parse(&json(request).await?)
+    let payload = json(request).await?;
+    let records = parse(&payload)?;
+    if source == "loc-archives" {
+        return Ok(SearchPage {
+            records,
+            has_more: false,
+            total: None,
+        });
+    }
+    let total = if source == "doaj" {
+        payload["total"].as_u64()
+    } else {
+        payload["stats"]["total"].as_u64()
+    };
+    let raw_count = payload["results"].as_array().map_or(0, Vec::len);
+    Ok(SearchPage::from_batch(
+        records, page_index, raw_count, total,
+    ))
 }
 
 fn reports(
