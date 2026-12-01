@@ -100,9 +100,11 @@ pub async fn respond(
     question: &str,
     request_id: Option<&str>,
 ) -> Result<ChatTurn, String> {
-    if let Some(command) =
-        research::paper_command(question).or_else(|| research::natural_paper_command(question))
-    {
+    if let Some(command) = research::paper_command(question).or_else(|| {
+        // A conversational PubMed search can use the ordinary local-or-model route.
+        research::natural_paper_command(question)
+            .filter(|command| !matches!(command, research::PaperCommand::PubMedSearch(_)))
+    }) {
         let question = question.trim();
         if let research::PaperCommand::Read { material, .. } = command {
             if material.len() > MAX_PAPER_MATERIAL_BYTES

@@ -66,9 +66,22 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
-        if let Some(command) =
-            research::paper_command(question).or_else(|| research::natural_paper_command(question))
-        {
+        let explicit = research::paper_command(question);
+        let is_explicit = explicit.is_some();
+        if let Some(command) = explicit.or_else(|| research::natural_paper_command(question)) {
+            if !is_explicit
+                && matches!(command, research::PaperCommand::PubMedSearch(_))
+                && self
+                    .store
+                    .model_for_turn(self.model_selection)
+                    .await
+                    .is_ok_and(|selection| {
+                        selection.provider != models::catalog::ModelProvider::Local
+                    })
+            {
+                // Route conversational searches to the model so they can read more pages.
+                return Ok(None);
+            }
             return papers::handle(self, question, request_id, command)
                 .await
                 .map(Some);
@@ -234,9 +247,8 @@ impl AgentServices for DesktopAgent<'_> {
         };
         catalog.publish(&mut extensions);
         context["research_extensions"] = extensions.into();
-        let run = AgentRun::single_decision(
-            super::settings::for_review(self.store, self.max_iterations).await?,
-        );
+        let settings = super::settings::for_review(self.store, self.max_iterations).await?;
+        let run = AgentRun::single_decision(settings);
         // Only the user's request reaches the selection call. The chosen reader
         // gets the complete excerpt after we recheck its settings and binding.
         let prompt = research::pasted_paper_request(question).map_or(question, |(head, _)| head);
@@ -256,7 +268,11 @@ impl AgentServices for DesktopAgent<'_> {
                         id: request_id,
                         revision,
                         model: &selected,
-                        run,
+                        run: AgentRun {
+                            max_search_pages: settings.max_search_pages,
+                            max_context_sources: settings.max_context_sources,
+                            ..run
+                        },
                         tool,
                         skill,
                     },

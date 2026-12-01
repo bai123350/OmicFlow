@@ -2,7 +2,9 @@
 
 桌面端通过 Streamable HTTP 连接 Anthropic 托管的 PubMed MCP。用户发送检索或摘要指令后，客户端执行 `initialize` 握手并按协商版本调用工具。检索使用 `search_articles`，按 PMID 获取记录使用 `get_article_metadata`。对话保留题名、PMID 和 PubMed 记录链接。仓库的 `.mcp.json` 提供同一服务的客户端配置。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed) · [客户端实现](../../../apps/desktop/src/research/pubmed.rs) · [MCP 配置](../../../.mcp.json)
 
-PubMed 默认启用。选好模型后，每个问题先把已挂载能力的名称和用途交给模型判断。若模型选中 PubMed，Rust 再次核对开关，检索词必须取自本轮问题，PMID 也必须由用户在本轮给出。执行后的题录或摘要进入第二轮，只由宿主提供编号、PMID 和 DOI。失败或零结果保存实际停止原因。同一请求的完成回执可直接重用。[对话选择](../../../apps/desktop/src/agent/service/automatic.rs) · [项目清单](../../../apps/desktop/src/projects/extensions.rs)
+PubMed 默认启用。模型按用户问题选择来源和技能。自动查题录时，宿主固定检索词，首批默认取 5 篇。若用户只需少量文献，模型可以缩小批量。只要还有结果且预算允许，模型就会看到已经取得的题名、全局编号、累计收录篇数和上游匹配数，再决定是否继续。下一批使用实际返回的 PMID 数推进 `retstart`，仅为新 PMID 取元数据。回答引用本轮可见的来源，完整书目随对话保存。单独发送 `PubMed检索：肝癌` 仍可快速预览首批题录。[对话选择](../../../apps/desktop/src/agent/service/automatic.rs) · [取下一批的条件](../../../apps/desktop/src/agent/service/automatic/retrieval.rs)
+
+Wisp Science 将每次工具结果按调用 ID 写回模型上下文。它的 PubMed 适配器用 NCBI ESearch 提供总命中数、PMID 和下次起始位置。OmicFlow 借鉴这两点，由 Rust 管理游标和去重，模型在可用预算内判断是否还需要更多证据。每批的新增篇数与累计数量显示在可展开的执行记录里。后续检索失败时，答复保留已经取得的题录及原因。[Wisp Science 的工具反馈](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L857-L869) · [Wisp Science 的 PubMed 分页](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-bio/src/pubmed.rs#L330-L360)
 
 项目 `.mcp.json` 可直接挂载 `wisp-study`，指定库 ID。本机环境变量 `OMICFLOW_WISP_STUDY` 选择已安装的 CLI。模型选中且配置仍匹配时，宿主按需启动固定的 `mcp --read-only`，通过 stdio 核对库 ID，先查询全文后按需查询题录。论文 ID 和页码由宿主生成回执。设置与侧栏显示挂载就绪状态。Crossref 书目检索和 SSH/tmux 实验沿用各自的适配器。[WispStudy 实现](../../../apps/desktop/src/research/wisp_study.rs) · [配置示例](../../../apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
 
@@ -25,7 +27,7 @@ wisp-science 将可用来源登记成连接器，并让宿主决定何时启动�
 | `nasa-ntrs` | NASA 公开技术报告和科研会议文献。[NASA NTRS OpenAPI](https://ntrs.nasa.gov/api/openapi/) |
 | `loc-archives` | 美国国会图书馆的历史地图、照片和手稿目录。[Library of Congress API](https://www.loc.gov/apis/json-and-yaml/requests/parameters/) |
 
-启动对话时只提供启用服务的名称和用途。模型选择 `source_search` 后，宿主核对所选服务仍启用、检索词来自当前问题，再启动具体的 stdio 服务。模型收到最多五条编号后的目录元数据。回执保存来源、记录标识和可信链接。内置 MCP 可用 `OmicFlow.exe --mcp-source arxiv` 作为外部 MCP 客户端的 stdio 命令，选项值使用表中的本机服务 ID。PubMed 仍使用原上游地址。[目录代码](../../../apps/desktop/src/research/sources.rs) · [选择与回执](../../../apps/desktop/src/agent/service/automatic.rs)
+启动对话时只提供启用服务的名称和用途。模型选择 `source_search` 后，宿主核对所选服务和检索词，再启动具体的 stdio 服务。Crossref、Open Library、arXiv、OpenAlex、DOAJ、NASA NTRS 支持逐页检索，模型每次最多取得五条新记录。外部 MCP 客户端可通过 `OmicFlow.exe --mcp-source arxiv` 挂载服务，使用从 0 开始的 `page_index` 读取指定页面。省略该参数时读取首页。数据集和档案服务返回单批目录记录。[目录代码](../../../apps/desktop/src/research/sources.rs) · [MCP 调用合同](../../../apps/desktop/src/research/sources/stdio.rs)
 
 ## 后续通用宿主的调用路径
 

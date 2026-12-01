@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub(crate) use stdio::{search_mounted, search_mounted_page, serve};
+pub(crate) use stdio::{search_mounted_page, serve};
 
 const LIMIT: usize = 5;
 const MAX_REPLY: usize = 1024 * 1024;

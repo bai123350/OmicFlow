@@ -18,6 +18,9 @@ use kagent_core::{
 };
 use serde_json::{json, Value};
 
+mod retrieval;
+use retrieval::{Page, Retrieved};
+
 const MAX_SOURCE_TEXT: usize = 1400;
 
 #[derive(Default)]
@@ -55,7 +58,7 @@ impl Catalog {
     pub(super) fn publish(&self, entries: &mut Vec<Value>) {
         if self.pubmed {
             entries.extend([
-                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录。参数 query。"}),
+                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇。"}),
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
         }
@@ -112,11 +115,18 @@ impl Catalog {
         preferences: &ExtensionPreferences,
     ) -> Result<Call<'a>, String> {
         match proposal {
-            ResearchTool::PubmedSearch { query }
+            ResearchTool::PubmedSearch { query, count }
                 if self.pubmed && preferences.enabled("pubmed") =>
             {
                 validate_query(query, question)?;
-                Ok(Call::PubmedSearch(pubmed::Query::new(query)?))
+                let count = count.unwrap_or(pubmed::PAGE_SIZE);
+                if !(1..=pubmed::PAGE_SIZE).contains(&count) {
+                    return Err("PubMed 每批可读取 1 至 5 篇。".into());
+                }
+                Ok(Call::PubmedSearch(
+                    pubmed::SearchPages::new(pubmed::Query::new(query)?),
+                    count,
+                ))
             }
             ResearchTool::PubmedAbstract { pmid }
                 if self.pubmed && preferences.enabled("pubmed") =>
@@ -170,7 +180,7 @@ fn valid_pmid(pmid: &str, question: &str) -> bool {
 }
 
 enum Call<'a> {
-    PubmedSearch(pubmed::Query<'a>),
+    PubmedSearch(pubmed::SearchPages<'a>, usize),
     PubmedAbstract(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
     Source(&'static sources::Source, &'a str),
@@ -179,7 +189,7 @@ enum Call<'a> {
 impl Call<'_> {
     fn label(&self) -> &'static str {
         match self {
-            Self::PubmedSearch(_) => "PubMed MCP · 查题录",
+            Self::PubmedSearch(..) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
             Self::WispStudy(..) => "WispStudy MCP · 查文献库",
             Self::Source(source, _) => source.title,
@@ -189,42 +199,69 @@ impl Call<'_> {
     fn input(&self) -> String {
         match self {
             Self::PubmedAbstract(pmid) => format!("PMID · {pmid}"),
-            Self::PubmedSearch(query) => query.input(),
+            Self::PubmedSearch(pages, _) => pages.query().input(),
             Self::WispStudy(_, query) | Self::Source(_, query) => {
                 format!("检索词 · {query}")
             }
         }
     }
 
-    async fn fetch(&self) -> Result<Vec<Evidence>, String> {
+    async fn recheck_source(&self, agent: &DesktopAgent<'_>) -> Result<(), String> {
+        let source_id = match self {
+            Self::PubmedSearch(..) => "pubmed",
+            Self::Source(source, _) => source.id,
+            _ => return Err("该工具没有下一批文献。".into()),
+        };
+        if !ExtensionPreferences::load(agent.store)
+            .await?
+            .enabled(source_id)
+        {
+            return Err("该科研 MCP 已关闭，已停止翻页。".into());
+        }
+        Ok(())
+    }
+
+    async fn fetch(&mut self, page_index: u32, count: usize) -> Result<Page, String> {
         match self {
-            Self::PubmedSearch(query) => pubmed::search(query)
-                .await
-                .map(|result| result.articles.into_iter().map(Evidence::from).collect()),
+            Self::PubmedSearch(pages, _) => {
+                let result = pages.next(count).await?;
+                Ok(Page {
+                    records: result.articles.into_iter().map(Evidence::from).collect(),
+                    total: Some(result.total),
+                    has_more: result.has_more,
+                })
+            }
             Self::PubmedAbstract(pmid) => pubmed::abstract_evidence(pmid)
                 .await
-                .map(|row| vec![Evidence::from(row)]),
+                .map(|row| Page::single(vec![Evidence::from(row)])),
             Self::WispStudy(mount, query) => mount.search(query).await.map(|rows| {
-                rows.into_iter()
-                    .map(|row| Evidence {
-                        locator: match row.page {
-                            Some(page) => format!("WispStudy · {} · 第 {page} 页", row.id),
-                            None => format!("WispStudy · {}", row.id),
-                        },
-                        level: if row.text.is_some() {
-                            "全文节选"
-                        } else {
-                            "题录"
-                        },
-                        title: row.title,
-                        text: row.text,
-                        urls: Vec::new(),
-                    })
-                    .collect()
-            }),
-            Self::Source(source, query) => {
-                sources::search_mounted(source, query).await.map(|rows| {
+                Page::single(
                     rows.into_iter()
+                        .map(|row| Evidence {
+                            locator: match row.page {
+                                Some(page) => format!("WispStudy · {} · 第 {page} 页", row.id),
+                                None => format!("WispStudy · {}", row.id),
+                            },
+                            level: if row.text.is_some() {
+                                "全文节选"
+                            } else {
+                                "题录"
+                            },
+                            title: row.title,
+                            text: row.text,
+                            urls: Vec::new(),
+                        })
+                        .collect(),
+                )
+            }),
+            Self::Source(source, query) => sources::search_mounted_page(source, query, page_index)
+                .await
+                .map(|page| Page {
+                    total: page.total,
+                    has_more: page.has_more,
+                    records: page
+                        .records
+                        .into_iter()
                         .map(|row| Evidence {
                             locator: format!("{} · {}", source.title, row.id),
                             level: "目录元数据",
@@ -232,9 +269,8 @@ impl Call<'_> {
                             text: row.detail,
                             urls: vec![row.url],
                         })
-                        .collect()
-                })
-            }
+                        .collect(),
+                }),
         }
     }
 }
@@ -295,15 +331,35 @@ fn bounded(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-fn observations(evidence: &[Evidence]) -> Vec<Value> {
-    evidence
+fn observations(
+    evidence: &[Evidence],
+    limit: Option<u32>,
+    question: &str,
+    skill: Option<&str>,
+) -> Vec<Value> {
+    // The provider embeds these fields as JSON inside a message string.
+    let overhead = json!(json!([question, skill]).to_string())
+        .to_string()
+        .len();
+    let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead);
+    let mut window = Vec::new();
+    for (index, row) in evidence
         .iter()
         .enumerate()
-        .map(|(index, row)| {
-            json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,
-                "text":row.text.as_deref().map(|text| bounded(text, MAX_SOURCE_TEXT))})
-        })
-        .collect()
+        .rev()
+        .take(limit.map_or(usize::MAX, |n| n as usize))
+    {
+        let observation = json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,
+                "text":row.text.as_deref().map(|text| bounded(text, MAX_SOURCE_TEXT))});
+        let size = json!(observation.to_string()).to_string().len() + 1;
+        let Some(left) = remaining.checked_sub(size) else {
+            break;
+        };
+        remaining = left;
+        window.push(observation);
+    }
+    window.reverse();
+    window
 }
 
 fn mentions_source_identifier(answer: &str) -> bool {
@@ -323,10 +379,15 @@ fn mentions_source_identifier(answer: &str) -> bool {
 fn outcome(
     mut run: AgentRun,
     answer: Result<String, String>,
-    evidence: Vec<Evidence>,
+    fetched: Retrieved,
     skill: Option<&str>,
-    research_tool: Option<ResearchToolActivity>,
+    first_visible: usize,
 ) -> ResearchOutcome {
+    let Retrieved {
+        evidence,
+        research_tool,
+        note,
+    } = fetched;
     let mut text = String::from("科研回答");
     let tool = research_tool.as_ref().map(|tool| tool.label.as_str());
     for label in [tool, skill].into_iter().flatten() {
@@ -337,7 +398,7 @@ fn outcome(
     match answer {
         Ok(answer)
             if evidence.is_empty()
-                || (cites_sources_in(&answer, 1..=evidence.len())
+                || (cites_sources_in(&answer, first_visible..=evidence.len())
                     && !mentions_source_identifier(&answer)) =>
         {
             text.push_str(&answer);
@@ -352,6 +413,10 @@ fn outcome(
             }
             text.push_str(&error);
         }
+    }
+    if let Some(note) = note {
+        text.push_str("\n\n");
+        text.push_str(&note);
     }
     let mut source_urls = Vec::new();
     if !evidence.is_empty() {
@@ -435,7 +500,7 @@ pub(super) async fn execute(
         return Err("自动科研需要至少两轮模型预算。".into());
     }
     let preferences = ExtensionPreferences::load(agent.store).await?;
-    let call = tool
+    let mut call = tool
         .as_ref()
         .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
         .transpose()?;
@@ -468,78 +533,53 @@ pub(super) async fn execute(
     };
     agent.store.model_for_turn(Some(model)).await?;
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
-    let mut evidence = Vec::new();
-    let mut paper = None;
-    let mut research_tool = None;
-    let fetched = if let Some(call) = &call {
-        let op = agent.console.start(Source::Research, call.label())?;
-        op.append(&call.input());
-        run.tool_calls = 1;
-        agent.report_progress(&run, Phase::Searching, Some(call.label()));
-        let result = call.fetch().await;
-        research_tool = Some(ResearchToolActivity {
-            label: call.label().into(),
-            status: match &result {
-                Ok(rows) if rows.is_empty() => ResearchToolStatus::NoResults,
-                Ok(_) => ResearchToolStatus::Succeeded,
-                Err(_) => ResearchToolStatus::Failed,
-            },
-        });
-        match result {
-            Ok(rows) if rows.is_empty() => {
-                run.stop_reason = StopReason::EvidenceExhausted;
-                let message = match call {
-                    Call::PubmedSearch(query) => query.empty_message(),
-                    _ => "文献工具没有返回匹配资料。".into(),
-                };
-                op.no_results(&message);
-                Err(message)
-            }
-            Ok(rows) => {
-                op.append(&format!("取得 {} 条资料", rows.len()));
-                for (index, row) in rows.iter().enumerate() {
-                    op.append(&row.console_output(index + 1));
-                }
-                op.finish(Ok(""));
-                if matches!(call, Call::PubmedAbstract(_)) {
-                    let row = &rows[0];
-                    paper = row
-                        .text
-                        .as_ref()
-                        .map(|text| format!("{}\n{}\n\n{text}", row.title, row.locator));
-                }
-                evidence = rows;
-                Ok(())
-            }
-            Err(error) => {
-                op.finish(Err(&error));
-                run.stop_reason = StopReason::ToolError;
-                Err(error)
-            }
-        }
-    } else {
-        Ok(())
+    let mut fetched = match call.as_mut() {
+        Some(call) => Retrieved::collect(agent, call, question, model, &mut run).await?,
+        None => Retrieved::default(),
     };
-    let answer = match fetched {
-        Ok(()) => match agent.store.model_for_turn(Some(model)).await {
+    let paper = if matches!(call, Some(Call::PubmedAbstract(_))) {
+        fetched.evidence.first().and_then(|row| {
+            row.text
+                .as_ref()
+                .map(|text| format!("{}\n{}\n\n{text}", row.title, row.locator))
+        })
+    } else {
+        None
+    };
+    let instructions = skill.as_ref().map(|(_, text)| text.as_str());
+    let window = observations(
+        &fetched.evidence,
+        run.max_context_sources,
+        question,
+        instructions,
+    );
+    let first_visible = fetched.evidence.len() - window.len() + 1;
+    let fetch_error = if fetched.evidence.is_empty() {
+        fetched.note.take()
+    } else {
+        None
+    };
+    let answer = if let Some(error) = fetch_error {
+        Err(error)
+    } else {
+        match agent.store.model_for_turn(Some(model)).await {
             Ok(_) => {
-                let context = json!({"observations":observations(&evidence),
-                        "skill_instructions":skill.as_ref().map(|(_, instructions)| instructions)});
+                let context = json!({"observations":window, "source_count":fetched.evidence.len(),
+                    "skill_instructions":instructions});
                 models::answer_research(question, context, model, || {
-                    run.iterations = 2;
+                    run.iterations += 1;
                     agent.report_progress(&run, Phase::Thinking, None);
                 })
                 .await
             }
             Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
+        }
     };
     let turn = chat.record_paper_reading(
         id,
         binding,
         question,
-        outcome(run, answer, evidence, skill_label, research_tool),
+        outcome(run, answer, fetched, skill_label, first_visible),
     );
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
@@ -597,9 +637,13 @@ mod tests {
         let result = outcome(
             run,
             Ok("从题录可见该文涉及图基准 [1]。".into()),
-            vec![row()],
+            Retrieved {
+                evidence: vec![row()],
+                research_tool: Some(tool.clone()),
+                note: None,
+            },
             Some("文献证据综述"),
-            Some(tool.clone()),
+            1,
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -610,9 +654,13 @@ mod tests {
             let result = outcome(
                 run,
                 Ok(invalid.into()),
-                vec![row()],
+                Retrieved {
+                    evidence: vec![row()],
+                    research_tool: Some(tool.clone()),
+                    note: None,
+                },
                 None,
-                Some(tool.clone()),
+                1,
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));

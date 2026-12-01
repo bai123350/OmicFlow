@@ -152,13 +152,6 @@ impl Server {
     }
 }
 
-pub(crate) async fn search_mounted(
-    source: &Source,
-    query: &str,
-) -> Result<Vec<super::Record>, String> {
-    Ok(search_mounted_page(source, query, 0).await?.records)
-}
-
 pub(crate) async fn search_mounted_page(
     source: &Source,
     query: &str,
