@@ -197,7 +197,10 @@ impl Retrieved {
             if !buffered {
                 run.tool_calls += 1;
                 agent.report_progress(run, Phase::Searching, Some(&command));
-                let page = match call.fetch(page_index, count).await {
+                let page = match call
+                    .fetch(page_index, count, |message| op.append(message))
+                    .await
+                {
                     Ok(page) => page,
                     Err(error) => {
                         op.finish(Err(&error));

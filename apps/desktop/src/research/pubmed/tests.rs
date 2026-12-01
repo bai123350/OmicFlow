@@ -255,6 +255,20 @@ async fn validates_arguments_before_contacting_pubmed() {
     assert!(Query::new(" ").is_err());
 }
 
+#[tokio::test]
+async fn a_stalled_mcp_response_is_a_retryable_timeout() {
+    // Leave the listening socket open without answering the handshake.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let client = transport::client_builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let error = Session::open(client, &endpoint).await.err().unwrap();
+    assert!(matches!(error, RequestError::Timeout) && error.transient());
+}
+
 #[test]
 fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
     let cursor = json!({

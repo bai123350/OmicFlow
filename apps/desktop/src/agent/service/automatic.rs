@@ -230,10 +230,15 @@ impl Call<'_> {
         Ok(())
     }
 
-    async fn fetch(&mut self, page_index: u32, count: usize) -> Result<Page, String> {
+    async fn fetch(
+        &mut self,
+        page_index: u32,
+        count: usize,
+        report_retry: impl FnOnce(&str),
+    ) -> Result<Page, String> {
         match self {
             Self::PubmedSearch(pages, _) => {
-                let result = pages.next(count).await?;
+                let result = pages.next_with_retry(count, report_retry).await?;
                 Ok(Page {
                     records: result.articles.into_iter().map(Evidence::from).collect(),
                     total: Some(result.total),

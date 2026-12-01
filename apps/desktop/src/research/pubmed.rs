@@ -11,7 +11,7 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use transport::Session;
+use transport::{RequestError, Session};
 
 pub(crate) const ENDPOINT: &str = "https://pubmed.mcp.claude.com/mcp";
 #[cfg(test)]
@@ -212,11 +212,37 @@ impl<'a> SearchPages<'a> {
     }
 
     pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
+        self.next_with_retry(limit, |_| {}).await
+    }
+
+    pub(crate) async fn next_with_retry(
+        &mut self,
+        limit: usize,
+        report: impl FnOnce(&str),
+    ) -> Result<SearchResult, String> {
         if self.finished || limit == 0 {
             return Err("PubMed 当前检索已结束或本批额度为空。".into());
         }
         let (client, endpoint) = connection()?;
-        let mut session = Session::open(client, &endpoint).await?;
+        match self.fetch_page(&client, &endpoint, limit).await {
+            Err(error) if self.offset > 0 && error.transient() => {
+                report(&format!("{error} 正在重试同一页（偏移 {}）。", self.offset));
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                self.fetch_page(&client, &endpoint, limit)
+                    .await
+                    .map_err(String::from)
+            }
+            result => result.map_err(String::from),
+        }
+    }
+
+    async fn fetch_page(
+        &mut self,
+        client: &Client,
+        endpoint: &str,
+        limit: usize,
+    ) -> Result<SearchResult, RequestError> {
+        let mut session = Session::open(client.clone(), endpoint).await?;
         let result = self.search_in(&mut session, limit).await;
         session.close().await;
         result
@@ -226,7 +252,7 @@ impl<'a> SearchPages<'a> {
         &mut self,
         session: &mut Session<'_>,
         limit: usize,
-    ) -> Result<SearchResult, String> {
+    ) -> Result<SearchResult, RequestError> {
         let mut arguments = json!({"query":self.query.terms,"max_results":limit});
         if self.offset > 0 {
             arguments["retstart"] = self.offset.into();
@@ -295,7 +321,7 @@ pub(crate) struct AbstractBatch {
     pub fetched: usize,
 }
 
-async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, String> {
+async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, RequestError> {
     let mut data = session
         .call("get_article_metadata", json!({"pmids":ids}))
         .await?;

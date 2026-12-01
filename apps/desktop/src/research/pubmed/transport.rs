@@ -9,6 +9,41 @@ const SESSION_HEADER: &str = "mcp-session-id";
 const MAX_REPLY: usize = 1024 * 1024;
 const BAD_REPLY: &str = "PubMed MCP 返回了无效的协议响应。";
 
+#[derive(Debug)]
+pub(super) enum RequestError {
+    Timeout,
+    Http(u16),
+    Other(String),
+}
+
+impl RequestError {
+    pub(super) fn transient(&self) -> bool {
+        matches!(self, Self::Timeout | Self::Http(502..=504))
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => f.write_str("PubMed MCP 请求超时。"),
+            Self::Http(status) => write!(f, "PubMed MCP 请求失败（HTTP {status}）。"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<&str> for RequestError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
+
+impl From<RequestError> for String {
+    fn from(error: RequestError) -> Self {
+        error.to_string()
+    }
+}
+
 pub(super) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .user_agent(concat!("OmicFlow/", env!("CARGO_PKG_VERSION")))
@@ -26,7 +61,7 @@ pub(super) struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    pub(super) async fn open(client: Client, endpoint: &'a str) -> Result<Self, String> {
+    pub(super) async fn open(client: Client, endpoint: &'a str) -> Result<Self, RequestError> {
         let mut session = Self {
             client,
             endpoint,
@@ -42,7 +77,7 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    async fn initialize(&mut self) -> Result<(), String> {
+    async fn initialize(&mut self) -> Result<(), RequestError> {
         let handshake = self
             .request(
                 "initialize",
@@ -106,7 +141,7 @@ impl<'a> Session<'a> {
         headers
     }
 
-    async fn post(&self, message: &Value) -> Result<Response, String> {
+    async fn post(&self, message: &Value) -> Result<Response, RequestError> {
         let response = self
             .client
             .post(self.endpoint)
@@ -118,14 +153,11 @@ impl<'a> Session<'a> {
         if response.status().is_success() {
             Ok(response)
         } else {
-            Err(format!(
-                "PubMed MCP 请求失败（HTTP {}）。",
-                response.status().as_u16()
-            ))
+            Err(RequestError::Http(response.status().as_u16()))
         }
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, RequestError> {
         self.sequence += 1;
         let message = json!({"jsonrpc":"2.0","method":method,"id":self.sequence,"params":params});
         let response = self.post(&message).await?;
@@ -145,15 +177,19 @@ impl<'a> Session<'a> {
         read_rpc(response, self.sequence).await
     }
 
-    pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {
+    pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, RequestError> {
         if !self.tools.iter().any(|s| s == name) {
-            return Err(format!("PubMed MCP 未提供 {name} 工具。"));
+            return Err(RequestError::Other(format!(
+                "PubMed MCP 未提供 {name} 工具。"
+            )));
         }
         let result = self
             .request("tools/call", json!({"name":name,"arguments":args}))
             .await?;
         if result["isError"] == true {
-            return Err(format!("PubMed MCP 工具 {name} 无法完成本次查询。"));
+            return Err(RequestError::Other(format!(
+                "PubMed MCP 工具 {name} 无法完成本次查询。"
+            )));
         }
         if result["structuredContent"].is_object() {
             return Ok(result["structuredContent"].clone());
@@ -197,20 +233,22 @@ impl Drop for Session<'_> {
     }
 }
 
-fn network_error(error: reqwest::Error) -> String {
+fn network_error(error: reqwest::Error) -> RequestError {
     if error.is_timeout() {
-        "PubMed MCP 请求超时，请稍后重试。".into()
+        RequestError::Timeout
     } else {
         "无法完成 PubMed MCP 网络请求，请检查连接。".into()
     }
 }
 
-fn rpc_result(mut value: Value, id: u64) -> Result<Value, String> {
+fn rpc_result(mut value: Value, id: u64) -> Result<Value, RequestError> {
     if value["jsonrpc"] != "2.0" || value["id"].as_u64() != Some(id) {
         return Err(BAD_REPLY.into());
     }
     if let Some(code) = value["error"]["code"].as_i64() {
-        return Err(format!("PubMed MCP 协议错误（{code}）。"));
+        return Err(RequestError::Other(format!(
+            "PubMed MCP 协议错误（{code}）。"
+        )));
     }
     value
         .as_object_mut()
@@ -219,7 +257,7 @@ fn rpc_result(mut value: Value, id: u64) -> Result<Value, String> {
         .ok_or_else(|| BAD_REPLY.into())
 }
 
-async fn read_rpc(mut response: Response, id: u64) -> Result<Value, String> {
+async fn read_rpc(mut response: Response, id: u64) -> Result<Value, RequestError> {
     let mime = response
         .headers()
         .get(header::CONTENT_TYPE)
