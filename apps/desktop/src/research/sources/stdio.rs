@@ -1,4 +1,7 @@
-use super::{find, lookup, supports_paging, SearchPage, Source, LIMIT};
+use super::{
+    citations, find, lookup, supports_paging, CitationDirection, CitationNeighbors, SearchPage,
+    Source, LIMIT,
+};
 use crate::research::mcp_stdio::{Session, MAX_FRAME, VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10,6 +13,7 @@ use std::{
 use tokio::{io::BufReader, process::Command};
 
 const TOOL: &str = "search";
+const CITATIONS: &str = "expand_citations";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn name(source: &Source) -> String {
@@ -59,7 +63,7 @@ pub(crate) fn serve(id: &str) -> io::Result<()> {
 #[serde(deny_unknown_fields)]
 struct Call {
     name: String,
-    arguments: Query,
+    arguments: Value,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +72,13 @@ struct Query {
     query: String,
     #[serde(default)]
     page_index: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CitationQuery {
+    seed_url: String,
+    direction: CitationDirection,
 }
 
 struct Server {
@@ -116,29 +127,51 @@ impl Server {
                     properties["page_index"] = json!({"type":"integer","minimum":0,"maximum":u32::MAX,
                         "description":"从 0 开始的页码。has_more 为 true 时可递增页码继续检索。"});
                 }
-                json!({"tools":[{
+                let mut tools = vec![json!({
                     "name":TOOL,"title":self.source.title,"description":self.source.description,
                     "inputSchema":{"type":"object","properties":properties,
                         "required":["query"],"additionalProperties":false},
                     "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
-                }]})
+                })];
+                if self.source.id == "openalex" {
+                    tools.push(json!({
+                        "name":CITATIONS, "title":"OpenAlex 引文追踪",
+                        "description":"查询已取得论文的参考文献、引用本文的研究或两个方向。每个方向最多返回五条题录。",
+                        "inputSchema":{"type":"object","properties":{
+                            "seed_url":{"type":"string","maxLength":2048,"description":"已取得论文的 PubMed、DOI 或 OpenAlex 规范链接"},
+                            "direction":{"type":"string","enum":["references","cited_by","both"]}},
+                            "required":["seed_url","direction"],"additionalProperties":false},
+                        "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
+                    }));
+                }
+                json!({"tools": tools})
             }
             "tools/call" => {
                 let Ok(call) = serde_json::from_value::<Call>(request["params"].clone()) else {
                     return Some(error(id, -32602, "Invalid tool parameters"));
                 };
-                if call.name != TOOL {
-                    return Some(error(id, -32602, "Unknown tool"));
-                }
-                match lookup(
-                    self.source,
-                    call.arguments.query.trim(),
-                    call.arguments.page_index,
-                )
-                .await
-                {
-                    Ok(page) => {
-                        let result = json!(page);
+                let outcome = match call.name.as_str() {
+                    TOOL => {
+                        let Ok(query) = serde_json::from_value::<Query>(call.arguments) else {
+                            return Some(error(id, -32602, "Invalid search parameters"));
+                        };
+                        lookup(self.source, query.query.trim(), query.page_index)
+                            .await
+                            .map(|page| json!(page))
+                    }
+                    CITATIONS if self.source.id == "openalex" => {
+                        let Ok(query) = serde_json::from_value::<CitationQuery>(call.arguments)
+                        else {
+                            return Some(error(id, -32602, "Invalid citation parameters"));
+                        };
+                        citations::expand(&query.seed_url, query.direction)
+                            .await
+                            .map(|graph| json!(graph))
+                    }
+                    _ => return Some(error(id, -32602, "Unknown tool")),
+                };
+                match outcome {
+                    Ok(result) => {
                         json!({"structuredContent":result,"content":[{"type":"text","text":result.to_string()}],"isError":false})
                     }
                     Err(message) => {
@@ -183,6 +216,83 @@ async fn search_process(
     query: &str,
     page_index: u32,
 ) -> Result<SearchPage, String> {
+    let mut arguments = json!({"query": query});
+    if page_index > 0 {
+        arguments["page_index"] = json!(page_index);
+    }
+    let result = call_process(source, TOOL, arguments, CLIENT_TIMEOUT).await?;
+    let page = serde_json::from_value::<SearchPage>(result)
+        .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
+    if page.records.len() > LIMIT
+        || page
+            .records
+            .iter()
+            .any(|row| super::citation_url(&row.url).is_none())
+    {
+        return Err("科研 MCP 返回超量或无法核验的来源。".into());
+    }
+    Ok(page)
+}
+
+pub(crate) async fn expand_mounted_citations(
+    seed_url: &str,
+    direction: CitationDirection,
+) -> Result<CitationNeighbors, String> {
+    if !citations::citation_seed_supported(seed_url) {
+        return Err("引文检索需要已取得论文的 PubMed、DOI 或 OpenAlex 规范链接。".into());
+    }
+    let source = find("openalex").ok_or("OpenAlex MCP 未挂载。")?;
+    let arguments = json!({"seed_url":seed_url, "direction":direction});
+    let value = call_process(source, CITATIONS, arguments, Duration::from_secs(45)).await?;
+    let graph = serde_json::from_value::<CitationNeighbors>(value)
+        .map_err(|_| "OpenAlex MCP 返回无效的引文记录。")?;
+    if graph.seed_url != seed_url
+        || graph.references.is_some() != (direction != CitationDirection::CitedBy)
+        || graph.cited_by.is_some() != (direction != CitationDirection::References)
+        || [&graph.references, &graph.cited_by]
+            .into_iter()
+            .flatten()
+            .any(|batch| {
+                batch.records.len() > LIMIT
+                    || batch
+                        .records
+                        .iter()
+                        .any(|r| super::citation_url(&r.record.url).is_none())
+            })
+    {
+        return Err("OpenAlex MCP 引文与指定来源或方向不符。".into());
+    }
+    Ok(graph)
+}
+
+async fn call_process(
+    source: &Source,
+    tool: &str,
+    arguments: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    #[cfg(test)]
+    if tool == CITATIONS
+        && citations::CITATION_FIXTURE_ENDPOINT
+            .try_with(|_| ())
+            .is_ok()
+    {
+        let mut server = Server {
+            source: find(source.id).unwrap(),
+            initialized: true,
+            ready: true,
+        };
+        let reply = server
+            .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":arguments}}))
+            .await
+            .unwrap();
+        let result = &reply["result"];
+        if result["isError"] == true {
+            return Err(result["content"][0]["text"].as_str().unwrap().to_owned());
+        }
+        return Ok(result["structuredContent"].clone());
+    }
     let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
     let mut command = Command::new(executable);
     command
@@ -196,34 +306,19 @@ async fn search_process(
     let mut child = command.spawn().map_err(|_| "无法启动内置科研 MCP 服务。")?;
     let stdin = child.stdin.take().ok_or("科研 MCP 缺少输入流。")?;
     let stdout = child.stdout.take().ok_or("科研 MCP 缺少输出流。")?;
-    let result = tokio::time::timeout(CLIENT_TIMEOUT, async {
+    let result = tokio::time::timeout(timeout, async {
         let mut session = Session::new(BufReader::new(stdout), stdin, source.title);
         session.initialize(&name(source)).await?;
         let catalog = session.request("tools/list", json!({})).await?;
         let read_only = catalog["tools"].as_array().is_some_and(|tools| {
             tools
                 .iter()
-                .any(|tool| tool["name"] == TOOL && tool["annotations"]["readOnlyHint"] == true)
+                .any(|entry| entry["name"] == tool && entry["annotations"]["readOnlyHint"] == true)
         });
         if !read_only {
             return Err("科研 MCP 缺少注册的只读检索能力。".into());
         }
-        let mut arguments = json!({"query": query});
-        if page_index > 0 {
-            arguments["page_index"] = json!(page_index);
-        }
-        let result = session.call(TOOL, arguments, true).await?;
-        let page = serde_json::from_value::<SearchPage>(result)
-            .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
-        if page.records.len() > LIMIT
-            || page
-                .records
-                .iter()
-                .any(|row| super::citation_url(&row.url).is_none())
-        {
-            return Err("科研 MCP 返回超量或无法核验的来源。".into());
-        }
-        Ok(page)
+        session.call(tool, arguments, true).await
     })
     .await;
     let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
@@ -263,7 +358,15 @@ mod tests {
                 .await
                 .unwrap();
             let tools = catalog["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 1);
+            assert_eq!(tools.len(), if source.id == "openalex" { 2 } else { 1 });
+            if source.id == "openalex" {
+                assert_eq!(tools[1]["name"], CITATIONS);
+                assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+                assert_eq!(
+                    tools[1]["inputSchema"]["required"],
+                    json!(["seed_url", "direction"])
+                );
+            }
             assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
             let schema = &tools[0]["inputSchema"];
             assert_eq!(schema["required"], json!(["query"]));

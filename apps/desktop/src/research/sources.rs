@@ -1,4 +1,5 @@
 //! Built-in read-only scholarly MCP profiles. A profile only contacts its fixed public API.
+mod citations;
 mod datasets;
 mod literature;
 mod specialized;
@@ -10,7 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub(crate) use stdio::{search_mounted_page, serve};
+#[cfg(test)]
+pub(crate) use citations::CITATION_FIXTURE_ENDPOINT;
+pub(crate) use citations::{
+    citation_seed_supported, CitationBatch, CitationDirection, CitationNeighbors,
+};
+pub(crate) use stdio::{expand_mounted_citations, search_mounted_page, serve};
 
 const LIMIT: usize = 5;
 const MAX_REPLY: usize = 1024 * 1024;

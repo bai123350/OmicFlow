@@ -9,7 +9,7 @@ use tokio::{
 
 const OPEN_LIBRARY: &str = "https://openlibrary.org/search.json";
 const ARXIV: &str = "https://export.arxiv.org/api/query";
-const OPENALEX: &str = "https://api.openalex.org/works";
+pub(super) const OPENALEX: &str = "https://api.openalex.org/works";
 // Legacy arXiv permits one open connection and no more than one request every three seconds.
 static ARXIV_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
 // Anonymous Open Library clients are limited to one request per second.
@@ -34,7 +34,7 @@ pub(super) const SOURCES: &[Source] = &[
     Source {
         id: "openalex",
         title: "OpenAlex",
-        description: "检索跨学科学术作品，适合按主题发现不同类型的研究。",
+        description: "检索跨学科学术作品，并追踪已知论文的参考文献和引用它的研究。",
     },
 ];
 
@@ -242,11 +242,7 @@ fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> 
         .ok_or("OpenAlex 未返回学术作品列表。")?;
     let records = rows.iter().filter_map(|row| {
         let url = row["id"].as_str()?;
-        let id = url.strip_prefix("https://openalex.org/")?;
-        let number = id.strip_prefix('W')?;
-        if !(1..=20).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
+        let id = super::citations::work_id(url)?;
         let detail = [
             row["publication_year"]
                 .as_u64()

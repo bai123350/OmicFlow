@@ -16,7 +16,7 @@ Wisp Science 将每次工具结果按调用 ID 写回模型上下文。它的 Pu
 
 ## 内置科研 MCP 目录
 
-wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务只提供一个 `search`，底层连接该来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
+wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
 
 | 服务 ID | 用途与上游 |
 |---|---|
@@ -24,7 +24,7 @@ wisp-science 将可用来源登记成连接器，并让宿主决定何时启动�
 | `crossref` | 跨学科 DOI 出版题录。[Crossref REST](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) |
 | `open-library` | 学术图书、专著与版本题录。[Open Library 搜索 API](https://openlibrary.org/dev/docs/api/search) |
 | `arxiv` | 数学、物理、统计和计算机等方向的预印本。调用按上游要求串行限速。[arXiv API](https://info.arxiv.org/help/api/user-manual.html) · [速率条款](https://info.arxiv.org/help/api/tou.html#rate-limits) |
-| `openalex` | 跨学科学术作品发现。[OpenAlex 搜索](https://help.openalex.org/api/searching/) · [匿名访问](https://help.openalex.org/api/authentication/) |
+| `openalex` | 搜索跨学科作品，从一篇论文查找它引用的论文和引用它的研究。[OpenAlex 引文数据](https://help.openalex.org/data/works/citations/) · [匿名访问](https://help.openalex.org/api/authentication/) |
 | `doaj` | 开放获取期刊的文章题录。[DOAJ API](https://doaj.org/docs/api/) |
 | `datacite` | 带 DOI 的数据集、软件和研究产物。[DataCite REST](https://support.datacite.org/docs/rest-api) |
 | `zenodo` | 开放研究仓储中的数据、软件和提交记录。[Zenodo Records](https://developers.zenodo.org/#records) |
