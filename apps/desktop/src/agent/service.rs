@@ -259,7 +259,11 @@ impl AgentServices for DesktopAgent<'_> {
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
-            Some(models::ChatDecision::Research { tool, skill }) => Some(ChatProposal::Research(
+            Some(models::ChatDecision::Research {
+                tool,
+                skill,
+                survey,
+            }) => Some(ChatProposal::Research(
                 automatic::execute(
                     self,
                     &catalog,
@@ -275,6 +279,7 @@ impl AgentServices for DesktopAgent<'_> {
                         },
                         tool,
                         skill,
+                        survey,
                     },
                 )
                 .await?,

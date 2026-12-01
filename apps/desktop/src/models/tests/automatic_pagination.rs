@@ -1,4 +1,5 @@
 use super::*;
+mod coverage;
 mod sparse;
 mod stop;
 use crate::{
@@ -236,10 +237,10 @@ async fn run_fixture(
 }
 
 #[tokio::test]
-async fn model_reads_second_batch_then_finishes_with_a_new_source() {
+async fn model_reads_second_batch_then_cites_a_new_source() {
     let (turn, contexts) = run(
         "在 PubMed 检索七篇肝癌相关文献",
-        vec![SELECT, NEXT, FINISH, SUMMARY],
+        vec![SELECT, NEXT, SUMMARY],
         vec![(0, 5, false), (5, 2, false)],
         None,
     )
@@ -247,13 +248,11 @@ async fn model_reads_second_batch_then_finishes_with_a_new_source() {
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
     assert_eq!(contexts[1]["source_count"], 5);
     assert_eq!(contexts[2]["source_count"], 7);
-    for context in &contexts[2..] {
-        let observations = context["observations"].as_array().unwrap();
-        assert_eq!(observations.len(), 2);
-        assert_eq!(observations[0]["id"], 6);
-        assert_eq!(observations[1]["id"], 7);
-        assert_eq!(observations[1]["title"], "Article 107");
-    }
+    let observations = contexts[2]["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0]["id"], 6);
+    assert_eq!(observations[1]["id"], 7);
+    assert_eq!(observations[1]["title"], "Article 107");
     assert!(
         turn.answer.contains("第二批取得的新题录见 [7]") && turn.answer.contains("[7] Article 107")
     );

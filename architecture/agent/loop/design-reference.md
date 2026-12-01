@@ -78,6 +78,8 @@ flowchart TD
 
 自动科研启动后，输入框会显示“停止调研”。宿主按当前请求编号停止等待模型或 MCP，保存此前已取得的书目、执行记录及用户停止的原因。研究者可以修改原问题重新发送。远端作业仍由各自的任务控制入口管理。Wisp Science 在决策边界以及模型流式返回期间都检查停止信号。[Wisp 决策边界](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L513-L525) · [Wisp 等待模型时取消](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L1341-L1356)
 
+Wisp Science 的 PubMed 工具从实际返回的 PMID 数量计算下一页偏移，Agent 把工具结果写回上下文，综述 Skill 还指导模型从核心论文追查引用。OmicFlow 在普通科研对话中把每批新增题录、累计数量、工具报告的匹配数和用户要求的范围交给模型。当模型建议结束时，宿主会核对目标。主题调研有更多结果且预算允许时至少看两批，明确要求 12 篇时按剩余篇数取到第 12 篇。来源耗尽、预算用尽或用户停止时保留已有资料。达标后仍可选读摘要再整理。[Wisp PubMed 分页](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-bio/src/pubmed.rs#L343-L359) · [Wisp 工具结果写回](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L857-L870) · [Wisp 文献综述技能](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/skills/literature-review/SKILL.md#L69-L82)
+
 ## 用真实循环做回归
 
 wisp-science 用脚本化模型和临时工作区驱动生产 Agent 循环。OmicFlow 可以在现有 Rust 入口验证相同的轨迹，观察模型轮数、已放行步骤、实际派工数、保留的证据和终止原因。本次 SQLite 回归在每轮重新打开存储，依次提交四条提案，并检查零新增派工和第五轮无可领取决策。共享核心回归覆盖新证据、用户补充和旧检查点读取。[wisp-science 无界面测试](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/headless-agent-testing.md#L3-L18) · [核心回归](../../../crates/kagent-core/src/agent/decision/tests.rs)

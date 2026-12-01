@@ -1,0 +1,180 @@
+use super::*;
+
+const SELECT_FIVE: &str =
+    r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
+const NEXT_FIVE: &str = r#"{"action":"read_next","count":5}"#;
+const CITE_FIVE: &str = r#"{"answer":"本次实际取得的题录见 [5]。"}"#;
+const CITE_TEN: &str = r#"{"answer":"第二批收录的题录见 [10]。"}"#;
+const CITE_TWELVE: &str = r#"{"answer":"最后一批收录的题录见 [12]。"}"#;
+
+#[tokio::test]
+async fn broad_review_with_more_matches_reads_another_page_before_accepting_finish() {
+    let (turn, contexts) = run(
+        "帮我调研一下肝癌相关文献",
+        vec![SELECT, FINISH, FINISH, CITE_TEN],
+        vec![(0, 5, false), (5, 5, false)],
+        None,
+    )
+    .await;
+
+    assert_eq!(contexts[1]["pages_read"], 1);
+    assert_eq!(contexts[2]["pages_read"], 2);
+    assert_eq!(contexts[2]["source_count"], 10);
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(turn.answer.contains("第二批收录的题录见 [10]"));
+    assert!(turn.answer.contains("[10] Article 110"));
+}
+
+#[tokio::test]
+async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_explicit_target() {
+    let survey = r#"{"action":"research","survey":true,"tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
+    let (open, contexts) = run(
+        "肝癌领域有哪些研究方向和争议？",
+        vec![survey, FINISH, FINISH, CITE_TEN],
+        vec![(0, 5, false), (5, 5, false)],
+        None,
+    )
+    .await;
+    assert_eq!(contexts[1]["minimum_pages"], 2);
+    assert_eq!(contexts[2]["pages_read"], 2);
+    assert_eq!(open.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(open.answer.contains("第二批收录的题录见 [10]"));
+
+    let (limited, contexts) = run(
+        "肝癌领域有哪些研究方向和争议？只需 2 篇论文。",
+        vec![survey, r#"{"answer":"所选的文献见 [2]。"}"#],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    assert_eq!(contexts[1]["source_count"], 2);
+    assert_eq!(
+        limited.agent_run.unwrap().stop_reason,
+        StopReason::Completed
+    );
+    assert!(limited.answer.contains("所选的文献见 [2]"));
+}
+
+#[tokio::test]
+async fn requested_total_survives_early_finish_and_caps_the_last_requested_page() {
+    for decision in [FINISH, NEXT_FIVE] {
+        let (turn, contexts) = run(
+            "请调研 12 篇肝癌相关文献",
+            vec![SELECT_FIVE, decision, decision, CITE_TWELVE],
+            vec![(0, 5, false), (5, 5, false), (10, 2, false)],
+            None,
+        )
+        .await;
+
+        assert_eq!(contexts[1]["source_count"], 5);
+        assert_eq!(contexts[2]["source_count"], 10);
+        assert_eq!(contexts[3]["source_count"], 12);
+        assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+        assert!(turn.answer.contains("最后一批收录的题录见 [12]"));
+        assert!(turn.answer.contains("[12] Article 112"));
+    }
+}
+
+#[tokio::test]
+async fn explicit_small_totals_cap_even_the_first_tool_request() {
+    let examples = [
+        ("只查 1 篇肝癌论文", r#"{"answer":"题录见 [1]。"}"#),
+        ("只查 2 篇肝癌论文", r#"{"answer":"题录见 [2]。"}"#),
+        ("只查三篇肝癌论文", r#"{"answer":"题录见 [3]。"}"#),
+        ("只查 4 篇肝癌论文", r#"{"answer":"题录见 [4]。"}"#),
+        ("只查五篇肝癌论文", CITE_FIVE),
+    ];
+    for (i, (question, answer)) in examples.into_iter().enumerate() {
+        let expected = i + 1;
+        let (turn, contexts) = run(
+            question,
+            vec![SELECT_FIVE, answer],
+            vec![(0, expected, false)],
+            None,
+        )
+        .await;
+
+        assert_eq!(contexts[1]["source_count"], expected);
+        assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+        assert!(turn
+            .answer
+            .contains(&format!("[{expected}] Article {}", 100 + expected)));
+    }
+}
+
+#[tokio::test]
+async fn explicit_zero_keeps_the_model_reply_without_starting_pubmed() {
+    let (turn, contexts) = run(
+        "请返回 0 篇肝癌文献，只说明检索思路",
+        vec![
+            SELECT_FIVE,
+            r#"{"answer":"可以用主题词和同义词来制定检索式。"}"#,
+        ],
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(contexts[1]["source_count"], 0);
+    assert_eq!(contexts[1]["observations"], json!([]));
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(turn.answer.contains("主题词和同义词"));
+    assert!(turn.research_tool.is_none());
+}
+
+#[tokio::test]
+async fn fulfilling_the_requested_total_still_allows_selective_abstract_reading() {
+    let read_one = r#"{"action":"read_abstracts","source_ids":[1]}"#;
+    let answer = r#"{"answer":"本次选读的摘要见 [1]。"}"#;
+    let (turn, contexts) = run_scenario(
+        "调研两篇肝癌论文并参考摘要",
+        vec![SELECT_ABSTRACTS, read_one, FINISH, answer],
+        vec![(0, 2, false)],
+        None,
+        1,
+        None,
+        50,
+    )
+    .await;
+
+    assert_eq!(contexts[1]["can_read_next"], false);
+    assert_eq!(contexts[1]["available_abstract_sources"], json!([1, 2]));
+    assert_eq!(contexts[3]["observations"][0]["level"], "摘要");
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(turn.answer.contains("本次选读的摘要见 [1]"));
+}
+
+#[tokio::test]
+async fn partial_results_explain_a_page_limit_or_exhausted_source() {
+    let question = "请调研 12 篇肝癌相关文献";
+    let (limited, _) = run(
+        question,
+        vec![SELECT, FINISH, CITE_TEN],
+        vec![(0, 5, false), (5, 5, false)],
+        Some(2),
+    )
+    .await;
+    assert_eq!(
+        limited.agent_run.unwrap().stop_reason,
+        StopReason::SearchPageLimit
+    );
+    assert!(limited.answer.contains("页数上限"));
+    assert!(limited.answer.contains("第二批收录的题录见 [10]"));
+
+    let (exhausted, contexts) = run_scenario(
+        question,
+        vec![SELECT, CITE_FIVE],
+        vec![(0, 5, false)],
+        None,
+        0,
+        None,
+        5,
+    )
+    .await;
+    assert_eq!(contexts[1]["source_count"], 5);
+    assert!(exhausted.answer.contains("本次实际取得的题录见 [5]"));
+    assert!(
+        exhausted.answer.contains("12"),
+        "应说明未达到用户要求的篇数"
+    );
+}

@@ -18,6 +18,7 @@ use kagent_core::{
 };
 use serde_json::{json, Value};
 
+mod coverage;
 mod retrieval;
 use retrieval::{Page, Retrieved};
 
@@ -486,6 +487,7 @@ pub(super) struct Request<'a> {
     pub run: AgentRun,
     pub tool: Option<ResearchTool>,
     pub skill: Option<String>,
+    pub survey: bool,
 }
 
 pub(super) async fn execute(
@@ -501,6 +503,7 @@ pub(super) async fn execute(
         mut run,
         tool,
         skill,
+        survey,
     } = request;
     let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
     let binding = binding(agent, model);
@@ -555,7 +558,7 @@ pub(super) async fn execute(
     let work = async {
         if let Some(call) = call.as_mut() {
             fetched
-                .collect(agent, call, question, model, &mut run)
+                .collect(agent, call, question, survey, model, &mut run)
                 .await?;
         }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
