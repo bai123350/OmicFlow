@@ -349,9 +349,12 @@ async function exercise() {
         /claude/i.test(document.querySelector("#chat-model-toggle").textContent),
         "reopen restores the saved provider and model without contacting the providers");
       const links = document.querySelectorAll(".chat-turn .doi-source");
+      const receipts = [...document.querySelectorAll(".agent-run-receipt")].map(row => row.textContent);
       check(links.length === 2 && !window.openedDois.length &&
-        document.querySelector(".agent-run-receipt")?.textContent.includes("2 / 8"),
-        "reopen rebuilds only confirmed Crossref sources without opening any");
+        receipts.some(text => text.includes("Crossref") && text.includes("已达到检索范围上限")) &&
+        receipts.some(text => text.includes("PubMed MCP") && text.includes("未找到匹配资料")) &&
+        receipts.every(text => !/模型决策|工具调用|检索请求|每轮上下文|\d+\s*\/\s*\d+/.test(text)),
+        "reopen restores named tool outcomes and confirmed sources without the former counters");
       links[0].click();
       await Promise.resolve();
       check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
@@ -920,40 +923,75 @@ async function checkFirstRun() {
     "changing the budget starts a distinct request");
   const event = {request_id:review.requestId, iteration:2, max_iterations:8, max_search_pages:2,
     max_context_sources:3, tool_calls:1, phase:"thinking"};
+  const hasCounters = text => /模型决策|工具调用|检索请求|每轮上下文|\d+\s*\/\s*\d+/.test(text);
+  const progressText = () => log.querySelector(".agent-run-progress")?.textContent ?? "";
+  const findTurn = user => [...log.querySelectorAll(".chat-turn")]
+    .find(row => row.querySelector(".chat-user").textContent === user);
+  const checkProgress = (text, message) =>
+    check(progressText().includes(text) && !hasCounters(progressText()), message);
   window.emitAgentProgress({...event, request_id:"another-session"});
   check(!log.querySelector(".agent-run-progress"), "ignore unrelated requests in the active window");
   window.emitAgentProgress(event);
-  const progress = log.querySelector(".agent-run-progress");
-  check(progress?.textContent.includes("模型决策 2 / 8 轮") && progress.textContent.includes("检索请求 1 / 2 页") &&
-    progress.textContent.includes("每轮上下文最多 3 条书目"), "show live iterations, requested pages and the per-decision source limit");
+  checkProgress("正在分析请求", "show the current activity without accounting details");
+  window.emitAgentProgress({...event, phase:"searching", tool_calls:1});
+  checkProgress("正在检索", "describe a search without inventing the source name");
+  check(!progressText().includes("Crossref"), "do not assume a source for an unnamed search");
   window.emitAgentProgress({...event, phase:"searching", tool:"Crossref", tool_calls:2});
-  check(log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "render actual tool progress");
-  window.emitAgentProgress({...event, phase:"searching", tool:"PubMed MCP · 查题录", tool_calls:2});
-  check(log.querySelector(".agent-run-progress").textContent.includes("PubMed MCP · 查题录") &&
-    !log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "show the tool reported for the current search");
-  window.emitAgentProgress({...event, phase:"searching", tool_calls:2});
-  check(log.querySelector(".agent-run-progress").textContent.includes("正在检索") &&
-    !log.querySelector(".agent-run-progress").textContent.includes("PubMed"), "show generic search progress without a tool name");
-  window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"});
+  checkProgress("Crossref", "identify the actual source while it runs");
+  window.emitAgentProgress({...event, tool_calls:2});
+  checkProgress("正在整理结果", "show synthesis after a named search");
+  check(progressText().includes("Crossref"), "keep the source visible while organizing its results");
+  window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"},
+    {user:"旧版调研", mode:"model", action:"literature_search", answer:"服务暂时不可用。",
+      agent_run:{iterations:2,max_iterations:8,tool_calls:1,stop_reason:"model_error"}});
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
     answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
+    research_tool:{label:"Crossref",status:"succeeded"},
     source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,
       max_search_pages:2,max_context_sources:3,tool_calls:2,stop_reason:"search_page_limit"}});
   await new Promise(resolve => setTimeout(resolve, 0));
-  const receipt = log.querySelector(".agent-run-receipt");
-  const replay = [...log.querySelectorAll(".chat-turn")].find(row => row.querySelector(".chat-user").textContent === "上次结果");
+  const savedReview = findTurn(review.question);
+  const receipt = savedReview?.querySelector(".agent-run-receipt");
+  const replay = findTurn("上次结果");
   check(replay?.querySelector(".turn-meta").textContent === "历史调研回执" && !replay.querySelector(".agent-run-receipt,.doi-source"),
     "a replay with no sources is a historical receipt without a new run or invented citations");
-  check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("2 / 8") &&
-    receipt.textContent.includes("达到检索页数上限") && receipt.textContent.includes("检索请求 2 / 2 页") &&
-    receipt.textContent.includes("每轮上下文最多 3 条书目") && receipt.closest(".chat-turn").querySelectorAll(".doi-source").length === 1 &&
-    receipt.closest(".chat-turn").querySelector(".doi-source").textContent.endsWith("/verified"),
-    "the completed turn replaces transient progress and only verified sources become links");
-  const old = window.KagentRun.receipt({iterations:2, max_iterations:8, tool_calls:2, stop_reason:"evidence_exhausted"});
-  check(old.textContent.includes("可用书目已读完") && old.textContent.includes("工具调用 2 次") &&
-    !old.textContent.includes("每轮上下文") && !old.textContent.includes("检索请求"), "older receipts keep their recorded totals");
+  check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("Crossref") &&
+    receipt.textContent.includes("已返回结果") && receipt.textContent.includes("已达到检索范围上限") && !hasCounters(receipt.textContent),
+    "the completed turn replaces transient progress with a named tool outcome and its stop reason");
+  const reviewAnswer = savedReview.querySelector(".chat-body:not(.chat-user)");
+  check(receipt.compareDocumentPosition(reviewAnswer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    "the activity receipt appears before the assistant's answer");
+  check(reviewAnswer.querySelectorAll(".doi-source").length === 1 && reviewAnswer.querySelector(".doi-source").textContent.endsWith("/verified"),
+    "only confirmed sources become links in the answer");
+  const old = findTurn("旧版调研")?.querySelector(".agent-run-receipt");
+  check(old?.textContent.includes("整理结果失败") && !hasCounters(old.textContent),
+    "older runs keep an explanatory stop reason without an invented tool or counters");
   window.emitAgentProgress(event);
   check(!log.querySelector(".agent-run-progress"), "ignore progress delivered after completion");
+
+  input.value = "帮我找几篇试验论文"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
+  const pubmed = window.chatRequests.shift();
+  const pubmedTool = "PubMed MCP · 查题录";
+  window.emitAgentProgress({...event, request_id:pubmed.requestId, phase:"searching", tool:pubmedTool});
+  checkProgress(pubmedTool, "show PubMed in the separate request without reusing the previous tool");
+  check(!progressText().includes("Crossref"), "clear tool progress between requests");
+  pubmed.complete({request_id:pubmed.requestId, user:pubmed.question, action:"research", mode:"model",
+    answer:"文献工具没有返回匹配资料。", research_tool:{label:pubmedTool,status:"no_results"},
+    agent_run:{iterations:1,max_iterations:10,tool_calls:1,stop_reason:"evidence_exhausted"}});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const emptyReceipt = findTurn(pubmed.question)?.querySelector(".agent-run-receipt");
+  check(emptyReceipt?.textContent.includes(pubmedTool) && emptyReceipt.textContent.includes("未找到匹配资料") &&
+    !hasCounters(emptyReceipt.textContent), "a completed empty search retains its tool and outcome");
+
+  input.value = "继续"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
+  const discussion = window.chatRequests.shift();
+  discussion.complete({request_id:discussion.requestId, user:discussion.question, action:"discuss", mode:"model",
+    answer:"可以补充希望关注的方向。", agent_run:{iterations:1,max_iterations:10,tool_calls:0,stop_reason:"completed"}});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const ordinary = findTurn(discussion.question);
+  check(ordinary?.querySelector(".chat-body:not(.chat-user)").textContent.includes("关注的方向") &&
+    !ordinary.querySelector(".agent-run-progress,.agent-run-receipt"), "ordinary replies carry no generic run receipt");
+
   sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
   check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
     "a new review uses the application default and requires a topic");

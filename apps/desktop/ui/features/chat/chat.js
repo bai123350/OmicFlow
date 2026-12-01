@@ -353,16 +353,25 @@
     const body = literature || sourcedReport || pubmed || researchSources
       ? literatureAnswer(turn.answer, verified, null, pubmed || researchSources)
       : element("p", "chat-body", turn.answer);
-    row.append(element("span", "speaker agent", "OmicFlow"), body);
+    row.append(element("span", "speaker agent", "OmicFlow"));
+    const activity = replay ? null : runView.receipt(turn.agent_run, turn.research_tool);
+    if (activity) row.append(activity);
+    row.append(body);
     const plan = turn.mode === "research_plan" && turn.request_id;
-    const meta = element("div", "turn-meta", pubmed ? "来源 · PubMed MCP" : replay ? "历史调研回执" : literature ? "来源 · Crossref" : plan ? "" : turn.mode === "local" ? "本地回复" : "模型回复");
+    let provenance = "";
+    if (replay) {
+      provenance = "历史调研回执";
+    } else if (!plan && !activity) {
+      const source = pubmed ? "PubMed MCP" : literature ? "Crossref" : "";
+      provenance = source ? `来源 · ${source}` : turn.mode === "local" ? "本地回复" : "模型回复";
+    }
+    const meta = element("div", "turn-meta", provenance);
     if (plan) {
       const open = element("button", "receipt-replay", "研究计划");
       open.type = "button";
       open.onclick = () => window.OmicFlowTasks.open(turn.request_id, true);
       meta.append(open);
     }
-    if (turn.agent_run) meta.append(runView.receipt(turn.agent_run));
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
       const items = document.createElement("ul");
@@ -370,7 +379,7 @@
       sources.append(element("summary", "", `采样依据 · ${items.childElementCount} 条`), items);
       meta.append(sources);
     }
-    row.append(meta);
+    if (meta.hasChildNodes()) row.append(meta);
     return row;
   }
 

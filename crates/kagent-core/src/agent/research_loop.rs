@@ -110,7 +110,22 @@ pub enum Phase {
     Searching,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchToolStatus {
+    Succeeded,
+    NoResults,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ResearchToolActivity {
+    pub label: String,
+    pub status: ResearchToolStatus,
+}
+
 pub trait ResearchTools: Sync {
+    fn tool_label(&self) -> &str;
     fn progress(&self, run: &AgentRun, phase: Phase);
     fn decide(
         &self,
@@ -125,6 +140,7 @@ pub struct ResearchOutcome {
     pub run: AgentRun,
     pub answer: String,
     pub source_urls: Vec<String>,
+    pub research_tool: Option<ResearchToolActivity>,
 }
 
 /// The model protocol reserves square brackets for one-based IDs in its source window.
@@ -165,6 +181,7 @@ pub async fn run_research(
     let mut sources: Vec<Citation> = Vec::new();
     let mut seen_dois = HashSet::new();
     let mut has_more = true;
+    let mut tool_status = None;
     let (reason, message) = loop {
         let page_limit_reached = run
             .max_search_pages
@@ -224,8 +241,18 @@ pub async fn run_research(
         run.tool_calls += 1;
         tools.progress(&run, Phase::Searching);
         let page = match tools.fetch(page_index).await {
-            Ok(page) => page,
-            Err(error) => break (StopReason::ToolError, format!("书目检索中断：{error}")),
+            Ok(page) => {
+                tool_status = Some(if sources.is_empty() && page.records.is_empty() {
+                    ResearchToolStatus::NoResults
+                } else {
+                    ResearchToolStatus::Succeeded
+                });
+                page
+            }
+            Err(error) => {
+                tool_status = Some(ResearchToolStatus::Failed);
+                break (StopReason::ToolError, format!("书目检索中断：{error}"));
+            }
         };
         let previous_count = sources.len();
         for citation in page.records {
@@ -264,5 +291,9 @@ pub async fn run_research(
         run,
         answer,
         source_urls: sources.into_iter().map(|item| item.doi_url).collect(),
+        research_tool: tool_status.map(|status| ResearchToolActivity {
+            label: tools.tool_label().into(),
+            status,
+        }),
     })
 }

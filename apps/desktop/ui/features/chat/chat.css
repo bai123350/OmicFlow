@@ -117,10 +117,20 @@
 .speaker.agent { display: inline-flex; align-items: center; gap: 7px; margin-top: 8px; color: #d2c1f6; font-size: 13px; font-weight: 600; }
 .speaker.agent::before { content: ""; width: 14px; height: 16px; }
 .turn-meta { color: var(--dim); font-size: 12px; }
-.agent-run-progress, .agent-run-receipt { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--dim); font-size: 12px; }
-.agent-run-receipt { margin-top: 4px; }
-.agent-run-receipt strong { color: var(--text); font-weight: 550; }
-.agent-run-progress { border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
+.agent-run-progress,.agent-run-receipt { display: grid; gap: 3px; max-width: 100%; font-size: 12px; }
+.agent-run-step {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
+  position: relative; padding-inline-start: 15px; overflow-wrap: anywhere;
+}
+.agent-run-step::before {
+  content: ""; position: absolute; inset-inline-start: 1px; top: .62em; width: 6px; height: 6px;
+  border: 1px solid currentColor; border-radius: 50%; color: var(--dim);
+}
+.agent-run-step[data-state="running"]::before { color: var(--accent); }
+.agent-run-step[data-state="succeeded"]::before { color: var(--mint); background: currentColor; }
+.agent-run-step[data-state="failed"]::before { color: var(--amber); background: currentColor; }
+.agent-run-result { color: var(--dim); }
+.agent-run-step[data-state="failed"] .agent-run-result { color: var(--amber); }
 .doi-source {
   max-width: 100%; padding: 0; border: 0; border-radius: 2px;
   color: var(--accent); background: transparent; text-align: left;

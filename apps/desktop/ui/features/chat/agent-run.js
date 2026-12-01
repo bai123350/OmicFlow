@@ -1,41 +1,56 @@
 "use strict";
 
 (() => {
-  const reasons = {
-    completed:"已完成",
-    iteration_limit:"达到迭代上限",
-    search_page_limit:"达到检索页数上限",
-    evidence_exhausted:"可用书目已读完",
-    tool_error:"检索工具出错",
-    model_error:"模型决策出错",
-    local_only:"本地单次检索",
+  const interruptions = {
+    iteration_limit:"已达到运行上限",
+    search_page_limit:"已达到检索范围上限",
+    tool_error:"检索失败",
+    model_error:"整理结果失败",
   };
-  const phases = {thinking:"模型决策中", searching:"正在检索"};
+  const outcomes = {succeeded:"已返回结果", no_results:"未找到匹配资料", failed:"检索失败"};
   let active;
   let subscribed = false;
   let listening;
 
-  function details(iterations, run) {
-    const calls = run.max_search_pages == null
-      ? `工具调用 ${run.tool_calls} 次`
-      : `检索请求 ${run.tool_calls} / ${run.max_search_pages} 页`;
-    const parts = [`模型决策 ${iterations} / ${run.max_iterations} 轮`, calls];
-    if (run.max_context_sources != null) parts.push(`每轮上下文最多 ${run.max_context_sources} 条书目`);
-    return parts.join(" · ");
+  function step(label, state, result) {
+    const line = document.createElement("p");
+    line.className = "agent-run-step";
+    line.dataset.state = state;
+    const title = document.createElement("span");
+    title.textContent = label;
+    line.append(title);
+    if (result) {
+      const status = document.createElement("span");
+      status.className = "agent-run-result";
+      status.textContent = result;
+      line.append(status);
+    }
+    return line;
+  }
+  function showProgress(...steps) {
+    let panel = active.row.querySelector(".agent-run-progress");
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.className = "agent-run-progress";
+      panel.setAttribute("role", "status");
+      active.row.append(panel);
+    }
+    panel.replaceChildren(...steps);
   }
   function progress({payload}) {
-    if (!active || payload?.request_id !== active.id || !Object.hasOwn(phases, payload.phase)) return;
+    if (!active || payload?.request_id !== active.id) return;
     const log = active.row.parentElement;
     const following = log && log.scrollTop + log.clientHeight >= log.scrollHeight - 2;
-    let line = active.row.querySelector(".agent-run-progress");
-    if (!line) {
-      line = document.createElement("p");
-      line.className = "agent-run-progress";
-      line.setAttribute("role", "status");
-      active.row.append(line);
+    if (payload.phase === "searching") {
+      active.tool = payload.tool || "检索资料";
+      showProgress(payload.tool ? step(active.tool, "running", "检索中") : step("正在检索资料", "running"));
+    } else if (payload.phase === "thinking") {
+      if (active.tool) {
+        showProgress(step(active.tool, "succeeded", "已返回"), step("正在整理结果", "running"));
+      } else {
+        showProgress(step("正在分析请求", "running"));
+      }
     }
-    const tool = payload.phase === "searching" && payload.tool ? ` ${payload.tool}` : "";
-    line.textContent = phases[payload.phase] + tool + " · " + details(payload.iteration, payload);
     if (following) log.scrollTop = log.scrollHeight;
   }
   function listen() {
@@ -45,11 +60,7 @@
       }).catch(() => {
         listening = null;
         if (active) {
-          const notice = document.createElement("p");
-          notice.className = "agent-run-progress";
-          notice.textContent = "实时进度暂不可用，任务结束后可查看运行记录。";
-          notice.setAttribute("role", "status");
-          active.row.append(notice);
+          showProgress(step("实时进度暂不可用", "stopped"));
         }
       });
     }
@@ -63,13 +74,21 @@
       return subscribed ? null : listen();
     },
     end() { active = null; },
-    receipt(run) {
-      const line = document.createElement("p");
-      line.className = "agent-run-receipt";
-      const label = document.createElement("strong");
-      label.textContent = reasons[run.stop_reason] || run.stop_reason;
-      line.append(label, document.createTextNode(details(run.iterations, run)));
-      return line;
+    receipt(run, tool) {
+      const steps = [];
+      const result = tool?.label && Object.hasOwn(outcomes, tool.status) ? outcomes[tool.status] : null;
+      if (result) steps.push(step(tool.label, tool.status, result));
+      const reason = run?.stop_reason;
+      const toolErrorShown = result && tool.status === "failed" && reason === "tool_error";
+      if (Object.hasOwn(interruptions, reason) && !toolErrorShown) {
+        const failed = reason === "tool_error" || reason === "model_error";
+        steps.push(step(interruptions[reason], failed ? "failed" : "stopped"));
+      }
+      if (!steps.length) return null;
+      const panel = document.createElement("div");
+      panel.className = "agent-run-receipt";
+      panel.append(...steps);
+      return panel;
     },
   };
 })();

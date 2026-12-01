@@ -279,6 +279,7 @@ mod tests {
                 tool_calls: 1,
                 stop_reason: StopReason::SearchPageLimit,
             }),
+            research_tool: None,
             request_id: None,
             evidence: vec![],
         };
@@ -312,6 +313,7 @@ mod tests {
             request_id: None,
             evidence: vec![],
             agent_run: None,
+            research_tool: None,
         };
         let report = render(1, &[turn], ReportSettings::default());
         assert!(report.contains(&format!("<{observed}>")));
@@ -327,6 +329,7 @@ mod tests {
         let turn = ChatTurn {
             source_urls: Vec::new(),
             agent_run: None,
+            research_tool: None,
             user: "原始问题".into(),
             answer: "A <tag>\nDOI：https://doi.org/10.1234/a_b".into(),
             action: Action::LiteratureSearch,

@@ -11,6 +11,10 @@ struct Script {
 }
 
 impl ResearchTools for Script {
+    fn tool_label(&self) -> &str {
+        "Test literature index"
+    }
+
     fn progress(&self, run: &AgentRun, phase: Phase) {
         self.progress.lock().unwrap().push((
             run.iterations,
@@ -277,13 +281,18 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
         ),
         (StopReason::LocalOnly, 0, 1)
     );
-    for (next, pages, reason, iterations, calls) in [
+    assert_eq!(
+        result.research_tool.as_ref().map(|tool| tool.status),
+        Some(ResearchToolStatus::Succeeded)
+    );
+    for (next, pages, reason, iterations, calls, status) in [
         (
             vec![Ok(Decision::ReadNext {})],
             vec![page(&[], false)],
             StopReason::EvidenceExhausted,
             1,
             1,
+            Some(ResearchToolStatus::NoResults),
         ),
         (
             vec![Ok(Decision::ReadNext {}), Ok(Decision::ReadNext {})],
@@ -291,6 +300,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             StopReason::EvidenceExhausted,
             2,
             1,
+            Some(ResearchToolStatus::Succeeded),
         ),
         (
             vec![Ok(Decision::ReadNext {})],
@@ -298,6 +308,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             StopReason::ToolError,
             1,
             1,
+            Some(ResearchToolStatus::Failed),
         ),
         (
             vec![Ok(Decision::ReadNext {}), Err("HTTP 503".into())],
@@ -305,6 +316,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             StopReason::ModelError,
             2,
             1,
+            Some(ResearchToolStatus::Succeeded),
         ),
         (
             vec![Ok(Decision::Finish {
@@ -314,6 +326,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             StopReason::ModelError,
             1,
             0,
+            None,
         ),
     ] {
         let result = run_research(&script(next, pages), AgentSettings::default(), true)
@@ -328,8 +341,31 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             (reason, iterations, calls)
         );
         assert!(!result.answer.contains("捏造总结"));
+        assert_eq!(
+            result.research_tool,
+            status.map(|status| ResearchToolActivity {
+                label: "Test literature index".into(),
+                status,
+            })
+        );
     }
     assert!(run_research(&Script::default(), iterations(0), true)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn later_empty_page_keeps_a_successful_search_and_an_error_keeps_prior_sources() {
+    for (last_page, status) in [
+        (page(&[], false), ResearchToolStatus::Succeeded),
+        (Err("HTTP 429".into()), ResearchToolStatus::Failed),
+    ] {
+        let decisions = (0..3).map(|_| Ok(Decision::ReadNext {})).collect();
+        let tools = script(decisions, vec![page(&[1], true), last_page]);
+        let outcome = run_research(&tools, AgentSettings::default(), true)
+            .await
+            .unwrap();
+        assert_eq!(outcome.source_urls, ["https://doi.org/10.1234/1"]);
+        assert_eq!(outcome.research_tool.unwrap().status, status);
+    }
 }

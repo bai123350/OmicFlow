@@ -89,6 +89,8 @@ pub struct ChatTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_run: Option<crate::agent::research_loop::AgentRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_tool: Option<crate::agent::research_loop::ResearchToolActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     #[serde(default)]
     pub action: Action,
@@ -201,6 +203,7 @@ impl Conversation {
         let turn = ChatTurn {
             source_urls: Vec::new(),
             agent_run: None,
+            research_tool: None,
             request_id: Some(request_id.to_owned()),
             action: Action::Dispatch,
             user: question.to_owned(),
@@ -275,6 +278,7 @@ impl Conversation {
             evidence: Vec::new(),
             source_urls: Vec::new(),
             agent_run: Some(run),
+            research_tool: None,
         })
     }
     pub fn focus(&self) -> Option<&str> {
@@ -308,6 +312,7 @@ impl Conversation {
             source_urls: Vec::new(),
             evidence: Vec::new(),
             agent_run: None,
+            research_tool: None,
         })
     }
 
@@ -354,6 +359,7 @@ impl Conversation {
             source_urls: Vec::new(),
             evidence: Vec::new(),
             agent_run: None,
+            research_tool: None,
         })
     }
 
@@ -410,6 +416,7 @@ impl Conversation {
             .into(),
             evidence: Vec::new(),
             agent_run: Some(outcome.run),
+            research_tool: outcome.research_tool,
         })
     }
 
@@ -446,6 +453,7 @@ impl Conversation {
         // This turn re-displays an old receipt without another model call.
         if turn.agent_run.take().is_some() {
             turn.mode = "replay".into();
+            turn.research_tool = None;
             turn.request_id = None;
             turn.answer.insert_str(0, "上次调研回执\n");
         }
@@ -479,6 +487,7 @@ impl Conversation {
         self.remember(ChatTurn {
             source_urls,
             agent_run: None,
+            research_tool: None,
             request_id: None,
             action,
             user: question.to_owned(),
@@ -624,6 +633,7 @@ impl Conversation {
         let turn = ChatTurn {
             source_urls: Vec::new(),
             agent_run,
+            research_tool: None,
             request_id: None,
             action: plan.action,
             user: q.to_owned(),

@@ -10,7 +10,10 @@ use crate::{
     servers::local_console::Source,
 };
 use kagent_core::{
-    agent::research_loop::{cites_sources_in, AgentRun, Phase, ResearchOutcome, StopReason},
+    agent::research_loop::{
+        cites_sources_in, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
+        ResearchToolStatus, StopReason,
+    },
     chat::ChatTurn,
 };
 use serde_json::{json, Value};
@@ -321,9 +324,10 @@ fn outcome(
     answer: Result<String, String>,
     evidence: Vec<Evidence>,
     skill: Option<&str>,
-    tool: Option<&str>,
+    research_tool: Option<ResearchToolActivity>,
 ) -> ResearchOutcome {
     let mut text = String::from("科研回答");
+    let tool = research_tool.as_ref().map(|tool| tool.label.as_str());
     for label in [tool, skill].into_iter().flatten() {
         text.push_str(" · ");
         text.push_str(label);
@@ -378,6 +382,7 @@ fn outcome(
         run,
         answer: text,
         source_urls,
+        research_tool,
     }
 }
 
@@ -453,16 +458,25 @@ pub(super) async fn execute(
         None => None,
     };
     agent.store.model_for_turn(Some(model)).await?;
-    let tool_label = call.as_ref().map(Call::label);
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let mut evidence = Vec::new();
     let mut paper = None;
+    let mut research_tool = None;
     let fetched = if let Some(call) = &call {
         let op = agent.console.start(Source::Research, call.label())?;
         op.append(&call.input());
         run.tool_calls = 1;
         agent.report_progress(&run, Phase::Searching, Some(call.label()));
-        match call.fetch().await {
+        let result = call.fetch().await;
+        research_tool = Some(ResearchToolActivity {
+            label: call.label().into(),
+            status: match &result {
+                Ok(rows) if rows.is_empty() => ResearchToolStatus::NoResults,
+                Ok(_) => ResearchToolStatus::Succeeded,
+                Err(_) => ResearchToolStatus::Failed,
+            },
+        });
+        match result {
             Ok(rows) if rows.is_empty() => {
                 run.stop_reason = StopReason::EvidenceExhausted;
                 let message = "文献工具没有返回匹配资料。";
@@ -513,7 +527,7 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(run, answer, evidence, skill_label, tool_label),
+        outcome(run, answer, evidence, skill_label, research_tool),
     );
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
@@ -564,12 +578,16 @@ mod tests {
             urls: vec!["https://pubmed.ncbi.nlm.nih.gov/33241247/".into()],
         };
         let run = AgentRun::single_decision(AgentSettings::default());
+        let tool = ResearchToolActivity {
+            label: "PubMed MCP".into(),
+            status: ResearchToolStatus::Succeeded,
+        };
         let result = outcome(
             run,
             Ok("从题录可见该文涉及图基准 [1]。".into()),
             vec![row()],
             Some("文献证据综述"),
-            Some("PubMed MCP"),
+            Some(tool.clone()),
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -582,11 +600,12 @@ mod tests {
                 Ok(invalid.into()),
                 vec![row()],
                 None,
-                Some("PubMed MCP"),
+                Some(tool.clone()),
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));
             assert_eq!(result.source_urls.len(), 1);
+            assert_eq!(result.research_tool, Some(tool.clone()));
         }
     }
 

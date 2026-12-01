@@ -232,6 +232,7 @@ pub(super) async fn read(
             run,
             answer: answer?,
             source_urls: Vec::new(),
+            research_tool: None,
         },
     );
     chat.remember_paper_source(agent.console.project, material);

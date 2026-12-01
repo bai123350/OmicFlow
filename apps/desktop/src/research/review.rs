@@ -44,11 +44,15 @@ fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Value> 
 }
 
 impl ResearchTools for LiteratureReview<'_, '_> {
+    fn tool_label(&self) -> &str {
+        "Crossref"
+    }
+
     fn progress(&self, run: &AgentRun, phase: Phase) {
         self.agent.report_progress(
             run,
             phase,
-            matches!(phase, Phase::Searching).then_some("Crossref"),
+            matches!(phase, Phase::Searching).then_some(self.tool_label()),
         );
     }
 

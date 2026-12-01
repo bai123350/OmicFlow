@@ -364,7 +364,9 @@ async fn chat_creates_and_recovers_one_research_plan_before_remote_nodes_are_onl
 #[tokio::test]
 async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_do_not_spend_rounds()
 {
-    use kagent_core::agent::research_loop::{AgentRun, ResearchOutcome, StopReason};
+    use kagent_core::agent::research_loop::{
+        AgentRun, ResearchOutcome, ResearchToolActivity, ResearchToolStatus, StopReason,
+    };
     let data = tempfile::tempdir().unwrap();
     let store = ChatStore::new(data.path().into());
     let question = "调研文献：graph learning";
@@ -385,6 +387,10 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
             },
             answer: "仅取自 project A 的已保存回执".into(),
             source_urls: vec!["https://doi.org/10.1234/one".into()],
+            research_tool: Some(ResearchToolActivity {
+                label: "Crossref".into(),
+                status: ResearchToolStatus::Succeeded,
+            }),
         },
     );
     store.save(rev, history).await.unwrap();
@@ -410,6 +416,10 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
         .contains("在运行"));
     drop(active);
     let turn = respond(&agent, question, Some(REQUEST_ID)).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&turn).unwrap()["research_tool"],
+        serde_json::json!({"label": "Crossref", "status": "succeeded"})
+    );
     let run = turn.agent_run.unwrap();
     assert_eq!(
         (
@@ -433,6 +443,7 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
     assert_eq!(replay.mode, "replay");
     assert_eq!(replay.source_urls, turn.source_urls);
     assert!(replay.agent_run.is_none() && replay.request_id.is_none());
+    assert!(replay.research_tool.is_none());
     assert_eq!(
         reopened.load().await.unwrap().1.latest_task().unwrap().user,
         question

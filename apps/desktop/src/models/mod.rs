@@ -897,6 +897,7 @@ mod tests {
                 let question = "找几篇研究 sleep and memory 的论文，再按证据总结。";
                 let chat = respond(&agent, "你好", None).await.unwrap();
                 assert!(chat.answer.ends_with("你好。"));
+                assert!(chat.research_tool.is_none());
                 assert!(console.snapshot(Some(&project)).is_empty());
                 let turn = respond(&agent, question, Some(id)).await.unwrap();
                 {
@@ -907,6 +908,10 @@ mod tests {
                     assert_eq!(progress[0].1[0]["output"], "检索词 · sleep and memory");
                 }
                 assert_eq!(turn.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/21/"]);
+                assert_eq!(
+                    serde_json::to_value(&turn).unwrap()["research_tool"],
+                    json!({"label": "PubMed MCP · 查题录", "status": "succeeded"})
+                );
                 assert!(turn.answer.contains("文献证据综述") && turn.answer.contains("题录 [1]"));
                 let run = turn.agent_run.unwrap();
                 assert_eq!((run.iterations, run.tool_calls), (2, 1));
@@ -918,6 +923,7 @@ mod tests {
                 assert!(output.contains("https://pubmed.ncbi.nlm.nih.gov/21/"));
                 let replay = respond(&agent, question, Some(id)).await.unwrap();
                 assert_eq!(turn.answer, replay.answer);
+                assert_eq!(turn.research_tool, replay.research_tool);
                 assert_eq!(console.snapshot(Some(&project)).len(), 1);
                 ExtensionPreferences::set(&store, "pubmed", false)
                     .await
@@ -939,6 +945,7 @@ mod tests {
                 .unwrap();
                 assert!(skill_only.answer.contains("fixture-strategy"));
                 assert_eq!(skill_only.agent_run.unwrap().tool_calls, 0);
+                assert!(skill_only.research_tool.is_none());
                 assert_eq!(console.snapshot(Some(&project)).len(), 1);
             })
             .await;

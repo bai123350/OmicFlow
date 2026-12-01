@@ -30,6 +30,25 @@ fn ask(chat: &mut Conversation, q: &str, hosts: &Fleet) -> ChatTurn {
 }
 
 #[test]
+fn historical_turns_without_tool_activity_keep_their_saved_agent_run() {
+    let turn: ChatTurn = serde_json::from_value(json!({
+        "action": "literature_search",
+        "user": "调研文献：example",
+        "answer": "资料清单",
+        "mode": "model",
+        "evidence": [],
+        "agent_run": {"iterations": 2, "max_iterations": 10, "tool_calls": 1, "stop_reason": "completed"}
+    }))
+    .unwrap();
+    assert!(turn.research_tool.is_none());
+    assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
+    assert!(serde_json::to_value(turn)
+        .unwrap()
+        .get("research_tool")
+        .is_none());
+}
+
+#[test]
 fn last_task_survives_legacy_history_rotation_and_new_research_replaces_it() {
     let mut chat = Conversation::default();
     chat.record_assignment("task-id", "巡检", "已接受".into(), &[], &Fleet::new());
