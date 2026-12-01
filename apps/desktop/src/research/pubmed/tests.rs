@@ -26,6 +26,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             "tools/call",
             "tools/call",
             "tools/call",
+            "tools/call",
             "delete",
         ]
         .into_iter()
@@ -66,14 +67,14 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             };
             let result = match i {
                 0 => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
-                1 | 6 => Value::Null,
+                1 | 7 => Value::Null,
                 2 => json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
                 3 => {
                     assert_eq!(
                         request["params"],
                         json!({"name":"search_articles","arguments":{"query":"sleep","max_results":5}})
                     );
-                    json!({"structuredContent":{"pmids":["21","23"],"total_count":6}})
+                    json!({"structuredContent":{"pmids":["21","23","21"],"total_count":6}})
                 }
                 4 => {
                     assert_eq!(
@@ -82,19 +83,28 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                     );
                     let data = json!({"articles":[
                         {"identifiers":{"pmid":"23"},"title":"Second"},
-                        {"identifiers":{"pmid":"21","doi":"10.1234/example"},"title":"First <i>title</i>"}
+                        {"identifiers":{"pmid":"21","doi":"10.1234/example"},"title":"First <i>title</i>","abstract":"not part of a search observation"},
+                        {"identifiers":{"pmid":"42"},"title":"unrequested paper"}
                     ]});
                     json!({"content":[{"type":"text","text":data.to_string()}]})
                 }
-                _ => {
+                5 => {
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["21"]}));
                     json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"abstract":"wrong result"},{"identifiers":{"pmid":"21"},"title":"First","abstract":null}]}})
+                }
+                _ => {
+                    assert_eq!(request["params"]["arguments"], json!({"pmids":["23"]}));
+                    let body = format!(
+                        "<script>ignored</script><p>Prefix <b>text</b> {}</p>",
+                        "证".repeat(2300)
+                    );
+                    json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"title":"Second","abstract":body}]}})
                 }
             };
             let rpc = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
             let (headers, body) = match i {
                 0 => ("200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: application/json",rpc.to_string()),
-                1 | 6 => ("202 Accepted", String::new()),
+                1 | 7 => ("202 Accepted", String::new()),
                 4 => ("200 OK\r\nContent-Type: text/event-stream", format!(": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\n\r\nevent: message\r\ndata: {rpc}\r\n\r\n")),
                 _ => ("200 OK\r\nContent-Type: application/json",rpc.to_string()),
             };
@@ -108,7 +118,20 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     });
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
-    let result = search_in(&mut session, "sleep").await.unwrap();
+    let records = search_in(&mut session, "sleep").await.unwrap();
+    let articles = &records.articles;
+    assert_eq!(
+        articles.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        ["21", "23"]
+    );
+    assert_eq!(articles[0].title, "First title");
+    assert_eq!(articles[0].url, "https://pubmed.ncbi.nlm.nih.gov/21/");
+    assert_eq!(
+        articles[0].doi_url.as_deref(),
+        Some("https://doi.org/10.1234/example")
+    );
+    assert!(articles.iter().all(|e| e.text.is_none()));
+    let result = records.display();
     assert!(
         result.contains("共 6 条匹配，本次显示 2 条")
             && result.contains("1. First title")
@@ -118,8 +141,20 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         result.contains("https://pubmed.ncbi.nlm.nih.gov/21/")
             && result.contains("https://doi.org/10.1234/example")
     );
-    let result = abstract_in(&mut session, "21").await.unwrap();
+    let absent = abstract_in(&mut session, "21", MAX_EXPLICIT_ABSTRACT)
+        .await
+        .unwrap();
+    assert!(absent.text.is_none());
+    let result = absent.display_abstract();
     assert!(result.contains("未收录") && !result.contains("wrong result"));
+    let abstract_record = abstract_in(&mut session, "23", MAX_EVIDENCE_ABSTRACT)
+        .await
+        .unwrap();
+    let text = abstract_record.text.unwrap();
+    assert_eq!(abstract_record.id, "23");
+    assert!(text.starts_with("Prefix text ") && text.ends_with('…'));
+    assert_eq!(text.chars().count(), MAX_EVIDENCE_ABSTRACT + 1);
+    assert!(!text.contains("ignored"));
     session.close().await;
     server.join().unwrap();
 }
@@ -128,9 +163,14 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
 async fn validates_arguments_before_contacting_pubmed() {
     for id in ["0", "00001", "-12", "11/12", "1234567890", ""] {
         assert!(abstract_by_pmid(id).await.unwrap_err().contains("PMID"));
+        assert!(abstract_evidence(id).await.unwrap_err().contains("PMID"));
     }
     assert!(search("a\nb").await.unwrap_err().contains("单行文本"));
     assert!(search(" ").await.is_err());
+    assert!(search_evidence("a\nb")
+        .await
+        .unwrap_err()
+        .contains("单行文本"));
 }
 
 #[tokio::test]

@@ -1,0 +1,394 @@
+use super::DesktopAgent;
+use crate::{
+    models::{self, ModelSelection, ResearchTool},
+    research::{extensions::ExtensionPreferences, pubmed},
+    servers::local_console::Source,
+};
+use kagent_core::{
+    agent::research_loop::{cites_sources_in, AgentRun, Phase, ResearchOutcome, StopReason},
+    chat::ChatTurn,
+};
+use serde_json::{json, Value};
+
+const MAX_SOURCE_TEXT: usize = 1400;
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    pubmed: bool,
+}
+
+impl Catalog {
+    pub(super) fn load(preferences: &ExtensionPreferences) -> Self {
+        Self {
+            pubmed: preferences.enabled("pubmed"),
+        }
+    }
+
+    pub(super) fn publish(&self, entries: &mut Vec<Value>) {
+        if self.pubmed {
+            entries.extend([
+                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录。参数 query。"}),
+                json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
+            ]);
+        }
+    }
+
+    fn prepare_tool<'a>(
+        &'a self,
+        proposal: &'a ResearchTool,
+        question: &str,
+        preferences: &ExtensionPreferences,
+    ) -> Result<Call<'a>, String> {
+        match proposal {
+            ResearchTool::PubmedSearch { query }
+                if self.pubmed && preferences.enabled("pubmed") =>
+            {
+                validate_query(query, question)?;
+                Ok(Call::PubmedSearch(query.trim()))
+            }
+            ResearchTool::PubmedAbstract { pmid }
+                if self.pubmed && preferences.enabled("pubmed") =>
+            {
+                if !valid_pmid(pmid, question) {
+                    return Err("自动读取 PubMed 摘要需要本轮请求给出有效的 PMID。".into());
+                }
+                Ok(Call::PubmedAbstract(pmid))
+            }
+            _ => Err("模型选择的 PubMed MCP 未开启。".into()),
+        }
+    }
+}
+
+fn validate_query(query: &str, question: &str) -> Result<(), String> {
+    let query = query.trim();
+    use kagent_core::agent::research::{self, LocalResearch};
+    if !matches!(
+        research::parse(&format!("检索文献：{query}")),
+        Some(LocalResearch::LiteratureSearch(_))
+    ) || models::contains_provider_key(query)
+    {
+        return Err("自动检索只接受简短的公开关键词，请移除目录、地址或凭据。".into());
+    }
+    if !question.to_lowercase().contains(&query.to_lowercase()) {
+        return Err("自动检索词须直接取自本轮问题。请在问题中写出希望使用的公开关键词。".into());
+    }
+    Ok(())
+}
+
+fn valid_pmid(pmid: &str, question: &str) -> bool {
+    (1..=9).contains(&pmid.len())
+        && !pmid.starts_with('0')
+        && pmid.bytes().all(|b| b.is_ascii_digit())
+        && question
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|part| part == pmid)
+}
+
+enum Call<'a> {
+    PubmedSearch(&'a str),
+    PubmedAbstract(&'a str),
+}
+
+impl Call<'_> {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::PubmedSearch(_) => "PubMed MCP · 查题录",
+            Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
+        }
+    }
+
+    async fn fetch(&self) -> Result<Vec<Evidence>, String> {
+        match self {
+            Self::PubmedSearch(query) => pubmed::search_evidence(query)
+                .await
+                .map(|rows| rows.into_iter().map(Evidence::from).collect()),
+            Self::PubmedAbstract(pmid) => pubmed::abstract_evidence(pmid)
+                .await
+                .map(|row| vec![Evidence::from(row)]),
+        }
+    }
+}
+
+struct Evidence {
+    locator: String,
+    level: &'static str,
+    title: String,
+    text: Option<String>,
+    urls: Vec<String>,
+}
+
+impl From<pubmed::Evidence> for Evidence {
+    fn from(row: pubmed::Evidence) -> Self {
+        Self {
+            locator: format!("PMID {}", row.id),
+            level: if row.text.is_some() {
+                "摘要"
+            } else {
+                "题录"
+            },
+            title: row.title,
+            text: row.text,
+            urls: std::iter::once(row.url).chain(row.doi_url).collect(),
+        }
+    }
+}
+
+fn bounded(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn observations(evidence: &[Evidence]) -> Vec<Value> {
+    evidence
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,
+                "text":row.text.as_deref().map(|text| bounded(text, MAX_SOURCE_TEXT))})
+        })
+        .collect()
+}
+
+fn mentions_source_identifier(answer: &str) -> bool {
+    let lower = answer.to_ascii_lowercase();
+    [
+        "http://", "https://", "doi:", "doi：", "pmid:", "pmid：", "pmid ",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
+        || lower.match_indices("10.").any(|(start, _)| {
+            let tail = &lower[start + 3..];
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            (4..=9).contains(&digits) && tail.as_bytes().get(digits) == Some(&b'/')
+        })
+}
+
+fn outcome(
+    mut run: AgentRun,
+    answer: Result<String, String>,
+    evidence: Vec<Evidence>,
+    tool: &str,
+) -> ResearchOutcome {
+    let mut text = format!("科研回答 · {tool}\n\n");
+    match answer {
+        Ok(answer)
+            if evidence.is_empty()
+                || (cites_sources_in(&answer, 1..=evidence.len())
+                    && !mentions_source_identifier(&answer)) =>
+        {
+            text.push_str(&answer);
+        }
+        Ok(_) => {
+            run.stop_reason = StopReason::ModelError;
+            text.push_str("模型回答未通过来源编号校验，以下为实际取得的资料。");
+        }
+        Err(error) => {
+            if run.stop_reason == StopReason::Completed {
+                run.stop_reason = StopReason::ModelError;
+            }
+            text.push_str(&error);
+        }
+    }
+    let mut source_urls = Vec::new();
+    if !evidence.is_empty() {
+        text.push_str("\n\n来源");
+        for (index, row) in evidence.into_iter().enumerate() {
+            text.push_str(&format!(
+                "\n\n[{}] {} · {}\n{}",
+                index + 1,
+                row.title,
+                row.level,
+                row.locator
+            ));
+            for url in row.urls {
+                if url.starts_with("https://pubmed.ncbi.nlm.nih.gov/") {
+                    text.push_str(" · ");
+                } else {
+                    text.push_str("\nDOI：");
+                }
+                text.push_str(&url);
+                if !source_urls.contains(&url) {
+                    source_urls.push(url);
+                }
+            }
+        }
+    }
+    ResearchOutcome {
+        run,
+        answer: text,
+        source_urls,
+    }
+}
+
+pub(super) fn binding(agent: &DesktopAgent<'_>, selected: &ModelSelection) -> String {
+    json!([
+        "automatic-research",
+        agent.console.project,
+        selected,
+        agent.max_iterations
+    ])
+    .to_string()
+}
+
+pub(super) struct Request<'a> {
+    pub question: &'a str,
+    pub id: Option<&'a str>,
+    pub revision: i64,
+    pub model: &'a ModelSelection,
+    pub run: AgentRun,
+    pub tool: ResearchTool,
+}
+
+pub(super) async fn execute(
+    agent: &DesktopAgent<'_>,
+    catalog: &Catalog,
+    request: Request<'_>,
+) -> Result<ChatTurn, String> {
+    let Request {
+        question,
+        id,
+        revision,
+        model,
+        mut run,
+        tool,
+    } = request;
+    let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
+    let binding = binding(agent, model);
+    let _running = agent.store.start_review(id)?;
+    let (current, mut chat) = agent.store.load().await?;
+    if let Some(prior) = chat.cached_review(id, &binding, question)? {
+        return Ok(prior);
+    }
+    if current != revision {
+        return Err("对话已更新，请重新发送科研请求。".into());
+    }
+    if run.max_iterations < 2 {
+        return Err("自动科研需要至少两轮模型预算。".into());
+    }
+    let preferences = ExtensionPreferences::load(agent.store).await?;
+    let call = catalog.prepare_tool(&tool, question, &preferences)?;
+    agent.store.model_for_turn(Some(model)).await?;
+    let mut evidence = Vec::new();
+    let mut paper = None;
+    let fetched = {
+        run.tool_calls = 1;
+        agent.report_progress(&run, Phase::Searching);
+        let op = agent.console.start(Source::Research, call.label())?;
+        let result = call.fetch().await;
+        let message = result
+            .as_ref()
+            .map(|rows| format!("取得 {} 条资料", rows.len()));
+        op.finish(message.as_deref().map_err(|error| error.as_str()));
+        match result {
+            Ok(rows) if rows.is_empty() => {
+                run.stop_reason = StopReason::EvidenceExhausted;
+                Err("文献工具没有返回匹配资料。".into())
+            }
+            Ok(rows) => {
+                if matches!(call, Call::PubmedAbstract(_)) {
+                    let row = &rows[0];
+                    paper = row
+                        .text
+                        .as_ref()
+                        .map(|text| format!("{}\n{}\n\n{text}", row.title, row.locator));
+                }
+                evidence = rows;
+                Ok(())
+            }
+            Err(error) => {
+                run.stop_reason = StopReason::ToolError;
+                Err(error)
+            }
+        }
+    };
+    let answer = match fetched {
+        Ok(()) => match agent.store.model_for_turn(Some(model)).await {
+            Ok(_) => {
+                let context = json!({"observations":observations(&evidence)});
+                models::answer_research(question, context, model, || {
+                    run.iterations = 2;
+                    agent.report_progress(&run, Phase::Thinking);
+                })
+                .await
+            }
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
+    let turn = chat.record_paper_reading(
+        id,
+        binding,
+        question,
+        outcome(run, answer, evidence, call.label()),
+    );
+    if let Some(paper) = paper {
+        chat.remember_paper_source(agent.console.project, paper);
+    }
+    agent.store.save(revision, chat).await?;
+    Ok(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kagent_core::agent::research_loop::AgentSettings;
+
+    #[test]
+    fn automatic_search_arguments_cannot_include_local_paths_or_invent_a_pmid() {
+        assert!(validate_query(
+            "graph classification benchmark",
+            "找 Graph classification benchmark 的论文"
+        )
+        .is_ok());
+        for query in [
+            "/private/lab data",
+            "C:\\lab\\notes",
+            "send to a@example.org",
+            "https://example.org/patient",
+        ] {
+            assert!(validate_query(query, query).is_err(), "{query}");
+        }
+        assert!(validate_query("private cohort", "找 public sleep studies").is_err());
+        assert!(valid_pmid(
+            "33241247",
+            "PMID 33241247 的摘要怎样描述研究方法？"
+        ));
+        assert!(!valid_pmid(
+            "3324124",
+            "PMID 33241247 的摘要怎样描述研究方法？"
+        ));
+        assert!(!valid_pmid("33241247", "帮我找几篇论文"));
+    }
+
+    #[test]
+    fn synthesis_only_links_observed_sources_and_preserves_them_on_bad_citations() {
+        let row = || Evidence {
+            locator: "PMID 33241247".into(),
+            level: "题录",
+            title: "Graph benchmarks".into(),
+            text: None,
+            urls: vec!["https://pubmed.ncbi.nlm.nih.gov/33241247/".into()],
+        };
+        let run = AgentRun::single_decision(AgentSettings::default());
+        let result = outcome(
+            run,
+            Ok("从题录可见该文涉及图基准 [1]。".into()),
+            vec![row()],
+            "PubMed MCP",
+        );
+        assert_eq!(result.run.stop_reason, StopReason::Completed);
+        assert!(result
+            .answer
+            .contains("PMID 33241247 · https://pubmed.ncbi.nlm.nih.gov/33241247/"));
+        assert_eq!(result.source_urls.len(), 1);
+        for invalid in ["未验证的结论 [2]。", "未验证的结论 [1] doi 10.9999/fake。"] {
+            let result = outcome(run, Ok(invalid.into()), vec![row()], "PubMed MCP");
+            assert_eq!(result.run.stop_reason, StopReason::ModelError);
+            assert!(!result.answer.contains("未验证的结论"));
+            assert_eq!(result.source_urls.len(), 1);
+        }
+    }
+}

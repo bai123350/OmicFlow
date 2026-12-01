@@ -308,7 +308,8 @@
     for (const [index, line] of answer.split("\n").entries()) {
       if (index) body.append("\n");
       const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
-      const pmid = pubmed && /^PMID ([1-9]\d{0,8}) · https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/$/u.exec(line)?.[1];
+      const pmidMatch = pubmed && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
+      const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
       if (!doi && !pmid) {
         body.append(decorateLine?.(line,index) ?? (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
         continue;
@@ -345,7 +346,10 @@
     const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
     const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
-    const body = literature || sourcedReport || pubmed ? literatureAnswer(turn.answer, verified, null, pubmed) : element("p", "chat-body", turn.answer);
+    const researchSources = turn.action === "research" && hasVerifiedSources;
+    const body = literature || sourcedReport || pubmed || researchSources
+      ? literatureAnswer(turn.answer, verified, null, pubmed || researchSources)
+      : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "OmicFlow"), body);
     const plan = turn.mode === "research_plan" && turn.request_id;
     const meta = element("div", "turn-meta", pubmed ? "来源 · PubMed MCP" : replay ? "历史调研回执" : literature ? "来源 · Crossref" : plan ? "" : turn.mode === "local" ? "本地回复" : "模型回复");

@@ -35,6 +35,7 @@ pub struct DesktopAgent<'a> {
     pub console: crate::servers::local_console::Scope<'a>,
 }
 
+mod automatic;
 mod papers;
 #[cfg(test)]
 mod tests;
@@ -186,6 +187,7 @@ impl AgentServices for DesktopAgent<'_> {
         let mut context = memory::augment_context(question, context, self.store).await?;
         let preferences = ExtensionPreferences::load(self.store).await?;
         let scoped = kagent_core::agent::memory::is_scoped_discussion(question);
+        let material = papers::model_material(question, conversation, self.console.project);
         let mut extensions = Vec::new();
         let allowed: Vec<_> = PAPER_SKILLS
             .iter()
@@ -196,13 +198,8 @@ impl AgentServices for DesktopAgent<'_> {
             })
             .collect();
         for skill in &allowed {
-            extensions.push(serde_json::json!({"type":"skill","name":skill.name,"title":skill.title,"description":skill.description}));
+            extensions.push(serde_json::json!({"type":"paper_skill","name":skill.name,"title":skill.title,"description":skill.description}));
         }
-        if !scoped && preferences.enabled("pubmed") {
-            extensions.push(serde_json::json!({"type":"mcp","name":"pubmed","description":"在 PubMed 查书目或按 PMID 读取摘要；可直接用中文提出查询。"}));
-        }
-        let material = papers::model_material(question, conversation, self.console.project);
-        context["research_extensions"] = extensions.into();
         context["paper_available"] = (material.is_some() && !allowed.is_empty()).into();
         if let Some(id) = request_id {
             if conversation
@@ -211,6 +208,11 @@ impl AgentServices for DesktopAgent<'_> {
                 .chain(conversation.latest_task())
                 .any(|t| t.request_id.as_deref() == Some(id) && t.action == Action::Research)
             {
+                if let Ok(Some(turn)) =
+                    conversation.cached_review(id, &automatic::binding(self, &selected), question)
+                {
+                    return Ok(Some(ChatProposal::Research(turn)));
+                }
                 for skill in &allowed {
                     if let Ok(Some(turn)) = conversation.cached_review(
                         id,
@@ -220,10 +222,19 @@ impl AgentServices for DesktopAgent<'_> {
                         return Ok(Some(ChatProposal::Research(turn)));
                     }
                 }
-                return Err("原请求的论文技能、项目或模型已变化，请重新发起。".into());
+                return Err("原科研请求的参数、项目或模型已变化，请重新发起。".into());
             }
         }
-        let run = AgentRun::single_decision(super::settings::load(self.store).await?);
+        let catalog = if scoped || material.is_some() {
+            automatic::Catalog::default()
+        } else {
+            automatic::Catalog::load(&preferences)
+        };
+        catalog.publish(&mut extensions);
+        context["research_extensions"] = extensions.into();
+        let run = AgentRun::single_decision(
+            super::settings::for_review(self.store, self.max_iterations).await?,
+        );
         // Only the user's request reaches the selection call. The chosen reader
         // gets the complete excerpt after we recheck its settings and binding.
         let prompt = research::pasted_paper_request(question).map_or(question, |(head, _)| head);
@@ -234,6 +245,21 @@ impl AgentServices for DesktopAgent<'_> {
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
+            Some(models::ChatDecision::Research { tool }) => Some(ChatProposal::Research(
+                automatic::execute(
+                    self,
+                    &catalog,
+                    automatic::Request {
+                        question,
+                        id: request_id,
+                        revision,
+                        model: &selected,
+                        run,
+                        tool,
+                    },
+                )
+                .await?,
+            )),
             Some(models::ChatDecision::ReadPaper(name)) => {
                 let skill = allowed
                     .into_iter()
