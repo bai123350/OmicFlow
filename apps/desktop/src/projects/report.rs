@@ -1,7 +1,7 @@
 use super::ProjectStore;
 use crate::storage::chat::ChatStore;
 use kagent_core::{
-    agent::research_loop::StopReason,
+    agent::research_loop::{RelationDirection, StopReason},
     chat::{Action, ChatTurn},
 };
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,26 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             )
             .unwrap();
         }
+        if let Some(tool) = turn
+            .research_tool
+            .as_ref()
+            .filter(|_| settings.include_evidence)
+        {
+            let mut printed = HashSet::new();
+            for edge in &tool.source_relations {
+                let (citing, cited) = match edge.direction {
+                    RelationDirection::References => (edge.seed, edge.related),
+                    RelationDirection::CitedBy => (edge.related, edge.seed),
+                };
+                if !printed.insert((citing, cited)) {
+                    continue;
+                }
+                if printed.len() == 1 {
+                    body.push_str("\nOpenAlex 收录的文献引用关系\n\n");
+                }
+                writeln!(body, "- 来源 [{citing}] 引用了来源 [{cited}]").unwrap();
+            }
+        }
         if settings.include_evidence && !turn.evidence.is_empty() {
             body.push_str("\n采样依据\n\n");
             for item in &turn.evidence {
@@ -262,6 +282,39 @@ mod tests {
     use super::*;
     use kagent_core::agent::research_loop::AgentRun;
     use kagent_core::chat::Evidence;
+
+    #[test]
+    fn report_exports_verified_citation_directions_when_evidence_is_included() {
+        let turn: ChatTurn = serde_json::from_value(serde_json::json!({
+            "action":"research", "mode":"model", "user":"梳理研究", "evidence":[],
+            "answer":"来源\n\n[1] Seed\n元数据\n\n[2] Earlier\n元数据\n\n[3] Later\n元数据",
+            "research_tool":{"label":"PubMed MCP", "status":"succeeded", "source_relations":[
+                {"seed":1,"related":2,"direction":"references"},
+                {"seed":1,"related":3,"direction":"cited_by"},
+                {"seed":2,"related":1,"direction":"cited_by"}
+            ]}
+        }))
+        .unwrap();
+        for format in [Format::Markdown, Format::Text] {
+            let settings = ReportSettings {
+                format,
+                ..ReportSettings::default()
+            };
+            let turns = std::slice::from_ref(&turn);
+            let report = render(1, turns, settings);
+            assert_eq!(report.matches("来源 [1] 引用了来源 [2]").count(), 1);
+            assert_eq!(report.matches("来源 [3] 引用了来源 [1]").count(), 1);
+            assert!(!render(
+                1,
+                turns,
+                ReportSettings {
+                    include_evidence: false,
+                    ..settings
+                }
+            )
+            .contains("文献引用关系"));
+        }
+    }
 
     #[test]
     fn exported_review_keeps_its_budget_and_marks_only_observed_dois_as_sources() {
