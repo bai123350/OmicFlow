@@ -348,12 +348,19 @@
     const hasVerifiedSources = Array.isArray(turn.source_urls) && turn.source_urls.length > 0;
     const replay = turn.mode === "replay";
     const literature = turn.action === "literature_search" && (turn.mode === "local" || hasVerifiedSources);
-    const verified = hasVerifiedSources || turn.agent_run ? new Set(turn.source_urls || []) : null;
+    const researchTool = turn.action === "research" && turn.research_tool;
+    const verified = hasVerifiedSources || turn.agent_run || researchTool ? new Set(turn.source_urls || []) : null;
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
     const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
     const researchSources = turn.action === "research" && hasVerifiedSources;
-    const body = literature || sourcedReport || pubmed || researchSources
-      ? literatureAnswer(turn.answer, verified, null, pubmed || researchSources)
+    function researchLine(line, index) {
+      if (!researchTool || !line) return;
+      if (index === 0 && line.startsWith("科研回答 · ")) return element("span", "research-answer-heading", line);
+      if (researchTool.status === "no_results") return element("span", "research-answer-empty", line);
+      if (researchTool.status === "failed") return element("span", "research-answer-error", line);
+    }
+    const body = literature || sourcedReport || pubmed || researchSources || researchTool
+      ? literatureAnswer(turn.answer, verified, researchLine, pubmed || researchSources)
       : element("p", "chat-body", turn.answer);
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);

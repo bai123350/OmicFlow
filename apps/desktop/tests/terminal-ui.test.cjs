@@ -741,6 +741,9 @@ async function checkProjectHome() {
   check(operation(pubmed.id) === pubmedEntry && !pubmedEntry.open && crossrefEntry.open &&
     output(crossrefEntry).textContent === "请求超时" && output(crossrefEntry).getClientRects().length,
     "a poll preserves the chosen fold state and exposes failure output");
+  check(getComputedStyle(crossrefEntry.querySelector(".local-operation-state")).color !==
+    getComputedStyle(pubmedEntry.querySelector(".local-operation-state")).color,
+    "a terminal failure can be distinguished from a completed search by status text and color");
   summary(pubmedEntry).click();
   check(pubmedEntry.open && output(pubmedEntry).textContent === pubmedResult && output(pubmedEntry).getClientRects().length,
     "reopening a completed tool shows the full recorded output");
@@ -963,14 +966,17 @@ async function checkFirstRun() {
   window.emitAgentProgress({...event, tool_calls:2});
   checkProgress("正在整理结果", "show synthesis after a named search");
   check(progressText().includes("Crossref"), "keep the source visible while organizing its results");
-  const queryStep = {id:2,label:"Crossref · 查询书目",state:"running",output:"检索词 · 文献图谱"};
-  const decisionStep = {id:1,label:"分析请求",state:"succeeded",output:"已选择 Crossref"};
-  const completedQuery = {...queryStep,state:"succeeded",output:queryStep.output + "\n图文献记录 <em>原文</em>"};
+  const queryStep = {id:2,label:"Crossref · 查询书目",source:"research",state:"running",output:"检索词 · 文献图谱"};
+  const decisionStep = {id:1,label:"分析请求",source:"model",state:"succeeded",output:"已选择 Crossref"};
+  const completedQuery = {...queryStep,state:"succeeded",output:queryStep.output + "\n取得 1 条资料\n[1] 图文献记录 <em>原文</em> · 题录\nDOI 10.1234/verified"};
   const namedStep = id => pendingTrace.querySelector('details.agent-trace-step[data-step-id="' + id + '"]');
   window.emitAgentTrace({request_id:review.requestId,elapsed_ms:1200,steps:[decisionStep,queryStep]});
   const liveQuery = namedStep(queryStep.id);
   check(liveQuery?.open && liveQuery.querySelector("pre")?.textContent === queryStep.output,
     "show the running tool and its actual input inside the conversation");
+  check(getComputedStyle(liveQuery.querySelector(".agent-trace-state")).color !==
+    getComputedStyle(namedStep(decisionStep.id).querySelector(".agent-trace-state")).color,
+    "the currently running tool has a distinct status color from a completed model request");
   liveQuery.querySelector("summary").click();
   pendingTrace.querySelector("summary").click();
   window.emitAgentTrace({request_id:review.requestId,elapsed_ms:6400,steps:[decisionStep,completedQuery]});
@@ -981,7 +987,18 @@ async function checkFirstRun() {
   liveQuery.querySelector("summary").click();
   check(!liveQuery.querySelector("em") && liveQuery.innerText.includes("图文献记录 <em>原文</em>"),
     "expanding a finished command exposes the complete output as literal text");
+  const pubmedTool = "PubMed MCP · 查题录";
+  const emptyOutput = "检索词 · 肝癌\n文献工具没有返回匹配资料。";
+  const skillStep = {id:32,source:"skill",label:"加载科研技能",state:"succeeded",output:"已加载 文献证据综述 (literature-evidence)"};
   window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"},
+    {user:"旧记录里的肝癌检索", mode:"model", action:"research",
+      answer:"科研回答 · " + pubmedTool + " · 文献证据综述\n\n文献工具没有返回匹配资料。",
+      research_tool:{label:pubmedTool,status:"no_results"}, execution_trace:{elapsed_ms:6000,steps:[
+        {id:31,label:"分析对话请求 · OpenAI · model",state:"succeeded",output:"模型建议检索资料，正在核对科研工具。"},
+        {id:32,label:skillStep.label,state:"succeeded",output:skillStep.output},
+        {id:33,label:pubmedTool,state:"succeeded",output:"检索词 · liver cancer\n取得 1 条资料\n[1] 研究 · 题录\nPMID 33241247"},
+        {id:34,label:pubmedTool,state:"succeeded",output:emptyOutput}
+      ]}},
     {user:"旧版调研", mode:"model", action:"literature_search", answer:"服务暂时不可用。",
       agent_run:{iterations:2,max_iterations:8,tool_calls:1,stop_reason:"model_error"}},
     {user:"旧版普通对话", mode:"model", action:"discuss", answer:"可以继续。",
@@ -1019,17 +1036,70 @@ async function checkFirstRun() {
 
   input.value = "帮我找几篇试验论文"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
   const pubmed = window.chatRequests.shift();
-  const pubmedTool = "PubMed MCP · 查题录";
   window.emitAgentProgress({...event, request_id:pubmed.requestId, phase:"searching", tool:pubmedTool});
   checkProgress(pubmedTool, "show PubMed in the separate request without reusing the previous tool");
   check(!progressText().includes("Crossref"), "clear tool progress between requests");
+  const emptySearch = {id:34,source:"research",label:pubmedTool,state:"no_results",
+    output:"检索词 · 肝癌 → liver cancer\nPubMed 未找到与「liver cancer」匹配的题录。可减少限定词或更换同义词再检索。"};
+  const pubmedSteps = [decisionStep,skillStep,emptySearch];
+  for (const {id,label,source,state,output} of pubmedSteps) {
+    window.setLocalConsoleEntry(pubmed.projectPath, {id:id + 300,command:label,source,state,output});
+  }
+  window.emitAgentTrace({request_id:pubmed.requestId,elapsed_ms:5500,steps:pubmedSteps});
+  await new Promise(requestAnimationFrame);
   pubmed.complete({request_id:pubmed.requestId, user:pubmed.question, action:"research", mode:"model",
     answer:"文献工具没有返回匹配资料。", research_tool:{label:pubmedTool,status:"no_results"},
+    execution_trace:{elapsed_ms:5500,steps:pubmedSteps},
     agent_run:{iterations:1,max_iterations:10,tool_calls:1,stop_reason:"evidence_exhausted"}});
   await new Promise(resolve => setTimeout(resolve, 0));
   const emptyReceipt = findTurn(pubmed.question)?.querySelector(".agent-run-receipt");
   check(emptyReceipt?.textContent.includes(pubmedTool) && emptyReceipt.textContent.includes("未找到匹配资料") &&
     !hasCounters(emptyReceipt.textContent), "a completed empty search retains its tool and outcome");
+  const legacy = findTurn("旧记录里的肝癌检索");
+  check(legacy.querySelector('[data-step-id="34"]').dataset.state === "no_results" &&
+    legacy.querySelector('[data-step-id="33"]').dataset.state === "succeeded" &&
+    ["31","32"].every(id => legacy.querySelector('[data-step-id="' + id + '"]').dataset.state === "succeeded"),
+    "the old receipt marks only the empty PubMed search, preserving an earlier hit and unrelated completed steps");
+  const root = document.documentElement;
+  const previousTheme = root.dataset.theme;
+  const color = node => getComputedStyle(node).color;
+  for (const theme of ["dark","light"]) {
+    root.dataset.theme = theme;
+    const heading = legacy.querySelector(".research-answer-heading");
+    const message = legacy.querySelector(".research-answer-empty");
+    check(heading?.textContent.includes("文献证据综述") && message?.textContent.includes("没有返回匹配资料") &&
+      color(heading) !== color(message), "the visible answer distinguishes its heading and the empty result in " + theme);
+    for (const [scope, idAttr, offset, labelClass, stateClass] of [
+      [emptyReceipt,"data-step-id",0,".agent-trace-label",".agent-trace-state"],
+      [sel("#local-output"),"data-operation-id",300,".local-operation-command",".local-operation-state"],
+    ]) {
+      const labels = new Set();
+      const rows = pubmedSteps.map(step => {
+        const row = scope.querySelector("[" + idAttr + '="' + (step.id + offset) + '"]');
+        check(row?.dataset.source === step.source && row.dataset.state === step.state &&
+          row.querySelector("pre").textContent === step.output, "display exact output and source for " + step.label);
+        labels.add(color(row.querySelector(labelClass)));
+        return row;
+      });
+      check(labels.size === 3, "model, skill and research names have distinct visible colors in " + theme);
+      const empty = rows[2];
+      if (!empty.open) empty.querySelector("summary").click();
+      const query = empty.querySelector('[data-output-role="query"]');
+      const notice = empty.querySelector('[data-output-role="notice"]');
+      check(query?.textContent.includes("肝癌") && notice?.textContent.includes("未找到") &&
+        color(query) !== color(notice) && color(query) !== color(empty.querySelector("pre")) &&
+        color(empty.querySelector(stateClass)) !== color(rows[0].querySelector(stateClass)) &&
+        empty.querySelector(stateClass).textContent.includes("未找到匹配资料"),
+        "query, empty result and status use their own visible emphasis in " + theme + " " + idAttr);
+    }
+    const hits = receipt.querySelector('[data-step-id="2"] pre');
+    const count = hits.querySelector('[data-output-role="count"]');
+    const citation = hits.querySelector('[data-output-role="citation"]');
+    check(count && citation && color(count) !== color(hits) && color(citation) !== color(hits) && !hits.querySelector("em"),
+      "retained search results highlight the record count and citation without interpreting markup in " + theme);
+  }
+  if (previousTheme) root.dataset.theme = previousTheme;
+  else delete root.dataset.theme;
 
   input.value = "继续"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
   const discussion = window.chatRequests.shift();

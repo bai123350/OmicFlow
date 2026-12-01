@@ -1,0 +1,45 @@
+/* Roles are shared by the chat transcript and its Windows terminal mirror. */
+:root {
+  --execution-tool: #74d6ca;
+  --execution-skill: #efa4cc;
+  --execution-input: #95c5fe;
+  --execution-error: #ff9c98;
+}
+:root[data-theme="light"] {
+  --execution-tool: #12655e;
+  --execution-skill: #90356b;
+  --execution-input: #245b99;
+  --execution-error: #a92c36;
+}
+:is(.agent-trace-step,.local-operation) {
+  --source-ink: var(--text);
+  --state-ink: var(--dim);
+}
+[data-source="model"] { --source-ink: var(--accent); }
+[data-source="skill"] { --source-ink: var(--execution-skill); }
+[data-source="research"] { --source-ink: var(--execution-tool); }
+[data-source="powershell"] { --source-ink: var(--execution-input); }
+:is(.agent-trace-step,.local-operation)[data-state="running"] { --state-ink: var(--execution-input); }
+:is(.agent-trace-step,.local-operation)[data-state="succeeded"] { --state-ink: var(--cyan); }
+:is(.agent-trace-step,.local-operation)[data-state="no_results"],
+.agent-trace-step[data-state="interrupted"] { --state-ink: var(--amber); }
+:is(.agent-trace-step,.local-operation)[data-state="failed"] { --state-ink: var(--execution-error); }
+
+.agent-trace-label,.local-operation-command { color: var(--source-ink); font-weight: 550; }
+.agent-trace-state,.local-operation-state {
+  color: var(--state-ink);
+  padding: 0 .45em;
+  border-radius: .3em;
+  background: color-mix(in srgb, var(--state-ink) 9%, transparent);
+}
+.agent-trace-output,.local-operation-output {
+  border-inline-start: 2px solid color-mix(in srgb, var(--source-ink) 55%, var(--line));
+}
+.local-operation-output { color: var(--text); }
+[data-output-role="query"] { color: var(--execution-input); font-weight: 600; }
+[data-output-role="skill"] { color: var(--execution-skill); }
+[data-output-role="citation"],.citation-title,.doi-source { color: var(--execution-tool); }
+[data-output-role="count"] { color: var(--cyan); }
+[data-output-role="notice"],.research-answer-empty { color: var(--amber); }
+[data-output-role="error"],.research-answer-error { color: var(--execution-error); }
+.research-answer-heading { color: var(--execution-tool); font-weight: 600; }

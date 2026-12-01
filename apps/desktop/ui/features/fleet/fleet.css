@@ -352,8 +352,6 @@ main {
   font: inherit;
 }
 .local-operation-state { color: var(--dim); font-size: .92em; white-space: nowrap; }
-.local-operation[data-state="running"] .local-operation-state { color: var(--accent); }
-.local-operation[data-state="failed"] .local-operation-state { color: var(--amber); }
 .local-operation-output {
   margin: 0 0 4px 14px;
   padding-inline-start: 7px;

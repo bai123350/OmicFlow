@@ -9,8 +9,8 @@
   const list = document.getElementById("local-list");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const pending = new Set();
-  const states = {running:"执行中", succeeded:"完成", failed:"失败"};
-  const prompts = {powershell:"PS>", research:"[科研工具]", model:"[模型]", local:"[本机]"};
+  const states = {running:"执行中", succeeded:"完成", no_results:"未找到匹配资料", failed:"失败"};
+  const prompts = {powershell:"PS>", research:"[科研工具]", model:"[模型]", skill:"[技能]", local:"[本机]"};
   let view;
 
   function setStatus(value) {
@@ -28,6 +28,7 @@
     const details = document.createElement("details");
     details.className = "local-operation";
     details.dataset.operationId = entry.id;
+    details.dataset.source = entry.source;
     details.open = open;
     const summary = document.createElement("summary");
     const command = document.createElement("code");
@@ -59,7 +60,7 @@
         row.state.textContent = states[entry.state];
       }
       const text = entry.output || (entry.state === "running" ? "等待输出…" : "无输出");
-      if (row.transcript.textContent !== text) row.transcript.textContent = text;
+      window.KagentExecutionOutput.render(row.transcript, text, entry.source, entry.state);
     });
     for (const [id, row] of view.operations) {
       if (visibleIds.has(id)) continue;

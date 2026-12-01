@@ -142,8 +142,6 @@ details[open] > .agent-trace-summary::before,details[open] > .agent-trace-action
 .agent-trace-step + .agent-trace-step { margin-top: 4px; }
 .agent-trace-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-trace-state { flex-shrink: 0; }
-.agent-trace-step[data-state="running"] .agent-trace-state { color: var(--accent); }
-.agent-trace-step[data-state="failed"] .agent-trace-state { color: var(--amber); }
 .agent-trace-output {
   max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   margin: 3px 0 5px 12px; padding: 5px 9px; border-radius: 4px; background: var(--raised);
