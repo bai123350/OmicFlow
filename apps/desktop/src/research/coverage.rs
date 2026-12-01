@@ -36,6 +36,151 @@ pub(crate) fn first_page_only(question: &str) -> bool {
     })
 }
 
+/// Recognise an explicitly exclusive database. A bare database name is a
+/// routing hint, and a list of databases is not an exclusive single source.
+pub(crate) fn only_source(question: &str) -> Option<&'static str> {
+    let text = question.to_ascii_lowercase();
+    let names = [("pubmed", "PubMed"), ("wisp-study", "WispStudy")]
+        .into_iter()
+        .chain(super::sources::all().map(|s| (s.id, s.title)));
+    let mut mentions = Vec::new();
+    for (id, title) in names {
+        for name in [id.to_owned(), title.to_ascii_lowercase()] {
+            for (start, _) in text.match_indices(&name) {
+                let end = start + name.len();
+                let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                if id == "pubmed"
+                    && text[end..]
+                        .strip_prefix(" central")
+                        .is_some_and(|rest| !rest.starts_with(word))
+                {
+                    continue;
+                }
+                if !text[..start].ends_with(word) && !text[end..].starts_with(word) {
+                    mentions.push((start, end, id));
+                }
+            }
+        }
+    }
+    mentions.sort_unstable();
+    mentions.dedup();
+    let joined = |between: &str| {
+        matches!(
+            between.trim(),
+            "和" | "及"
+                | "与"
+                | "或"
+                | "以及"
+                | "、"
+                | "，"
+                | ","
+                | "/"
+                | "&"
+                | "+"
+                | "and"
+                | "or"
+                | "and/or"
+        )
+    };
+    let mut required = None;
+    for (position, &(start, end, id)) in mentions.iter().enumerate() {
+        let before = text[..start].trim_end();
+        let after = &text[end..];
+        let cues = [
+            "仅限于",
+            "仅限",
+            "只限于",
+            "只使用",
+            "仅使用",
+            "只用",
+            "仅用",
+            "只在",
+            "仅在",
+            "只查",
+            "仅查",
+            "只从",
+            "仅从",
+            "只搜索",
+            "仅搜索",
+            "只检索",
+            "仅检索",
+            "只查询",
+            "仅查询",
+            "only use",
+            "only search",
+            "only query",
+            "only in",
+            "only from",
+            "search only",
+            "use only",
+            "using only",
+            "search exclusively in",
+            "exclusively in",
+            "exclusive to",
+            "limited to",
+            "restricted to",
+            "limit the search to",
+            "only",
+            "exclusively",
+        ];
+        let prefix = cues
+            .iter()
+            .find(|cue| ends_with(before, &[cue]))
+            .map(|cue| before[..before.len() - cue.len()].trim_end());
+        let after_only = after
+            .strip_prefix(' ')
+            .and_then(|rest| rest.trim_start().strip_prefix("only"))
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| !c.is_ascii_alphanumeric())
+            });
+        let predicate = if let Some(prefix) = prefix {
+            prefix
+        } else if after_only {
+            ["search", "use", "using", "query"]
+                .iter()
+                .find_map(|verb| before.strip_suffix(verb))
+                .unwrap_or(before)
+                .trim_end()
+        } else {
+            continue;
+        };
+        if ends_with(
+            predicate,
+            &[
+                "不",
+                "别",
+                "不要",
+                "不能",
+                "并非",
+                "不是",
+                "无需",
+                "不必",
+                "not",
+                "don't",
+                "don’t",
+                "never",
+                "without",
+                "instead of",
+            ],
+        ) {
+            continue;
+        }
+        if position > 0
+            && text
+                .get(mentions[position - 1].1..start)
+                .is_some_and(joined)
+            || mentions
+                .get(position + 1)
+                .is_some_and(|next| text.get(end..next.0).is_some_and(joined))
+            || required.is_some_and(|previous| previous != id)
+        {
+            return None;
+        }
+        required = Some(id);
+    }
+    required
+}
+
 pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
     let text = question.to_lowercase();
     let mut coverage = Coverage::default();
@@ -363,6 +508,37 @@ pub(super) fn paper_unit(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_source_respects_negation_lists_and_whole_index_names() {
+        for (question, expected) in [
+            ("帮我调研肝癌，仅查 PubMed", Some("pubmed")),
+            ("只用OpenAlex，不要用 PubMed", Some("openalex")),
+            ("只在 WispStudy 查我的资料", Some("wisp-study")),
+            ("Use PubMed only for these studies", Some("pubmed")),
+            ("Search for studies only in PubMed", Some("pubmed")),
+            (
+                "Search only NASA NTRS for aircraft noise",
+                Some("nasa-ntrs"),
+            ),
+            (
+                "Search the topic using only Open Library.",
+                Some("open-library"),
+            ),
+            ("在 PubMed 检索肝癌", None),
+            ("不要只用 PubMed，也核对 OpenAlex", None),
+            ("不仅查PubMed，也要查Crossref", None),
+            ("Do not use only PubMed", None),
+            ("Don't search PubMed only", None),
+            ("You are not limited to Crossref.", None),
+            ("只用PubMed、Crossref查肝癌", None),
+            ("Search PubMed and Crossref only", None),
+            ("Search only PubMedCentral for the topic", None),
+            ("Search only PubMed Central for this topic", None),
+        ] {
+            assert_eq!(only_source(question), expected, "{question}");
+        }
+    }
 
     #[test]
     fn explicit_amounts_keep_their_bounds() {

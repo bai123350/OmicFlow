@@ -461,6 +461,7 @@ impl Retrieved {
         comparison: Option<&comparison::IndexComparison>,
     ) -> Next {
         let requested = progress.requested;
+        let can_trace = coverage::only_source(question).is_none_or(|id| id == "openalex");
         loop {
             let collected = self.evidence.len();
             let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
@@ -518,7 +519,8 @@ impl Retrieved {
             } else {
                 Vec::new()
             };
-            let mut citation_sources = if !at_maximum
+            let mut citation_sources = if can_trace
+                && !at_maximum
                 && (can_read_next
                     || !available.is_empty()
                     || progress.explore_citations

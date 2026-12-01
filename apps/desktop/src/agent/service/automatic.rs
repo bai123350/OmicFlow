@@ -582,6 +582,32 @@ pub(super) struct Request<'a> {
     pub continue_from: Option<&'a str>,
 }
 
+fn single_source_tool(
+    required: &str,
+    proposal: ResearchTool,
+    survey: bool,
+) -> Result<ResearchTool, String> {
+    let query = match proposal {
+        ResearchTool::PubmedSearch { .. } | ResearchTool::PubmedAbstract { .. } if required == "pubmed" => return Ok(proposal),
+        ResearchTool::WispStudySearch { .. } if required == "wisp-study" => return Ok(proposal),
+        ResearchTool::PubmedAbstract { .. } => return Err(format!("本次限定 {required}，模型选择了按 PMID 读取 PubMed 摘要。请提供要在指定来源检索的主题。")),
+        ResearchTool::PubmedSearch { query, .. } | ResearchTool::WispStudySearch { query }
+        | ResearchTool::SourceSearch { query, .. } => query,
+    };
+    Ok(match required {
+        "pubmed" => ResearchTool::PubmedSearch {
+            query,
+            count: None,
+            include_abstracts: survey,
+        },
+        "wisp-study" => ResearchTool::WispStudySearch { query },
+        id => ResearchTool::SourceSearch {
+            source: id.to_owned(),
+            query,
+        },
+    })
+}
+
 pub(super) async fn execute(
     agent: &DesktopAgent<'_>,
     catalog: &Catalog,
@@ -619,6 +645,11 @@ pub(super) async fn execute(
         None => (None, SearchState::default()),
     };
     let resuming = saved_origin.is_some();
+    let required = coverage::only_source(question);
+    let tool = match (required, tool) {
+        (Some(source), Some(proposal)) => Some(single_source_tool(source, proposal, survey)?),
+        (_, proposal) => proposal,
+    };
     let mut call = match &saved_origin {
         Some(origin) => Some(origin.restore(&state, catalog)?),
         None => tool
@@ -626,7 +657,7 @@ pub(super) async fn execute(
             .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
             .transpose()?,
     };
-    if let Some(index) = secondary_index {
+    if let Some(index) = secondary_index.filter(|_| required.is_none()) {
         state.progress.comparison = Some(comparison::IndexComparison::new(
             index,
             call.as_ref(),
