@@ -1,4 +1,5 @@
 use super::{client, doi_url, json, record, Record, Source, LIMIT};
+use reqwest::Url;
 use serde_json::Value;
 
 pub(super) const SOURCES: &[Source] = &[
@@ -11,6 +12,11 @@ pub(super) const SOURCES: &[Source] = &[
         id: "zenodo",
         title: "Zenodo",
         description: "检索 Zenodo 已发表的数据集和可引用的归档记录。",
+    },
+    Source {
+        id: "figshare",
+        title: "Figshare",
+        description: "检索 Figshare 的公开数据集及其 DOI 或记录页。",
     },
 ];
 
@@ -28,6 +34,10 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
             ("type", "dataset"),
             ("size", limit.as_str()),
         ]),
+        // Figshare takes public search parameters in a POST without modifying records.
+        "figshare" => client
+            .post("https://api.figshare.com/v2/articles/search")
+            .json(&serde_json::json!({"search_for": query, "item_type": 3, "page_size": LIMIT})),
         _ => return Err("未知的数据集来源。".into()),
     };
     parse(source, &json(request).await?)
@@ -37,6 +47,7 @@ fn parse(source: &str, value: &Value) -> Result<Vec<Record>, String> {
     let (rows, parse_row): (&Value, fn(&Value) -> Option<Record>) = match source {
         "datacite" => (&value["data"], datacite_record),
         "zenodo" => (&value["hits"]["hits"], zenodo_record),
+        "figshare" => (value, figshare_record),
         _ => return Err("未知的数据集来源。".into()),
     };
     if let Some(rows) = rows.as_array() {
@@ -99,6 +110,37 @@ fn zenodo_record(row: &Value) -> Option<Record> {
     )
 }
 
+fn figshare_record(row: &Value) -> Option<Record> {
+    if row["defined_type"].as_u64()? != 3 {
+        return None;
+    }
+    let title = row["title"].as_str()?;
+    let detail = row["published_date"].as_str();
+    if let Some((id, url)) = row["doi"]
+        .as_str()
+        .and_then(|doi| doi_url(doi).map(|url| (doi, url)))
+    {
+        return record(id, title, &url, detail);
+    }
+    let id = numeric_id(&row["id"])?;
+    let url = Url::parse(row["url_public_html"].as_str()?).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("figshare.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    if path.next() != Some("articles") || path.next_back() != Some(id.as_str()) {
+        return None;
+    }
+    record(&id, title, url.as_str(), detail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +166,10 @@ mod tests {
             },
             "links":{"html":"https://untrusted.example/"}
         }]}});
+        let figshare = json!([{
+            "id":42,"title":"Classification data","defined_type":3,
+            "url_public_html":"https://figshare.com/articles/dataset/classification/42"
+        }]);
         for (site, value, expected_id, expected_url) in [
             (
                 "datacite",
@@ -132,6 +178,12 @@ mod tests {
                 "https://doi.org/10.1234/record",
             ),
             ("zenodo", zenodo, "25", "https://zenodo.org/records/25"),
+            (
+                "figshare",
+                figshare,
+                "42",
+                "https://figshare.com/articles/dataset/classification/42",
+            ),
         ] {
             let records = parse(site, &value).unwrap();
             assert_eq!(records.len(), 1, "{site}");
@@ -142,6 +194,14 @@ mod tests {
 
     #[test]
     fn filters_malformed_ids_and_non_dataset_results() {
+        let values = json!([
+            {"id":42,"title":"Wrong DOI and host","defined_type":3,
+                "doi":"https://untrusted.example/","url_public_html":"https://figshare.com.other.test/articles/dataset/demo/42"},
+            {"id":43,"title":"Wrong ID in link","defined_type":3,
+                "url_public_html":"https://figshare.com/articles/dataset/demo/44"},
+            {"id":44,"title":"Paper","defined_type":6,"doi":"10.1234/valid"}
+        ]);
+        assert!(parse("figshare", &values).unwrap().is_empty());
         assert!(parse("zenodo", &json!({"message":"error"})).is_err());
     }
 }
