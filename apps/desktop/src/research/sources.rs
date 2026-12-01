@@ -7,6 +7,7 @@ mod stdio;
 use kagent_core::agent::research::{self, LocalResearch};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::Duration;
 
 pub(crate) use stdio::{search_mounted, serve};
@@ -108,6 +109,10 @@ async fn response(request: RequestBuilder) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+async fn json(request: RequestBuilder) -> Result<Value, String> {
+    serde_json::from_slice(&response(request).await?).map_err(|_| "科研数据格式无效。".into())
+}
+
 async fn text(request: RequestBuilder) -> Result<String, String> {
     String::from_utf8(response(request).await?).map_err(|_| "科研数据编码无效。".into())
 }
@@ -176,7 +181,7 @@ mod tests {
     fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
         let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
         assert_eq!(ids.len(), all().count());
-        assert_eq!(ids.len(), 2);
+        assert_eq!(ids.len(), 3);
         assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
         assert!(public_query("graph classification"));
         assert!(!public_query("C:\\private\\experiment"));

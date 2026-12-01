@@ -1,5 +1,6 @@
-use super::{client, record, text, Record, Source, LIMIT};
+use super::{client, json, record, text, Record, Source, LIMIT};
 use crate::research::{crossref, preferences::LiteratureSettings};
+use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 use tokio::{
     sync::{Mutex, MutexGuard},
@@ -7,6 +8,7 @@ use tokio::{
 };
 
 const ARXIV: &str = "https://export.arxiv.org/api/query";
+const OPENALEX: &str = "https://api.openalex.org/works";
 // Legacy arXiv permits one open connection and no more than one request every three seconds.
 static ARXIV_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
 
@@ -20,6 +22,11 @@ pub(super) const SOURCES: &[Source] = &[
         id: "arxiv",
         title: "arXiv",
         description: "检索数学、物理、统计与计算机等学科的预印本题录和版本。",
+    },
+    Source {
+        id: "openalex",
+        title: "OpenAlex",
+        description: "检索跨学科学术作品，适合按主题发现不同类型的研究。",
     },
 ];
 
@@ -38,6 +45,15 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
             let body = text(request).await?;
             drop(permit);
             parse_arxiv(&body)
+        }
+        "openalex" => {
+            let response = json(client()?.get(OPENALEX).query(&[
+                ("search", query),
+                ("per_page", limit.as_str()),
+                ("select", "id,title,publication_year,type"),
+            ]))
+            .await?;
+            parse_openalex(&response)
         }
         _ => Err("未知的文献来源。".into()),
     }
@@ -132,6 +148,32 @@ fn parse_arxiv(body: &str) -> Result<Vec<Record>, String> {
     Ok(unique(records.into_iter()))
 }
 
+fn parse_openalex(value: &Value) -> Result<Vec<Record>, String> {
+    let rows = value["results"]
+        .as_array()
+        .ok_or("OpenAlex 未返回学术作品列表。")?;
+    let records = rows.iter().filter_map(|row| {
+        let url = row["id"].as_str()?;
+        let id = url.strip_prefix("https://openalex.org/")?;
+        let number = id.strip_prefix('W')?;
+        if !(1..=20).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let detail = [
+            row["publication_year"]
+                .as_u64()
+                .map(|year| year.to_string()),
+            row["type"].as_str().map(str::to_owned),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        record(id, row["title"].as_str()?, url, Some(&detail))
+    });
+    Ok(unique(records))
+}
+
 fn unique(records: impl Iterator<Item = Record>) -> Vec<Record> {
     let mut seen = HashSet::new();
     records
@@ -143,6 +185,7 @@ fn unique(records: impl Iterator<Item = Record>) -> Vec<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_arxiv_atom_metadata_for_current_and_legacy_ids() {
@@ -178,5 +221,18 @@ mod tests {
         )
         .is_err());
         assert!(parse_arxiv("<html><body>unavailable</body></html>").is_err());
+    }
+
+    #[test]
+    fn uses_only_valid_provider_identifiers_and_deduplicates_hits() {
+        let openalex = parse_openalex(&json!({"results":[
+            {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article"},
+            {"id":"https://openalex.org/W12","title":"Duplicate"},
+            {"id":"https://openalex.org/W12?next=bad","title":"Invalid identifier"},
+            {"id":"https://outside.invalid/W12","title":"Untrusted origin"}
+        ]})).unwrap();
+        assert_eq!(openalex.len(), 1);
+        assert_eq!(openalex[0].id, "W12");
+        assert!(parse_openalex(&json!({"error":"offline"})).is_err());
     }
 }
