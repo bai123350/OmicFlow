@@ -27,18 +27,24 @@ impl Page {
 
 /// The next upstream page index and the unconsumed tail of the last page.
 /// Update them together only after a successful fetch has delivered its rows.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct SearchProgress {
+    #[serde(flatten)]
+    pub primary: IndexCursor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<comparison::IndexComparison>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct IndexCursor {
     pub next_page: u32,
     pub has_more: bool,
     pub pending: Vec<Evidence>,
     pub last_total: Option<u64>,
     pub pubmed_cursor: Option<pubmed::SearchCursor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comparison: Option<comparison::IndexComparison>,
 }
 
-impl Default for SearchProgress {
+impl Default for IndexCursor {
     fn default() -> Self {
         Self {
             next_page: 0,
@@ -46,18 +52,19 @@ impl Default for SearchProgress {
             pending: Vec::new(),
             last_total: None,
             pubmed_cursor: None,
-            comparison: None,
         }
     }
 }
 
 impl SearchProgress {
     pub(super) fn can_continue(&self) -> bool {
-        self.next_page > 0 && (self.primary_available() || self.comparison_pending())
+        self.primary.next_page > 0 && (self.primary.available() || self.secondary_available())
     }
 
-    fn primary_available(&self) -> bool {
-        self.has_more || !self.pending.is_empty()
+    pub(super) fn secondary_available(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|c| c.pending() || c.can_continue())
     }
 
     pub(super) fn comparison_pending(&self) -> bool {
@@ -65,18 +72,38 @@ impl SearchProgress {
             .as_ref()
             .is_some_and(comparison::IndexComparison::pending)
     }
+}
 
-    fn take_records(
+impl IndexCursor {
+    pub(super) fn available(&self) -> bool {
+        self.has_more || !self.pending.is_empty()
+    }
+
+    pub(super) fn accept(&mut self, page: Page, call: &Call<'_>) {
+        self.has_more = page.has_more && self.next_page < u32::MAX;
+        self.next_page = self.next_page.saturating_add(1);
+        self.last_total = page.total;
+        self.pending = page.records;
+        if let Call::PubmedSearch(pages, _) = call {
+            self.pubmed_cursor = Some(pages.cursor());
+        }
+    }
+
+    pub(super) fn take_records(
         &mut self,
         evidence: &mut Vec<Evidence>,
         search: &mut LiteratureSearch,
         maximum: usize,
-    ) {
+    ) -> Vec<usize> {
+        let mut ids = Vec::new();
         for record in std::mem::take(&mut self.pending) {
-            if let Err(record) = search.add_bounded(evidence, record, [], maximum) {
-                self.pending.push(record);
+            match search.add_bounded(evidence, record, [], maximum) {
+                Ok(Some(id)) if !ids.contains(&id) => ids.push(id),
+                Err(record) => self.pending.push(record),
+                _ => {}
             }
         }
+        ids
     }
 }
 
@@ -88,6 +115,8 @@ struct PageProgress {
     new_sources: usize,
     total: Option<u64>,
     has_more: bool,
+    next_is_buffered: bool,
+    next_uses_comparison: bool,
     explore_citations: bool,
 }
 
@@ -158,7 +187,7 @@ impl Retrieved {
         let mut count = first_count.min(maximum - self.evidence.len());
         // Leave space in a small requested bibliography for an observation
         // from the second index. A one-page budget is entirely for the primary.
-        let first_maximum = if checkpoint.next_page == 0
+        let first_maximum = if checkpoint.primary.next_page == 0
             && checkpoint.comparison_pending()
             && run.max_search_pages != Some(1)
         {
@@ -186,31 +215,47 @@ impl Retrieved {
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
         let (reason, note) = loop {
-            let pending = checkpoint
-                .comparison
-                .as_mut()
-                .filter(|c| checkpoint.next_page > 0 && c.pending());
+            let primary_available = checkpoint.primary.available();
+            let pending = checkpoint.comparison.as_mut().filter(|c| {
+                checkpoint.primary.next_page > 0
+                    && (c.pending() || (!primary_available && c.can_continue()))
+            });
             let added = if let Some(comparison) = pending {
-                if run
-                    .max_search_pages
-                    .is_some_and(|limit| pages_fetched >= limit)
+                let remote_page = !comparison.buffered();
+                if remote_page
+                    && run.max_search_pages.is_some_and(|limit| {
+                        pages_fetched
+                            .saturating_add(search.citation_pages() - initial_citation_pages)
+                            >= limit
+                    })
                 {
+                    let step = if comparison.pending() {
+                        "补充检索尚未执行"
+                    } else {
+                        "仍有下一批题录可继续检索"
+                    };
                     break (
                         StopReason::SearchPageLimit,
                         Some(format!(
-                            "已达到本次检索页数上限，{} 补充检索尚未执行。",
+                            "已达到本次检索页数上限，{} {step}。",
                             comparison.label()
                         )),
                     );
                 }
+                let size = if comparison.pending() {
+                    pubmed::PAGE_SIZE
+                } else {
+                    count
+                };
                 let result = comparison
-                    .collect(call, agent, run, search, self, maximum)
+                    .collect(call, agent, run, search, self, maximum, size)
                     .await;
                 let added = match result {
                     Ok(added) => added,
                     Err(message) => {
                         if comparison.pending()
-                            || (self.evidence.is_empty() && !checkpoint.primary_available())
+                            || comparison.can_continue()
+                            || (self.evidence.is_empty() && !primary_available)
                         {
                             status = ResearchToolStatus::Failed;
                             break (StopReason::ToolError, Some(message));
@@ -219,9 +264,23 @@ impl Retrieved {
                         0
                     }
                 };
-                pages_fetched += 1;
+                pages_fetched += u32::from(remote_page);
                 pages_read += 1;
-                if self.evidence.is_empty() && !checkpoint.primary_available() {
+                if added == 0 && !primary_available && comparison.can_continue() {
+                    consecutive_empty_pages += 1;
+                    if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
+                        break (
+                            StopReason::EvidenceExhausted,
+                            Some(format!(
+                                "{} 连续 {consecutive_empty_pages} 批未取得新题录。",
+                                comparison.label()
+                            )),
+                        );
+                    }
+                } else {
+                    consecutive_empty_pages = 0;
+                }
+                if self.evidence.is_empty() && !primary_available && !comparison.can_continue() {
                     status = ResearchToolStatus::NoResults;
                     break (
                         StopReason::EvidenceExhausted,
@@ -230,14 +289,14 @@ impl Retrieved {
                 }
                 added
             } else {
-                let buffered = !checkpoint.pending.is_empty();
-                if !buffered && !checkpoint.has_more {
+                let buffered = !checkpoint.primary.pending.is_empty();
+                if !buffered && !checkpoint.primary.has_more {
                     break (
                         StopReason::EvidenceExhausted,
                         Some("已读完当前来源的匹配题录。".into()),
                     );
                 }
-                let page_index = checkpoint.next_page;
+                let page_index = checkpoint.primary.next_page;
                 let page_number = u64::from(page_index) + 1;
                 let command = if buffered {
                     format!("{label} · 补入第 {page_index} 批剩余题录")
@@ -287,7 +346,7 @@ impl Retrieved {
                                     comparison.label()
                                 ));
                             } else if let Err(other) = comparison
-                                .collect(call, agent, run, search, self, maximum)
+                                .collect(call, agent, run, search, self, maximum, pubmed::PAGE_SIZE)
                                 .await
                             {
                                 note.push_str(&format!(" {other}"));
@@ -295,13 +354,7 @@ impl Retrieved {
                             break (StopReason::ToolError, Some(note));
                         }
                     };
-                    checkpoint.has_more = page.has_more && page_index < u32::MAX;
-                    checkpoint.next_page = page_index.saturating_add(1);
-                    checkpoint.last_total = page.total;
-                    checkpoint.pending = page.records;
-                    if let Call::PubmedSearch(pages, _) = call {
-                        checkpoint.pubmed_cursor = Some(pages.cursor());
-                    }
+                    checkpoint.primary.accept(page, call);
                     pages_fetched = pages_fetched.saturating_add(1);
                 }
                 pages_read = pages_read.saturating_add(1);
@@ -311,12 +364,16 @@ impl Retrieved {
                 } else {
                     maximum
                 };
-                checkpoint.take_records(&mut self.evidence, search, admission_limit);
-                let has_more = checkpoint.primary_available();
+                checkpoint
+                    .primary
+                    .take_records(&mut self.evidence, search, admission_limit);
+                let has_more = checkpoint.primary.available();
                 let collected = self.evidence.len();
                 let added = collected - previous;
                 if added == 0 {
-                    if checkpoint.comparison_pending() {
+                    if checkpoint.comparison_pending()
+                        || (!has_more && checkpoint.secondary_available())
+                    {
                         op.no_results("本批未取得新的可用题录。");
                         continue;
                     }
@@ -361,7 +418,7 @@ impl Retrieved {
                 }
                 consecutive_empty_pages = 0;
                 let mut coverage = format!("本批新增 {added} 条，累计取得 {collected} 条");
-                if let Some(total) = checkpoint.last_total {
+                if let Some(total) = checkpoint.primary.last_total {
                     coverage.push_str(&format!("，检索共匹配 {total} 条"));
                 }
                 if collected < requested.min_sources {
@@ -383,14 +440,24 @@ impl Retrieved {
                 }
                 added
             };
+            let next_secondary = checkpoint
+                .comparison
+                .as_ref()
+                .filter(|c| !checkpoint.primary.available() && c.can_continue());
             let progress = PageProgress {
                 requested,
                 pages_read,
                 pages_fetched,
                 initial_citation_pages,
                 new_sources: added,
-                total: checkpoint.last_total,
-                has_more: checkpoint.primary_available(),
+                total: match next_secondary {
+                    Some(c) => c.total(),
+                    None => checkpoint.primary.last_total,
+                },
+                has_more: checkpoint.primary.available() || next_secondary.is_some(),
+                next_is_buffered: !checkpoint.primary.pending.is_empty()
+                    || next_secondary.is_some_and(|c| c.buffered()),
+                next_uses_comparison: next_secondary.is_some(),
                 explore_citations,
             };
             match self
@@ -473,7 +540,9 @@ impl Retrieved {
                 .max_search_pages
                 .unwrap_or(u32::MAX)
                 .saturating_sub(pages_used);
-            let capped = remaining_pages == 0 && (progress.has_more || citation_pages > 0);
+            let capped = remaining_pages == 0
+                && !progress.next_is_buffered
+                && (progress.has_more || citation_pages > 0);
             let can_read_next = progress.has_more && !capped && !at_maximum;
             let end_of_pages = || {
                 if at_maximum {
@@ -564,10 +633,11 @@ impl Retrieved {
                     Some(format!("已在本次运行预算内收录 {collected} 篇。")),
                 );
             }
+            let next_index = comparison.filter(|_| progress.next_uses_comparison);
             let mut context = json!({
                 "minimum_sources":requested.min_sources, "maximum_sources":requested.max_sources, "minimum_pages":requested.min_pages,
-                "source":call.label(), "pages_read":progress.pages_read, "source_count":collected,
-                "total_matches":progress.total, "new_sources":progress.new_sources, "supports_count":matches!(call, Call::PubmedSearch(..)),
+                "source":next_index.map_or_else(|| call.label(), |c| c.label()), "pages_read":progress.pages_read, "source_count":collected,
+                "total_matches":progress.total, "new_sources":progress.new_sources, "supports_count":next_index.map_or(matches!(call, Call::PubmedSearch(..)), |c| c.is_pubmed()),
                 "can_read_next":can_read_next, "available_abstract_sources": available,
                 "available_citation_sources":citation_sources, "last_citation_search":search.last_expansion,
                 "search_pages_used":pages_used,
@@ -734,20 +804,24 @@ mod tests {
     #[test]
     fn a_limited_final_page_can_finish_from_the_persisted_tail_without_advancing() {
         let mut checkpoint = SearchProgress {
-            next_page: 1,
-            has_more: false,
-            pending: [1, 2, 2, 3, 1].map(paper).into(),
-            last_total: Some(4),
-            pubmed_cursor: None,
+            primary: IndexCursor {
+                next_page: 1,
+                has_more: false,
+                pending: [1, 2, 2, 3, 1].map(paper).into(),
+                last_total: Some(4),
+                pubmed_cursor: None,
+            },
             comparison: None,
         };
         let mut search = LiteratureSearch::default();
         let mut evidence = Vec::new();
-        checkpoint.take_records(&mut evidence, &mut search, 1);
+        checkpoint
+            .primary
+            .take_records(&mut evidence, &mut search, 1);
         assert!(checkpoint.can_continue());
-        assert_eq!(checkpoint.pending.len(), 3);
+        assert_eq!(checkpoint.primary.pending.len(), 3);
         let mut reopened: SearchProgress = serde_json::from_value(json!(checkpoint)).unwrap();
-        reopened.take_records(&mut evidence, &mut search, 3);
+        reopened.primary.take_records(&mut evidence, &mut search, 3);
         assert_eq!(
             evidence
                 .iter()
@@ -755,7 +829,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Paper 1", "Paper 2", "Paper 3"]
         );
-        assert_eq!(reopened.next_page, 1);
+        assert_eq!(reopened.primary.next_page, 1);
         assert!(!reopened.can_continue());
         assert!(!SearchProgress::default().can_continue());
     }
@@ -763,12 +837,17 @@ mod tests {
     #[test]
     fn duplicate_rows_after_the_limit_do_not_offer_an_empty_continuation() {
         let mut checkpoint = SearchProgress {
-            next_page: 1,
-            has_more: false,
-            pending: [1, 2, 1, 2].map(paper).into(),
-            ..SearchProgress::default()
+            primary: IndexCursor {
+                next_page: 1,
+                has_more: false,
+                pending: [1, 2, 1, 2].map(paper).into(),
+                ..IndexCursor::default()
+            },
+            comparison: None,
         };
-        checkpoint.take_records(&mut Vec::new(), &mut LiteratureSearch::default(), 2);
+        checkpoint
+            .primary
+            .take_records(&mut Vec::new(), &mut LiteratureSearch::default(), 2);
         assert!(!checkpoint.can_continue());
     }
 }

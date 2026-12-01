@@ -853,7 +853,7 @@ pub(super) async fn execute(
     state.outstanding =
         (state.collected.evidence.len() < requested.min_sources).then_some(requested);
     let checkpoint = origin
-        .filter(|_| state.progress.next_page > 0)
+        .filter(|_| state.progress.primary.next_page > 0)
         .map(|origin| {
             if state.progress.can_continue() {
                 if let Some(tool) = state.collected.research_tool.as_mut() {

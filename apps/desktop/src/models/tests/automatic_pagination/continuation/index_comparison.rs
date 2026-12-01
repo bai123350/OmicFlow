@@ -1,4 +1,5 @@
 use super::*;
+mod exhaustion;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
 use std::cell::RefCell;
 
@@ -84,6 +85,13 @@ fn pubmed(
 // Routing requests both indices. Any discretionary paging decision asks to
 // finish, so a second index can only have been called by the comparison flow.
 fn comparison_model(review: &Review) -> thread::JoinHandle<Vec<Value>> {
+    comparison_model_with_route(review, ROUTE)
+}
+
+fn comparison_model_with_route(
+    review: &Review,
+    route: &'static str,
+) -> thread::JoinHandle<Vec<Value>> {
     let listener = review.provider.try_clone().unwrap();
     thread::spawn(move || {
         let mut requests = Vec::new();
@@ -103,7 +111,7 @@ fn comparison_model(review: &Review) -> thread::JoinHandle<Vec<Value>> {
                         .unwrap();
                     json!({"answer":format!("本次对照取得的书目见 [{id}]。")})
                 } else {
-                    serde_json::from_str(ROUTE).unwrap()
+                    serde_json::from_str(route).unwrap()
                 };
                 requests.push(input);
                 reply(&decision.to_string(), "stop").to_string()

@@ -1,0 +1,221 @@
+use super::*;
+
+const TWELVE: &str = "请从 PubMed 和 Crossref 检索 liver cancer 文献，要 12 篇";
+const REVERSE_ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"secondary_index":"pubmed"}"#;
+
+tokio::task_local! {
+    static PAGES: RefCell<Vec<u64>>;
+}
+
+fn twelve_crossref(source: &str, args: &Value) -> Value {
+    assert_eq!(source, "crossref");
+    assert_eq!(args["query"], "liver cancer");
+    let page = args.get("page_index").map_or(0, |n| n.as_u64().unwrap());
+    assert!(page <= 2, "the Crossref fixture has only three pages");
+    PAGES.with(|pages| pages.borrow_mut().push(page));
+    let records: Vec<_> = (page * 5 + 1..=(page * 5 + 5).min(12)).map(|n| {
+        let doi = format!("10.1234/crossref-{n}");
+        json!({"id":doi,"title":format!("Crossref paper {n}"),"url":format!("https://doi.org/{doi}"),"detail":null})
+    }).collect();
+    json!({"records":records,"total":12,"has_more":page < 2})
+}
+
+fn assert_crossref_receipt(turn: &ChatTurn, count: usize) {
+    let urls: Vec<_> = (1..=count)
+        .map(|n| format!("https://doi.org/10.1234/crossref-{n}"))
+        .collect();
+    assert_eq!(turn.source_urls, urls);
+    for n in 1..=count {
+        assert!(
+            turn.answer.contains(&format!("[{n}] Crossref paper {n} ·")),
+            "{}",
+            turn.answer
+        );
+        assert_eq!(providers(turn, n), ["crossref"]);
+    }
+    assert_eq!(
+        turn.research_tool.as_ref().unwrap().source_providers.len(),
+        count
+    );
+}
+
+fn assert_logged_pages(turn: &ChatTurn, first_papers: &[usize]) {
+    let trace = turn.execution_trace.as_ref().unwrap();
+    let searches: Vec<_> = trace
+        .steps
+        .iter()
+        .filter(|step| step.label.starts_with("Crossref · 补充检索"))
+        .collect();
+    assert_eq!(
+        searches.len(),
+        first_papers.len(),
+        "each actual secondary lookup is a separate activity"
+    );
+    for (step, n) in searches.into_iter().zip(first_papers) {
+        assert!(
+            step.output.contains(&format!("[{n}] Crossref paper {n}")),
+            "{:?}",
+            step
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_primary_uses_three_crossref_pages_to_meet_the_requested_total() {
+    let review = configured(4).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let empty = pubmed(&review, 0, 5, 0, 0);
+                let model = comparison_model(&review);
+                let turn = review.send(TWELVE, FIRST, None).await.unwrap();
+                assert!(turn.answer.contains("本次对照"), "{}", turn.answer);
+                empty.join().unwrap();
+                let requests = model.join().unwrap();
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1, 2]));
+                assert_eq!(turn.agent_run.unwrap().tool_calls, 4);
+                assert_crossref_receipt(&turn, 12);
+                assert!(!turn.research_tool.as_ref().unwrap().can_continue);
+                assert_logged_pages(&turn, &[1, 6, 11]);
+                assert_eq!(requests.last().unwrap()["context"]["source_count"], 12);
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn an_empty_primary_resumes_crossref_page_two_after_the_per_turn_budget() {
+    let review = configured(2).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let empty = pubmed(&review, 0, 5, 0, 0);
+                let model = comparison_model(&review);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                assert!(first.answer.contains("本次对照"), "{}", first.answer);
+                empty.join().unwrap();
+                model.join().unwrap();
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+                assert_eq!(
+                    first.agent_run.unwrap().stop_reason,
+                    StopReason::SearchPageLimit
+                );
+                assert!(first.research_tool.as_ref().unwrap().can_continue);
+                assert_crossref_receipt(&first, 5);
+                assert_logged_pages(&first, &[1]);
+
+                let model = comparison_model(&review);
+                // send() constructs a new host and ChatStore over the saved SQLite database.
+                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                assert!(resumed.answer.contains("本次对照"), "{}", resumed.answer);
+                let requests = model.join().unwrap();
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1, 2]));
+                assert_eq!(resumed.agent_run.unwrap().tool_calls, 2);
+                assert_crossref_receipt(&resumed, 12);
+                assert!(!resumed.research_tool.as_ref().unwrap().can_continue);
+                assert_logged_pages(&resumed, &[6, 11]);
+                assert_eq!(requests.last().unwrap()["context"]["source_count"], 12);
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn the_exhausted_primary_keeps_its_numbers_and_the_partial_crossref_page_survives_reopen() {
+    let review = configured(4).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let primary = pubmed(&review, 0, 5, 3, 3);
+                let model = comparison_model(&review);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                assert!(first.answer.contains("本次对照"), "{}", first.answer);
+                primary.join().unwrap();
+                assert_eq!(
+                    model.join().unwrap().last().unwrap()["context"]["source_count"],
+                    12
+                );
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1]));
+                assert_eq!(providers(&first, 3), ["pubmed"]);
+                assert!(first.answer.contains("[3] PubMed article 103 ·"));
+                assert!(first.answer.contains("[4] Crossref paper 1 ·"));
+                assert!(first.answer.contains("[12] Crossref paper 9 ·"));
+                assert_eq!(
+                    first.research_tool.as_ref().unwrap().source_providers.len(),
+                    12
+                );
+                assert!(first.research_tool.as_ref().unwrap().can_continue);
+
+                let model = comparison_model(&review);
+                let resumed = review.send("再查 1 篇", NEXT_TURN, None).await.unwrap();
+                assert!(resumed.answer.contains("本次对照"), "{}", resumed.answer);
+                assert_eq!(
+                    model.join().unwrap().last().unwrap()["context"]["source_count"],
+                    13
+                );
+                assert!(resumed.answer.contains("[13] Crossref paper 10 ·"));
+                assert_eq!(providers(&resumed, 13), ["crossref"]);
+                assert_eq!(
+                    resumed.agent_run.unwrap().tool_calls,
+                    0,
+                    "the saved remainder needs no new lookup"
+                );
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1]));
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn an_empty_crossref_primary_pages_pubmed_at_absolute_offsets_and_clamps_the_final_page() {
+    let review = configured(4).await;
+    let listener = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages(
+            listener,
+            vec![(0, 5, false), (5, 5, false), (10, 2, false)],
+            None,
+            40,
+        );
+    });
+    let model = comparison_model_with_route(&review, REVERSE_ROUTE);
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(
+                |source, args| {
+                    assert_eq!(source, "crossref");
+                    assert_eq!(args["query"], "liver cancer");
+                    assert!(args.get("page_index").is_none());
+                    PAGES.with(|p| p.borrow_mut().push(0));
+                    json!({"records":[],"total":0,"has_more":false})
+                },
+                async {
+                    let turn = review.send(TWELVE, FIRST, None).await.unwrap();
+                    assert!(turn.answer.contains("本次对照"), "{}", turn.answer);
+                    let requests = model.join().unwrap();
+                    assert_eq!(requests.last().unwrap()["context"]["source_count"], 12);
+                    // The TCP fixture checks the PubMed retstart, max_results and metadata PMIDs for each request.
+                    mcp.join().unwrap();
+                    PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+                    for n in 1..=12 {
+                        assert!(turn
+                            .answer
+                            .contains(&format!("[{n}] Article {} ·", 100 + n)));
+                        assert_eq!(providers(&turn, n), ["pubmed"]);
+                    }
+                    assert_eq!(turn.source_urls.len(), 12);
+                    assert!(turn.research_tool.as_ref().unwrap().can_continue);
+                    assert_eq!(turn.agent_run.unwrap().tool_calls, 4);
+                    assert_no_calls(&review.connector);
+                },
+            ),
+        )
+        .await;
+}

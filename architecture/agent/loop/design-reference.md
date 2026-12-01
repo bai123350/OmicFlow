@@ -82,7 +82,7 @@ Wisp Science 的 PubMed 工具从实际返回的 PMID 数量计算下一页偏�
 
 Wisp Science 将界面上的工具输出与送入模型的内容分别处理，过长的结果按上下文预算缩减。OmicFlow 的自动科研也分别保存完整书目和最终答复所见的来源。翻页决策可以点名选留当前批次的文献，后续批次沿用或调整这些编号。生成综述时先放入选留来源，再按容量补充已读摘要和最近题录。通过引用校验的答复会保存实际发送的来源编号、材料类型和正文节选状态，重新打开时可逐篇查看。[Wisp 工具输出与上下文](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L857-L870)
 
-Wisp 的综述 Skill 要求从选定文献追查引用，并把已查到的候选作品交回 Agent。OmicFlow 也允许模型为同一公开主题选两个已启用的论文索引，例如 PubMed 和 Crossref。主库沿原游标翻页，第二库用同一主题独立查询第一页，两者共用本轮页数和书目额度。第二库的匹配数和后续页状态保留在模型观察中。输入「继续」沿已确认的主库位置取证，已完成的补查不会重做。合并题录时以已核实的标识对齐，书目只标注实际返回该记录的数据库。两个库都收录一篇论文仍只算一条证据。[Wisp 综述检索与追引](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/skills/literature-review/SKILL.md#L69-L90)
+Wisp 的综述 Skill 要求从选定文献追查引用，并把已查到的候选作品交回 Agent。OmicFlow 也允许模型为同一公开主题选两个已启用的论文索引，例如 PubMed 和 Crossref。两个库用同一主题分别检索，页数和书目额度按整次调研计算。两库各取一批后优先沿主库翻页。主库结果耗尽、仍需更多文献时，从第二库已确认的位置继续。每个库独立保存游标和上一批尚未收录的题录。输入「继续」或「下一页」可接回对应位置，第二库报告的匹配数和后续页状态也可用于模型判断。合并题录时以已核实的标识对齐，书目只标注实际返回该记录的数据库。两个库都收录一篇论文仍只算一条证据。[Wisp 综述检索与追引](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/skills/literature-review/SKILL.md#L69-L90)
 
 ## 用真实循环做回归
 

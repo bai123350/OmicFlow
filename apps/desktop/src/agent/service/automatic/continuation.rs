@@ -128,12 +128,13 @@ impl Origin {
             }
             let cursor = state
                 .progress
+                .primary
                 .pubmed_cursor
                 .as_ref()
                 .filter(|c| {
                     c.query() == self.query
                         && ((c.offset() > 0 && c.has_more())
-                            || (!c.has_more() && state.progress.comparison_pending()))
+                            || (!c.has_more() && state.progress.secondary_available()))
                 })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
             return Ok(Call::PubmedSearch(

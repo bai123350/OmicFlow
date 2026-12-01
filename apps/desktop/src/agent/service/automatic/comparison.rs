@@ -1,4 +1,4 @@
-use super::{citations::LiteratureSearch, *};
+use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use serde::{Deserialize, Serialize};
 
 /// Public paper indexes that can search the same topic. Project libraries
@@ -21,6 +21,8 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
 #[derive(Serialize, Deserialize)]
 pub(super) struct IndexComparison {
     index: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<IndexCursor>,
     #[serde(flatten)]
     result: IndexResult,
 }
@@ -58,11 +60,38 @@ impl IndexComparison {
         Ok(Self {
             index,
             result: IndexResult::Pending,
+            cursor: None,
         })
     }
 
     pub(super) fn pending(&self) -> bool {
         matches!(self.result, IndexResult::Pending)
+    }
+
+    // A legacy comparison may report more matches without having saved a
+    // usable cursor. Only continue from a page actually committed by an adapter.
+    pub(super) fn can_continue(&self) -> bool {
+        matches!(self.result, IndexResult::Searched { .. })
+            && self.cursor.as_ref().is_some_and(|c| {
+                c.next_page > 0
+                    && c.available()
+                    && (!self.is_pubmed()
+                        || c.pubmed_cursor
+                            .as_ref()
+                            .is_some_and(|p| p.offset() > 0 && (!c.has_more || p.has_more())))
+            })
+    }
+
+    pub(super) fn buffered(&self) -> bool {
+        self.cursor.as_ref().is_some_and(|c| !c.pending.is_empty())
+    }
+
+    pub(super) fn total(&self) -> Option<u64> {
+        self.cursor.as_ref().and_then(|c| c.last_total)
+    }
+
+    pub(super) fn is_pubmed(&self) -> bool {
+        self.index == "pubmed"
     }
 
     pub(super) fn label(&self) -> &str {
@@ -176,7 +205,8 @@ impl IndexComparison {
                     .filter(|id| usize::try_from(*id).is_ok_and(|id| source_ids.contains(&id)))
                     .collect();
                 json!({"index":self.index,"status":"searched","returned":returned,"new_sources":new_sources,
-                       "total_matches":total_matches,"has_more":has_more,"visible_source_ids":visible})
+                       "total_matches":total_matches,"has_more":has_more,"can_continue":self.can_continue(),
+                       "visible_source_ids":visible})
             }
         }
     }
@@ -189,77 +219,148 @@ impl IndexComparison {
         search: &mut LiteratureSearch,
         collected: &mut Retrieved,
         maximum: usize,
+        page_size: usize,
     ) -> Result<usize, String> {
         let (first, query) = primary_topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
         if !is_paper_index(&self.index) || first == self.index {
             return Err("保存的补充检索来源与主库不匹配。".into());
         }
-        let label = format!("{} · 补充检索", self.label());
+        let first_page = self.pending();
+        if !first_page && !self.can_continue() {
+            return Err("没有已确认的补充检索分页位置。".into());
+        }
+        let buffered = self.buffered();
+        let next = self.cursor.as_ref().map_or(0, |c| c.next_page);
+        let label = if buffered {
+            format!("{} · 补充检索 · 补入第 {next} 批剩余题录", self.label())
+        } else if first_page {
+            format!("{} · 补充检索", self.label())
+        } else {
+            format!(
+                "{} · 补充检索 · 第 {} 批",
+                self.label(),
+                u64::from(next) + 1
+            )
+        };
         let op = agent.console.start(Source::Research, &label)?;
         op.append(&format!("检索词 · {query}"));
         let before = collected.evidence.len();
-        let count = maximum.saturating_sub(before).clamp(1, pubmed::PAGE_SIZE);
-        let mut call = if self.index == "pubmed" {
-            Call::PubmedSearch(pubmed::SearchPages::new(pubmed::Query::new(query)?), count)
+        let count = maximum
+            .saturating_sub(before)
+            .clamp(1, pubmed::PAGE_SIZE)
+            .min(page_size.max(1));
+        let mut call = if self.is_pubmed() {
+            let pages = if first_page {
+                pubmed::SearchPages::new(pubmed::Query::new(query)?)
+            } else {
+                let saved = self
+                    .cursor
+                    .as_ref()
+                    .and_then(|c| c.pubmed_cursor.as_ref())
+                    .filter(|c| c.query() == query && (c.has_more() || buffered))
+                    .ok_or("保存的 PubMed 补充检索位置与原主题不符。")?;
+                pubmed::SearchPages::resume(saved)?
+            };
+            Call::PubmedSearch(pages, count)
         } else {
             Call::Source(
                 sources::find(&self.index).ok_or("补充检索来源已不可用。")?,
                 query,
             )
         };
+        if let Err(message) = call.recheck_source(agent).await {
+            op.finish(Err(&message));
+            return Err(format!("{label}未完成。{message}"));
+        }
         let result = async {
-            call.recheck_source(agent).await?;
+            if buffered {
+                return Ok(None);
+            }
             run.tool_calls += 1;
             agent.report_progress(run, Phase::Searching, Some(&label));
-            call.fetch(0, count, |message| op.append(message)).await
+            call.fetch(next, count, |message| op.append(message))
+                .await
+                .map(Some)
         }
         .await;
         let page = match result {
             Ok(page) => page,
             Err(message) => {
                 op.finish(Err(&message));
-                self.result = IndexResult::Failed {
-                    message: message.clone(),
-                };
+                if first_page {
+                    self.result = IndexResult::Failed {
+                        message: message.clone(),
+                    };
+                }
                 return Err(format!("{label}未完成。{message}"));
             }
         };
-        let returned = page.records.len();
-        let mut source_ids = Vec::new();
-        for row in page.records {
-            if let Some(id) = search.add(&mut collected.evidence, row, [], maximum) {
-                if !source_ids.contains(&id) {
-                    source_ids.push(id);
-                }
-            }
+        let returned = page.as_ref().map_or(0, |page| page.records.len());
+        let cursor = self.cursor.get_or_insert_with(IndexCursor::default);
+        if let Some(page) = page {
+            cursor.accept(page, &call);
         }
+        let ids = cursor.take_records(&mut collected.evidence, search, maximum);
         let added = collected.evidence.len() - before;
-        let mut summary = format!(
-            "本库返回 {returned} 条，本批新增 {added} 条，累计取得 {} 条。",
-            collected.evidence.len()
-        );
-        if let Some(total) = page.total {
+        let mut summary = if buffered {
+            format!(
+                "从已取得的题录补入 {added} 条，累计取得 {} 条。",
+                collected.evidence.len()
+            )
+        } else {
+            format!(
+                "本库返回 {returned} 条，本批新增 {added} 条，累计取得 {} 条。",
+                collected.evidence.len()
+            )
+        };
+        if let Some(total) = cursor.last_total {
             summary.push_str(&format!("本库共匹配 {total} 条。"));
         }
-        if page.has_more {
+        if cursor.has_more {
             summary.push_str("本库仍有后续结果。");
         }
-        if returned == 0 {
+        if !cursor.pending.is_empty() {
+            summary.push_str(&format!(
+                "本批还有 {} 条已取题录可在续检时收录。",
+                cursor.pending.len()
+            ));
+        }
+        if ids.is_empty() {
             op.no_results(&summary);
         } else {
             op.append(&summary);
-            for id in &source_ids {
+            for id in &ids {
                 op.append(&collected.evidence[id - 1].console_output(*id));
             }
             op.finish(Ok(""));
         }
-        self.result = IndexResult::Searched {
-            returned,
-            new_sources: added,
+        if first_page {
+            self.result = IndexResult::Searched {
+                returned: 0,
+                new_sources: 0,
+                source_ids: Vec::new(),
+                total_matches: None,
+                has_more: None,
+            };
+        }
+        if let IndexResult::Searched {
+            returned: all,
+            new_sources,
             source_ids,
-            total_matches: page.total,
-            has_more: Some(page.has_more),
-        };
+            total_matches,
+            has_more,
+        } = &mut self.result
+        {
+            *all += returned;
+            *new_sources += added;
+            for id in ids {
+                if !source_ids.contains(&id) {
+                    source_ids.push(id);
+                }
+            }
+            *total_matches = cursor.last_total;
+            *has_more = Some(cursor.has_more);
+        }
         Ok(added)
     }
 }
@@ -267,6 +368,38 @@ impl IndexComparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuing_an_exhausted_primary_requires_a_saved_secondary_position() {
+        use super::super::retrieval::SearchProgress;
+        let row = paper(&["crossref"], false);
+        let mut old = json!({"next_page":1,"has_more":false,"pending":[],"last_total":0,
+            "comparison":{"index":"crossref","status":"searched","returned":5,"new_sources":4,
+                          "source_ids":[1,2,3,4],"total_matches":11,"has_more":true}});
+        let parse = |value: &Value| SearchProgress::deserialize(value).unwrap();
+        assert!(!parse(&old).can_continue());
+        old["comparison"]["cursor"] =
+            json!({"next_page":2,"has_more":false,"pending":[row],"last_total":8});
+        let progress = parse(&old);
+        assert!(progress.can_continue());
+        assert!(progress.primary.pending.is_empty());
+        let second = progress.comparison.as_ref().unwrap();
+        assert!(second.buffered() && !second.pending());
+        assert_eq!(second.cursor.as_ref().unwrap().next_page, 2);
+        let restored = parse(&json!(progress));
+        assert_eq!(
+            restored.comparison.unwrap().cursor.unwrap().pending.len(),
+            1
+        );
+        old["comparison"]["index"] = json!("pubmed");
+        assert!(!parse(&old).can_continue());
+        old["comparison"]["cursor"]["pending"] = json!([]);
+        old["comparison"]["cursor"]["has_more"] = true.into();
+        old["comparison"]["cursor"]["pubmed_cursor"] = json!({
+            "original_query":"sleep","sent_query":"sleep","offset":5,"seen_pmids":["101"],
+            "finished":false,"include_abstracts":false});
+        assert!(parse(&old).can_continue());
+    }
 
     fn paper(providers: &[&str], abstract_read: bool) -> Evidence {
         Evidence {
