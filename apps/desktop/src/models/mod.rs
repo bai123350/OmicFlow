@@ -1066,7 +1066,8 @@ mod tests {
                 assert_eq!(turn.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/21/"]);
                 assert_eq!(
                     serde_json::to_value(&turn).unwrap()["research_tool"],
-                    json!({"label": "PubMed MCP · 查题录", "status": "succeeded"})
+                    json!({"label": "PubMed MCP · 查题录", "status": "succeeded",
+                        "synthesis_sources": [{"id": 1, "level": "题录", "text_truncated": false}]})
                 );
                 assert!(turn.answer.contains("文献证据综述") && turn.answer.contains("题录 [1]"));
                 let run = turn.agent_run.unwrap();

@@ -43,9 +43,22 @@ pub(super) struct Retrieved {
     pub evidence: Vec<Evidence>,
     pub research_tool: Option<ResearchToolActivity>,
     pub note: Option<String>,
+    pub kept_sources: Vec<usize>,
 }
 
 impl Retrieved {
+    fn update_kept_sources(&mut self, selected: Vec<usize>, visible: &[usize], limit: Option<u32>) {
+        let eligible: HashSet<_> = visible.iter().chain(&self.kept_sources).copied().collect();
+        let mut seen = HashSet::new();
+        if limit.is_none_or(|n| selected.len() <= n as usize)
+            && selected
+                .iter()
+                .all(|id| eligible.contains(id) && seen.insert(*id))
+        {
+            self.kept_sources = selected;
+        }
+    }
+
     pub(super) fn relations(&self) -> &[kagent_core::agent::research_loop::SourceRelation] {
         self.research_tool
             .as_ref()
@@ -275,14 +288,18 @@ impl Retrieved {
                 run.max_context_sources,
                 question,
                 None,
-                false,
+                ObservationWindow::Review(&self.kept_sources),
                 self.relations(),
             );
+            let visible: Vec<usize> = window
+                .iter()
+                .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+                .collect();
             let available: Vec<usize> = if matches!(call, Call::PubmedSearch(pages, _) if pages.can_read_abstracts())
             {
-                window
+                visible
                     .iter()
-                    .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+                    .copied()
                     .filter(|id| {
                         self.evidence[*id - 1].pmid.is_some()
                             && !search.abstracts_attempted.contains(id)
@@ -325,6 +342,7 @@ impl Retrieved {
                 "can_read_next":can_read_next, "available_abstract_sources": available,
                 "available_citation_sources":citation_sources, "last_citation_search":search.last_expansion,
                 "search_pages_used":pages_used,
+                "max_context_sources":run.max_context_sources, "kept_sources":self.kept_sources,
                 "observations":window,
             });
             let decision = match agent.store.model_for_turn(Some(model)).await {
@@ -337,7 +355,13 @@ impl Retrieved {
                 }
                 Err(error) => Err(error),
             };
-            match decision {
+            let action = decision.map(|decision| {
+                if let Some(selected) = decision.keep_sources {
+                    self.update_kept_sources(selected, &visible, run.max_context_sources);
+                }
+                decision.action
+            });
+            match action {
                 Ok(PageAction::ReadNext { count: requested }) if can_read_next => {
                     return Next::Page(requested.unwrap_or(pubmed::PAGE_SIZE));
                 }

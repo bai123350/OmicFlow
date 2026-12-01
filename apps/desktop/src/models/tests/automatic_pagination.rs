@@ -290,6 +290,65 @@ async fn model_reads_second_batch_then_cites_a_new_source() {
 }
 
 #[tokio::test]
+async fn earlier_picks_survive_paging_without_displacing_the_next_review_window() {
+    let next = r#"{"action":"read_next","count":2,"keep_sources":[4]}"#;
+    let answer = r#"{"answer":"首批来源 [4] 与第二批来源 [7] 涵盖了两个研究方向。"}"#;
+    let (turn, contexts) = run(
+        "帮我调研一下肝癌相关研究",
+        vec![SELECT, next, FINISH, answer],
+        vec![(0, 5, false), (5, 2, false)],
+        None,
+    )
+    .await;
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert_eq!(contexts[1]["max_context_sources"], 2);
+    assert_eq!(contexts[2]["kept_sources"], json!([4]));
+    let ids = |ctx: &Value| {
+        ctx["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&contexts[2]), [6, 7]);
+    assert_eq!(ids(&contexts[3]), [4, 7]);
+    assert_synthesis_sources(&turn, &contexts);
+    assert!(turn.answer.contains("首批来源 [4] 与第二批来源 [7]"));
+}
+
+#[tokio::test]
+async fn the_model_can_replace_or_clear_earlier_picks_but_cannot_resurrect_an_unseen_id() {
+    let next = r#"{"action":"read_next","count":2,"keep_sources":[4]}"#;
+    for (finish, expected) in [
+        (r#"{"action":"finish","keep_sources":[6,4]}"#, [4, 6]),
+        (r#"{"action":"finish","keep_sources":[]}"#, [6, 7]),
+        (r#"{"action":"finish","keep_sources":[1]}"#, [4, 7]),
+        (r#"{"action":"finish","keep_sources":[6,6]}"#, [4, 7]),
+        (r#"{"action":"finish","keep_sources":[4,6,7]}"#, [4, 7]),
+    ] {
+        let answer = if expected.contains(&4) {
+            r#"{"answer":"最初的研究见 [4]。"}"#
+        } else {
+            r#"{"answer":"后续检索结果见 [6]。"}"#
+        };
+        let (turn, contexts) = run(
+            "调研肝癌文献",
+            vec![SELECT, next, finish, answer],
+            vec![(0, 5, false), (5, 2, false)],
+            None,
+        )
+        .await;
+        assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+        let sources = contexts[3]["observations"].as_array().unwrap();
+        assert_eq!(
+            [&sources[0]["id"], &sources[1]["id"]],
+            [&json!(expected[0]), &json!(expected[1])]
+        );
+    }
+}
+
+#[tokio::test]
 async fn selective_read_reuses_metadata_and_keeps_earlier_abstract_in_the_final_window() {
     let answer = r#"{"answer":"根据摘要 [4] 和后续题录 [7] 整理。"}"#;
     let (turn, contexts) = run_scenario(

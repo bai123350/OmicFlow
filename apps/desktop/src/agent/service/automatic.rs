@@ -341,37 +341,52 @@ fn bounded(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+enum ObservationWindow<'a> {
+    Review(&'a [usize]),
+    Synthesis(&'a [usize]),
+}
+
 fn observations(
     evidence: &[Evidence],
     limit: Option<u32>,
     question: &str,
     skill: Option<&str>,
-    prefer_read_abstracts: bool,
+    purpose: ObservationWindow<'_>,
     relations: &[kagent_core::agent::research_loop::SourceRelation],
 ) -> Vec<Value> {
     // The provider embeds these fields as JSON inside a message string.
     let overhead = json!(json!([question, skill]).to_string())
         .to_string()
         .len();
-    let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead);
+    let synthesis = matches!(purpose, ObservationWindow::Synthesis(_));
+    let (priority_ids, extra_bytes) = match purpose {
+        ObservationWindow::Review(kept) => (&[][..], json!(kept).to_string().len()),
+        ObservationWindow::Synthesis(kept) => (kept, 0),
+    };
+    let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead + extra_bytes);
     let mut window = Vec::new();
-    let recent = evidence.iter().enumerate().rev();
-    let priority =
-        |row: &Evidence| prefer_read_abstracts && row.level == "摘要" && row.text.is_some();
-    let ordered = recent
-        .clone()
-        .filter(|(_, row)| priority(row))
-        .chain(recent.filter(|(_, row)| !priority(row)));
-    for (index, row) in ordered.take(limit.map_or(usize::MAX, |n| n as usize)) {
+    let kept: std::collections::HashSet<_> = priority_ids.iter().copied().collect();
+    let recent = (1..=evidence.len()).rev().filter(|id| !kept.contains(id));
+    let has_abstract = |id: &usize| {
+        synthesis && evidence[*id - 1].level == "摘要" && evidence[*id - 1].text.is_some()
+    };
+    let ordered = priority_ids
+        .iter()
+        .copied()
+        .chain(recent.clone().filter(has_abstract))
+        .chain(recent.filter(|id| !has_abstract(id)));
+    for id in ordered {
+        if window.len() >= limit.map_or(usize::MAX, |n| n as usize) {
+            break;
+        }
+        let row = &evidence[id - 1];
         let excerpt = row
             .text
             .as_deref()
             .map(|text| bounded(text, MAX_SOURCE_TEXT));
-        let mut observation = json!({"id":index + 1,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
-        let incoming: Vec<_> = relations
-            .iter()
-            .filter(|edge| edge.related == index + 1)
-            .collect();
+        let mut observation =
+            json!({"id":id,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
+        let incoming: Vec<_> = relations.iter().filter(|edge| edge.related == id).collect();
         if !incoming.is_empty() {
             observation["source_relations"] = json!(incoming);
         }
@@ -379,12 +394,12 @@ fn observations(
             observation["text_truncated"] = true.into();
         }
         let mut size = json!(observation.to_string()).to_string().len() + 1;
-        if !prefer_read_abstracts {
-            size += citations::candidate_request_bytes(row, index + 1);
-            size += (index + 1).to_string().len() + 1;
+        if !synthesis {
+            size += citations::candidate_request_bytes(row, id);
+            size += id.to_string().len() + 1;
         }
         let Some(left) = remaining.checked_sub(size) else {
-            break;
+            continue;
         };
         remaining = left;
         window.push(observation);
@@ -418,6 +433,7 @@ fn outcome(
         evidence,
         mut research_tool,
         note,
+        ..
     } = fetched;
     let mut text = String::from("科研回答");
     let tool = research_tool.as_ref().map(|tool| tool.label.as_str());
@@ -584,7 +600,7 @@ pub(super) async fn execute(
             run.max_context_sources,
             question,
             instructions,
-            true,
+            ObservationWindow::Synthesis(&fetched.kept_sources),
             fetched.relations(),
         );
         visible = window
@@ -718,6 +734,7 @@ mod tests {
                 evidence: vec![row()],
                 research_tool: Some(tool.clone()),
                 note: None,
+                ..Default::default()
             },
             Some("文献证据综述"),
             visible.clone(),
@@ -735,6 +752,7 @@ mod tests {
                     evidence: vec![row()],
                     research_tool: Some(tool.clone()),
                     note: None,
+                    ..Default::default()
                 },
                 None,
                 visible.clone(),

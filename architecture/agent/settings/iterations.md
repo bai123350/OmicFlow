@@ -22,7 +22,7 @@
 PaperQA 分开设置一次搜索返回的候选数与交给模型的证据数。LangChain Open Deep Research 也分别限制监督循环和研究工具调用。Kagent 将这个区分用在 Crossref 分页和每轮可见的书目上。模型收到的数据是已收录书目的元数据，按收录顺序保留最近条目。[PaperQA 设置](https://github.com/Future-House/paper-qa/blob/c692d0dfeac4a0296599f7fe21a253a58b7ac12a/src/paperqa/settings.py#L643-L650) · [PaperQA 选择证据](https://github.com/Future-House/paper-qa/blob/c692d0dfeac4a0296599f7fe21a253a58b7ac12a/src/paperqa/agents/tools.py#L279-L293) · [Open Deep Research 预算定义](https://github.com/langchain-ai/open_deep_research/blob/1b7d2e80db9faa586165c60e09096dbbfd483a64/src/open_deep_research/configuration.py#L94-L119)
 
 - **最多检索页数**限制本次迭代调研访问 Crossref 的页数。达到上限后，如果仍有决策轮数，模型可基于已有书目总结。模型再次要求翻页时，Rust 直接返回已收录书目，并记录「达到书目检索页数上限」。留空时，翻页由剩余决策轮数、实际结果和模型选择决定。
-- **每轮模型可见书目条数**限制每次决策附带的最近书目数，留空时由请求容量决定。已有 8 条书目且上限设为 3 时，模型可以引用编号 6、7、8。回执和报告保留 1 至 8 的所有已收录 DOI。
+- **每轮模型可见书目条数**限制一次模型请求携带的来源数，留空时由请求容量决定。「调研文献：」命令从最近收录的 Crossref 题录中取材。自动科研在翻页时展示新题录，模型可跨批选留来源供最终答复使用。例如上限设为 2 时，可在收录 7 篇后同时归纳首批的 [4] 和第二批的 [7]。完整书目保留各篇的原编号。
 - 两项设置在调研启动时读取。运行期间保存新值只影响后续任务。单次发送覆盖决策轮数时，仍沿用已保存的检索与上下文上限。
 
 模型提交小结时，必须用 `[1]` 这样的编号引用本次书目。Rust 校验编号，引用缺失或越界时保留已取得的来源并标明模型错误。重试已完成的相同请求时，桌面在当前会话保留的记录中复用原回执。追问「任务结果」只回看已有答复。运行中的中间步骤保存在内存，桌面异常退出后可恢复已提交的回执。

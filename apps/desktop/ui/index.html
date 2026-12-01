@@ -219,9 +219,9 @@
               <button type="button" id="agent-standard" data-agent-budget="">标准 <small></small></button>
               <button type="button" data-agent-budget="12">深入 <small>12 轮</small></button>
             </div>
-            <div class="setting-row"><div><label for="agent-search-pages">每次调研最多检索几页</label><p id="agent-pages-hint">每页读取一次 Crossref。留空时由模型、剩余轮数和可用书目决定何时停止。</p></div>
+            <div class="setting-row"><div><label for="agent-search-pages">每次调研最多检索几页</label><p id="agent-pages-hint">翻页和引文追踪共用此预算。留空时依据调研目标、剩余模型预算和可用书目决定何时停止。</p></div>
               <input type="number" id="agent-search-pages" min="1" max="4294967295" step="1" placeholder="不限页数" aria-describedby="agent-pages-hint"></div>
-            <div class="setting-row"><div><label for="agent-context-sources">每轮模型可见的书目条数</label><p id="agent-context-hint">优先提供最近收录的书目。留空时按请求容量自动选取，调研回执保留全部已收录来源。</p></div>
+            <div class="setting-row"><div><label for="agent-context-sources">每轮模型可见的书目条数</label><p id="agent-context-hint">自动调研优先用跨页选留的文献和已读摘要整理答复。「调研文献：」命令使用最近收录的 Crossref 题录。留空时按请求容量选取，完整书目随对话保存。</p></div>
               <input type="number" id="agent-context-sources" min="1" max="4294967295" step="1" placeholder="自动" aria-describedby="agent-context-hint"></div>
             <div class="research-setting-actions"><button type="submit" class="settings-primary" id="agent-save">保存运行设置</button></div>
           </fieldset>
