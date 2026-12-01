@@ -398,6 +398,8 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
                 status,
                 source_relations: Vec::new(),
                 synthesis_sources: None,
+                can_continue: false,
+                continuation_project: None,
             })
         );
     }
@@ -426,5 +428,7 @@ fn historical_activity_without_a_synthesis_window_remains_unknown() {
     let original = serde_json::json!({"label": "PubMed MCP", "status": "succeeded"});
     let activity: ResearchToolActivity = serde_json::from_value(original.clone()).unwrap();
     assert!(activity.synthesis_sources.is_none());
+    assert!(!activity.can_continue);
+    assert!(activity.continuation_project.is_none());
     assert_eq!(serde_json::to_value(activity).unwrap(), original);
 }

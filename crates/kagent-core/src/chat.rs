@@ -118,6 +118,15 @@ pub struct Conversation {
     review_bindings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paper_source: Option<PaperSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    literature_cursor: Option<LiteratureCursor>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct LiteratureCursor {
+    project: Option<String>,
+    request_id: String,
+    payload: Value,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -233,6 +242,7 @@ impl Conversation {
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
         self.paper_source = None;
+        self.literature_cursor = None;
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
         self.review_bindings.retain(|id, _| {
@@ -280,6 +290,38 @@ impl Conversation {
             .as_ref()
             .filter(|source| source.project.as_deref() == project)
             .map(|source| source.material.as_str())
+    }
+
+    fn last_literature_request(&self) -> Option<&str> {
+        self.turns
+            .last()
+            .filter(|turn| turn.action.is_local_research() && turn.mode != "replay")?
+            .request_id
+            .as_deref()
+    }
+
+    /// The source adapter owns the cursor format. Only the immediately preceding
+    /// numbered research receipt may bind it to this conversation and project.
+    pub fn remember_literature_cursor(
+        &mut self,
+        project: Option<&str>,
+        request_id: &str,
+        payload: Value,
+    ) {
+        if self.last_literature_request() == Some(request_id) {
+            self.literature_cursor = Some(LiteratureCursor {
+                project: project.map(str::to_owned),
+                request_id: request_id.to_owned(),
+                payload,
+            });
+        }
+    }
+
+    pub fn literature_cursor(&self, project: Option<&str>) -> Option<&Value> {
+        let cursor = self.literature_cursor.as_ref()?;
+        (cursor.project.as_deref() == project
+            && self.last_literature_request() == Some(cursor.request_id.as_str()))
+        .then_some(&cursor.payload)
     }
 
     pub(crate) fn paper_comment(

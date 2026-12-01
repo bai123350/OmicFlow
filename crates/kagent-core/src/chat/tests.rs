@@ -58,6 +58,46 @@ fn historical_turns_without_tool_activity_keep_their_saved_agent_run() {
 }
 
 #[test]
+fn literature_cursor_survives_reopen_only_for_its_last_request_and_project() {
+    let receipt = json!({
+        "action":"literature_search", "request_id":"research-1", "user":"调研文献：主题",
+        "answer":"一份书目", "mode":"model", "evidence":[],
+        "agent_run":{"iterations":2,"max_iterations":10,"tool_calls":1,"stop_reason":"completed"}
+    });
+    let mut chat: Conversation = serde_json::from_value(json!({"turns":[receipt]})).unwrap();
+    assert!(chat.literature_cursor(Some("project-a")).is_none());
+    let payload = json!({"query":"host-stored scientific topic","retstart":5});
+    chat.remember_literature_cursor(Some("project-a"), "another-request", payload.clone());
+    assert!(chat.literature_cursor(Some("project-a")).is_none());
+    chat.remember_literature_cursor(Some("project-a"), "research-1", payload.clone());
+    let mut state = serde_json::to_value(&chat).unwrap();
+    let mut reopened: Conversation = serde_json::from_value(state.clone()).unwrap();
+    assert_eq!(
+        reopened.literature_cursor(Some("project-a")),
+        Some(&payload)
+    );
+    assert!(reopened.literature_cursor(None).is_none());
+    assert!(reopened.literature_cursor(Some("project-b")).is_none());
+    assert!(!reopened
+        .model_context(&Fleet::new())
+        .to_string()
+        .contains("host-stored"));
+
+    state["turns"][0]["request_id"] = "different-request".into();
+    let mismatched: Conversation = serde_json::from_value(state).unwrap();
+    assert!(mismatched.literature_cursor(Some("project-a")).is_none());
+
+    reopened.replay_literature_search("上次的结果").unwrap();
+    assert!(reopened.literature_cursor(Some("project-a")).is_none());
+    ask(&mut chat, "有哪些服务器", &Fleet::new());
+    assert!(chat.literature_cursor(Some("project-a")).is_none());
+    assert!(serde_json::to_value(chat)
+        .unwrap()
+        .get("literature_cursor")
+        .is_none());
+}
+
+#[test]
 fn last_task_survives_legacy_history_rotation_and_new_research_replaces_it() {
     let mut chat = Conversation::default();
     chat.record_assignment("task-id", "巡检", "已接受".into(), &[], &Fleet::new());

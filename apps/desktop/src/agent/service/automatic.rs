@@ -657,6 +657,8 @@ pub(super) async fn execute(
                     status: ResearchToolStatus::Stopped,
                     source_relations: Vec::new(),
                     synthesis_sources: None,
+                    can_continue: false,
+                    continuation_project: None,
                 });
             }
             if let Some(tool) = &mut fetched.research_tool {
@@ -743,6 +745,8 @@ mod tests {
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),
             synthesis_sources: None,
+            can_continue: false,
+            continuation_project: None,
         };
         let visible = vec![SynthesisSource {
             id: 1,

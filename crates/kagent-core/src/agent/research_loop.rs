@@ -153,6 +153,10 @@ pub struct SynthesisSource {
 pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_continue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_project: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_relations: Vec<SourceRelation>,
     /// Host observations supplied to the model that produced the accepted answer.
@@ -347,6 +351,8 @@ pub async fn run_research(
             status,
             source_relations: Vec::new(),
             synthesis_sources,
+            can_continue: false,
+            continuation_project: None,
         }),
     })
 }

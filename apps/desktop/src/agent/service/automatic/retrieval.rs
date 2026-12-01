@@ -92,6 +92,8 @@ impl Retrieved {
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),
             synthesis_sources: None,
+            can_continue: false,
+            continuation_project: None,
         });
         let mut status = ResearchToolStatus::Succeeded;
         let mut pages_read = 0;

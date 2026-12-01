@@ -392,6 +392,8 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
                 status: ResearchToolStatus::Succeeded,
                 source_relations: Vec::new(),
                 synthesis_sources: None,
+                can_continue: false,
+                continuation_project: None,
             }),
         },
     );
