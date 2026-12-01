@@ -20,8 +20,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod citations;
+mod continuation;
+pub(super) use continuation::try_continue;
 mod coverage;
 mod retrieval;
+use continuation::{Checkpoint, Origin, SearchState};
 use retrieval::{Page, Retrieved};
 
 const MAX_SOURCE_TEXT: usize = 1400;
@@ -253,7 +256,8 @@ impl Call<'_> {
                                 "全文节选"
                             } else {
                                 "题录"
-                            },
+                            }
+                            .into(),
                             title: row.title,
                             text: row.text,
                             urls: Vec::new(),
@@ -272,7 +276,7 @@ impl Call<'_> {
                         .map(|row| Evidence {
                             pmid: None,
                             locator: format!("{} · {}", source.title, row.id),
-                            level: "目录元数据",
+                            level: "目录元数据".into(),
                             title: row.title,
                             text: row.detail,
                             urls: vec![row.url],
@@ -283,10 +287,11 @@ impl Call<'_> {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Evidence {
     pmid: Option<String>,
     locator: String,
-    level: &'static str,
+    level: String,
     title: String,
     text: Option<String>,
     urls: Vec<String>,
@@ -325,7 +330,8 @@ impl From<pubmed::Evidence> for Evidence {
                 "摘要"
             } else {
                 "题录"
-            },
+            }
+            .into(),
             title: row.title,
             text: row.text,
             urls: std::iter::once(row.url).chain(row.doi_url).collect(),
@@ -543,6 +549,8 @@ pub(super) struct Request<'a> {
     pub tool: Option<ResearchTool>,
     pub skill: Option<String>,
     pub survey: bool,
+    pub resume: Option<Checkpoint>,
+    pub continue_from: Option<&'a str>,
 }
 
 pub(super) async fn execute(
@@ -559,9 +567,11 @@ pub(super) async fn execute(
         tool,
         skill,
         survey,
+        resume,
+        continue_from,
     } = request;
     let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
-    let binding = binding(agent, model);
+    let binding = continuation::request_binding(agent, model, continue_from);
     let running = agent.store.start_review(id)?;
     let (current, mut chat) = agent.store.load().await?;
     if let Some(prior) = chat.cached_review(id, &binding, question)? {
@@ -570,14 +580,55 @@ pub(super) async fn execute(
     if current != revision {
         return Err("对话已更新，请重新发送科研请求。".into());
     }
-    if run.max_iterations < 2 {
+    if resume.is_none() && run.max_iterations < 2 {
         return Err("自动科研需要至少两轮模型预算。".into());
     }
     let preferences = ExtensionPreferences::load(agent.store).await?;
-    let mut call = tool
-        .as_ref()
-        .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
-        .transpose()?;
+    let (saved_origin, mut state) = match resume {
+        Some(Checkpoint { origin, state }) => (Some(origin), state),
+        None => (None, SearchState::default()),
+    };
+    let resuming = saved_origin.is_some();
+    let mut call = match &saved_origin {
+        Some(origin) => Some(origin.restore(&state, catalog)?),
+        None => tool
+            .as_ref()
+            .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
+            .transpose()?,
+    };
+    let skill = saved_origin.as_ref().map_or(skill, |origin| {
+        origin.skill.clone().filter(|name| {
+            preferences.enabled(name)
+                && (catalog.builtin.iter().any(|s| s.name == name)
+                    || catalog
+                        .project
+                        .iter()
+                        .any(|s| name.strip_prefix("project:") == Some(s.name.as_str())))
+        })
+    });
+    let new_origin = if resuming {
+        None
+    } else {
+        call.as_ref()
+            .and_then(|call| Origin::from_call(call, question, skill.clone(), survey))
+    };
+    let origin = saved_origin.as_ref().or(new_origin.as_ref());
+    let research_question = if let Some(prior) = &saved_origin {
+        format!("原调研问题：{}\n已收录 {} 条来源。用户本次要求：{}。请沿原检索式补充相关文献，并结合本次可见的资料整理答复。", prior.question, state.collected.evidence.len(), question)
+    } else {
+        question.to_owned()
+    };
+    let requested = saved_origin.as_ref().map_or_else(
+        || coverage::Coverage::from_question(question, survey),
+        |origin| {
+            continuation::coverage(
+                origin,
+                state.collected.evidence.len(),
+                state.outstanding,
+                question,
+            )
+        },
+    );
     if let Some(Call::WispStudy(mount, _)) = &call {
         let project = agent.console.project.map(str::to_owned);
         let current = tauri::async_runtime::spawn_blocking(move || {
@@ -607,20 +658,33 @@ pub(super) async fn execute(
     };
     agent.store.model_for_turn(Some(model)).await?;
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
-    let mut fetched = Retrieved::default();
+    let fetched = &mut state.collected;
+    if let Some(limit) = run.max_context_sources {
+        fetched.kept_sources.truncate(limit as usize);
+    }
     let mut visible = Vec::new();
     let flag = running.allow_stop();
     let work = async {
         if let Some(call) = call.as_mut() {
             fetched
-                .collect(agent, call, question, survey, model, &mut run)
+                .collect(
+                    agent,
+                    call,
+                    &research_question,
+                    survey,
+                    model,
+                    &mut run,
+                    requested,
+                    &mut state.progress,
+                    &mut state.search,
+                )
                 .await?;
         }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
         let window = observations(
             &fetched.evidence,
             run.max_context_sources,
-            question,
+            &research_question,
             instructions,
             ObservationWindow::Synthesis(&fetched.kept_sources),
             fetched.relations(),
@@ -638,7 +702,7 @@ pub(super) async fn execute(
         agent.store.model_for_turn(Some(model)).await?;
         let context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
-        models::answer_research(question, context, model, || {
+        models::answer_research(&research_question, context, model, || {
             run.iterations += 1;
             agent.report_progress(&run, Phase::Thinking, None);
         })
@@ -684,12 +748,30 @@ pub(super) async fn execute(
     } else {
         None
     };
+    state.outstanding =
+        (state.collected.evidence.len() < requested.min_sources).then_some(requested);
+    let checkpoint = origin
+        .filter(|_| state.progress.next_page > 0)
+        .map(|origin| {
+            if state.progress.can_continue() {
+                if let Some(tool) = state.collected.research_tool.as_mut() {
+                    tool.can_continue = true;
+                    tool.continuation_project = agent.console.project.map(str::to_owned);
+                }
+                json!({"status":"ready", "origin":origin, "state":state})
+            } else {
+                json!({"status":"exhausted","source":call.as_ref().map(Call::label)})
+            }
+        });
     let turn = chat.record_paper_reading(
         id,
         binding,
         question,
-        outcome(run, answer, fetched, skill_label, visible),
+        outcome(run, answer, state.collected, skill_label, visible),
     );
+    if let Some(checkpoint) = checkpoint {
+        chat.remember_literature_cursor(agent.console.project, id, checkpoint);
+    }
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
     }
@@ -734,7 +816,7 @@ mod tests {
         let row = || Evidence {
             pmid: Some("33241247".into()),
             locator: "PMID 33241247".into(),
-            level: "题录",
+            level: "题录".into(),
             title: "Graph benchmarks".into(),
             text: None,
             urls: vec!["https://pubmed.ncbi.nlm.nih.gov/33241247/".into()],

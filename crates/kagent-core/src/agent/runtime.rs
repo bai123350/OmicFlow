@@ -82,7 +82,7 @@ pub trait AgentServices: Sync {
     ) -> impl Future<Output = Result<Option<ChatProposal>, String>> + Send;
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {

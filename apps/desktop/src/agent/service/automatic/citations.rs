@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Default)]
+#[derive(Default, serde::Deserialize, Serialize)]
 pub(super) struct LiteratureSearch {
     identities: HashMap<String, usize>,
     references: HashSet<usize>,
@@ -44,6 +44,15 @@ pub(super) fn candidate_request_bytes(row: &Evidence, id: usize) -> usize {
 }
 
 impl LiteratureSearch {
+    pub(super) fn valid_for(&self, count: usize) -> bool {
+        self.identities
+            .values()
+            .chain(&self.references)
+            .chain(&self.cited_by)
+            .chain(&self.abstracts_attempted)
+            .all(|id| (1..=count).contains(id))
+    }
+
     pub(super) fn citation_pages(&self) -> u32 {
         (self.references.len() + self.cited_by.len()) as u32
     }
@@ -105,7 +114,7 @@ impl LiteratureSearch {
         let row = Evidence {
             pmid: None,
             locator: format!("OpenAlex · {}", record.id),
-            level: "目录元数据",
+            level: "目录元数据".into(),
             title: record.title,
             text: record.detail,
             urls: vec![record.url],
@@ -170,15 +179,16 @@ impl LiteratureSearch {
         };
         let op = agent.console.start(Source::Research, label)?;
         op.append(&format!("来源 [{seed}] · {direction_label}\n{url}"));
+        run.tool_calls += 1;
+        agent.report_progress(run, Phase::Searching, Some(label));
+        let result = sources::expand_mounted_citations(url, direction).await;
+        // A cancelled request has not delivered this direction to the bibliography.
         if direction != CitationDirection::CitedBy {
             self.references.insert(seed);
         }
         if direction != CitationDirection::References {
             self.cited_by.insert(seed);
         }
-        run.tool_calls += 1;
-        agent.report_progress(run, Phase::Searching, Some(label));
-        let result = sources::expand_mounted_citations(url, direction).await;
         let previous = retrieved.evidence.len();
         let mut errors = Vec::new();
         let mut confirmed = Vec::new();
@@ -335,7 +345,7 @@ mod tests {
             let keyword = Evidence {
                 pmid: None,
                 locator: "作品 W104".into(),
-                level: "目录元数据",
+                level: "目录元数据".into(),
                 title: "Keyword metadata".into(),
                 text: None,
                 urls: vec!["https://openalex.org/W104".into()],

@@ -1,5 +1,6 @@
 use super::*;
 mod citations;
+mod continuation;
 mod coverage;
 mod sparse;
 mod stop;

@@ -280,6 +280,13 @@ async fn call_process(
     timeout: Duration,
 ) -> Result<Value, String> {
     #[cfg(test)]
+    if tool == TOOL {
+        if let Ok(page) = super::SEARCH_PAGE_FIXTURE.try_with(|reply| reply(source.id, &arguments))
+        {
+            return Ok(page);
+        }
+    }
+    #[cfg(test)]
     if tool == CITATIONS
         && citations::CITATION_FIXTURE_ENDPOINT
             .try_with(|_| ())

@@ -27,7 +27,7 @@ impl<'a> Query<'a> {
         })
     }
 
-    pub(super) fn original(&self) -> &str {
+    pub(crate) fn original(&self) -> &str {
         &self.original
     }
 

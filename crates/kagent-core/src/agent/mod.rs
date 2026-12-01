@@ -12,4 +12,5 @@ pub mod research;
 pub mod research_loop;
 mod runtime;
 pub mod workflow;
+pub use runtime::valid_id as valid_request_id;
 pub use runtime::{respond, AgentServices, ChatProposal};

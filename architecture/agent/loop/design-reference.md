@@ -84,6 +84,8 @@ Wisp Science 将界面上的工具输出与送入模型的内容分别处理，�
 
 ## 用真实循环做回归
 
+科研对话中的「继续」从最近一次同项目调研留下的检索位置接着取证。PubMed 保存实际消费的偏移和已见 PMID。按固定页大小返回的来源会先补入上一页尚未展示的题录，再请求下一页。新回执累积书目，沿用原编号，旧回执保留当时的结果。模型仍可按本次预算选读摘要、追查引文和整理答复。Wisp Science 在桌面端按会话恢复工具消息，PubMed 工具返回可供后续调用的下一偏移。[Wisp 会话恢复](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/src-tauri/src/agent_turn.rs#L1241-L1251) · [Wisp PubMed 分页](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-bio/src/pubmed.rs#L343-L359)
+
 wisp-science 用脚本化模型和临时工作区驱动生产 Agent 循环。OmicFlow 可以在现有 Rust 入口验证相同的轨迹，观察模型轮数、已放行步骤、实际派工数、保留的证据和终止原因。本次 SQLite 回归在每轮重新打开存储，依次提交四条提案，并检查零新增派工和第五轮无可领取决策。共享核心回归覆盖新证据、用户补充和旧检查点读取。[wisp-science 无界面测试](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/headless-agent-testing.md#L3-L18) · [核心回归](../../../crates/kagent-core/src/agent/decision/tests.rs)
 
 桌面完整链路回归从真实 `respond` 提交双节点计划，由脚本模型先收集书目、再提问、接收用户澄清并放行两个指标作业。模拟第二台节点的启动确认丢失后重开 SQLite，工作者只按原操作 ID 观察。Rust 核验书目、两个指标和划分证据，随后通过对话回放及导出。测试断言四次模型决策、一次书目读取、每台一次派工、相同的操作编号、一个报告文件和可追溯证据。

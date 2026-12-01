@@ -41,6 +41,23 @@ mod papers;
 mod tests;
 
 impl DesktopAgent<'_> {
+    pub(crate) async fn continue_from_receipt(
+        &self,
+        question: &str,
+        request_id: Option<&str>,
+        source: &str,
+    ) -> Result<ChatTurn, String> {
+        if !kagent_core::agent::valid_request_id(source) {
+            return Err("原文献回执编号无效。".into());
+        }
+        let request = request_id
+            .filter(|id| kagent_core::agent::valid_request_id(id) && *id != source)
+            .ok_or("继续检索需要新的有效请求编号。")?;
+        automatic::try_continue(self, question, Some(request), Some(source))
+            .await?
+            .ok_or_else(|| "请选择当前文献回执的继续检索操作。".into())
+    }
+
     pub(crate) fn report_progress(&self, run: &AgentRun, phase: Phase, tool: Option<&str>) {
         if let Some(notify) = self.progress {
             notify(run, phase, tool);
@@ -66,6 +83,9 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
+        if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
+            return Ok(Some(turn));
+        }
         let explicit = research::paper_command(question);
         let is_explicit = explicit.is_some();
         if let Some(command) = explicit.or_else(|| research::natural_paper_command(question)) {
@@ -264,7 +284,7 @@ impl AgentServices for DesktopAgent<'_> {
                 skill,
                 survey,
             }) => Some(ChatProposal::Research(
-                automatic::execute(
+                Box::pin(automatic::execute(
                     self,
                     &catalog,
                     automatic::Request {
@@ -280,8 +300,10 @@ impl AgentServices for DesktopAgent<'_> {
                         tool,
                         skill,
                         survey,
+                        resume: None,
+                        continue_from: None,
                     },
-                )
+                ))
                 .await?,
             )),
             Some(models::ChatDecision::ReadPaper(name)) => {

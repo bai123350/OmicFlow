@@ -13,6 +13,10 @@ use std::time::Duration;
 
 #[cfg(test)]
 pub(crate) use citations::CITATION_FIXTURE_ENDPOINT;
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SEARCH_PAGE_FIXTURE: fn(&str, &Value) -> Value;
+}
 pub(crate) use citations::{
     citation_seed_supported, CitationBatch, CitationCheckReason, CitationDirection,
     CitationNeighbors,
@@ -80,7 +84,7 @@ pub(crate) fn public_query(query: &str) -> bool {
     ) && !crate::models::contains_provider_key(query)
 }
 
-fn supports_paging(source: &Source) -> bool {
+pub(crate) fn supports_paging(source: &Source) -> bool {
     literature::SOURCES
         .iter()
         .any(|entry| entry.id == source.id)

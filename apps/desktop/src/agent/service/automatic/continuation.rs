@@ -1,0 +1,356 @@
+use super::{citations::LiteratureSearch, coverage::Coverage, retrieval::SearchProgress, *};
+use kagent_core::chat::Action;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Origin {
+    pub question: String,
+    source: String,
+    query: String,
+    pub skill: Option<String>,
+    pub survey: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct SearchState {
+    pub collected: Retrieved,
+    pub progress: SearchProgress,
+    pub search: LiteratureSearch,
+    pub outstanding: Option<Coverage>,
+}
+
+#[derive(Deserialize)]
+pub(in crate::agent::service) struct Checkpoint {
+    pub(super) origin: Origin,
+    pub(super) state: SearchState,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Saved {
+    Ready(Checkpoint),
+    Exhausted { source: String },
+    Unavailable,
+}
+
+pub(super) fn request_binding(
+    agent: &DesktopAgent<'_>,
+    model: &ModelSelection,
+    predecessor: Option<&str>,
+) -> String {
+    let base = binding(agent, model);
+    match predecessor {
+        Some(id) => json!([base, "continue_from", id]).to_string(),
+        None => base,
+    }
+}
+
+impl Origin {
+    pub(super) fn from_call(
+        call: &Call<'_>,
+        question: &str,
+        skill: Option<String>,
+        survey: bool,
+    ) -> Option<Self> {
+        let (source, query) = match call {
+            Call::PubmedSearch(pages, _) => ("pubmed", pages.query().original()),
+            Call::Source(source, query) if sources::supports_paging(source) => (source.id, *query),
+            _ => return None,
+        };
+        Some(Self {
+            question: question.into(),
+            source: source.into(),
+            query: query.into(),
+            skill,
+            survey,
+        })
+    }
+
+    pub(super) fn restore<'a>(
+        &'a self,
+        state: &SearchState,
+        catalog: &Catalog,
+    ) -> Result<Call<'a>, String> {
+        validate_query(&self.query, &self.question)?;
+        let count = state.collected.evidence.len();
+        if !state.progress.can_continue()
+            || !state.search.valid_for(count)
+            || state
+                .collected
+                .kept_sources
+                .iter()
+                .any(|id| !(1..=count).contains(id))
+        {
+            return Err("保存的文献续检位置无效，请重新发送原检索主题。".into());
+        }
+        if self.source == "pubmed" {
+            if !catalog.pubmed {
+                return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
+            }
+            let cursor = state
+                .progress
+                .pubmed_cursor
+                .as_ref()
+                .filter(|c| c.query() == self.query && c.offset() > 0 && c.has_more())
+                .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
+            return Ok(Call::PubmedSearch(
+                pubmed::SearchPages::resume(cursor)?,
+                pubmed::PAGE_SIZE,
+            ));
+        }
+        let source = catalog
+            .sources
+            .iter()
+            .copied()
+            .find(|s| s.id == self.source && sources::supports_paging(s))
+            .ok_or("原文献 MCP 已关闭或不再支持翻页。")?;
+        Ok(Call::Source(source, &self.query))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Followup {
+    Continue,
+    OnePage,
+    Additional(usize),
+}
+
+pub(super) fn command(input: &str) -> Option<Followup> {
+    let s = input
+        .trim()
+        .trim_end_matches(['。', '！', '!', '.', '？', '?'])
+        .trim();
+    let s = s.strip_prefix('请').unwrap_or(s).trim();
+    let s = s.strip_suffix('吧').unwrap_or(s).trim();
+    if [
+        "继续",
+        "继续检索",
+        "继续调研",
+        "继续查文献",
+        "再找几篇",
+        "更多文献",
+        "continue",
+    ]
+    .iter()
+    .any(|name| s.eq_ignore_ascii_case(name))
+    {
+        return Some(Followup::Continue);
+    }
+    if ["下一页", "再查一页", "next page"]
+        .iter()
+        .any(|name| s.eq_ignore_ascii_case(name))
+    {
+        return Some(Followup::OnePage);
+    }
+    let quantity = ["再找", "再查", "继续查", "再检索", "继续检索"]
+        .iter()
+        .find_map(|prefix| s.strip_prefix(prefix))?
+        .trim();
+    let number = ["篇文献", "篇论文", "条题录", "篇"]
+        .iter()
+        .find_map(|suffix| quantity.strip_suffix(suffix))?
+        .trim();
+    if number.is_empty()
+        || !number
+            .chars()
+            .all(|c| c.is_ascii_digit() || "零〇一二两三四五六七八九十百千万".contains(c))
+    {
+        return None;
+    }
+    Coverage::from_question(quantity, false)
+        .max_sources
+        .filter(|n| *n > 0)
+        .map(Followup::Additional)
+}
+
+/// Keep an unfulfilled original target. Once reached, a continuation opens the
+/// next batch without applying the old maximum a second time.
+pub(super) fn coverage(
+    origin: &Origin,
+    collected: usize,
+    outstanding: Option<Coverage>,
+    followup: &str,
+) -> Coverage {
+    let prior =
+        outstanding.unwrap_or_else(|| Coverage::from_question(&origin.question, origin.survey));
+    if let Some(Followup::Additional(extra)) = command(followup) {
+        let target = collected.saturating_add(extra);
+        return Coverage {
+            min_sources: target,
+            max_sources: Some(target),
+            min_pages: 1,
+        };
+    }
+    if prior.min_sources > collected && command(followup) == Some(Followup::Continue) {
+        return Coverage {
+            min_pages: 1,
+            ..prior
+        };
+    }
+    Coverage {
+        min_sources: collected.saturating_add(1),
+        max_sources: Some(collected.saturating_add(pubmed::PAGE_SIZE)),
+        min_pages: 1,
+    }
+}
+
+pub(in crate::agent::service) async fn try_continue(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+    expected_source: Option<&str>,
+) -> Result<Option<ChatTurn>, String> {
+    let Some(followup) = command(question) else {
+        return Ok(None);
+    };
+    let (revision, mut chat) = agent.store.load().await?;
+    let project = agent.console.project;
+    let payload = chat.literature_cursor(project);
+    let last_is_bibliography = chat.history().last().is_some_and(|turn| {
+        turn.action == Action::LiteratureSearch
+            || (turn.action == Action::Research
+                && turn.mode == "local"
+                && turn.answer.starts_with("PubMed 文献检索"))
+            || (turn.action == Action::Research
+                && turn.research_tool.as_ref().is_some_and(|tool| {
+                    tool.label == "PubMed MCP · 查题录"
+                        || sources::all().any(|s| s.title == tool.label)
+                }))
+    });
+    let duplicate = request_id.is_some_and(|id| {
+        chat.history().iter().chain(chat.latest_task()).any(|turn| {
+            turn.request_id.as_deref() == Some(id)
+                && turn.user == question
+                && turn.action == Action::Research
+        })
+    });
+    if expected_source.is_none() && payload.is_none() && !last_is_bibliography && !duplicate {
+        return Ok(None);
+    }
+    let id = request_id.ok_or("继续检索需要有效的请求编号，请重新发送。")?;
+    let model = agent.store.model_for_turn(agent.model_selection).await?;
+    let binding = request_binding(agent, &model, expected_source);
+    if let Some(turn) = chat.cached_review(id, &binding, question)? {
+        return Ok(Some(turn));
+    }
+    if payload.is_none()
+        && chat
+            .history()
+            .last()
+            .and_then(|turn| turn.research_tool.as_ref())
+            .is_some_and(|tool| {
+                tool.can_continue && tool.continuation_project.as_deref() != project
+            })
+    {
+        return Err("当前项目没有这项调研的续检位置。切回原项目即可继续。".into());
+    }
+    if let Some(source_id) = expected_source {
+        if chat
+            .history()
+            .last()
+            .and_then(|turn| turn.request_id.as_deref())
+            != Some(source_id)
+            || payload.is_none()
+        {
+            return Err("这条文献回执已不是当前项目和会话的最新调研，请在最新答复下继续。".into());
+        }
+    }
+    let settings = crate::agent::settings::for_review(agent.store, agent.max_iterations).await?;
+    let run = AgentRun {
+        iterations: 0,
+        max_context_sources: settings.max_context_sources,
+        max_search_pages: if followup == Followup::OnePage {
+            Some(1)
+        } else {
+            settings.max_search_pages
+        },
+        ..AgentRun::single_decision(settings)
+    };
+    let saved = payload
+        .map(Saved::deserialize)
+        .transpose()
+        .map_err(|_| "无法读取保存的续检位置，请重新发送原文献主题。")?;
+    let message = match saved {
+        Some(Saved::Ready(checkpoint)) => {
+            if model.provider == models::catalog::ModelProvider::Local {
+                return Err("请先选择对话模型，再继续这次文献检索。".into());
+            }
+            let prefs = ExtensionPreferences::load(agent.store).await?;
+            let catalog = Catalog::load(project, &prefs).await;
+            return Box::pin(execute(
+                agent,
+                &catalog,
+                Request {
+                    question,
+                    id: Some(id),
+                    revision,
+                    model: &model,
+                    run,
+                    tool: None,
+                    skill: None,
+                    survey: checkpoint.origin.survey,
+                    resume: Some(checkpoint),
+                    continue_from: expected_source,
+                },
+            ))
+            .await
+            .map(Some);
+        }
+        Some(Saved::Exhausted { source }) => {
+            format!("{source} 已读完原检索式的全部可用结果。可以提供新的关键词继续调研。")
+        }
+        None | Some(Saved::Unavailable) => {
+            "当前项目的上一条文献回执没有可恢复的分页位置。请发送原检索主题以重新查询。".into()
+        }
+    };
+    let terminal_state = payload
+        .cloned()
+        .unwrap_or_else(|| json!({"status":"unavailable"}));
+    let turn = chat.record_paper_reading(
+        id,
+        binding,
+        question,
+        ResearchOutcome {
+            run: AgentRun {
+                stop_reason: StopReason::EvidenceExhausted,
+                ..run
+            },
+            answer: message,
+            source_urls: Vec::new(),
+            research_tool: None,
+        },
+    );
+    chat.remember_literature_cursor(project, id, terminal_state);
+    agent.store.save(revision, chat).await?;
+    Ok(Some(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn continuation_quantities_only_apply_when_the_topic_is_implicit() {
+        let origin = Origin {
+            question: "找12篇肝癌文献".into(),
+            source: "pubmed".into(),
+            query: "肝癌".into(),
+            skill: None,
+            survey: false,
+        };
+        assert_eq!(coverage(&origin, 5, None, "继续").max_sources, Some(12));
+        assert_eq!(command("请继续吧。"), Some(Followup::Continue));
+        assert_eq!(coverage(&origin, 5, None, "下一页").max_sources, Some(10));
+        assert_eq!(
+            coverage(&origin, 5, None, "再找两篇文献").max_sources,
+            Some(7)
+        );
+        for new_request in [
+            "继续查询乳腺癌",
+            "再查2篇脑炎论文",
+            "继续解释",
+            "再找肺癌的三篇文献",
+        ] {
+            assert_eq!(command(new_request), None);
+        }
+    }
+}

@@ -178,6 +178,7 @@ fn stop_automatic_research(request_id: String, store: State<'_, ChatStore>) -> b
 async fn chat_send(
     question: String,
     request_id: Option<String>,
+    continue_from: Option<String>,
     model_selection: Option<ModelSelection>,
     project_path: Option<String>,
     session_id: Option<i64>,
@@ -242,7 +243,15 @@ async fn chat_send(
         },
     );
     let result = recorder
-        .run(respond(&agent, &question, request_id.as_deref()))
+        .run(async {
+            if let Some(source) = continue_from.as_deref() {
+                agent
+                    .continue_from_receipt(&question, request_id.as_deref(), source)
+                    .await
+            } else {
+                respond(&agent, &question, request_id.as_deref()).await
+            }
+        })
         .await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(

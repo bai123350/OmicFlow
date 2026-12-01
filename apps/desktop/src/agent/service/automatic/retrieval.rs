@@ -4,6 +4,7 @@ use super::{
     *,
 };
 use crate::models::literature_paging::{decide, PageAction};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 const MAX_PAGES_WITHOUT_NEW_RECORDS: usize = 3;
@@ -24,9 +25,55 @@ impl Page {
     }
 }
 
+/// The next upstream page index and the unconsumed tail of the last page.
+/// Update them together only after a successful fetch has delivered its rows.
+#[derive(Serialize, Deserialize)]
+pub(super) struct SearchProgress {
+    pub next_page: u32,
+    pub has_more: bool,
+    pub pending: Vec<Evidence>,
+    pub last_total: Option<u64>,
+    pub pubmed_cursor: Option<pubmed::SearchCursor>,
+}
+
+impl Default for SearchProgress {
+    fn default() -> Self {
+        Self {
+            next_page: 0,
+            has_more: true,
+            pending: Vec::new(),
+            last_total: None,
+            pubmed_cursor: None,
+        }
+    }
+}
+
+impl SearchProgress {
+    pub(super) fn can_continue(&self) -> bool {
+        self.next_page > 0 && (self.has_more || !self.pending.is_empty())
+    }
+
+    fn take_records(
+        &mut self,
+        evidence: &mut Vec<Evidence>,
+        search: &mut LiteratureSearch,
+        maximum: usize,
+    ) {
+        for record in std::mem::take(&mut self.pending) {
+            if evidence.len() < maximum {
+                search.add(evidence, record, [], maximum);
+            } else if search.add(evidence, record.clone(), [], maximum).is_none() {
+                self.pending.push(record);
+            }
+        }
+    }
+}
+
 struct PageProgress {
     requested: Coverage,
     pages_read: u32,
+    pages_fetched: u32,
+    initial_citation_pages: u32,
     new_sources: usize,
     total: Option<u64>,
     has_more: bool,
@@ -38,10 +85,11 @@ enum Next {
     Finish(StopReason, Option<String>),
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Retrieved {
     pub evidence: Vec<Evidence>,
     pub research_tool: Option<ResearchToolActivity>,
+    #[serde(skip)]
     pub note: Option<String>,
     pub kept_sources: Vec<usize>,
 }
@@ -73,35 +121,58 @@ impl Retrieved {
         survey: bool,
         model: &ModelSelection,
         run: &mut AgentRun,
+        requested: Coverage,
+        checkpoint: &mut SearchProgress,
+        search: &mut LiteratureSearch,
     ) -> Result<(), String> {
-        let requested = Coverage::from_question(question, survey);
-        if requested.max_sources == Some(0) {
+        if let Some(activity) = &mut self.research_tool {
+            activity.status = ResearchToolStatus::Succeeded;
+            activity.synthesis_sources = None;
+            activity.can_continue = false;
+            activity.continuation_project = None;
+        }
+        if requested
+            .max_sources
+            .is_some_and(|n| self.evidence.len() >= n)
+        {
             run.stop_reason = StopReason::Completed;
             return Ok(());
         }
-        let mut search = LiteratureSearch::default();
+        let initial_citation_pages = search.citation_pages();
         let first_count = match call {
             Call::PubmedSearch(_, count) => *count,
             _ => pubmed::PAGE_SIZE,
         };
         let maximum = requested.max_sources.unwrap_or(usize::MAX);
-        let mut count = first_count.min(maximum);
+        let mut count = first_count.min(maximum - self.evidence.len());
         let label = call.label();
-        self.research_tool = Some(ResearchToolActivity {
-            label: label.into(),
-            status: ResearchToolStatus::Succeeded,
-            source_relations: Vec::new(),
-            synthesis_sources: None,
-            can_continue: false,
-            continuation_project: None,
-        });
+        self.research_tool
+            .get_or_insert_with(|| ResearchToolActivity {
+                label: label.into(),
+                status: ResearchToolStatus::Succeeded,
+                source_relations: Vec::new(),
+                synthesis_sources: None,
+                can_continue: false,
+                continuation_project: None,
+            });
         let mut status = ResearchToolStatus::Succeeded;
-        let mut pages_read = 0;
+        let mut pages_read: u32 = 0;
+        let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
         let (reason, note) = loop {
-            let page_number = pages_read + 1;
-            let command = if page_number == 1 {
+            let buffered = !checkpoint.pending.is_empty();
+            if !buffered && !checkpoint.has_more {
+                break (
+                    StopReason::EvidenceExhausted,
+                    Some("已读完当前来源的匹配题录。".into()),
+                );
+            }
+            let page_index = checkpoint.next_page;
+            let page_number = u64::from(page_index) + 1;
+            let command = if buffered {
+                format!("{label} · 补入第 {page_index} 批剩余题录")
+            } else if page_index == 0 {
                 label.to_owned()
             } else {
                 format!("{label} · 第 {page_number} 批")
@@ -114,36 +185,47 @@ impl Retrieved {
                 }
             };
             op.append(&call.input());
-            if page_number > 1 {
+            if page_index > 0 {
                 if let Err(error) = call.recheck_source(agent).await {
                     op.finish(Err(&error));
                     status = ResearchToolStatus::Failed;
                     break (StopReason::ToolError, Some(error));
                 }
             }
-            run.tool_calls += 1;
-            pages_read = page_number;
-            agent.report_progress(run, Phase::Searching, Some(&command));
-            let page = match call.fetch(page_number - 1, count).await {
-                Ok(page) => page,
-                Err(error) => {
-                    op.finish(Err(&error));
-                    status = ResearchToolStatus::Failed;
-                    break (StopReason::ToolError, Some(error));
+            if !buffered {
+                run.tool_calls += 1;
+                agent.report_progress(run, Phase::Searching, Some(&command));
+                let page = match call.fetch(page_index, count).await {
+                    Ok(page) => page,
+                    Err(error) => {
+                        op.finish(Err(&error));
+                        status = ResearchToolStatus::Failed;
+                        break (StopReason::ToolError, Some(error));
+                    }
+                };
+                checkpoint.has_more = page.has_more && page_index < u32::MAX;
+                checkpoint.next_page = page_index.saturating_add(1);
+                checkpoint.last_total = page.total;
+                checkpoint.pending = page.records;
+                if let Call::PubmedSearch(pages, _) = call {
+                    checkpoint.pubmed_cursor = Some(pages.cursor());
                 }
-            };
-            let previous = self.evidence.len();
-            for record in page.records {
-                search.add(&mut self.evidence, record, [], maximum);
+                pages_fetched = pages_fetched.saturating_add(1);
             }
+            pages_read = pages_read.saturating_add(1);
+            let previous = self.evidence.len();
+            checkpoint.take_records(&mut self.evidence, search, maximum);
+            let has_more = checkpoint.can_continue();
             let collected = self.evidence.len();
             let added = collected - previous;
             if added == 0 {
                 consecutive_empty_pages += 1;
-                if page.has_more {
-                    let reached_limit = run
-                        .max_search_pages
-                        .is_some_and(|max| pages_read + search.citation_pages() >= max);
+                if has_more {
+                    let reached_limit = run.max_search_pages.is_some_and(|max| {
+                        pages_fetched
+                            .saturating_add(search.citation_pages() - initial_citation_pages)
+                            >= max
+                    });
                     let note = if reached_limit {
                         format!("已达到本次检索页数上限，收录 {collected} 篇。")
                     } else if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
@@ -178,7 +260,7 @@ impl Retrieved {
             }
             consecutive_empty_pages = 0;
             let mut coverage = format!("本批新增 {added} 条，累计取得 {collected} 条");
-            if let Some(total) = page.total {
+            if let Some(total) = checkpoint.last_total {
                 coverage.push_str(&format!("，检索共匹配 {total} 条"));
             }
             if collected < requested.min_sources {
@@ -187,7 +269,7 @@ impl Retrieved {
                     requested.min_sources,
                     requested.min_sources - collected
                 ));
-            } else if page.has_more && pages_read < requested.min_pages {
+            } else if has_more && pages_read < requested.min_pages {
                 coverage.push_str(&format!("，主题调研需至少核对 {} 批", requested.min_pages));
             }
             op.append(&coverage);
@@ -198,13 +280,15 @@ impl Retrieved {
             let progress = PageProgress {
                 requested,
                 pages_read,
+                pages_fetched,
+                initial_citation_pages,
                 new_sources: added,
-                total: page.total,
-                has_more: page.has_more,
+                total: checkpoint.last_total,
+                has_more,
                 explore_citations,
             };
             match self
-                .review_page(agent, call, run, question, model, progress, &mut search)
+                .review_page(agent, call, run, question, model, progress, search)
                 .await
             {
                 Next::Page(size) => count = size.min(maximum - self.evidence.len()),
@@ -261,12 +345,13 @@ impl Retrieved {
             let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
             let needs_more =
                 collected < requested.min_sources || progress.pages_read < requested.min_pages;
-            let pages_used = progress.pages_read + search.citation_pages();
+            let citation_pages = search.citation_pages() - progress.initial_citation_pages;
+            let pages_used = progress.pages_fetched.saturating_add(citation_pages);
             let remaining_pages = run
                 .max_search_pages
                 .unwrap_or(u32::MAX)
                 .saturating_sub(pages_used);
-            let capped = remaining_pages == 0 && (progress.has_more || search.citation_pages() > 0);
+            let capped = remaining_pages == 0 && (progress.has_more || citation_pages > 0);
             let can_read_next = progress.has_more && !capped && !at_maximum;
             let end_of_pages = || {
                 if at_maximum {
@@ -314,7 +399,7 @@ impl Retrieved {
                 && (can_read_next
                     || !available.is_empty()
                     || progress.explore_citations
-                    || search.citation_pages() > 0)
+                    || citation_pages > 0)
             {
                 search.candidates(&window, &self.evidence, remaining_pages)
             } else {
@@ -473,11 +558,68 @@ impl Retrieved {
                 "摘要"
             } else {
                 "题录（未收录摘要）"
-            };
+            }
+            .into();
             row.text = text;
             op.append(&row.console_output(*id));
         }
         op.finish(Ok(""));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paper(id: usize) -> Evidence {
+        Evidence {
+            pmid: None,
+            locator: format!("文献 {id}"),
+            level: "题录".into(),
+            title: format!("Paper {id}"),
+            text: None,
+            urls: vec![format!("https://doi.org/10.1234/{id}")],
+        }
+    }
+
+    #[test]
+    fn a_limited_final_page_can_finish_from_the_persisted_tail_without_advancing() {
+        let mut checkpoint = SearchProgress {
+            next_page: 1,
+            has_more: false,
+            pending: [1, 2, 2, 3, 1].map(paper).into(),
+            last_total: Some(4),
+            pubmed_cursor: None,
+        };
+        let mut search = LiteratureSearch::default();
+        let mut evidence = Vec::new();
+        checkpoint.take_records(&mut evidence, &mut search, 1);
+        assert!(checkpoint.can_continue());
+        assert_eq!(checkpoint.pending.len(), 3);
+        let mut reopened: SearchProgress = serde_json::from_value(json!(checkpoint)).unwrap();
+        reopened.take_records(&mut evidence, &mut search, 3);
+        assert_eq!(
+            evidence
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Paper 1", "Paper 2", "Paper 3"]
+        );
+        assert_eq!(reopened.next_page, 1);
+        assert!(!reopened.can_continue());
+        assert!(!SearchProgress::default().can_continue());
+    }
+
+    #[test]
+    fn duplicate_rows_after_the_limit_do_not_offer_an_empty_continuation() {
+        let mut checkpoint = SearchProgress {
+            next_page: 1,
+            has_more: false,
+            pending: [1, 2, 1, 2].map(paper).into(),
+            ..SearchProgress::default()
+        };
+        checkpoint.take_records(&mut Vec::new(), &mut LiteratureSearch::default(), 2);
+        assert!(!checkpoint.can_continue());
     }
 }

@@ -1,6 +1,6 @@
 /// Coverage requested by the user. Budgets and the source's actual supply
 /// still bound every run, even when a requested minimum cannot be reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Coverage {
     pub(super) min_sources: usize,
     pub(super) max_sources: Option<usize>,
