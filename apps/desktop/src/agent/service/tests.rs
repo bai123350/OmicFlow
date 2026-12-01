@@ -390,6 +390,7 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
             research_tool: Some(ResearchToolActivity {
                 label: "Crossref".into(),
                 status: ResearchToolStatus::Succeeded,
+                source_relations: Vec::new(),
             }),
         },
     );

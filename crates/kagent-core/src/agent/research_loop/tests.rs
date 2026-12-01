@@ -346,6 +346,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
             status.map(|status| ResearchToolActivity {
                 label: "Test literature index".into(),
                 status,
+                source_relations: Vec::new(),
             })
         );
     }

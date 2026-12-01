@@ -1,4 +1,8 @@
-use super::{coverage::Coverage, *};
+use super::{
+    citations::{tracing_requested, LiteratureSearch},
+    coverage::Coverage,
+    *,
+};
 use crate::models::literature_paging::{decide, PageAction};
 use std::collections::HashSet;
 
@@ -26,6 +30,7 @@ struct PageProgress {
     new_sources: usize,
     total: Option<u64>,
     has_more: bool,
+    explore_citations: bool,
 }
 
 enum Next {
@@ -41,6 +46,12 @@ pub(super) struct Retrieved {
 }
 
 impl Retrieved {
+    pub(super) fn relations(&self) -> &[kagent_core::agent::research_loop::SourceRelation] {
+        self.research_tool
+            .as_ref()
+            .map_or(&[], |tool| tool.source_relations.as_slice())
+    }
+
     pub(super) async fn collect(
         &mut self,
         agent: &DesktopAgent<'_>,
@@ -55,7 +66,7 @@ impl Retrieved {
             run.stop_reason = StopReason::Completed;
             return Ok(());
         }
-        let mut seen = HashSet::new();
+        let mut search = LiteratureSearch::default();
         let first_count = match call {
             Call::PubmedSearch(_, count) => *count,
             _ => pubmed::PAGE_SIZE,
@@ -63,9 +74,14 @@ impl Retrieved {
         let maximum = requested.max_sources.unwrap_or(usize::MAX);
         let mut count = first_count.min(maximum);
         let label = call.label();
+        self.research_tool = Some(ResearchToolActivity {
+            label: label.into(),
+            status: ResearchToolStatus::Succeeded,
+            source_relations: Vec::new(),
+        });
         let mut status = ResearchToolStatus::Succeeded;
         let mut pages_read = 0;
-        let mut abstracts_attempted = HashSet::new();
+        let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
         let (reason, note) = loop {
             let page_number = pages_read + 1;
@@ -76,7 +92,6 @@ impl Retrieved {
             };
             let op = match agent.console.start(Source::Research, &command) {
                 Ok(op) => op,
-                Err(error) if self.evidence.is_empty() => return Err(error),
                 Err(error) => {
                     status = ResearchToolStatus::Failed;
                     break (StopReason::ToolError, Some(error));
@@ -102,20 +117,17 @@ impl Retrieved {
                 }
             };
             let previous = self.evidence.len();
-            self.evidence.extend(
-                page.records
-                    .into_iter()
-                    .filter(|row| {
-                        !matches!(call, Call::Source(..)) || seen.insert(row.locator.clone())
-                    })
-                    .take(maximum - previous),
-            );
+            for record in page.records {
+                search.add(&mut self.evidence, record, [], maximum);
+            }
             let collected = self.evidence.len();
             let added = collected - previous;
             if added == 0 {
                 consecutive_empty_pages += 1;
                 if page.has_more {
-                    let reached_limit = run.max_search_pages.is_some_and(|max| pages_read >= max);
+                    let reached_limit = run
+                        .max_search_pages
+                        .is_some_and(|max| pages_read + search.citation_pages() >= max);
                     let note = if reached_limit {
                         format!("已达到本次检索页数上限，收录 {collected} 篇。")
                     } else if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
@@ -173,20 +185,13 @@ impl Retrieved {
                 new_sources: added,
                 total: page.total,
                 has_more: page.has_more,
+                explore_citations,
             };
             match self
-                .review_page(
-                    agent,
-                    call,
-                    run,
-                    question,
-                    model,
-                    progress,
-                    &mut abstracts_attempted,
-                )
+                .review_page(agent, call, run, question, model, progress, &mut search)
                 .await
             {
-                Next::Page(size) => count = size.min(maximum - collected),
+                Next::Page(size) => count = size.min(maximum - self.evidence.len()),
                 Next::Finish(reason, note) => {
                     if reason == StopReason::ToolError {
                         status = ResearchToolStatus::Failed;
@@ -196,7 +201,7 @@ impl Retrieved {
             }
         };
         run.stop_reason = reason;
-        self.note = if self.evidence.len() < requested.min_sources {
+        let note = if self.evidence.len() < requested.min_sources {
             let shortfall = format!(
                 "本次至少需要 {} 篇，实际收录 {} 篇。",
                 requested.min_sources,
@@ -209,10 +214,18 @@ impl Retrieved {
         } else {
             note
         };
-        self.research_tool = Some(ResearchToolActivity {
-            label: label.into(),
-            status,
-        });
+        if let Some(note) = note {
+            match &mut self.note {
+                Some(previous) => {
+                    previous.push('\n');
+                    previous.push_str(&note);
+                }
+                None => self.note = Some(note),
+            }
+        }
+        if let Some(tool) = &mut self.research_tool {
+            tool.status = status;
+        }
         Ok(())
     }
 
@@ -224,52 +237,77 @@ impl Retrieved {
         question: &str,
         model: &ModelSelection,
         mut progress: PageProgress,
-        abstracts_attempted: &mut HashSet<usize>,
+        search: &mut LiteratureSearch,
     ) -> Next {
-        let collected = self.evidence.len();
         let requested = progress.requested;
-        let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
-        let needs_more =
-            collected < requested.min_sources || progress.pages_read < requested.min_pages;
-        let capped = progress.has_more
-            && run
-                .max_search_pages
-                .is_some_and(|limit| progress.pages_read >= limit);
-        let can_read_next = progress.has_more && !capped && !at_maximum;
-        let end_of_pages = || {
-            if at_maximum {
-                Next::Finish(StopReason::Completed, None)
-            } else if capped {
-                Next::Finish(
-                    StopReason::SearchPageLimit,
-                    Some(format!("已达到本次检索页数上限，收录 {collected} 篇。")),
-                )
-            } else if collected < requested.min_sources {
-                Next::Finish(
-                    StopReason::EvidenceExhausted,
-                    Some("已读完当前来源的匹配题录。".into()),
-                )
-            } else {
-                Next::Finish(StopReason::Completed, None)
-            }
-        };
         loop {
+            let collected = self.evidence.len();
+            let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
+            let needs_more =
+                collected < requested.min_sources || progress.pages_read < requested.min_pages;
+            let pages_used = progress.pages_read + search.citation_pages();
+            let remaining_pages = run
+                .max_search_pages
+                .unwrap_or(u32::MAX)
+                .saturating_sub(pages_used);
+            let capped = remaining_pages == 0 && (progress.has_more || search.citation_pages() > 0);
+            let can_read_next = progress.has_more && !capped && !at_maximum;
+            let end_of_pages = || {
+                if at_maximum {
+                    Next::Finish(StopReason::Completed, None)
+                } else if capped {
+                    Next::Finish(
+                        StopReason::SearchPageLimit,
+                        Some(format!("已达到本次检索页数上限，收录 {collected} 篇。")),
+                    )
+                } else if collected < requested.min_sources {
+                    Next::Finish(
+                        StopReason::EvidenceExhausted,
+                        Some("已读完当前来源的匹配题录。".into()),
+                    )
+                } else {
+                    Next::Finish(StopReason::Completed, None)
+                }
+            };
             let window = observations(
                 &self.evidence,
                 run.max_context_sources,
                 question,
                 None,
                 false,
+                self.relations(),
             );
             let available: Vec<usize> = if matches!(call, Call::PubmedSearch(pages, _) if pages.can_read_abstracts())
             {
-                (collected - window.len() + 1..=collected)
-                    .filter(|id| !abstracts_attempted.contains(id))
+                window
+                    .iter()
+                    .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+                    .filter(|id| {
+                        self.evidence[*id - 1].pmid.is_some()
+                            && !search.abstracts_attempted.contains(id)
+                    })
                     .collect()
             } else {
                 Vec::new()
             };
-            if !can_read_next && available.is_empty() {
+            let mut citation_sources = if !at_maximum
+                && (can_read_next
+                    || !available.is_empty()
+                    || progress.explore_citations
+                    || search.citation_pages() > 0)
+            {
+                search.candidates(&window, &self.evidence, remaining_pages)
+            } else {
+                Vec::new()
+            };
+            if !citation_sources.is_empty()
+                && !ExtensionPreferences::load(agent.store)
+                    .await
+                    .is_ok_and(|prefs| prefs.enabled("openalex"))
+            {
+                citation_sources.clear();
+            }
+            if !can_read_next && available.is_empty() && citation_sources.is_empty() {
                 return end_of_pages();
             }
             // Leave the last model call available for the cited answer.
@@ -284,6 +322,8 @@ impl Retrieved {
                 "source":call.label(), "pages_read":progress.pages_read, "source_count":collected,
                 "total_matches":progress.total, "new_sources":progress.new_sources, "supports_count":matches!(call, Call::PubmedSearch(..)),
                 "can_read_next":can_read_next, "available_abstract_sources": available,
+                "available_citation_sources":citation_sources, "last_citation_search":search.last_expansion,
+                "search_pages_used":pages_used,
                 "observations":window,
             });
             let decision = match agent.store.model_for_turn(Some(model)).await {
@@ -317,8 +357,36 @@ impl Retrieved {
                     if let Err(error) = self.read_abstracts(agent, call, run, &source_ids).await {
                         return Next::Finish(StopReason::ToolError, Some(error));
                     }
-                    abstracts_attempted.extend(ids);
+                    search.abstracts_attempted.extend(ids);
                     progress.new_sources = 0;
+                }
+                Ok(PageAction::FollowCitations {
+                    source_id,
+                    direction,
+                }) => {
+                    if !citation_sources
+                        .iter()
+                        .any(|entry| entry.id == source_id && entry.directions.contains(&direction))
+                    {
+                        return Next::Finish(
+                            StopReason::ModelError,
+                            Some("引文来源编号或方向不可用、已查询或超出本次预算。".into()),
+                        );
+                    }
+                    if let Err(error) = search
+                        .follow(
+                            agent,
+                            self,
+                            run,
+                            source_id,
+                            direction,
+                            requested.max_sources.unwrap_or(usize::MAX),
+                        )
+                        .await
+                    {
+                        return Next::Finish(StopReason::ToolError, Some(error));
+                    }
+                    progress.new_sources = self.evidence.len() - collected;
                 }
                 Ok(PageAction::Finish {}) if needs_more && can_read_next => {
                     return Next::Page(pubmed::PAGE_SIZE);

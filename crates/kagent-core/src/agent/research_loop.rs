@@ -120,10 +120,27 @@ pub enum ResearchToolStatus {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationDirection {
+    References,
+    CitedBy,
+}
+
+/// A verified citation link between two one-based IDs in the same bibliography.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct SourceRelation {
+    pub seed: usize,
+    pub related: usize,
+    pub direction: RelationDirection,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_relations: Vec<SourceRelation>,
 }
 
 pub trait ResearchTools: Sync {
@@ -300,6 +317,7 @@ pub async fn run_research(
         research_tool: tool_status.map(|status| ResearchToolActivity {
             label: tools.tool_label().into(),
             status,
+            source_relations: Vec::new(),
         }),
     })
 }

@@ -1,0 +1,152 @@
+use super::*;
+use crate::research::sources::CITATION_FIXTURE_ENDPOINT;
+use kagent_core::agent::research_loop::{RelationDirection, SourceRelation};
+
+const REFERENCES: &str = r#"{"action":"follow_citations","source_id":4,"direction":"references"}"#;
+const BOTH: &str = r#"{"action":"follow_citations","source_id":4,"direction":"both"}"#;
+
+// Let the real OpenAlex adapter resolve source [4] and send its directional GETs.
+// Both directions can arrive in either order.
+fn citation_server(
+    replies: Vec<(&'static str, &'static str, Value)>,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/works", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let mut replies = replies;
+        for index in 0..=replies.len() {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+            }
+            let mut request = headers.split_whitespace();
+            assert_eq!(request.next(), Some("GET"));
+            let url = reqwest::Url::parse(&format!("http://localhost{}", request.next().unwrap()))
+                .unwrap();
+            let (status, body) = if index == 0 {
+                assert_eq!(url.path(), "/works/pmid:104");
+                (
+                    "200 OK",
+                    json!({"id":"https://openalex.org/W104","ids":{"pmid":"https://pubmed.ncbi.nlm.nih.gov/104","openalex":"https://openalex.org/W104"}}),
+                )
+            } else {
+                assert_eq!(url.path(), "/works");
+                let filter = url.query_pairs().find(|(k, _)| k == "filter").unwrap().1;
+                let pos = replies
+                    .iter()
+                    .position(|(name, _, _)| *name == filter)
+                    .unwrap();
+                let (_, status, body) = replies.remove(pos);
+                (status, body)
+            };
+            let body = body.to_string();
+            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        assert!(replies.is_empty());
+    });
+    (endpoint, worker)
+}
+
+fn work(number: usize) -> Value {
+    json!({"id":format!("https://openalex.org/W{number}"),"title":format!("Linked work {number}"),"publication_year":2024})
+}
+
+#[tokio::test]
+async fn verified_reference_edges_keep_numbering_and_the_original_pubmed_cursor() {
+    let mut existing = work(105);
+    existing["ids"] = json!({"pmid":"https://pubmed.ncbi.nlm.nih.gov/105"});
+    let (endpoint, server) = citation_server(vec![(
+        "cited_by:W104",
+        "200 OK",
+        json!({"results":[existing, work(208), work(209)]}),
+    )]);
+    let (turn, contexts) = CITATION_FIXTURE_ENDPOINT
+        .scope(
+            endpoint,
+            run_fixture(
+                "请调研8篇肝癌论文，包括有价值的参考文献",
+                vec![
+                    SELECT,
+                    REFERENCES,
+                    r#"{"action":"read_next","count":1}"#,
+                    r#"{"answer":"追查所得文献见 [7]，随后检索所得题录见 [8]。"}"#,
+                ],
+                None,
+                3,
+                8,
+                |mcp| serve_pages(mcp, vec![(0, 5, false), (5, 1, false)], None, 50),
+            ),
+        )
+        .await;
+    server.join().unwrap();
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert_eq!(contexts[2]["source_count"], 7);
+    assert_eq!(contexts[2]["pages_read"], 1);
+    assert!(turn.answer.contains("[8] Article 106"));
+    let edges = &turn.research_tool.unwrap().source_relations;
+    for related in [5, 6, 7] {
+        assert!(edges.contains(&SourceRelation {
+            seed: 4,
+            related,
+            direction: RelationDirection::References
+        }));
+    }
+    assert_eq!(edges.len(), 3);
+}
+
+#[tokio::test]
+async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
+    let (endpoint, server) = citation_server(vec![
+        (
+            "cited_by:W104",
+            "503 Service Unavailable",
+            json!({"error":"temporarily unavailable"}),
+        ),
+        ("cites:W104", "200 OK", json!({"results":[work(230)]})),
+    ]);
+    let (turn, _) = CITATION_FIXTURE_ENDPOINT
+        .scope(
+            endpoint,
+            run_fixture(
+                "请查6篇肝癌相关论文并核对参考文献和引用本文的研究",
+                vec![SELECT, BOTH, r#"{"answer":"引用该研究的题录见 [6]。"}"#],
+                None,
+                2,
+                6,
+                |mcp| serve_pages(mcp, vec![(0, 5, false)], None, 50),
+            ),
+        )
+        .await;
+    server.join().unwrap();
+    assert!(turn.answer.contains("[6] Linked work 230"));
+    assert!(turn
+        .research_tool
+        .unwrap()
+        .source_relations
+        .contains(&SourceRelation {
+            seed: 4,
+            related: 6,
+            direction: RelationDirection::CitedBy
+        }));
+    let trace = turn.execution_trace.unwrap();
+    assert!(trace.steps.iter().any(|s| s.output.contains("503")));
+}
+
+#[tokio::test]
+async fn citation_actions_cannot_send_unseen_source_numbers_to_the_graph() {
+    let (turn, _) = run(
+        "查找肝癌文献与参考文献",
+        vec![
+            SELECT,
+            r#"{"action":"follow_citations","source_id":1,"direction":"references"}"#,
+            r#"{"answer":"本次取得的书目见 [5]。"}"#,
+        ],
+        vec![(0, 5, false)],
+        None,
+    )
+    .await;
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ModelError);
+    assert!(turn.research_tool.unwrap().source_relations.is_empty());
+}

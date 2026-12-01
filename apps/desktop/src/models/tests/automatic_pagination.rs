@@ -1,4 +1,5 @@
 use super::*;
+mod citations;
 mod coverage;
 mod sparse;
 mod stop;
@@ -222,18 +223,22 @@ async fn run_fixture(
         turn.agent_run.unwrap().iterations as usize,
         expected_decisions
     );
-    assert_eq!(turn.source_urls.len(), expected_sources);
+    // A paper identified by both DOI and PMID may have multiple verified links.
+    assert!(turn.source_urls.len() >= expected_sources);
     let saved = ChatStore::new(root.path().into()).load().await.unwrap().1;
     let persisted = saved.history().last().unwrap();
     assert_eq!(persisted.source_urls, turn.source_urls);
     assert_eq!(persisted.answer, turn.answer);
+    assert_eq!(persisted.research_tool, turn.research_tool);
     let saved_trace = persisted.execution_trace.as_ref().unwrap();
     assert_eq!(
         serde_json::to_value(saved_trace).unwrap(),
         serde_json::to_value(&turn.execution_trace).unwrap()
     );
     mcp.join().unwrap();
-    (turn, model.join().unwrap())
+    let contexts = model.join().unwrap();
+    assert_eq!(contexts.last().unwrap()["source_count"], expected_sources);
+    (turn, contexts)
 }
 
 #[tokio::test]
