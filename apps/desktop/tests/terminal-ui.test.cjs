@@ -82,6 +82,13 @@ function mockTransport(deferExtensionPreferences) {
   const projects = JSON.parse(sessionStorage.getItem("fixture.projects") || "[]");
   window.projectCalls = [];
   const transcripts = new Map();
+  window.setLocalConsoleEntry = (projectPath, entry) => {
+    const entries = transcripts.get(projectPath) || [];
+    const index = entries.findIndex(previous => previous.id === entry.id);
+    if (index === -1) entries.push(entry);
+    else entries[index] = entry;
+    transcripts.set(projectPath, entries);
+  };
   window.shellCalls = [];
   const defaultPreferences = {
     agent:{max_iterations:10, max_search_pages:null, max_context_sources:null},
@@ -684,6 +691,47 @@ async function checkProjectHome() {
   check(window.shellCalls.at(-1).projectPath === folder && window.shellCalls.at(-1).action === "list" &&
     terminal.textContent.includes("<em>论文.pdf</em>") && !terminal.querySelector("em"),
     "local directory listing runs only in the selected project and renders literal output");
+  const operation = id => terminal.querySelector('details[data-operation-id="' + id + '"]');
+  const output = entry => entry?.querySelector("pre");
+  const summary = entry => entry?.querySelector("summary");
+  const waitForTerminal = async (condition, label) => {
+    const deadline = Date.now() + 3500;
+    while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    check(condition(), label);
+  };
+  const listing = [...terminal.querySelectorAll("details")].find(entry => summary(entry)?.textContent.includes("Get-ChildItem"));
+  check(listing?.open && output(listing)?.textContent === "<em>论文.pdf</em>" && output(listing).getClientRects().length,
+    "the new PowerShell operation displays the actual output by default");
+  summary(listing).click();
+  check(!listing.open && !listing.innerText.includes("论文.pdf") && listing.innerText.includes("完成"),
+    "collapsing a PowerShell command keeps its name and completion status visible");
+  const pubmed = {id:100, source:"research", command:"PubMed MCP · 查题录", state:"running",
+    output:"已接收题录\n  1. <strong>研究题名</strong>"};
+  const crossref = {id:101, source:"research", command:"Crossref · 检索书目", state:"running", output:"正在读取书目"};
+  window.setLocalConsoleEntry(folder, pubmed);
+  window.setLocalConsoleEntry(folder, crossref);
+  await waitForTerminal(() => operation(pubmed.id) && operation(crossref.id), "render two independent research operations");
+  const pubmedEntry = operation(pubmed.id);
+  const crossrefEntry = operation(crossref.id);
+  check(pubmedEntry.open && crossrefEntry.open && !listing.open &&
+    output(pubmedEntry).textContent === pubmed.output && !output(pubmedEntry).querySelector("strong") &&
+    output(crossrefEntry).textContent === crossref.output &&
+    summary(pubmedEntry).textContent.includes("执行中") && summary(pubmedEntry).textContent.includes(pubmed.command),
+    "show running tool output as literal multiline text and keep the earlier shell command collapsed");
+  summary(pubmedEntry).click();
+  check(!pubmedEntry.open && crossrefEntry.open && !pubmedEntry.innerText.includes("研究题名"),
+    "collapsing one running tool keeps concurrent tool output visible");
+  const pubmedResult = pubmed.output + "\n共 1 条资料";
+  window.setLocalConsoleEntry(folder, {...pubmed, state:"succeeded", output:pubmedResult});
+  window.setLocalConsoleEntry(folder, {...crossref, state:"failed", output:"请求超时"});
+  await waitForTerminal(() => summary(operation(pubmed.id))?.textContent.includes("完成") &&
+    summary(operation(crossref.id))?.textContent.includes("失败"), "apply success and failure to the matching operations");
+  check(operation(pubmed.id) === pubmedEntry && !pubmedEntry.open && crossrefEntry.open &&
+    output(crossrefEntry).textContent === "请求超时" && output(crossrefEntry).getClientRects().length,
+    "a poll preserves the chosen fold state and exposes failure output");
+  summary(pubmedEntry).click();
+  check(pubmedEntry.open && output(pubmedEntry).textContent === pubmedResult && output(pubmedEntry).getClientRects().length,
+    "reopening a completed tool shows the full recorded output");
   const catalogButtons = [...document.querySelectorAll("[data-local-catalog]")];
   check(catalogButtons.length === 2 && catalogButtons.every(button =>
     button.dataset.draft === '在本机的 "' + folder + '" 整理文献目录') && !window.chatRequests.length,
@@ -878,8 +926,14 @@ async function checkFirstRun() {
   const progress = log.querySelector(".agent-run-progress");
   check(progress?.textContent.includes("模型决策 2 / 8 轮") && progress.textContent.includes("检索请求 1 / 2 页") &&
     progress.textContent.includes("每轮上下文最多 3 条书目"), "show live iterations, requested pages and the per-decision source limit");
-  window.emitAgentProgress({...event, phase:"searching", tool_calls:2});
+  window.emitAgentProgress({...event, phase:"searching", tool:"Crossref", tool_calls:2});
   check(log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "render actual tool progress");
+  window.emitAgentProgress({...event, phase:"searching", tool:"PubMed MCP · 查题录", tool_calls:2});
+  check(log.querySelector(".agent-run-progress").textContent.includes("PubMed MCP · 查题录") &&
+    !log.querySelector(".agent-run-progress").textContent.includes("Crossref"), "show the tool reported for the current search");
+  window.emitAgentProgress({...event, phase:"searching", tool_calls:2});
+  check(log.querySelector(".agent-run-progress").textContent.includes("正在检索") &&
+    !log.querySelector(".agent-run-progress").textContent.includes("PubMed"), "show generic search progress without a tool name");
   window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"});
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
     answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
@@ -2022,8 +2076,10 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     await closed;
     server.closeAllConnections();
     server.close();
-    if (path.dirname(profile) === os.tmpdir() && path.basename(profile).startsWith("kagent-browser-test-")) {
-      fs.rmSync(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
+    const resolvedProfile = fs.realpathSync(profile);
+    if (path.dirname(resolvedProfile) === fs.realpathSync(os.tmpdir()) &&
+      path.basename(resolvedProfile).startsWith("kagent-browser-test-")) {
+      await fs.promises.rm(resolvedProfile, {recursive:true, force:true, maxRetries:15, retryDelay:200});
     }
   }
 }

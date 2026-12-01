@@ -206,7 +206,7 @@ pub(super) async fn read(
         run.iterations = 2;
     }
     let op = agent.console.start(Source::Research, skill.title)?;
-    let on_send = || agent.report_progress(&run, Phase::Thinking);
+    let on_send = || agent.report_progress(&run, Phase::Thinking, None);
     let answer = if let Some(criteria) = criteria {
         models::screen_paper(&selected, skill.instructions, criteria, material, on_send).await
     } else {

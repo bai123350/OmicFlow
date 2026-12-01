@@ -10,7 +10,7 @@
     model_error:"模型决策出错",
     local_only:"本地单次检索",
   };
-  const phases = {thinking:"模型决策中", searching:"正在检索 Crossref"};
+  const phases = {thinking:"模型决策中", searching:"正在检索"};
   let active;
   let subscribed = false;
   let listening;
@@ -34,7 +34,8 @@
       line.setAttribute("role", "status");
       active.row.append(line);
     }
-    line.textContent = phases[payload.phase] + " · " + details(payload.iteration, payload);
+    const tool = payload.phase === "searching" && payload.tool ? ` ${payload.tool}` : "";
+    line.textContent = phases[payload.phase] + tool + " · " + details(payload.iteration, payload);
     if (following) log.scrollTop = log.scrollHeight;
   }
   function listen() {

@@ -21,7 +21,7 @@ use kagent_core::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-type ResearchProgress<'a> = dyn Fn(&AgentRun, Phase) + Sync + 'a;
+type ResearchProgress<'a> = dyn Fn(&AgentRun, Phase, Option<&str>) + Sync + 'a;
 
 pub struct DesktopAgent<'a> {
     pub max_iterations: Option<u32>,
@@ -41,9 +41,9 @@ mod papers;
 mod tests;
 
 impl DesktopAgent<'_> {
-    pub(crate) fn report_progress(&self, run: &AgentRun, phase: Phase) {
+    pub(crate) fn report_progress(&self, run: &AgentRun, phase: Phase, tool: Option<&str>) {
         if let Some(notify) = self.progress {
-            notify(run, phase);
+            notify(run, phase, tool);
         }
     }
 }
@@ -241,7 +241,7 @@ impl AgentServices for DesktopAgent<'_> {
         // gets the complete excerpt after we recheck its settings and binding.
         let prompt = research::pasted_paper_request(question).map_or(question, |(head, _)| head);
         let decision = models::propose(prompt, context, &selected, || {
-            self.report_progress(&run, Phase::Thinking)
+            self.report_progress(&run, Phase::Thinking, None)
         })
         .await?;
         Ok(match decision {

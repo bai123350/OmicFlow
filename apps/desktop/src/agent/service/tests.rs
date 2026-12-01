@@ -393,7 +393,7 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
         max_iterations: Some(3),
         projects: &crate::projects::ProjectStore::new(data.path().into()),
         session_id: None,
-        progress: Some(&|_, _| panic!("unexpected model or tool request")),
+        progress: Some(&|_, _, _| panic!("unexpected model or tool request")),
         store: &reopened,
         fleet: &FleetMonitor::new(),
         routes: &Dispatcher::default(),

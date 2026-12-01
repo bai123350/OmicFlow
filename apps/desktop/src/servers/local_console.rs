@@ -102,7 +102,7 @@ impl Activity<'_> {
         }
     }
 
-    fn append(&self, text: &str) {
+    pub(crate) fn append(&self, text: &str) {
         let text = display_text(text, &self.credentials);
         self.update(|entry| {
             if text.is_empty() || entry.output.len() > MAX_OUTPUT {

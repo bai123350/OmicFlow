@@ -433,9 +433,10 @@
           </div>
           <div class="terminal-context">
             <code class="directory" id="local-directory" tabindex="0" aria-label="本机工作目录">未选择项目</code>
-            <code class="command" id="local-command" tabindex="0" aria-label="本机最近操作" hidden></code>
           </div>
-          <pre id="local-output" class="screen" tabindex="0" aria-label="本机命令和输出"></pre>
+          <div id="local-output" class="screen" tabindex="0" role="region" aria-label="本机命令和输出">
+            <p class="local-output-empty">等待本机操作…</p>
+          </div>
         </div>
       </article>
     </section>

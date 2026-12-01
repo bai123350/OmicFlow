@@ -2,13 +2,14 @@
 
 (() => {
   const directory = document.getElementById("local-directory");
-  const command = document.getElementById("local-command");
   const output = document.getElementById("local-output");
+  const empty = output.querySelector(".local-output-empty");
   const status = document.getElementById("local-terminal-status");
   const pwd = document.getElementById("local-pwd");
   const list = document.getElementById("local-list");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const pending = new Set();
+  const states = {running:"执行中", succeeded:"完成", failed:"失败"};
   let view;
 
   function setStatus(value) {
@@ -22,27 +23,54 @@
     pwd.disabled = list.disabled = !view || pending.has(view.path);
   }
 
+  function createOperation(entry, open) {
+    const details = document.createElement("details");
+    details.className = "local-operation";
+    details.dataset.operationId = entry.id;
+    details.open = open;
+    const summary = document.createElement("summary");
+    const command = document.createElement("code");
+    command.className = "local-operation-command";
+    const prompt = entry.source === "powershell" ? "PS>" : "[科研工具]";
+    command.textContent = command.title = `${prompt} ${entry.command}`;
+    const state = document.createElement("span");
+    state.className = "local-operation-state";
+    summary.append(command, state);
+    const transcript = document.createElement("pre");
+    transcript.className = "local-operation-output";
+    details.append(summary, transcript);
+    output.append(details);
+    return {details, state, transcript};
+  }
+
   function render(entries) {
-    const lines = entries.map(entry => {
-      const prompt = entry.source === "powershell" ? "PS>" : "[科研工具]";
-      const result = {running:"执行中", succeeded:"完成", failed:"失败"}[entry.state];
-      return [`${prompt} ${entry.command}`, entry.output, `[${result}]`].filter(Boolean).join("\n");
-    }).join("\n\n") || "等待本机操作…";
+    const atBottom = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
+    const visibleIds = new Set();
+    entries.forEach((entry, index) => {
+      visibleIds.add(entry.id);
+      let row = view.operations.get(entry.id);
+      if (!row) {
+        row = createOperation(entry, !view.initial || entry.state === "running" || index === entries.length - 1);
+        view.operations.set(entry.id, row);
+      }
+      if (row.details.dataset.state !== entry.state) {
+        row.details.dataset.state = entry.state;
+        row.state.textContent = states[entry.state];
+      }
+      const text = entry.output || (entry.state === "running" ? "等待输出…" : "无输出");
+      if (row.transcript.textContent !== text) row.transcript.textContent = text;
+    });
+    for (const [id, row] of view.operations) {
+      if (visibleIds.has(id)) continue;
+      row.details.remove();
+      view.operations.delete(id);
+    }
+    empty.hidden = entries.length > 0;
+    if (atBottom) output.scrollTop = output.scrollHeight;
+
     const running = entries.some(entry => entry.state === "running");
-    const last = entries.at(-1);
-    const current = entries.findLast(entry => entry.state === "running") ?? last;
-    const label = current ? `${current.source === "powershell" ? "PS>" : "[科研工具]"} ${current.command}` : "";
-    if (command.textContent !== label) {
-      command.textContent = command.title = label;
-      command.hidden = !label;
-    }
-    const idleState = last?.state === "failed" ? "操作失败" : "就绪";
+    const idleState = entries.at(-1)?.state === "failed" ? "操作失败" : "就绪";
     setStatus(view.error || (running || pending.has(view.path) ? "执行中" : idleState));
-    if (output.textContent !== lines) {
-      const atBottom = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
-      output.textContent = lines;
-      if (atBottom) output.scrollTop = output.scrollHeight;
-    }
   }
 
   async function refresh(context) {
@@ -93,12 +121,11 @@
   window.addEventListener("pagehide", event => { if (!event.persisted) leave(); });
   document.addEventListener("kagent:project-opened", event => {
     leave();
-    view = {path:event.detail?.path ?? null, revision:0, initial:true};
+    view = {path:event.detail?.path ?? null, revision:0, initial:true, operations:new Map()};
     directory.textContent = view.path ?? "程序启动目录";
     directory.title = directory.textContent;
-    output.textContent = "";
-    command.textContent = command.title = "";
-    command.hidden = true;
+    output.replaceChildren(empty);
+    empty.hidden = false;
     setStatus("读取中");
     controls();
     refresh(view);

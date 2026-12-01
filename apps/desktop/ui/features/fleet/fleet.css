@@ -292,7 +292,7 @@ main {
 .command code { color: #d6d3dd; font: inherit; }
 #local-directory {
   flex: none;
-  padding: 1px var(--inset);
+  max-width: 100%;
   color: #b4a9cd;
   font: 11px/1.45 var(--mono);
 }
@@ -304,7 +304,6 @@ main {
   white-space: nowrap;
   border-radius: 4px;
 }
-#local-output { white-space: pre-wrap; overflow-wrap: anywhere; }
 .screen {
   flex: 1 0 1.5em;
   height: 0;
@@ -317,6 +316,51 @@ main {
   tab-size: 4;
   color: #d7d7dd;
   font: 12px/1.5 var(--mono);
+}
+.local-output-empty { color: var(--dim); }
+.local-operation + .local-operation { border-top: 1px solid var(--line); }
+.local-operation summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 3px;
+  background: var(--bg);
+  cursor: pointer;
+  list-style: none;
+}
+.local-operation summary::-webkit-details-marker { display: none; }
+.local-operation summary:hover { background: var(--raised); }
+.local-operation summary:focus-visible { outline-offset: -2px; }
+.local-operation summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid var(--dim);
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.local-operation[open] summary::before { transform: rotate(45deg); }
+.local-operation-command {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mint);
+  font: inherit;
+}
+.local-operation-state { color: var(--dim); font-size: .92em; white-space: nowrap; }
+.local-operation[data-state="running"] .local-operation-state { color: var(--accent); }
+.local-operation[data-state="failed"] .local-operation-state { color: var(--amber); }
+.local-operation-output {
+  margin: 0 0 4px 14px;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
 }
 .failure, .resource-error { max-height: 4em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--amber); font-size: 12px; }
 .failure { padding-inline: var(--inset); }

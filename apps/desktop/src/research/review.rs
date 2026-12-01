@@ -45,7 +45,11 @@ fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Value> 
 
 impl ResearchTools for LiteratureReview<'_, '_> {
     fn progress(&self, run: &AgentRun, phase: Phase) {
-        self.agent.report_progress(run, phase);
+        self.agent.report_progress(
+            run,
+            phase,
+            matches!(phase, Phase::Searching).then_some("Crossref"),
+        );
     }
 
     async fn decide(
@@ -94,9 +98,7 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         )?;
         let result = crossref::search_page(self.query, &self.filters, page).await;
         match &result {
-            Ok(page) => {
-                operation.finish(Ok(&format!("取得 {} 条含 DOI 的书目", page.records.len())))
-            }
+            Ok(page) => operation.finish(Ok(&crossref::format_search(page, &self.filters))),
             Err(error) => operation.finish(Err(error)),
         }
         result

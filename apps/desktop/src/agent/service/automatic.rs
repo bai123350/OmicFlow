@@ -183,6 +183,15 @@ impl Call<'_> {
         }
     }
 
+    fn input(&self) -> String {
+        match self {
+            Self::PubmedAbstract(pmid) => format!("PMID · {pmid}"),
+            Self::PubmedSearch(query) | Self::WispStudy(_, query) | Self::Source(_, query) => {
+                format!("检索词 · {query}")
+            }
+        }
+    }
+
     async fn fetch(&self) -> Result<Vec<Evidence>, String> {
         match self {
             Self::PubmedSearch(query) => pubmed::search_evidence(query)
@@ -232,6 +241,30 @@ struct Evidence {
     title: String,
     text: Option<String>,
     urls: Vec<String>,
+}
+
+impl Evidence {
+    fn console_output(&self, number: usize) -> String {
+        let mut text = format!(
+            "[{number}] {} · {}\n{}",
+            bounded(&self.title, 500),
+            self.level,
+            bounded(&self.locator, 350),
+        );
+        for url in &self.urls {
+            text.push('\n');
+            text.push_str(url);
+        }
+        if let Some(detail) = &self.text {
+            let excerpt = bounded(detail, 500);
+            text.push('\n');
+            text.push_str(excerpt);
+            if excerpt.len() < detail.len() {
+                text.push('…');
+            }
+        }
+        text
+    }
 }
 
 impl From<pubmed::Evidence> for Evidence {
@@ -425,20 +458,23 @@ pub(super) async fn execute(
     let mut evidence = Vec::new();
     let mut paper = None;
     let fetched = if let Some(call) = &call {
-        run.tool_calls = 1;
-        agent.report_progress(&run, Phase::Searching);
         let op = agent.console.start(Source::Research, call.label())?;
-        let result = call.fetch().await;
-        let message = result
-            .as_ref()
-            .map(|rows| format!("取得 {} 条资料", rows.len()));
-        op.finish(message.as_deref().map_err(|error| error.as_str()));
-        match result {
+        op.append(&call.input());
+        run.tool_calls = 1;
+        agent.report_progress(&run, Phase::Searching, Some(call.label()));
+        match call.fetch().await {
             Ok(rows) if rows.is_empty() => {
                 run.stop_reason = StopReason::EvidenceExhausted;
-                Err("文献工具没有返回匹配资料。".into())
+                let message = "文献工具没有返回匹配资料。";
+                op.finish(Ok(message));
+                Err(message.into())
             }
             Ok(rows) => {
+                op.append(&format!("取得 {} 条资料", rows.len()));
+                for (index, row) in rows.iter().enumerate() {
+                    op.append(&row.console_output(index + 1));
+                }
+                op.finish(Ok(""));
                 if matches!(call, Call::PubmedAbstract(_)) {
                     let row = &rows[0];
                     paper = row
@@ -450,6 +486,7 @@ pub(super) async fn execute(
                 Ok(())
             }
             Err(error) => {
+                op.finish(Err(&error));
                 run.stop_reason = StopReason::ToolError;
                 Err(error)
             }
@@ -464,7 +501,7 @@ pub(super) async fn execute(
                         "skill_instructions":skill.as_ref().map(|(_, instructions)| instructions)});
                 models::answer_research(question, context, model, || {
                     run.iterations = 2;
-                    agent.report_progress(&run, Phase::Thinking);
+                    agent.report_progress(&run, Phase::Thinking, None);
                 })
                 .await
             }

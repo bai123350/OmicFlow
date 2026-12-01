@@ -791,7 +791,13 @@ mod tests {
             servers::local_console::{LocalConsole, Scope},
             storage::chat::ChatStore,
         };
-        use kagent_core::{agent::respond, monitor::FleetMonitor};
+        use kagent_core::{
+            agent::{
+                research_loop::{AgentRun, Phase},
+                respond,
+            },
+            monitor::FleetMonitor,
+        };
         let model_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!("http://{}/v1/", model_listener.local_addr().unwrap());
         let model = thread::spawn(move || {
@@ -861,9 +867,19 @@ mod tests {
             .await
             .unwrap();
         let console = LocalConsole::default();
+        let search_progress = std::sync::Mutex::new(Vec::new());
+        let progress = |_: &AgentRun, phase, tool: Option<&str>| {
+            if matches!(phase, Phase::Searching) {
+                let entries = serde_json::to_value(console.snapshot(Some(&project))).unwrap();
+                search_progress
+                    .lock()
+                    .unwrap()
+                    .push((tool.map(str::to_owned), entries));
+            }
+        };
         let agent = DesktopAgent {
             max_iterations: None,
-            progress: None,
+            progress: Some(&progress),
             store: &store,
             projects: &projects,
             session_id: None,
@@ -883,10 +899,23 @@ mod tests {
                 assert!(chat.answer.ends_with("你好。"));
                 assert!(console.snapshot(Some(&project)).is_empty());
                 let turn = respond(&agent, question, Some(id)).await.unwrap();
+                {
+                    let progress = search_progress.lock().unwrap();
+                    assert_eq!(progress.len(), 1);
+                    assert_eq!(progress[0].0.as_deref(), Some("PubMed MCP · 查题录"));
+                    assert_eq!(progress[0].1[0]["state"], "running");
+                    assert_eq!(progress[0].1[0]["output"], "检索词 · sleep and memory");
+                }
                 assert_eq!(turn.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/21/"]);
                 assert!(turn.answer.contains("文献证据综述") && turn.answer.contains("题录 [1]"));
                 let run = turn.agent_run.unwrap();
                 assert_eq!((run.iterations, run.tool_calls), (2, 1));
+                let terminal = serde_json::to_value(console.snapshot(Some(&project))).unwrap();
+                assert_eq!(terminal[0]["command"], "PubMed MCP · 查题录");
+                assert_eq!(terminal[0]["state"], "succeeded");
+                let output = terminal[0]["output"].as_str().unwrap();
+                assert!(output.contains("Sleep and memory fixture"), "{output}");
+                assert!(output.contains("https://pubmed.ncbi.nlm.nih.gov/21/"));
                 let replay = respond(&agent, question, Some(id)).await.unwrap();
                 assert_eq!(turn.answer, replay.answer);
                 assert_eq!(console.snapshot(Some(&project)).len(), 1);
