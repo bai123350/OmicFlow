@@ -16,7 +16,7 @@ pub(crate) const ENDPOINT: &str = "https://pubmed.mcp.claude.com/mcp";
 tokio::task_local! {
     pub(crate) static FIXTURE_ENDPOINT: String;
 }
-const MAX_RESULTS: usize = 5;
+pub(crate) const PAGE_SIZE: usize = 5;
 const MAX_EXPLICIT_ABSTRACT: usize = 12_000;
 const MAX_EVIDENCE_ABSTRACT: usize = 2_000;
 
@@ -65,8 +65,9 @@ impl Evidence {
 }
 
 pub(crate) struct SearchResult {
-    total: u64,
+    pub(crate) total: u64,
     pub(crate) articles: Vec<Evidence>,
+    pub(crate) has_more: bool,
 }
 
 impl SearchResult {
@@ -108,11 +109,7 @@ pub(super) fn valid_pmid(id: &str) -> bool {
 }
 
 pub(crate) async fn search(query: &Query<'_>) -> Result<SearchResult, String> {
-    let (client, endpoint) = connection()?;
-    let mut session = Session::open(client, &endpoint).await?;
-    let result = search_in(&mut session, query).await;
-    session.close().await;
-    result
+    SearchPages::new(query.clone()).next(PAGE_SIZE).await
 }
 
 pub(crate) async fn abstract_by_pmid(pmid: &str) -> Result<String, String> {
@@ -137,47 +134,93 @@ async fn abstract_article(pmid: &str, limit: usize) -> Result<Evidence, String> 
     result
 }
 
-async fn search_in(session: &mut Session<'_>, query: &Query<'_>) -> Result<SearchResult, String> {
-    let found = session
-        .call(
-            "search_articles",
-            json!({"query":query.terms,"max_results":MAX_RESULTS}),
-        )
-        .await?;
-    let total = found["total_count"]
-        .as_u64()
-        .ok_or("PubMed 检索回执缺少匹配数量。")?;
-    let items = found["pmids"]
-        .as_array()
-        .ok_or("PubMed 检索回执缺少 PMID 列表。")?;
-    let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    for item in items.iter().take(MAX_RESULTS) {
-        let id = item
-            .as_str()
-            .filter(|id| valid_pmid(id))
-            .ok_or("PubMed 检索返回了无效的 PMID。")?;
-        if seen.insert(id) {
-            ids.push(id);
+pub(crate) struct SearchPages<'a> {
+    query: Query<'a>,
+    offset: u64,
+    seen: HashSet<String>,
+    finished: bool,
+}
+
+impl<'a> SearchPages<'a> {
+    pub(crate) fn new(query: Query<'a>) -> Self {
+        Self {
+            query,
+            offset: 0,
+            seen: HashSet::new(),
+            finished: false,
         }
     }
-    if total < ids.len() as u64 || (total > 0 && ids.is_empty()) {
-        return Err("PubMed 检索回执中的 PMID 与匹配数量不一致。".into());
+
+    pub(crate) fn query(&self) -> &Query<'a> {
+        &self.query
     }
-    let mut records = Vec::with_capacity(ids.len());
-    if !ids.is_empty() {
-        let metadata = articles(session, &ids).await?;
-        for id in ids {
-            let article = metadata
-                .iter()
-                .find(|row| row["identifiers"]["pmid"].as_str() == Some(id));
-            records.push(Evidence::from_article(id, article));
+
+    pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
+        if self.finished || limit == 0 {
+            return Err("PubMed 当前检索已结束或本批额度为空。".into());
         }
+        let (client, endpoint) = connection()?;
+        let mut session = Session::open(client, &endpoint).await?;
+        let result = self.search_in(&mut session, limit).await;
+        session.close().await;
+        result
     }
-    Ok(SearchResult {
-        total,
-        articles: records,
-    })
+
+    async fn search_in(
+        &mut self,
+        session: &mut Session<'_>,
+        limit: usize,
+    ) -> Result<SearchResult, String> {
+        let mut arguments = json!({"query":self.query.terms,"max_results":limit});
+        if self.offset > 0 {
+            arguments["retstart"] = self.offset.into();
+        }
+        let found = session.call("search_articles", arguments).await?;
+        let total = found["total_count"]
+            .as_u64()
+            .ok_or("PubMed 检索回执缺少匹配数量。")?;
+        let items = found["pmids"]
+            .as_array()
+            .ok_or("PubMed 检索回执缺少 PMID 列表。")?;
+        let mut page_ids = HashSet::new();
+        let mut ids = Vec::new();
+        for item in items {
+            let id = item
+                .as_str()
+                .filter(|id| valid_pmid(id))
+                .ok_or("PubMed 检索返回了无效的 PMID。")?;
+            if page_ids.insert(id) && !self.seen.contains(id) {
+                ids.push(id);
+            }
+        }
+        if items.len() > limit
+            || total < page_ids.len() as u64
+            || (self.offset == 0 && total > 0 && items.is_empty())
+        {
+            return Err("PubMed 检索回执中的 PMID 与匹配数量不一致。".into());
+        }
+        let mut records = Vec::with_capacity(ids.len());
+        if !ids.is_empty() {
+            let metadata = articles(session, &ids).await?;
+            for id in ids {
+                let article = metadata
+                    .iter()
+                    .find(|row| row["identifiers"]["pmid"].as_str() == Some(id));
+                records.push(Evidence::from_article(id, article));
+            }
+        }
+        // Advance by the server's raw page length, including overlapping PMIDs.
+        // Commit both the offset and seen IDs only after the metadata call succeeds.
+        self.offset += items.len() as u64;
+        self.seen
+            .extend(records.iter().map(|record| record.id.clone()));
+        self.finished = self.offset >= total || records.is_empty();
+        Ok(SearchResult {
+            total,
+            articles: records,
+            has_more: !self.finished,
+        })
+    }
 }
 
 async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, String> {

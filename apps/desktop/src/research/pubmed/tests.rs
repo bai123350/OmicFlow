@@ -27,6 +27,11 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             "tools/call",
             "tools/call",
             "tools/call",
+            "tools/call",
+            "tools/call",
+            "tools/call",
+            "tools/call",
+            "tools/call",
             "delete",
         ]
         .into_iter()
@@ -67,7 +72,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             };
             let result = match i {
                 0 => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
-                1 | 7 => Value::Null,
+                1 | 12 => Value::Null,
                 2 => json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
                 3 => {
                     assert_eq!(
@@ -88,7 +93,35 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                     ]});
                     json!({"content":[{"type":"text","text":data.to_string()}]})
                 }
-                5 => {
+                5 | 7 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"search_articles",
+                        "arguments":{"query":"liver cancer","max_results":2,"retstart":3}})
+                    );
+                    json!({"structuredContent":{"pmids":["23","25"],"total_count":6}})
+                }
+                6 | 8 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"get_article_metadata",
+                        "arguments":{"pmids":["25"]}})
+                    );
+                    if i == 6 {
+                        json!({"isError":true})
+                    } else {
+                        json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"25"},"title":"Third"}]}})
+                    }
+                }
+                9 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"search_articles",
+                        "arguments":{"query":"liver cancer","max_results":1,"retstart":5}})
+                    );
+                    json!({"structuredContent":{"pmids":["21"],"total_count":6}})
+                }
+                10 => {
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["21"]}));
                     json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"abstract":"wrong result"},{"identifiers":{"pmid":"21"},"title":"First","abstract":null}]}})
                 }
@@ -104,7 +137,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             let rpc = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
             let (headers, body) = match i {
                 0 => ("200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: application/json",rpc.to_string()),
-                1 | 7 => ("202 Accepted", String::new()),
+                1 | 12 => ("202 Accepted", String::new()),
                 4 => ("200 OK\r\nContent-Type: text/event-stream", format!(": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\n\r\nevent: message\r\ndata: {rpc}\r\n\r\n")),
                 _ => ("200 OK\r\nContent-Type: application/json",rpc.to_string()),
             };
@@ -119,7 +152,9 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
     let query = Query::new("帮我调研一下肝癌相关文献").unwrap();
-    let records = search_in(&mut session, &query).await.unwrap();
+    let mut pages = SearchPages::new(query.clone());
+    let records = pages.search_in(&mut session, PAGE_SIZE).await.unwrap();
+    assert!(records.has_more);
     let articles = &records.articles;
     assert_eq!(
         articles.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
@@ -142,6 +177,15 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         result.contains("https://pubmed.ncbi.nlm.nih.gov/21/")
             && result.contains("https://doi.org/10.1234/example")
     );
+    assert!(pages.search_in(&mut session, 2).await.is_err());
+    let next = pages.search_in(&mut session, 2).await.unwrap();
+    assert!(next.has_more);
+    assert_eq!(next.articles.len(), 1);
+    assert_eq!(next.articles[0].id, "25");
+    let end = pages.search_in(&mut session, 1).await.unwrap();
+    assert!(!end.has_more && end.articles.is_empty());
+    assert!(pages.next(1).await.is_err());
+
     let absent = abstract_in(&mut session, "21", MAX_EXPLICIT_ABSTRACT)
         .await
         .unwrap();
@@ -232,10 +276,24 @@ async fn live_pubmed_search_and_abstract() {
 #[ignore = "requires the public PubMed MCP service"]
 async fn live_pubmed_chinese_liver_cancer_returns_verifiable_citations() {
     let query = Query::new("肝癌").unwrap();
-    let results = search(&query).await.unwrap();
-    assert!(results.total > 0 && !results.articles.is_empty());
-    assert!(results
+    let mut pages = SearchPages::new(query);
+    let first = pages.next(PAGE_SIZE).await.unwrap();
+    assert!(first.has_more && first.articles.len() == PAGE_SIZE);
+    let next = pages.next(PAGE_SIZE).await.unwrap();
+    assert_eq!(next.articles.len(), PAGE_SIZE);
+    assert!(!first
         .articles
         .iter()
-        .all(|article| valid_pmid(&article.id) && article.title != "PubMed 未提供题名"));
+        .any(|a| next.articles.iter().any(|b| b.id == a.id)));
+    for (index, batch) in [first, next].iter().enumerate() {
+        assert!(batch
+            .articles
+            .iter()
+            .all(|a| valid_pmid(&a.id) && a.title != "PubMed 未提供题名"));
+        eprintln!(
+            "PubMed batch {}: {:?}",
+            index + 1,
+            batch.articles.iter().map(|a| &a.id).collect::<Vec<_>>()
+        );
+    }
 }

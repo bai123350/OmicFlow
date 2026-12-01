@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Query<'a> {
     original: &'a str,
     pub(super) terms: Cow<'a, str>,
