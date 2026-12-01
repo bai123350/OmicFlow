@@ -7,16 +7,24 @@ use tokio::{
     time::Instant,
 };
 
+const OPEN_LIBRARY: &str = "https://openlibrary.org/search.json";
 const ARXIV: &str = "https://export.arxiv.org/api/query";
 const OPENALEX: &str = "https://api.openalex.org/works";
 // Legacy arXiv permits one open connection and no more than one request every three seconds.
 static ARXIV_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
+// Anonymous Open Library clients are limited to one request per second.
+static OPEN_LIBRARY_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
 
 pub(super) const SOURCES: &[Source] = &[
     Source {
         id: "crossref",
         title: "Crossref",
         description: "检索各学科已登记 DOI 的出版物题录，适合核对题名、作者和出版信息。",
+    },
+    Source {
+        id: "open-library",
+        title: "Open Library",
+        description: "按题名、作者或主题查学术专著和研究参考书，返回作品题录。",
     },
     Source {
         id: "arxiv",
@@ -34,6 +42,16 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
     let limit = LIMIT.to_string();
     match source {
         "crossref" => crossref_search(query).await,
+        "open-library" => {
+            let _permit = wait_for_slot(&OPEN_LIBRARY_REQUEST, Duration::from_secs(1)).await;
+            let response = json(client()?.get(OPEN_LIBRARY).query(&[
+                ("q", query),
+                ("fields", "key,title,author_name,first_publish_year"),
+                ("limit", limit.as_str()),
+            ]))
+            .await?;
+            parse_open_library(&response)
+        }
         "arxiv" => {
             let phrase = format!("all:\"{}\"", query.replace('"', " "));
             let request = client()?.get(ARXIV).query(&[
@@ -85,6 +103,43 @@ async fn crossref_search(query: &str) -> Result<Vec<Record>, String> {
             record(id, &entry.title, &entry.doi_url, Some(&entry.details))
         })
         .collect())
+}
+
+fn parse_open_library(value: &Value) -> Result<Vec<Record>, String> {
+    let rows = value["docs"]
+        .as_array()
+        .ok_or("Open Library 未返回书目列表。")?;
+    let records = rows.iter().filter_map(|row| {
+        let key = row["key"].as_str()?;
+        let id = key.strip_prefix("/works/")?;
+        let number = id.strip_prefix("OL")?.strip_suffix('W')?;
+        if !(1..=18).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let url = format!("https://openlibrary.org/works/{id}");
+        let authors = row["author_name"]
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            })
+            .filter(|names| !names.is_empty());
+        let year = row["first_publish_year"]
+            .as_u64()
+            .filter(|year| (1..=9999).contains(year))
+            .map(|year| format!("首版 {year}"));
+        let detail = [Some("图书".to_owned()), authors, year]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        record(id, row["title"].as_str()?, &url, Some(&detail))
+    });
+    Ok(unique(records))
 }
 
 fn valid_arxiv_id(value: &str) -> bool {
@@ -225,6 +280,24 @@ mod tests {
 
     #[test]
     fn uses_only_valid_provider_identifiers_and_deduplicates_hits() {
+        let work = json!({"key":"/works/OL4617810W","title":"Graph theory","author_name":["Ronald Gould"],"first_publish_year":1988});
+        let monographs = parse_open_library(&json!({"docs":[
+            work.clone(),work,{"key":"/works/../OL4617810W","title":"Traversal"},
+            {"key":"/books/OL4617810W","title":"Wrong collection"},
+            {"key":"/works/OL4617810M","title":"Not a work key"}
+        ]}))
+        .unwrap();
+        assert_eq!(monographs.len(), 1);
+        assert_eq!(monographs[0].id, "OL4617810W");
+        assert_eq!(
+            monographs[0].url,
+            "https://openlibrary.org/works/OL4617810W"
+        );
+        assert_eq!(
+            monographs[0].detail.as_deref(),
+            Some("图书 · Ronald Gould · 首版 1988")
+        );
+        assert!(parse_open_library(&json!({"docs":[]})).unwrap().is_empty());
         let openalex = parse_openalex(&json!({"results":[
             {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article"},
             {"id":"https://openalex.org/W12","title":"Duplicate"},
@@ -233,6 +306,7 @@ mod tests {
         ]})).unwrap();
         assert_eq!(openalex.len(), 1);
         assert_eq!(openalex[0].id, "W12");
+        assert!(parse_open_library(&json!({"error":"offline"})).is_err());
         assert!(parse_openalex(&json!({"error":"offline"})).is_err());
     }
 }

@@ -299,6 +299,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn exported_research_only_links_observed_catalog_record_urls() {
+        let observed = "https://openlibrary.org/works/OL4617810W";
+        let unobserved = "https://openlibrary.org/works/OL6420949W";
+        let turn = ChatTurn {
+            user: "查找图论专著".into(),
+            action: Action::Research,
+            mode: "model".into(),
+            answer: format!("来源链接：{observed}\n来源链接：{unobserved}"),
+            source_urls: vec![observed.into()],
+            request_id: None,
+            evidence: vec![],
+            agent_run: None,
+        };
+        let report = render(1, &[turn], ReportSettings::default());
+        assert!(report.contains(&format!("<{observed}>")));
+        assert!(!report.contains(&format!("<{unobserved}>")));
+    }
     #[tokio::test]
     async fn report_follows_saved_options_and_exports_only_to_a_registered_folder() {
         let app = tempfile::tempdir().unwrap();
