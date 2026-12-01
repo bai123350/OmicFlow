@@ -86,7 +86,7 @@ mod tests {
         assert_eq!(
             wire["enabled"],
             serde_json::json!({
-                "pubmed":true, "paper-close-reading":true, "paper-methods-review":true, "paper-comparison":true
+                "pubmed":true, "paper-close-reading":true, "paper-methods-review":true, "paper-comparison":true, "paper-screening":true
             })
         );
         assert_eq!(

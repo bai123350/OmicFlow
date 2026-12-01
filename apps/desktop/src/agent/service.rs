@@ -189,7 +189,11 @@ impl AgentServices for DesktopAgent<'_> {
         let mut extensions = Vec::new();
         let allowed: Vec<_> = PAPER_SKILLS
             .iter()
-            .filter(|s| !scoped && preferences.enabled(s.name))
+            .filter(|s| {
+                !scoped
+                    && s.command != research::PAPER_SCREENING_COMMAND
+                    && preferences.enabled(s.name)
+            })
             .collect();
         for skill in &allowed {
             extensions.push(serde_json::json!({"type":"skill","name":skill.name,"title":skill.title,"description":skill.description}));

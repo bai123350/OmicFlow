@@ -145,7 +145,8 @@
     const commands = ["PubMed检索", "PubMed摘要", ...(inventory?.skillCommands || [])];
     const prefix = input.value.match(/^([^：:\n]+)[：:]/u);
     const material = prefix && commands.includes(prefix[1]) ? input.value.slice(prefix[0].length) : input.value;
-    const needsDivider = command === "论文对读" && !material.split(/\r?\n/).some(line => line.trim() === "---");
+    const needsDivider = ["论文对读", "论文筛选"].includes(command) &&
+      !material.split(/\r?\n/).some(line => line.trim() === "---");
     input.value = command + "：" + material + (needsDivider ? "\n\n---\n" : "");
     const cursor = command.length + 1 + material.length;
     dialog.close();

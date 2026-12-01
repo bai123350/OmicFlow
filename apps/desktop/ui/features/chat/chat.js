@@ -742,7 +742,7 @@
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
-      const reading = /^(?:论文精读|方法审读|论文对读)\s*[:：]/u.test(draft);
+      const reading = /^(?:论文精读|方法审读|论文对读|论文筛选)\s*[:：]/u.test(draft);
       const research = reading || review || planPrefix.test(draft);
       const projectChanged = draftRequest && draftRequest.projectPath !== projectPath;
       const modelChanged = draftRequest && !sameModel(draftRequest.modelSelection, modelSelection);

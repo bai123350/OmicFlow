@@ -38,7 +38,8 @@ function mockTransport(deferExtensionPreferences) {
   const builtinSkills = [
     {name:"paper-close-reading",title:"论文精读",command:"论文精读",description:"定位关键论据。"},
     {name:"paper-methods-review",title:"方法审读",command:"方法审读",description:"审读研究方法。"},
-    {name:"paper-comparison",title:"论文对读",command:"论文对读",description:"逐项核对两篇材料。"}
+    {name:"paper-comparison",title:"论文对读",command:"论文对读",description:"逐项核对两篇材料。"},
+    {name:"paper-screening",title:"论文筛选",command:"论文筛选",description:"核对筛选标准与论文材料。"}
   ];
   const extensionPreferences = {
     enabled:JSON.parse(sessionStorage.getItem("fixture.extensionPreferences")) ??
@@ -608,7 +609,7 @@ async function checkProjectHome() {
     await settle();
   }
   const skills = [...document.querySelectorAll("#extensions-skills-builtins input")];
-  check(skills.length === 3 && skills.every(input=>input.checked), "all three reading skills start enabled");
+  check(skills.length === 4 && skills.every(input=>input.checked), "all four reading skills start enabled");
   workspace("extension-paper-methods-review").click(); await settle();
   check(!workspace("extension-paper-methods-review").checked && workspace("extension-paper-comparison").checked &&
     !window.extensionQueries.length, "home can save an individual skill without opening a project or refreshing its inventory");
@@ -971,6 +972,11 @@ async function checkSidebar() {
   await open("skills");
   body.querySelector('[data-command="论文对读"]').click();
   check(!dialog.open && composer.value === "论文对读：已有论文段落\n\n---\n", "comparison prepares two inputs without losing the existing draft");
+  composer.value = "只纳入随机试验。";
+  await open("skills");
+  body.querySelector('[data-command="论文筛选"]').click();
+  check(!dialog.open && composer.value === "论文筛选：只纳入随机试验。\n\n---\n",
+    "screening keeps drafted criteria and leaves a separate slot for the paper");
   await open("mcp");
   composer.value = "12345678";
   body.querySelector('[data-command="PubMed摘要"]').click();
@@ -1016,7 +1022,7 @@ async function checkSidebar() {
   close();
   await open("skills");
   check(!body.querySelector('[data-command="方法审读"]') && body.querySelector('[data-command="论文对读"]') &&
-    body.textContent.includes("paper-review") && select("#sidebar-skills-count").textContent === "3",
+    body.textContent.includes("paper-review") && select("#sidebar-skills-count").textContent === "4",
     "disabled skills are removed from the available actions and counts while project skills remain listed");
   close();
   await openSettings();
@@ -1894,8 +1900,8 @@ async function checkExtensionStartup() {
     await waitFor(() => reads.length === 2, "global preferences retry with project auto-refresh disabled");
     reads[1].resolve();
     await settle();
-    check(counts("1", "3") && window.extensionQueries.length === 1,
-      "retry restores PubMed and three skills without refreshing the project");
+    check(counts("1", "4") && window.extensionQueries.length === 1,
+      "retry restores PubMed and four skills without refreshing the project");
 
     document.querySelector('[data-library="settings"]').click();
     document.querySelector('[data-settings-tab="mcp"]').click();
@@ -1904,7 +1910,7 @@ async function checkExtensionStartup() {
     await settle();
     document.getElementById("settings-back").click();
     document.querySelector('[data-library="mcp"]').click();
-    check(counts("1", "3"), "a failed refresh keeps the last confirmed counts");
+    check(counts("1", "4"), "a failed refresh keeps the last confirmed counts");
     document.getElementById("library-retry-extensions").click();
     check(reads.length === 4 && window.extensionQueries.length === 1,
       "sidebar retry reads global preferences independently of project inventory");

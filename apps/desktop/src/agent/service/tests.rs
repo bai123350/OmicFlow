@@ -38,6 +38,15 @@ async fn paper_commands_validate_input_before_any_external_work() {
         ("论文精读：", "粘贴"),
         ("方法审读：https://example.invalid/paper", "粘贴"),
         ("论文对读：试验 A 发现差异。\n---\n", "两篇"),
+        ("论文筛选：只有摘要。", "筛选标准"),
+        (
+            "论文筛选：只纳入随机试验。\n---\nhttps://example.invalid/paper",
+            "原文",
+        ),
+        (
+            "论文筛选：只纳入随机试验。\r\n --- \r\n摘要说明采用随机分组。",
+            "选择已配置的模型",
+        ),
         (
             "论文对读：来源 A 有 7 例。\r\n --- \r\n来源 B 总计 3 例。",
             "选择已配置的模型",
@@ -83,6 +92,13 @@ async fn paper_commands_validate_input_before_any_external_work() {
             [
                 "论文对读：材料甲\n---\n材料乙",
                 "请比较下面两篇论文：材料甲\n---\n材料乙",
+            ],
+        ),
+        (
+            "paper-screening",
+            [
+                "论文筛选：只纳入随机试验。\n---\n摘要说明采用随机分组。",
+                "论文筛选:只纳入随机试验。\n---\n摘要说明采用随机分组。",
             ],
         ),
         (

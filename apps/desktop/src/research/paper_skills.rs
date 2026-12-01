@@ -1,3 +1,4 @@
+use kagent_core::agent::research::PAPER_SCREENING_COMMAND;
 #[cfg(test)]
 use kagent_core::agent::research::{paper_command, PaperCommand};
 use serde::Serialize;
@@ -33,6 +34,13 @@ pub(crate) static PAPER_SKILLS: &[PaperSkill] = &[
         command: "论文对读",
         description: "对照两篇论文的条件与结果，分别引用原文解释一致与分歧。",
         instructions: include_str!("../../skills/paper-comparison/SKILL.md"),
+    },
+    PaperSkill {
+        name: "paper-screening",
+        title: PAPER_SCREENING_COMMAND,
+        command: PAPER_SCREENING_COMMAND,
+        description: "按所给标准筛选一篇论文，用单独一行 --- 分隔标准和原文。",
+        instructions: include_str!("../../skills/paper-screening/SKILL.md"),
     },
 ];
 

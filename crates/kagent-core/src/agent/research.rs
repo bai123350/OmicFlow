@@ -1,4 +1,6 @@
 //! Local research actions are parsed independently from remote work requests.
+pub const PAPER_SCREENING_COMMAND: &str = "论文筛选";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PaperCommand<'a> {
     PubMedSearch(&'a str),
@@ -14,7 +16,7 @@ pub fn paper_command(question: &str) -> Option<PaperCommand<'_>> {
     match command {
         "PubMed检索" => Some(PaperCommand::PubMedSearch(material)),
         "PubMed摘要" => Some(PaperCommand::PubMedAbstract(material)),
-        "论文精读" | "方法审读" | "论文对读" => {
+        "论文精读" | "方法审读" | "论文对读" | PAPER_SCREENING_COMMAND => {
             Some(PaperCommand::Read { command, material })
         }
         _ => None,

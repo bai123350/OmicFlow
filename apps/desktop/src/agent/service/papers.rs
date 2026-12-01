@@ -45,6 +45,22 @@ fn has_two_excerpts(material: &str) -> bool {
     false
 }
 
+fn screening_input(input: &str) -> Result<(&str, &str), String> {
+    let mut offset = 0;
+    for line in input.split_inclusive('\n') {
+        if line.trim() == "---" {
+            let criteria = input[..offset].trim();
+            let material = input[offset + line.len()..].trim();
+            if has_excerpt(criteria) && has_excerpt(material) {
+                return Ok((criteria, material));
+            }
+            break;
+        }
+        offset += line.len();
+    }
+    Err("请先粘贴筛选标准，再用单独一行 --- 分隔，并粘贴论文摘要或原文。".into())
+}
+
 pub(super) async fn handle(
     agent: &DesktopAgent<'_>,
     question: &str,
@@ -154,6 +170,12 @@ pub(super) async fn read(
     if material.len() > research::MAX_PAPER_MATERIAL_BYTES {
         return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
     }
+    let (criteria, material) = if skill.command == research::PAPER_SCREENING_COMMAND {
+        let (criteria, excerpt) = screening_input(material)?;
+        (Some(criteria), excerpt)
+    } else {
+        (None, material)
+    };
     if skill.command == "论文对读" && !has_two_excerpts(material) {
         return Err("请粘贴两篇论文的原文片段或摘要，中间用单独一行 --- 分隔。".into());
     }
@@ -176,17 +198,22 @@ pub(super) async fn read(
         run.iterations = 2;
     }
     let op = agent.console.start(Source::Research, skill.title)?;
-    let answer = models::read_paper(
-        &selected,
-        skill.command,
-        skill.instructions,
-        material,
-        research::paper_command(question)
-            .is_none()
-            .then(|| research::paper_material(question).map_or(question, |(head, _)| head)),
-        || agent.report_progress(&run, Phase::Thinking),
-    )
-    .await;
+    let on_send = || agent.report_progress(&run, Phase::Thinking);
+    let answer = if let Some(criteria) = criteria {
+        models::screen_paper(&selected, skill.instructions, criteria, material, on_send).await
+    } else {
+        models::read_paper(
+            &selected,
+            skill.command,
+            skill.instructions,
+            material,
+            research::paper_command(question)
+                .is_none()
+                .then(|| research::paper_material(question).map_or(question, |(head, _)| head)),
+            on_send,
+        )
+        .await
+    };
     op.finish(answer.as_deref().map_err(String::as_str));
     let material = material.to_owned();
     let turn = chat.record_paper_reading(
