@@ -1335,6 +1335,71 @@ async function checkResearchAnswerLayout() {
     "a source heading and verified DOI inside a code fence remain literal text with no opener");
 }
 
+async function checkSourceRelations() {
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const relation = (seed, related, direction) => ({seed, related, direction});
+  const seed = "https://doi.org/10.1234/origin";
+  const related = "https://openalex.org/W12345";
+  const literal = "发现途径：来源 [1] 的参考文献";
+  function turn(user, edges, extra = "") {
+    const answer = [
+      "科研回答 · 引文追踪", "核对原始研究 [1]。", literal, "",
+      "来源", "[1] " + user + "的原始研究 · 题录", "DOI：" + seed,
+      "[2] 参考文献 · 题录", "来源链接：" + related, literal,
+      "[3] 后续研究 · 题录", "索引元数据", extra,
+    ].join("\n");
+    return {user, answer, mode:"model", action:"research", evidence:[], source_urls:[seed, related],
+      research_tool:{label:"OpenAlex", status:"succeeded", ...(edges ? {source_relations:edges} : {})}};
+  }
+  const edges = [relation(1, 2, "references"), relation(3, 2, "cited_by"),
+    relation(1, 2, "references"), relation(2, 2, "references"), relation(9, 2, "references"),
+    relation(1, 9, "references"), relation(1, 2, "unknown"), relation("1", 2, "references")];
+  const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  function verify(row) {
+    const items = row.querySelectorAll(".answer-sources li");
+    const paths = items[1].querySelectorAll(".citation-relation button");
+    check(paths.length === 2 && row.querySelectorAll(".citation-relation").length === 2 &&
+      paths[0].textContent === "来源 [1] 的参考文献" && paths[1].textContent === "引用了来源 [3]",
+      "each recorded edge gives its direction and seed, including a later-numbered seed");
+    for (const [index, target] of [items[0], items[2]].entries()) {
+      const link = paths[index];
+      link.focus();
+      check(document.activeElement === link && link.type === "button" && link.tabIndex === 0 &&
+        link.getAttribute("aria-label").includes(target.querySelector(".citation-title").textContent),
+        "the keyboard can reach each source relation by its descriptive name");
+      link.click();
+      check(document.activeElement === target, "the relation focuses the source within this answer");
+      const back = target.querySelector(".citation-return");
+      check(back?.textContent === "返回来源 [2]", "name the source where the reader came from");
+      back.click();
+      check(document.activeElement === link, "restore focus on the originating relation");
+    }
+    check([...items[1].querySelectorAll(".answer-source-info")].some(n => n.textContent === literal && !n.querySelector("button")),
+      "paper metadata resembling a discovery note is rendered literally");
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    window.turns.push(turn("第一份书目", edges), turn("第二份书目", edges), turn("历史书目"),
+      turn("重复编号", [relation(1, 2, "cited_by")], "[1] 重复条目 · 题录\n索引元数据"));
+    await window.KagentChat.selectSession(1, 1);
+    const initial = rows();
+    verify(initial[0]);
+    verify(initial[1]);
+    check([initial[2], initial[3]].every(row => !row.querySelector(".citation-relation") &&
+      row.querySelector(".answer-sources").textContent.includes(literal)),
+      "legacy answers and ambiguous source numbers keep their readable bibliography");
+    await window.KagentChat.selectSession(null, 1);
+    check(rows().length === 0, "a new session has no source targets from the previous conversation");
+    await window.KagentChat.selectSession(1, 2);
+    check(rows()[0] !== initial[0], "restore the saved receipt with new DOM targets");
+    verify(rows()[1]);
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSidebar() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const select = selector => document.querySelector(selector);
@@ -2513,3 +2578,5 @@ test("narrow console keeps equal terminal columns and the Agent composer accessi
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
+test("bibliography traces host-recorded citation relations inside each research answer", () =>
+  runConsoleRegression("720,800", checkSourceRelations));

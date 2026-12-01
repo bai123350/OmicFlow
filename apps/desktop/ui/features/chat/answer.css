@@ -49,6 +49,7 @@
   text-underline-offset: .18em;
 }
 .answer-content .citation-jump { font-size: .86em; font-variant-numeric: tabular-nums; }
+.citation-relation .citation-jump { font-size: inherit; }
 .answer-content .citation-return { margin-top: .25em; font-size: .85rem; }
 .answer-sources li:focus {
   outline: 2px solid var(--accent);

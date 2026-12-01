@@ -44,7 +44,7 @@
     return {intro:lines.slice(0, heading >= 0 ? heading : 1), heading:lines[heading] || "文献题录", records, footer};
   }
 
-  function sourceSection(bib, link) {
+  function sourceSection(bib, link, relations) {
     const section = element("section", "answer-sources");
     const targets = new Map();
     section.append(element("h4", "", bib.heading));
@@ -69,14 +69,15 @@
     if (bib.footer.length) section.append(element("p", "answer-source-info", bib.footer.join("\n")));
     const back = element("button", "citation-return", "返回引用处");
     back.type = "button";
-    function citation(number) {
+    function citation(number, label, returnLabel = "返回引用处") {
       const item = targets.get(number);
       if (!item) return null;
-      const button = element("button", "citation-jump", "[" + number + "]");
+      const button = element("button", "citation-jump", label || "[" + number + "]");
       button.type = "button";
       button.title = "查看来源 " + number + " · " + item.querySelector(".citation-title").textContent;
-      button.setAttribute("aria-label", button.title);
+      button.setAttribute("aria-label", label ? label + " · " + button.title : button.title);
       button.onclick = () => {
+        back.textContent = returnLabel;
         item.append(back);
         back.onclick = () => {
           button.focus();
@@ -85,6 +86,22 @@
         item.focus();
       };
       return button;
+    }
+    // Only host-recorded edges may link bibliography items. Paper text remains literal.
+    const shown = new Set();
+    for (const edge of Array.isArray(relations) ? relations : []) {
+      const {seed, related, direction} = edge || {};
+      const item = targets.get(related);
+      if (!Number.isSafeInteger(seed) || !Number.isSafeInteger(related) || seed <= 0 || related <= 0 ||
+          seed === related || !item || !targets.get(seed)) continue;
+      if (direction !== "references" && direction !== "cited_by") continue;
+      const key = `${seed}/${related}/${direction}`;
+      if (shown.has(key)) continue;
+      shown.add(key);
+      const label = direction === "references" ? `来源 [${seed}] 的参考文献` : `引用了来源 [${seed}]`;
+      const path = element("div", "answer-source-info citation-relation", "OpenAlex 发现途径 · ");
+      path.append(citation(seed, label, `返回来源 [${related}]`));
+      item.append(path);
     }
     return {section, citation};
   }
@@ -100,7 +117,8 @@
     notice.setAttribute("role", "alert");
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
-    const sources = bib && sourceSection(bib, link);
+    const sources = bib && sourceSection(bib, link,
+      turn.action === "research" ? turn.research_tool?.source_relations : null);
     const prose = element("div", "answer-prose");
     const status = turn.research_tool?.status;
     if (status === "no_results") prose.classList.add("research-answer-empty");
