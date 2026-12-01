@@ -6,12 +6,13 @@ use crate::{
 };
 use kagent_core::{
     agent::research_loop::{
-        cites_sources_in, run_research, AgentRun, Citation, Decision, DecisionError, Page, Phase,
-        ResearchTools,
+        run_research, AgentRun, Citation, DecisionError, DecisionReceipt, Page, Phase,
+        ResearchTools, SynthesisSource,
     },
     chat::ChatTurn,
 };
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::json;
 
 struct LiteratureReview<'a, 'b> {
     query: &'a str,
@@ -20,19 +21,42 @@ struct LiteratureReview<'a, 'b> {
     filters: LiteratureSettings,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+struct Observation<'a> {
+    #[serde(flatten)]
+    source: SynthesisSource,
+    title: &'a str,
+    details: &'a str,
+}
+
+fn excerpt(text: &str, characters: usize) -> &str {
+    match text.char_indices().nth(characters) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
 // Leave room in the model request for the instructions, query, filters and provider envelope.
 // The observations themselves are JSON inside a provider message string.
-fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Value> {
+fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Observation<'_>> {
     let mut remaining = models::MAX_REQUEST_BYTES - 6 * 1024;
     let mut sources = Vec::new();
     let count = max_sources.map_or(records.len(), |limit| limit as usize);
     for (index, source) in records.iter().enumerate().rev().take(count) {
-        let observation = json!({
-            "id": index + 1, "title": source.title.chars().take(180).collect::<String>(),
-            "details": source.details.chars().take(120).collect::<String>()
-        });
+        let title = excerpt(&source.title, 180);
+        let details = excerpt(&source.details, 120);
+        let observation = Observation {
+            source: SynthesisSource {
+                id: index + 1,
+                level: "题录".into(),
+                text_truncated: title.len() < source.title.len()
+                    || details.len() < source.details.len(),
+            },
+            title,
+            details,
+        };
         // Measure both layers of JSON escaping, including the array separator.
-        let size = json!(observation.to_string()).to_string().len() + 1;
+        let size = json!(json!(observation).to_string()).to_string().len() + 1;
         let Some(left) = remaining.checked_sub(size) else {
             break;
         };
@@ -61,11 +85,10 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         run: &AgentRun,
         records: &[Citation],
         has_more: bool,
-    ) -> Result<Decision, DecisionError> {
+    ) -> Result<DecisionReceipt, DecisionError> {
         // Transfer only public metadata from this run. Keep file paths, reports, memory,
         // and other projects' tool observations outside this model conversation.
         let observations = recent_sources(records, run.max_context_sources);
-        let first_visible = records.len() - observations.len() + 1;
         let context = json!({
             "iteration": run.iterations,
             "max_iterations": run.max_iterations,
@@ -80,15 +103,10 @@ impl ResearchTools for LiteratureReview<'_, '_> {
             self.progress(run, Phase::Thinking)
         })
         .await?;
-        if let Decision::Finish { summary } = &decision {
-            if first_visible > 1 && !cites_sources_in(summary, first_visible..=records.len()) {
-                return Err(DecisionError {
-                    attempted: true,
-                    message: "小结需要引用本轮模型上下文中可见的来源编号。".into(),
-                });
-            }
-        }
-        Ok(decision)
+        Ok(DecisionReceipt {
+            decision,
+            visible_sources: observations.into_iter().map(|row| row.source).collect(),
+        })
     }
 
     async fn fetch(&self, page: u32) -> Result<Page, String> {
@@ -163,15 +181,14 @@ mod tests {
                 doi_url: format!("https://doi.org/10.1234/{n}"),
             })
             .collect();
-        assert_eq!(recent_sources(&records[..3], None)[0]["id"], 1);
+        assert_eq!(recent_sources(&records[..3], None)[0].source.id, 1);
         let window = recent_sources(&records, None);
         assert!(window.len() >= 20 && window.len() < records.len());
         let first = records.len() - window.len() + 1;
         for (index, source) in window.iter().enumerate() {
-            assert_eq!(source["id"], first + index);
+            assert_eq!(source.source.id, first + index);
+            assert!(source.source.text_truncated);
         }
-        assert!(cites_sources_in("[150]", first..=150));
-        assert!(!cites_sources_in("[1]", first..=150));
         let wire_content = json!(json!({"sources":window}).to_string()).to_string();
         assert!(wire_content.len() < models::MAX_REQUEST_BYTES);
         assert_eq!(recent_sources(&records, Some(150)), window);
@@ -179,5 +196,28 @@ mod tests {
             recent_sources(&records, Some(2)),
             window[window.len() - 2..]
         );
+    }
+
+    #[test]
+    fn receipt_fields_match_the_outbound_metadata_and_actual_character_boundaries() {
+        let records: Vec<_> = [(180, 120), (181, 8), (10, 121)]
+            .into_iter()
+            .map(|(title, details)| Citation {
+                title: "题".repeat(title),
+                details: "Ⓠ".repeat(details),
+                doi_url: "https://doi.org/10.1234/metadata".into(),
+            })
+            .collect();
+        let scope = recent_sources(&records, None);
+        let sent = json!(scope);
+        for (index, source) in scope.iter().enumerate() {
+            assert_eq!(source.source.id, index + 1);
+            assert_eq!(source.source.text_truncated, index != 0);
+            assert_eq!(sent[index]["id"], source.source.id);
+            assert_eq!(sent[index]["level"], "题录");
+            assert_eq!(sent[index]["text_truncated"], source.source.text_truncated);
+        }
+        assert_eq!(sent[1]["title"].as_str().unwrap().chars().count(), 180);
+        assert_eq!(sent[2]["details"].as_str().unwrap().chars().count(), 120);
     }
 }

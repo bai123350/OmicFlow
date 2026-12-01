@@ -31,13 +31,14 @@ impl ResearchTools for Script {
         run: &AgentRun,
         records: &[Citation],
         has_more: bool,
-    ) -> Result<Decision, DecisionError> {
+    ) -> Result<DecisionReceipt, DecisionError> {
         self.progress(run, Phase::Thinking);
         self.observations
             .lock()
             .unwrap()
             .push((run.iterations, records.len(), has_more));
-        self.decisions
+        let decision = self
+            .decisions
             .lock()
             .unwrap()
             .pop_front()
@@ -45,7 +46,20 @@ impl ResearchTools for Script {
             .map_err(|message| DecisionError {
                 attempted: true,
                 message,
-            })
+            })?;
+        let visible = run
+            .max_context_sources
+            .map_or(records.len(), |max| max as usize);
+        Ok(DecisionReceipt {
+            decision,
+            visible_sources: (records.len().saturating_sub(visible)..records.len())
+                .map(|index| SynthesisSource {
+                    id: index + 1,
+                    level: "题录".into(),
+                    text_truncated: false,
+                })
+                .collect(),
+        })
     }
     async fn fetch(&self, page: u32) -> Result<Page, String> {
         self.fetches.lock().unwrap().push(page);
@@ -169,9 +183,44 @@ async fn page_budget_allows_a_final_summary_and_retains_all_doi_in_the_receipt()
         ["https://doi.org/10.1234/4", "https://doi.org/10.1234/9"]
     );
     assert!(result.answer.contains("[1] 题名 4") && result.answer.contains("[2] 题名 9"));
+    assert_eq!(
+        result.research_tool.unwrap().synthesis_sources,
+        Some(vec![SynthesisSource {
+            id: 2,
+            level: "题录".into(),
+            text_truncated: false
+        }])
+    );
     let saved = serde_json::to_value(result.run).unwrap();
     assert_eq!(saved["max_search_pages"], 1);
     assert_eq!(saved["max_context_sources"], 1);
+}
+
+#[tokio::test]
+async fn a_collected_source_outside_the_final_window_cannot_validate_the_summary() {
+    let tools = script(
+        vec![
+            Ok(Decision::ReadNext {}),
+            Ok(Decision::Finish {
+                summary: "这条结论来自 [1]。".into(),
+            }),
+        ],
+        vec![page(&[4, 9], false)],
+    );
+    let result = run_research(
+        &tools,
+        AgentSettings {
+            max_context_sources: Some(1),
+            ..iterations(2)
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.run.stop_reason, StopReason::ModelError);
+    assert!(!result.answer.contains("这条结论"));
+    assert_eq!(result.source_urls.len(), 2);
+    assert!(result.research_tool.unwrap().synthesis_sources.is_none());
 }
 
 #[tokio::test]
@@ -285,6 +334,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
         result.research_tool.as_ref().map(|tool| tool.status),
         Some(ResearchToolStatus::Succeeded)
     );
+    assert!(result.research_tool.unwrap().synthesis_sources.is_none());
     for (next, pages, reason, iterations, calls, status) in [
         (
             vec![Ok(Decision::ReadNext {})],

@@ -140,7 +140,11 @@
     notice.setAttribute("role", "alert");
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
-    const sources = bib && sourceSection(bib, link, turn.action === "research" ? turn.research_tool : null);
+    let activity = turn.action === "research" ? turn.research_tool : null;
+    if (turn.action === "literature_search" && turn.mode === "model" && bib?.heading === "Crossref 书目来源") {
+      activity = {synthesis_sources:turn.research_tool?.synthesis_sources};
+    }
+    const sources = bib && sourceSection(bib, link, activity);
     const prose = element("div", "answer-prose");
     const status = turn.research_tool?.status;
     if (status === "no_results") prose.classList.add("research-answer-empty");

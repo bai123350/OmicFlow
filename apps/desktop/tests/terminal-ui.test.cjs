@@ -1456,6 +1456,52 @@ async function checkSynthesisMaterials() {
   }
 }
 
+async function checkCrossrefSynthesisMaterials() {
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const urls = [1, 2, 3].map(id => "https://doi.org/10.1234/paper-" + id);
+  const records = urls.map((url, i) => `第 ${i + 1} 项研究\n作者与年份\nDOI：${url}`);
+  const review = {
+    action:"literature_search", user:"调研文献：图像分类", mode:"model", evidence:[], source_urls:urls,
+    answer:["本次综述依据 [2]。", "Crossref 书目来源", ...records.map((r,i) => `[${i + 1}] ${r}`)].join("\n\n"),
+    research_tool:{label:"Crossref", status:"succeeded", synthesis_sources:[
+      {id:2, level:"题录", text_truncated:true}, {id:3, level:"题录", text_truncated:false},
+    ]},
+  };
+  const direct = {...review, user:"检索文献：图像分类", mode:"local",
+    answer:["Crossref 书目检索 · 3 条结果", ...records.map((r,i) => `${i + 1}. ${r}`)].join("\n\n")};
+  const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  function verify(row) {
+    const sources = row.querySelector(".answer-sources");
+    const items = sources.querySelectorAll("li");
+    check(sources.querySelector(".synthesis-summary")?.textContent.includes("3 条来源，其中 2 条") &&
+      [...items].map(n => n.querySelector(".synthesis-material")?.textContent).join("|") === "仅收录|送入综述 · 题录（已截短）|送入综述 · 题录",
+      "a Crossref review shows the bounded final input and distinguishes a shortened citation from a complete one");
+    const jump = row.querySelector(".answer-prose .citation-jump");
+    jump.click();
+    check(document.activeElement === items[1] && items[1].querySelector(".doi-source")?.textContent.includes("paper-2"),
+      "the citation focuses the correct Crossref entry and retains its own verified DOI link");
+    items[1].querySelector(".citation-return").click();
+    check(document.activeElement === jump, "return to the original inline citation");
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    window.turns.push(review, {...review, research_tool:{label:"Crossref", status:"succeeded"}},
+      {...direct, research_tool:null}, direct, {...review, mode:"local"});
+    await window.KagentChat.selectSession(1, 1);
+    verify(rows()[0]);
+    check(rows().slice(1).every(row => row.querySelectorAll(".answer-sources li").length === 3 &&
+      !row.querySelector(".synthesis-summary, .synthesis-material")),
+      "direct listings, historical reviews and local receipts present their original sources without model evidence labels");
+    await window.KagentChat.selectSession(null, 1);
+    await window.KagentChat.selectSession(1, 2);
+    verify(rows()[0]);
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSidebar() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const select = selector => document.querySelector(selector);
@@ -2638,3 +2684,5 @@ test("bibliography traces host-recorded citation relations inside each research 
   runConsoleRegression("720,800", checkSourceRelations));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
   runConsoleRegression("580,720", checkSynthesisMaterials));
+test("explicit Crossref reviews mark the scoped bibliography separately from simple searches", () =>
+  runConsoleRegression("580,720", checkCrossrefSynthesisMaterials));

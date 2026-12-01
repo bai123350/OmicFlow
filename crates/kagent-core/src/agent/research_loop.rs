@@ -99,6 +99,12 @@ pub enum Decision {
     Finish { summary: String },
 }
 
+/// The host pairs the model's reply with the bibliography it sent for that decision.
+pub struct DecisionReceipt {
+    pub decision: Decision,
+    pub visible_sources: Vec<SynthesisSource>,
+}
+
 pub struct DecisionError {
     pub attempted: bool,
     pub message: String,
@@ -162,7 +168,7 @@ pub trait ResearchTools: Sync {
         run: &AgentRun,
         records: &[Citation],
         has_more: bool,
-    ) -> impl Future<Output = Result<Decision, DecisionError>> + Send;
+    ) -> impl Future<Output = Result<DecisionReceipt, DecisionError>> + Send;
     fn fetch(&self, page: u32) -> impl Future<Output = Result<Page, String>> + Send;
 }
 
@@ -216,6 +222,7 @@ pub async fn run_research(
     let mut seen_dois = HashSet::new();
     let mut has_more = true;
     let mut tool_status = None;
+    let mut synthesis_sources = None;
     let (reason, message) = loop {
         let page_limit_reached = run
             .max_search_pages
@@ -232,20 +239,30 @@ pub async fn run_research(
                 .decide(&run, &sources, has_more && !page_limit_reached)
                 .await
             {
-                Ok(Decision::ReadNext {}) => (),
-                Ok(Decision::Finish { summary }) => {
+                Ok(DecisionReceipt {
+                    decision: Decision::ReadNext {},
+                    ..
+                }) => (),
+                Ok(DecisionReceipt {
+                    decision: Decision::Finish { summary },
+                    visible_sources,
+                }) => {
                     if sources.is_empty() || summary.trim().is_empty() || summary.len() > 8192 {
                         break (
                             StopReason::ModelError,
                             "模型未基于已取得的书目提供有效总结。".into(),
                         );
                     }
-                    if !cites_sources_in(&summary, 1..=sources.len()) {
+                    if !cites_known_sources(&summary, |id| {
+                        (1..=sources.len()).contains(&id)
+                            && visible_sources.iter().any(|source| source.id == id)
+                    }) {
                         break (
                             StopReason::ModelError,
-                            "模型小结缺少有效来源引用，或引用了本次未取得的书目。".into(),
+                            "模型小结需要引用本轮模型上下文中可见的来源编号。".into(),
                         );
                     }
+                    synthesis_sources = Some(visible_sources);
                     break (
                         StopReason::Completed,
                         format!("基于书目元数据的调研小结\n{}", summary.trim()),
@@ -329,7 +346,7 @@ pub async fn run_research(
             label: tools.tool_label().into(),
             status,
             source_relations: Vec::new(),
-            synthesis_sources: None,
+            synthesis_sources,
         }),
     })
 }
