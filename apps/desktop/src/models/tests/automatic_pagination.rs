@@ -32,7 +32,7 @@ const READ_FOUR: &str = r#"{"action":"read_abstracts","source_ids":[4]}"#;
 fn serve_pages(
     listener: TcpListener,
     pages: Vec<(usize, usize, bool)>,
-    supplement: Option<Value>,
+    supplement: Option<(&str, Value)>,
     total: usize,
 ) {
     let rpc = |method: &str, result: Value, expected: Option<Value>| {
@@ -99,12 +99,12 @@ fn serve_pages(
             );
         }
     }
-    if let Some(result) = supplement {
+    if let Some((pmid, result)) = supplement {
         initialize();
         rpc(
             "tools/call",
             result,
-            Some(json!({"name":"get_article_metadata","arguments":{"pmids":["105"]}})),
+            Some(json!({"name":"get_article_metadata","arguments":{"pmids":[pmid]}})),
         );
     }
 }
@@ -139,7 +139,7 @@ async fn run_scenario(
         page_budget,
         expected_calls,
         expected_sources,
-        move |listener| serve_pages(listener, pages, supplement, total),
+        move |listener| serve_pages(listener, pages, supplement.map(|row| ("105", row)), total),
     )
     .await
 }

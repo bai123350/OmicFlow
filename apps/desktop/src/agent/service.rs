@@ -36,11 +36,29 @@ pub struct DesktopAgent<'a> {
 }
 
 mod automatic;
+mod numbered;
 mod papers;
 #[cfg(test)]
 mod tests;
 
 impl DesktopAgent<'_> {
+    pub(crate) async fn read_from_bibliography(
+        &self,
+        question: &str,
+        request_id: Option<&str>,
+        source: &str,
+    ) -> Result<ChatTurn, String> {
+        if !kagent_core::agent::valid_request_id(source) {
+            return Err("原文献书目编号无效。".into());
+        }
+        let request = request_id
+            .filter(|id| kagent_core::agent::valid_request_id(id) && *id != source)
+            .ok_or("读取摘要需要新的有效请求编号。")?;
+        numbered::try_read(self, question, Some(request), Some(source))
+            .await?
+            .ok_or_else(|| "请选择该书目的摘要阅读操作。".into())
+    }
+
     pub(crate) async fn continue_from_receipt(
         &self,
         question: &str,
@@ -83,6 +101,9 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
+        if let Some(turn) = numbered::try_read(self, question, request_id, None).await? {
+            return Ok(Some(turn));
+        }
         if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
             return Ok(Some(turn));
         }

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 mod citations;
 mod continuation;
-pub(super) use continuation::try_continue;
+pub(super) use continuation::{include_numbered_abstract, try_continue};
 mod coverage;
 mod retrieval;
 use continuation::{Checkpoint, Origin, SearchState};
@@ -717,6 +717,8 @@ pub(super) async fn execute(
             fetched.note = None;
             if fetched.research_tool.is_none() {
                 fetched.research_tool = call.as_ref().map(|call| ResearchToolActivity {
+                    pubmed_bibliography: None,
+                    pubmed_read: None,
                     label: call.label().into(),
                     status: ResearchToolStatus::Stopped,
                     source_relations: Vec::new(),
@@ -763,6 +765,11 @@ pub(super) async fn execute(
                 json!({"status":"exhausted","source":call.as_ref().map(Call::label)})
             }
         });
+    if let Some(tool) = state.collected.research_tool.as_mut() {
+        tool.pubmed_bibliography = state
+            .search
+            .pubmed_bibliography(agent.console.project, &state.collected.evidence);
+    }
     let turn = chat.record_paper_reading(
         id,
         binding,
@@ -823,6 +830,8 @@ mod tests {
         };
         let run = AgentRun::single_decision(AgentSettings::default());
         let tool = ResearchToolActivity {
+            pubmed_bibliography: None,
+            pubmed_read: None,
             label: "PubMed MCP".into(),
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),

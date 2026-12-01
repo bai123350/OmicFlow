@@ -5,6 +5,7 @@ mod planner;
 mod tests;
 pub mod trace;
 
+use crate::agent::research_loop::{PubmedBibliography, ResearchToolActivity};
 use crate::monitor::{Availability, HostStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -107,6 +108,8 @@ pub struct ChatTurn {
 #[serde(default)]
 pub struct Conversation {
     turns: Vec<ChatTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reading_bibliography: Option<ReadingBibliography>,
     focus: Option<String>,
     metric: Option<Metric>,
     // Keep the most recent local receipt or remote request ID addressable after
@@ -120,6 +123,12 @@ pub struct Conversation {
     paper_source: Option<PaperSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     literature_cursor: Option<LiteratureCursor>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ReadingBibliography {
+    request_id: String,
+    bibliography: PubmedBibliography,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -241,8 +250,42 @@ impl Conversation {
     }
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
+        if let Some(read) = turn
+            .research_tool
+            .as_ref()
+            .and_then(|tool| tool.pubmed_read.as_ref())
+        {
+            let origin = &read.bibliography_request_id;
+            let retained = self.reading_bibliography.as_ref().is_some_and(|saved| {
+                &saved.request_id == origin
+                    && saved.bibliography.pmid(read.source_id) == Some(read.pmid.as_str())
+            });
+            if !retained {
+                self.reading_bibliography = self
+                    .pubmed_bibliography(origin)
+                    .filter(|bib| bib.pmid(read.source_id) == Some(read.pmid.as_str()))
+                    .map(|bib| ReadingBibliography {
+                        request_id: origin.clone(),
+                        bibliography: bib.clone(),
+                    });
+            }
+        } else {
+            self.reading_bibliography = None;
+        }
+        // A numbered read still belongs to its bibliography. Reading an older
+        // receipt must never attach the newer search's cursor to that receipt.
+        if !self
+            .reading_bibliography
+            .as_ref()
+            .zip(self.literature_cursor.as_ref())
+            .is_some_and(|(origin, cursor)| {
+                origin.request_id == cursor.request_id
+                    && origin.bibliography.project == cursor.project
+            })
+        {
+            self.literature_cursor = None;
+        }
         self.paper_source = None;
-        self.literature_cursor = None;
         self.turns.push(turn.clone());
         self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
         self.review_bindings.retain(|id, _| {
@@ -255,6 +298,42 @@ impl Conversation {
     }
     pub fn history(&self) -> &[ChatTurn] {
         &self.turns
+    }
+
+    /// A saved bibliography in this conversation, or the one still in use
+    /// by consecutive abstract reads after its original turn rolled out.
+    pub fn pubmed_bibliography(&self, request_id: &str) -> Option<&PubmedBibliography> {
+        self.turns
+            .iter()
+            .rev()
+            .find(|turn| {
+                turn.action == Action::Research
+                    && turn.mode != "replay"
+                    && turn.request_id.as_deref() == Some(request_id)
+            })
+            .and_then(|turn| turn.research_tool.as_ref()?.pubmed_bibliography.as_ref())
+            .or_else(|| {
+                self.reading_bibliography
+                    .as_ref()
+                    .filter(|saved| saved.request_id == request_id)
+                    .map(|saved| &saved.bibliography)
+            })
+    }
+
+    /// The receipt supplying citation numbers to an implicit follow-up.
+    pub fn current_pubmed_bibliography_id(&self) -> Option<&str> {
+        let turn = self.turns.last()?;
+        let tool = turn.research_tool.as_ref()?;
+        if turn.action != Action::Research || turn.mode == "replay" {
+            return None;
+        }
+        if tool.pubmed_bibliography.is_some() {
+            return turn.request_id.as_deref();
+        }
+        let read = tool.pubmed_read.as_ref()?;
+        self.pubmed_bibliography(&read.bibliography_request_id)
+            .filter(|bib| bib.pmid(read.source_id) == Some(read.pmid.as_str()))?;
+        Some(&read.bibliography_request_id)
     }
 
     pub fn attach_execution_trace(&mut self, trace: trace::ExecutionTrace) {
@@ -308,7 +387,10 @@ impl Conversation {
         request_id: &str,
         payload: Value,
     ) {
-        if self.last_literature_request() == Some(request_id) {
+        if self.last_literature_request() == Some(request_id)
+            || (self.current_pubmed_bibliography_id() == Some(request_id)
+                && self.literature_cursor(project).is_some())
+        {
             self.literature_cursor = Some(LiteratureCursor {
                 project: project.map(str::to_owned),
                 request_id: request_id.to_owned(),
@@ -320,7 +402,8 @@ impl Conversation {
     pub fn literature_cursor(&self, project: Option<&str>) -> Option<&Value> {
         let cursor = self.literature_cursor.as_ref()?;
         (cursor.project.as_deref() == project
-            && self.last_literature_request() == Some(cursor.request_id.as_str()))
+            && (self.last_literature_request() == Some(cursor.request_id.as_str())
+                || self.current_pubmed_bibliography_id() == Some(cursor.request_id.as_str())))
         .then_some(&cursor.payload)
     }
 
@@ -410,21 +493,32 @@ impl Conversation {
         question: &str,
         answer: String,
     ) -> ChatTurn {
-        let Some((id, binding)) = request else {
-            return self.record_research(question, answer);
-        };
-        self.review_bindings.insert(id.to_owned(), binding);
+        self.record_pubmed_result(request, question, answer, Vec::new(), None)
+    }
+
+    pub fn record_pubmed_result(
+        &mut self,
+        request: Option<(&str, String)>,
+        question: &str,
+        answer: String,
+        source_urls: Vec<String>,
+        research_tool: Option<ResearchToolActivity>,
+    ) -> ChatTurn {
+        let request_id = request.map(|(id, binding)| {
+            self.review_bindings.insert(id.to_owned(), binding);
+            id.to_owned()
+        });
         self.remember(ChatTurn {
-            request_id: Some(id.to_owned()),
+            request_id,
             action: Action::Research,
             user: question.to_owned(),
             answer,
             mode: "local".into(),
-            source_urls: Vec::new(),
+            source_urls,
             evidence: Vec::new(),
             agent_run: None,
             execution_trace: None,
-            research_tool: None,
+            research_tool,
         })
     }
 

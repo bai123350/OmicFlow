@@ -1,5 +1,5 @@
 use super::{json, literature::OPENALEX, record, Record, LIMIT};
-use crate::research::{doi, pubmed};
+use crate::research::{doi, pubmed::id_from_url as pmid};
 use kagent_core::agent::research_loop::RelationDirection;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -81,12 +81,6 @@ fn openalex_id(url: &str, prefix: char) -> Option<&str> {
     let id = url.strip_prefix("https://openalex.org/")?;
     let n = id.strip_prefix(prefix)?;
     ((1..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
-}
-
-fn pmid(url: &str) -> Option<&str> {
-    let id = url.strip_prefix("https://pubmed.ncbi.nlm.nih.gov/")?;
-    let id = id.strip_suffix('/').unwrap_or(id);
-    pubmed::valid_pmid(id).then_some(id)
 }
 
 fn doi_path(url: &str) -> Option<&str> {

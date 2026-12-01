@@ -25,6 +25,44 @@ pub(in crate::agent::service) struct Checkpoint {
     pub(super) state: SearchState,
 }
 
+/// Enrich the same source in the resumable search before the read is saved.
+/// Recheck the checkpoint's own IDs so malformed state cannot misattribute an abstract.
+pub(in crate::agent::service) fn include_numbered_abstract(
+    payload: &Value,
+    project: Option<&str>,
+    number: usize,
+    article: &pubmed::Evidence,
+) -> Result<Value, String> {
+    let mut checkpoint = Checkpoint::deserialize(payload)
+        .map_err(|_| "无法读取保存的文献检索位置，请重新发送原检索主题。")?;
+    let state = &mut checkpoint.state;
+    let mapping = state
+        .search
+        .pubmed_bibliography(project, &state.collected.evidence);
+    if mapping.as_ref().and_then(|bib| bib.pmid(number)) != Some(article.id.as_str()) {
+        return Err("保存的检索与当前文献编号不一致，请重新查询。".into());
+    }
+    let row = &mut state.collected.evidence[number - 1];
+    row.level = if article.text.is_some() {
+        "摘要"
+    } else {
+        "题录（未收录摘要）"
+    }
+    .into();
+    row.text.clone_from(&article.text);
+    for url in article.source_urls() {
+        if !row.urls.contains(&url) {
+            row.urls.push(url);
+        }
+    }
+    state.search.abstracts_attempted.insert(number);
+    if article.text.is_some() {
+        state.collected.kept_sources.retain(|&id| id != number);
+        state.collected.kept_sources.insert(0, number);
+    }
+    Ok(json!({"status":"ready","origin":checkpoint.origin,"state":checkpoint.state}))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Saved {
@@ -213,7 +251,9 @@ pub(in crate::agent::service) async fn try_continue(
                 && turn.answer.starts_with("PubMed 文献检索"))
             || (turn.action == Action::Research
                 && turn.research_tool.as_ref().is_some_and(|tool| {
-                    tool.label == "PubMed MCP · 查题录"
+                    tool.pubmed_read.is_some()
+                        || tool.pubmed_bibliography.is_some()
+                        || tool.label == "PubMed MCP · 查题录"
                         || sources::all().any(|s| s.title == tool.label)
                 }))
     });

@@ -148,6 +148,8 @@ impl Retrieved {
         let label = call.label();
         self.research_tool
             .get_or_insert_with(|| ResearchToolActivity {
+                pubmed_bibliography: None,
+                pubmed_read: None,
                 label: label.into(),
                 status: ResearchToolStatus::Succeeded,
                 source_relations: Vec::new(),

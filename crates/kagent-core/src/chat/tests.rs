@@ -39,6 +39,78 @@ fn generic_continuation_displays_the_models_clarifying_question() {
 }
 
 #[test]
+fn numbered_abstract_reads_retain_their_bibliography_until_the_topic_changes() {
+    use crate::agent::research_loop::{PubmedRead, PubmedSource, ResearchToolStatus};
+    let source = |id, pmid: &str| PubmedSource {
+        id,
+        pmid: pmid.into(),
+    };
+    let mapping = PubmedBibliography::new(
+        Some("project-a"),
+        vec![
+            source(1, "100"),
+            source(1, "100"),
+            source(2, "200"),
+            source(2, "201"),
+            source(3, "300"),
+            source(4, "300"),
+            source(5, "invalid"),
+            source(6, "600"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(mapping.sources, [source(1, "100"), source(6, "600")]);
+    let mut chat = Conversation::default();
+    let mut tool = ResearchToolActivity {
+        label: "PubMed".into(),
+        status: ResearchToolStatus::Succeeded,
+        pubmed_bibliography: Some(mapping.clone()),
+        pubmed_read: None,
+        can_continue: false,
+        continuation_project: None,
+        source_relations: vec![],
+        synthesis_sources: None,
+    };
+    chat.record_pubmed_result(
+        Some(("origin", "binding".into())),
+        "查文献",
+        "书目".into(),
+        Vec::new(),
+        Some(tool.clone()),
+    );
+    tool.pubmed_bibliography = None;
+    tool.pubmed_read = Some(PubmedRead {
+        bibliography_request_id: "origin".into(),
+        source_id: 6,
+        pmid: "600".into(),
+    });
+    for index in 0..=HISTORY {
+        chat.record_pubmed_result(
+            Some((&format!("read-{index}"), "binding".into())),
+            "读摘要",
+            "摘要".into(),
+            Vec::new(),
+            Some(tool.clone()),
+        );
+    }
+    assert!(!chat
+        .history()
+        .iter()
+        .any(|t| t.request_id.as_deref() == Some("origin")));
+    let mut reopened: Conversation =
+        serde_json::from_value(serde_json::to_value(&chat).unwrap()).unwrap();
+    assert_eq!(reopened.pubmed_bibliography("origin"), Some(&mapping));
+    assert!(reopened.pubmed_bibliography("unknown").is_none());
+    assert!(reopened
+        .pubmed_bibliography("origin")
+        .unwrap()
+        .pmid(2)
+        .is_none());
+    reopened.record_research("另一项工作", "结果".into());
+    assert!(reopened.pubmed_bibliography("origin").is_none());
+}
+
+#[test]
 fn historical_turns_without_tool_activity_keep_their_saved_agent_run() {
     let turn: ChatTurn = serde_json::from_value(json!({
         "action": "literature_search",

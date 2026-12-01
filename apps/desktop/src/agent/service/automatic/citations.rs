@@ -7,7 +7,9 @@ use crate::{
     },
     servers::local_console::Source,
 };
-use kagent_core::agent::research_loop::{AgentRun, Phase, RelationDirection, SourceRelation};
+use kagent_core::agent::research_loop::{
+    AgentRun, Phase, PubmedBibliography, PubmedSource, RelationDirection, SourceRelation,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +46,35 @@ pub(super) fn candidate_request_bytes(row: &Evidence, id: usize) -> usize {
 }
 
 impl LiteratureSearch {
+    pub(super) fn pubmed_bibliography(
+        &self,
+        project: Option<&str>,
+        evidence: &[Evidence],
+    ) -> Option<PubmedBibliography> {
+        let mut sources = Vec::new();
+        for (index, row) in evidence.iter().enumerate() {
+            if let Some(pmid) = &row.pmid {
+                sources.push(PubmedSource {
+                    id: index + 1,
+                    pmid: pmid.clone(),
+                });
+            }
+        }
+        // OpenAlex returns a verified PMID as an identity alias even when the
+        // display link is a DOI. Plain titles, prose and trace output are never consulted.
+        for (key, &id) in &self.identities {
+            if id > 0 && id <= evidence.len() {
+                if let Some(pmid) = crate::research::pubmed::id_from_url(key) {
+                    sources.push(PubmedSource {
+                        id,
+                        pmid: pmid.into(),
+                    });
+                }
+            }
+        }
+        PubmedBibliography::new(project, sources)
+    }
+
     pub(super) fn valid_for(&self, count: usize) -> bool {
         self.identities
             .values()
@@ -357,14 +388,22 @@ mod tests {
                 detail: None,
             };
             let ids = if graph_first {
-                let first = search.add_linked(&mut evidence, linked, None, 5);
+                let first = search.add_linked(&mut evidence, linked, Some("123456".into()), 5);
                 (first, search.add(&mut evidence, keyword, [], 5))
             } else {
                 let first = search.add(&mut evidence, keyword, [], 5);
-                (first, search.add_linked(&mut evidence, linked, None, 5))
+                (
+                    first,
+                    search.add_linked(&mut evidence, linked, Some("123456".into()), 5),
+                )
             };
             assert_eq!(ids, (Some(1), Some(1)));
             assert_eq!(evidence.len(), 1);
+            let bibliography = search
+                .pubmed_bibliography(Some("project-a"), &evidence)
+                .unwrap();
+            assert_eq!(bibliography.pmid(1), Some("123456"));
+            assert_eq!(bibliography.project.as_deref(), Some("project-a"));
             assert_eq!(
                 evidence[0].title,
                 if graph_first {

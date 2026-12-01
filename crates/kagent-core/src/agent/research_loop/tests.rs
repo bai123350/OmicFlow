@@ -394,6 +394,8 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
         assert_eq!(
             result.research_tool,
             status.map(|status| ResearchToolActivity {
+                pubmed_bibliography: None,
+                pubmed_read: None,
                 label: "Test literature index".into(),
                 status,
                 source_relations: Vec::new(),

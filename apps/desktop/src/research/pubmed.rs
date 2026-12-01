@@ -57,12 +57,20 @@ impl Evidence {
         line
     }
 
-    fn display_abstract(&self) -> String {
+    pub(crate) fn display_abstract(&self, source: Option<usize>) -> String {
+        let origin = source.map(|n| format!(" · 来源 [{n}]")).unwrap_or_default();
         let text = self
             .text
             .as_deref()
             .unwrap_or("PubMed 未收录该文献的摘要。");
-        format!("PubMed 文献摘要\n{}\n\n{text}", self.display_citation())
+        format!(
+            "PubMed 文献摘要{origin}\n{}\n\n{text}",
+            self.display_citation()
+        )
+    }
+
+    pub(crate) fn source_urls(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once(self.url.clone()).chain(self.doi_url.iter().cloned())
     }
 }
 
@@ -106,18 +114,20 @@ fn connection() -> Result<(Client, String), String> {
     Ok((client, ENDPOINT.into()))
 }
 
-pub(super) fn valid_pmid(id: &str) -> bool {
-    (1..=9).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+pub(super) use kagent_core::agent::research_loop::valid_pmid;
+
+pub(crate) fn id_from_url(url: &str) -> Option<&str> {
+    let id = url.strip_prefix("https://pubmed.ncbi.nlm.nih.gov/")?;
+    let id = id.strip_suffix('/').unwrap_or(id);
+    valid_pmid(id).then_some(id)
 }
 
 pub(crate) async fn search(query: &Query<'_>) -> Result<SearchResult, String> {
     SearchPages::new(query.clone()).next(PAGE_SIZE).await
 }
 
-pub(crate) async fn abstract_by_pmid(pmid: &str) -> Result<String, String> {
-    Ok(abstract_article(pmid, MAX_EXPLICIT_ABSTRACT)
-        .await?
-        .display_abstract())
+pub(crate) async fn abstract_by_pmid(pmid: &str) -> Result<Evidence, String> {
+    abstract_article(pmid, MAX_EXPLICIT_ABSTRACT).await
 }
 
 pub(crate) async fn abstract_evidence(pmid: &str) -> Result<Evidence, String> {

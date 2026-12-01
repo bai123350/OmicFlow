@@ -1,5 +1,6 @@
 use super::*;
 mod fixed_page;
+mod numbered_abstracts;
 use crate::research::extensions::ExtensionPreferences;
 
 const FIRST: &str = "00000000-0000-4000-8000-000000000201";
@@ -11,6 +12,11 @@ struct Review {
     selection: ModelSelection,
     provider: TcpListener,
     connector: TcpListener,
+}
+
+enum Receipt<'a> {
+    Continue(&'a str),
+    Read(&'a str),
 }
 
 impl Review {
@@ -101,6 +107,17 @@ impl Review {
         project: Option<&str>,
         source: Option<&str>,
     ) -> Result<ChatTurn, String> {
+        self.dispatch(question, id, project, source.map(Receipt::Continue))
+            .await
+    }
+
+    async fn dispatch(
+        &self,
+        question: &str,
+        id: &str,
+        project: Option<&str>,
+        receipt: Option<Receipt<'_>>,
+    ) -> Result<ChatTurn, String> {
         let store = ChatStore::new(self.directory.path().into());
         let console = LocalConsole::default();
         let agent = DesktopAgent {
@@ -123,12 +140,13 @@ impl Review {
             FIXTURE_ENDPOINT.scope(
                 endpoint,
                 Recorder::new(console.clone(), project.map(str::to_owned), |_| {}).run(async {
-                    match source {
-                        None => respond(&agent, question, Some(id)).await,
-                        Some(source) => {
-                            agent
-                                .continue_from_receipt(question, Some(id), source)
-                                .await
+                    match receipt {
+                        None => Box::pin(respond(&agent, question, Some(id))).await,
+                        Some(Receipt::Continue(source)) => {
+                            Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
+                        }
+                        Some(Receipt::Read(source)) => {
+                            Box::pin(agent.read_from_bibliography(question, Some(id), source)).await
                         }
                     }
                 }),
@@ -282,7 +300,21 @@ async fn a_quick_pubmed_receipt_without_a_cursor_gets_a_research_specific_reply(
     let quick = review.send("PubMed检索：肝癌", FIRST, None).await.unwrap();
     page.join().unwrap();
     assert!(quick.answer.starts_with("PubMed 文献检索"));
-    assert!(quick.research_tool.is_none());
+    let activity = quick.research_tool.unwrap();
+    assert!(!activity.can_continue);
+    let bibliography = activity.pubmed_bibliography.unwrap();
+    assert_eq!(bibliography.project, None);
+    assert_eq!(bibliography.pmid(4), Some("104"));
+    let page = review.page(0, 5, 10);
+    let quick = review.send("PubMed检索：肝癌", "", None).await.unwrap();
+    page.join().unwrap();
+    let generated = quick.request_id.as_deref().unwrap();
+    assert!(kagent_core::agent::valid_request_id(generated));
+    let (_, reopened) = ChatStore::new(review.directory.path().into())
+        .load()
+        .await
+        .unwrap();
+    assert_eq!(reopened.pubmed_bibliography(generated), Some(&bibliography));
     let turn = review.send("继续", NEXT_TURN, None).await.unwrap();
     assert!(turn.answer.contains("文献") && turn.answer.contains("分页"));
     assert_no_calls(&review.connector);

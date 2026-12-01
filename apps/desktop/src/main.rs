@@ -179,6 +179,7 @@ async fn chat_send(
     question: String,
     request_id: Option<String>,
     continue_from: Option<String>,
+    read_from: Option<String>,
     model_selection: Option<ModelSelection>,
     project_path: Option<String>,
     session_id: Option<i64>,
@@ -244,12 +245,19 @@ async fn chat_send(
     );
     let result = recorder
         .run(async {
-            if let Some(source) = continue_from.as_deref() {
-                agent
-                    .continue_from_receipt(&question, request_id.as_deref(), source)
-                    .await
-            } else {
-                respond(&agent, &question, request_id.as_deref()).await
+            match (continue_from.as_deref(), read_from.as_deref()) {
+                (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
+                (Some(source), None) => {
+                    agent
+                        .continue_from_receipt(&question, request_id.as_deref(), source)
+                        .await
+                }
+                (None, Some(source)) => {
+                    agent
+                        .read_from_bibliography(&question, request_id.as_deref(), source)
+                        .await
+                }
+                (None, None) => respond(&agent, &question, request_id.as_deref()).await,
             }
         })
         .await;

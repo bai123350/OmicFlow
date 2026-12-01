@@ -12,7 +12,10 @@ use crate::{
 use kagent_core::{
     agent::{
         research::{self, PaperCommand},
-        research_loop::{AgentRun, Phase, ResearchOutcome},
+        research_loop::{
+            AgentRun, Phase, PubmedBibliography, PubmedSource, ResearchOutcome,
+            ResearchToolActivity, ResearchToolStatus,
+        },
     },
     chat::{ChatTurn, Conversation},
 };
@@ -101,7 +104,28 @@ pub(super) async fn handle(
                 async {
                     let query = query?;
                     let result = pubmed::search(&query).await?;
-                    Ok((result.display(&query), result.articles.is_empty()))
+                    let text = result.display(&query);
+                    let no_matches = result.articles.is_empty();
+                    let source_urls = result
+                        .articles
+                        .iter()
+                        .flat_map(pubmed::Evidence::source_urls)
+                        .collect();
+                    let sources = result
+                        .articles
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, article)| PubmedSource {
+                            id: index + 1,
+                            pmid: article.id,
+                        })
+                        .collect();
+                    Ok(PubmedResult {
+                        text,
+                        no_matches,
+                        sources,
+                        source_urls,
+                    })
                 },
             )
             .await
@@ -114,9 +138,13 @@ pub(super) async fn handle(
                 "PubMed · 读取摘要",
                 &format!("PMID · {pmid}"),
                 async {
-                    pubmed::abstract_by_pmid(pmid)
-                        .await
-                        .map(|text| (text, false))
+                    let article = pubmed::abstract_by_pmid(pmid).await?;
+                    Ok(PubmedResult {
+                        text: article.display_abstract(None),
+                        no_matches: article.text.is_none(),
+                        sources: Vec::new(),
+                        source_urls: article.source_urls().collect(),
+                    })
                 },
             )
             .await
@@ -256,13 +284,20 @@ pub(super) async fn read(
     Ok(turn)
 }
 
+struct PubmedResult {
+    text: String,
+    no_matches: bool,
+    sources: Vec<PubmedSource>,
+    source_urls: Vec<String>,
+}
+
 async fn fetch_pubmed(
     agent: &DesktopAgent<'_>,
     question: &str,
     request_id: Option<&str>,
     label: &str,
     input: &str,
-    fetch: impl std::future::Future<Output = Result<(String, bool), String>>,
+    fetch: impl std::future::Future<Output = Result<PubmedResult, String>>,
 ) -> Result<ChatTurn, String> {
     if !ExtensionPreferences::load(agent.store)
         .await?
@@ -284,21 +319,40 @@ async fn fetch_pubmed(
     if !input.chars().any(char::is_control) {
         op.append(input);
     }
-    let answer = match fetch.await {
-        Ok((text, no_matches)) => {
-            if no_matches {
-                op.no_results(&text);
+    let result = match fetch.await {
+        Ok(result) => {
+            if result.no_matches {
+                op.no_results(&result.text);
             } else {
-                op.finish(Ok(&text));
+                op.finish(Ok(&result.text));
             }
-            text
+            result
         }
         Err(error) => {
             op.finish(Err(&error));
             return Err(error);
         }
     };
-    let turn = chat.record_pubmed(receipt, question, answer);
+    let bibliography = PubmedBibliography::new(agent.console.project, result.sources);
+    let generated =
+        (receipt.is_none() && bibliography.is_some()).then(|| uuid::Uuid::new_v4().to_string());
+    let receipt = receipt.or_else(|| {
+        generated
+            .as_deref()
+            .map(|id| (id, json!(["pubmed", agent.console.project]).to_string()))
+    });
+    let activity = bibliography.map(|bib| ResearchToolActivity {
+        label: label.into(),
+        status: ResearchToolStatus::Succeeded,
+        pubmed_bibliography: Some(bib),
+        pubmed_read: None,
+        can_continue: false,
+        continuation_project: None,
+        source_relations: Vec::new(),
+        synthesis_sources: None,
+    });
+    let turn =
+        chat.record_pubmed_result(receipt, question, result.text, result.source_urls, activity);
     if turn.answer.starts_with("PubMed 文献摘要\n")
         && !turn.answer.ends_with("PubMed 未收录该文献的摘要。")
     {

@@ -1,0 +1,230 @@
+use super::*;
+use kagent_core::agent::research_loop::ResearchToolStatus;
+
+const FOURTH: &str = "读第4篇的摘要";
+const SECOND: &str = "读第2篇的摘要";
+const CONTINUE: &str = "00000000-0000-4000-8000-000000000204";
+
+impl Review {
+    fn metadata(&self, expected_pmid: &'static str, row: Value) -> thread::JoinHandle<()> {
+        let connector = self.connector.try_clone().unwrap();
+        let result = json!({"structuredContent":{"articles":[row]}});
+        thread::spawn(move || serve_pages(connector, vec![], Some((expected_pmid, result)), 0))
+    }
+
+    async fn read_from(
+        &self,
+        question: &str,
+        id: &str,
+        project: Option<&str>,
+        bibliography: &str,
+    ) -> Result<ChatTurn, String> {
+        self.dispatch(question, id, project, Some(Receipt::Read(bibliography)))
+            .await
+    }
+}
+
+fn article(id: &str, abstract_text: &str) -> Value {
+    json!({"identifiers":{"pmid":id}, "title":format!("Article {id}"), "abstract":abstract_text})
+}
+
+fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchToolStatus) {
+    let activity = turn.research_tool.as_ref().unwrap();
+    assert_eq!(activity.status, status);
+    let read = activity.pubmed_read.as_ref().unwrap();
+    assert_eq!(read.bibliography_request_id, FIRST);
+    assert_eq!(read.source_id, source_id);
+    assert_eq!(read.pmid, pmid);
+}
+
+#[tokio::test]
+async fn ordinal_reads_after_reopen_use_persisted_pmids_and_preserve_the_next_search_page() {
+    let review = Review::first_page(10).await;
+    let fourth = review.metadata(
+        "104",
+        article("104", "Fetched abstract of the fourth paper."),
+    );
+    let typed = review.send(FOURTH, NEXT_TURN, None).await.unwrap();
+    fourth.join().unwrap();
+    assert_read(&typed, 4, "104", ResearchToolStatus::Succeeded);
+    assert!(typed
+        .answer
+        .contains("Fetched abstract of the fourth paper."));
+    assert!(typed.answer.contains("来源 [4]"));
+    assert_no_calls(&review.provider);
+
+    // The latest turn is now an abstract. Its bibliography still resolves [2] after a restart.
+    let second = review.metadata(
+        "102",
+        article("102", "Fetched abstract of the second paper."),
+    );
+    let follow_up = review.send(SECOND, LAST, None).await.unwrap();
+    second.join().unwrap();
+    assert_read(&follow_up, 2, "102", ResearchToolStatus::Succeeded);
+    assert!(follow_up
+        .answer
+        .contains("Fetched abstract of the second paper."));
+    let replayed = review.send(FOURTH, NEXT_TURN, None).await.unwrap();
+    assert_eq!(replayed.answer, typed.answer);
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+
+    let model = review.model(vec![r#"{"answer":"追加的文献见 [10]。"}"#]);
+    let page = review.page(5, 5, 10);
+    let next = review.send("继续检索", CONTINUE, None).await.unwrap();
+    page.join().unwrap();
+    let contexts = model.join().unwrap();
+    assert_eq!(contexts.len(), 1);
+    let observations = contexts[0]["context"]["observations"].as_array().unwrap();
+    for (id, expected) in [
+        (2, "Fetched abstract of the second paper."),
+        (4, "Fetched abstract of the fourth paper."),
+    ] {
+        let source = observations.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(source["level"], "摘要");
+        assert_eq!(source["text"], expected);
+    }
+    assert_eq!(next.source_urls.len(), 10);
+    assert!(next.answer.contains("[10] Article 110"));
+}
+
+#[tokio::test]
+async fn button_replay_reopens_its_source_and_validates_both_request_ids() {
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let second = review.metadata("102", article("102", "Original second abstract."));
+    let clicked = review
+        .read_from(SECOND, NEXT_TURN, None, FIRST)
+        .await
+        .unwrap();
+    second.join().unwrap();
+    assert_read(&clicked, 2, "102", ResearchToolStatus::Succeeded);
+    let fourth = review.metadata("104", article("104", "Subsequent fourth abstract."));
+    review.send(FOURTH, LAST, None).await.unwrap();
+    fourth.join().unwrap();
+    ExtensionPreferences::set(&store, "pubmed", false)
+        .await
+        .unwrap();
+    let replay = review
+        .read_from(SECOND, NEXT_TURN, None, FIRST)
+        .await
+        .unwrap();
+    assert_eq!(replay.answer, clicked.answer);
+    assert_eq!(replay.request_id, clicked.request_id);
+    assert!(review
+        .read_from(SECOND, NEXT_TURN, None, LAST)
+        .await
+        .is_err());
+    assert!(review
+        .read_from(FOURTH, NEXT_TURN, None, FIRST)
+        .await
+        .is_err());
+    assert_eq!(store.load().await.unwrap().1.history().len(), 3);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn project_scope_and_the_pubmed_switch_apply_before_numbered_lookup() {
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let foreign = review
+        .read_from(FOURTH, NEXT_TURN, Some("another-project"), FIRST)
+        .await;
+    let message = foreign.map_or_else(|error| error, |turn| turn.answer);
+    assert!(
+        !message.contains("Article 104") && !message.contains("PMID 104"),
+        "{message}"
+    );
+    assert_eq!(store.load().await.unwrap().1.history().len(), 1);
+    ExtensionPreferences::set(&store, "pubmed", false)
+        .await
+        .unwrap();
+    let disabled = review.send(FOURTH, LAST, None).await;
+    let message = disabled.map_or_else(|error| error, |turn| turn.answer);
+    assert!(
+        message.contains("关闭") || message.contains("启用"),
+        "{message}"
+    );
+    assert!(store
+        .load()
+        .await
+        .unwrap()
+        .1
+        .literature_cursor(None)
+        .is_some());
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn wrong_pmid_is_never_shown_and_an_absent_abstract_is_reported_as_such() {
+    let review = Review::first_page(10).await;
+    let wrong = review.metadata("104", article("999", "Unrelated text from another paper."));
+    let result = review.send(FOURTH, NEXT_TURN, None).await;
+    wrong.join().unwrap();
+    let message = result.map_or_else(
+        |error| error,
+        |turn| {
+            assert_eq!(
+                turn.research_tool.unwrap().status,
+                ResearchToolStatus::Failed
+            );
+            turn.answer
+        },
+    );
+    assert!(!message.contains("Unrelated text") && !message.contains("Article 999"));
+    let retry = review.metadata(
+        "104",
+        article("104", "Correct fourth abstract after retry."),
+    );
+    let recovered = review.send(FOURTH, NEXT_TURN, None).await.unwrap();
+    retry.join().unwrap();
+    assert!(recovered
+        .answer
+        .contains("Correct fourth abstract after retry."));
+    let missing = review.metadata("102", article("102", "[Abstract not available]"));
+    let empty = review.read_from(SECOND, LAST, None, FIRST).await.unwrap();
+    missing.join().unwrap();
+    assert_read(&empty, 2, "102", ResearchToolStatus::NoResults);
+    assert!(empty.answer.contains("摘要") && !empty.answer.contains("Abstract not available"));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn selecting_an_older_bibliography_does_not_attach_the_newer_search_cursor() {
+    let review = Review::configured().await;
+    let quick = review.page(0, 5, 10);
+    review.send("PubMed检索：肝癌", FIRST, None).await.unwrap();
+    quick.join().unwrap();
+    let model = review.model(vec![SELECT, r#"{"answer":"检索结果见 [5]。"}"#]);
+    let page = review.page(0, 5, 10);
+    let newer = review
+        .send("请查5篇肝癌相关文献", NEXT_TURN, None)
+        .await
+        .unwrap();
+    model.join().unwrap();
+    page.join().unwrap();
+    assert!(newer.research_tool.unwrap().can_continue);
+    assert!(review
+        .read_from("读第 8 篇摘要", LAST, None, FIRST)
+        .await
+        .is_err());
+    let fourth = review.metadata(
+        "104",
+        article("104", "Abstract from the quick bibliography."),
+    );
+    let old = review.read_from(FOURTH, LAST, None, FIRST).await.unwrap();
+    fourth.join().unwrap();
+    assert_read(&old, 4, "104", ResearchToolStatus::Succeeded);
+    assert!(!old.research_tool.unwrap().can_continue);
+    let (_, chat) = ChatStore::new(review.directory.path().into())
+        .load()
+        .await
+        .unwrap();
+    assert_eq!(chat.current_pubmed_bibliography_id(), Some(FIRST));
+    assert!(chat.literature_cursor(None).is_none());
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}

@@ -220,7 +220,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         .await
         .unwrap();
     assert!(absent.text.is_none());
-    let result = absent.display_abstract();
+    let result = absent.display_abstract(None);
     assert!(result.contains("未收录") && !result.contains("wrong result"));
     let abstract_record = abstract_in(&mut session, "23", MAX_EVIDENCE_ABSTRACT)
         .await
@@ -345,7 +345,7 @@ async fn live_pubmed_search_and_abstract() {
         results.contains("Tracer-based characterization")
             && results.contains(&format!("PMID {id}"))
     );
-    let full = abstract_by_pmid(id).await.unwrap();
+    let full = abstract_by_pmid(id).await.unwrap().display_abstract(None);
     assert!(full.contains(&format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
     assert!(full.len() > 500 && !full.contains("未收录"));
 }

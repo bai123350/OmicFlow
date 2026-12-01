@@ -150,9 +150,76 @@ pub struct SynthesisSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PubmedSource {
+    pub id: usize,
+    pub pmid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PubmedBibliography {
+    pub project: Option<String>,
+    pub sources: Vec<PubmedSource>,
+}
+
+impl PubmedBibliography {
+    /// Build a one-to-one map from IDs actually supplied by literature adapters.
+    pub fn new(project: Option<&str>, mut sources: Vec<PubmedSource>) -> Option<Self> {
+        sources.retain(|s| s.id > 0 && valid_pmid(&s.pmid));
+        sources.sort_unstable_by(|a, b| (a.id, &a.pmid).cmp(&(b.id, &b.pmid)));
+        sources.dedup();
+        let mut seen = HashSet::new();
+        let mut ambiguous_ids = HashSet::new();
+        for pair in sources.windows(2) {
+            if pair[0].id == pair[1].id {
+                ambiguous_ids.insert(pair[0].id);
+            }
+        }
+        let mut ambiguous_pmids = HashSet::new();
+        for source in &sources {
+            if !seen.insert(&source.pmid) {
+                ambiguous_pmids.insert(source.pmid.clone());
+            }
+        }
+        sources.retain(|s| !ambiguous_ids.contains(&s.id) && !ambiguous_pmids.contains(&s.pmid));
+        (!sources.is_empty()).then(|| Self {
+            project: project.map(str::to_owned),
+            sources,
+        })
+    }
+
+    pub fn pmid(&self, id: usize) -> Option<&str> {
+        let mut entries = self.sources.iter().filter(|s| s.id == id);
+        let source = entries.next()?;
+        (id > 0
+            && valid_pmid(&source.pmid)
+            && entries.next().is_none()
+            && !self
+                .sources
+                .iter()
+                .any(|other| other.id != id && other.pmid == source.pmid))
+        .then_some(source.pmid.as_str())
+    }
+}
+
+pub fn valid_pmid(id: &str) -> bool {
+    (1..=9).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PubmedRead {
+    pub bibliography_request_id: String,
+    pub source_id: usize,
+    pub pmid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubmed_bibliography: Option<PubmedBibliography>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubmed_read: Option<PubmedRead>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_continue: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,6 +414,8 @@ pub async fn run_research(
         answer,
         source_urls: sources.into_iter().map(|item| item.doi_url).collect(),
         research_tool: tool_status.map(|status| ResearchToolActivity {
+            pubmed_bibliography: None,
+            pubmed_read: None,
             label: tools.tool_label().into(),
             status,
             source_relations: Vec::new(),
