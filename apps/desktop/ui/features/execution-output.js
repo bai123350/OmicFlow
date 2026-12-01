@@ -39,7 +39,7 @@
         fragment.append(mark("citation", citation[0]), line.slice(citation[0].length));
         return;
       }
-      if (/^(?:取得 \d+ 条资料|PubMed 文献检索 · 共 \d+ 条匹配，本次显示 \d+ 条)$/u.test(line)) {
+      if (/^(?:取得 \d+ 条资料|本批新增 \d+ 条，累计取得 \d+ 条(?:，检索共匹配 \d+ 条)?|PubMed 文献检索 · 共 \d+ 条匹配，本次显示 \d+ 条)$/u.test(line)) {
         fragment.append(mark(state === "no_results" ? "notice" : "count", line));
         return;
       }

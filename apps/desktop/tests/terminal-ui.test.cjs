@@ -740,7 +740,8 @@ async function checkProjectHome() {
   summary(pubmedEntry).click();
   check(!pubmedEntry.open && crossrefEntry.open && !pubmedEntry.innerText.includes("研究题名"),
     "collapsing one running tool keeps concurrent tool output visible");
-  const pubmedResult = pubmed.output + "\n共 1 条资料";
+  const coverage = "本批新增 2 条，累计取得 7 条，检索共匹配 28 条";
+  const pubmedResult = pubmed.output + "\n" + coverage;
   window.setLocalConsoleEntry(folder, {...pubmed, state:"succeeded", output:pubmedResult});
   window.setLocalConsoleEntry(folder, {...crossref, state:"failed", output:"请求超时"});
   await waitForTerminal(() => summary(operation(pubmed.id))?.textContent.includes("完成") &&
@@ -748,6 +749,8 @@ async function checkProjectHome() {
   check(operation(pubmed.id) === pubmedEntry && !pubmedEntry.open && crossrefEntry.open &&
     output(crossrefEntry).textContent === "请求超时" && output(crossrefEntry).getClientRects().length,
     "a poll preserves the chosen fold state and exposes failure output");
+  check(output(pubmedEntry).querySelector('[data-output-role="count"]')?.textContent === coverage,
+    "highlight new, collected and matching records within a folded search step");
   check(getComputedStyle(crossrefEntry.querySelector(".local-operation-state")).color !==
     getComputedStyle(pubmedEntry.querySelector(".local-operation-state")).color,
     "a terminal failure can be distinguished from a completed search by status text and color");
