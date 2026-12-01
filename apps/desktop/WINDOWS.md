@@ -1,4 +1,4 @@
-# OmicFlow 0.11.0 桌面版快速开始
+# OmicFlow 0.11.1 桌面版快速开始
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
@@ -14,7 +14,9 @@
 
 打开项目，在侧栏「MCP」选择 PubMed 检索或摘要，补全草稿后发送。可以用 `PubMed检索：forecasting accuracy` 查找最多五条记录，用 `PubMed摘要：33241247` 读取一篇的题名和摘要，点击 PMID 回到 PubMed 原始记录。部分记录没有摘要。联网访问 Anthropic 托管的 PubMed MCP 即可检索，无需配置模型或 NCBI 密钥。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed)
 
-选好模型后，可直接问「找几篇研究 sleep and memory 的论文，再按证据总结」。模型判断是否调用已启用的 MCP，并可选用「文献证据综述」。问「帮我设计 sleep and memory 的文献检索式」时，可单独启用「文献检索策略」。自动检索词从本轮问题提取，建议把希望使用的公开关键词直接写入问题。自动科研使用一轮选择和最多一轮组织回答。回执显示所用工具、技能和已取得来源。
+选好模型后，在对话框发送「帮我调研一下肝癌相关文献」。主题调研默认以 15 条去重题录为初筛目标。PubMed 每批最多返回 5 条，Agent 会按实际结果继续翻页。问「只用 PubMed 查 12 篇肝癌相关论文」可以指定数据库和篇数。如果数据库已经读完、达到设置的页数上限或你点击了停止，答复会显示已取得的数量和原因。展开「执行记录」可看每批返回的内容。有后续页时可以发送「继续检索」。
+
+需要对照数据库时，可问「分别从 PubMed 和 Crossref 检索肝癌相关论文」。每条文献旁标出实际返回它的数据库，相同论文沿用同一个编号。模型还可按需要启用「文献证据综述」或「文献检索策略」。
 
 在「设置 → 模型与服务」选好模型，在对话中说明想怎样读论文，另起一行粘贴摘要、方法段或结果段。也可以从侧栏点选技能。每次可提交最多 16 KiB 的 UTF-8 材料，长文可按章节分次发送。
 
@@ -37,7 +39,7 @@
 
 ## 默认科研 MCP
 
-「设置 → MCP」中的 12 个默认服务可以分别关闭。模型按资料类型或问题中点名的服务选择一个。服务收到的检索词取自本轮问题，每次最多返回五条公开记录。回复可从来源链接回到原记录。
+「设置 → MCP」中的 12 个默认服务可以分别关闭。模型根据资料类型和问题中点名的数据库选择服务。每批检索最多返回五条公开记录。回复中的来源链接可打开原记录。
 
 | 资料类型 | MCP 服务 |
 |---|---|
@@ -256,4 +258,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.0-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
