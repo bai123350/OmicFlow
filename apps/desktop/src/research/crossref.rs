@@ -15,11 +15,27 @@ pub(super) async fn search_page(
     settings: &LiteratureSettings,
     page: u32,
 ) -> Result<Page, String> {
+    search_window(query, settings, u64::from(page) * u64::from(settings.rows)).await
+}
+
+pub(super) async fn search_window(
+    query: &str,
+    settings: &LiteratureSettings,
+    offset: u64,
+) -> Result<Page, String> {
+    #[cfg(test)]
+    if let Ok(endpoint) = super::CROSSREF_ENDPOINT.try_with(Clone::clone) {
+        let client = client_builder()
+            .no_proxy()
+            .build()
+            .map_err(|_| "无法初始化 Crossref 连接")?;
+        return page_at(&client, &endpoint, query, settings, offset).await;
+    }
     let client = client_builder()
         .https_only(true)
         .build()
         .map_err(|_| "无法初始化 Crossref 连接")?;
-    page_at(&client, WORKS_URL, query, settings, page).await
+    page_at(&client, WORKS_URL, query, settings, offset).await
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
@@ -38,15 +54,15 @@ async fn page_at(
     endpoint: &str,
     query: &str,
     settings: &LiteratureSettings,
-    page: u32,
+    offset: u64,
 ) -> Result<Page, String> {
     let mut request = client.get(endpoint).query(&[
         ("query.bibliographic", query),
         ("rows", &settings.rows.to_string()),
         ("select", FIELDS),
     ]);
-    if page > 0 {
-        request = request.query(&[("offset", u64::from(page) * u64::from(settings.rows))]);
+    if offset > 0 {
+        request = request.query(&[("offset", offset)]);
     }
     if settings.sort == SortOrder::Newest {
         request = request.query(&[("sort", "published"), ("order", "desc")]);
@@ -99,7 +115,7 @@ async fn page_at(
     }
     let response: Value =
         serde_json::from_slice(&bytes).map_err(|_| "Crossref 未返回有效的书目数据")?;
-    parse_results(&response, settings.rows, page)
+    parse_results(&response, settings.rows, offset)
 }
 
 pub(super) fn format_search(page: &Page, settings: &LiteratureSettings) -> String {
@@ -192,7 +208,7 @@ fn citation_details(item: &Value) -> String {
     fields.join(" · ")
 }
 
-fn parse_results(response: &Value, rows: u8, page: u32) -> Result<Page, String> {
+fn parse_results(response: &Value, rows: u8, offset: u64) -> Result<Page, String> {
     if response["status"] != "ok" || response["message-type"] != "work-list" {
         return Err("Crossref 未返回有效的书目列表".into());
     }
@@ -217,13 +233,22 @@ fn parse_results(response: &Value, rows: u8, page: u32) -> Result<Page, String> 
             doi_url: url.to_string(),
         });
     }
-    let next_offset = (u64::from(page) + 1) * u64::from(rows);
+    // A nonempty raw window may contain invalid or duplicate records. An
+    // unexpectedly empty window with a larger reported total is skipped once
+    // per requested window, subject to the loop's consecutive-empty limit.
+    let advanced_by = if items.is_empty() {
+        u64::from(rows)
+    } else {
+        items.len().min(usize::from(rows)) as u64
+    };
+    let next_offset = offset.saturating_add(advanced_by);
     let has_more = response["message"]["total-results"]
         .as_u64()
         .map_or(items.len() >= usize::from(rows), |total| {
             next_offset < total
         });
     Ok(Page {
+        advanced_by,
         records,
         has_more,
         empty_result: items.is_empty(),
@@ -279,11 +304,11 @@ mod tests {
     #[test]
     fn sparse_offset_page_uses_authoritative_total_before_stopping() {
         let mut response = works(json!([{"DOI":"invalid","title":["Unusable record"]}]));
-        assert!(!parse_results(&response, 5, 1).unwrap().has_more);
+        assert!(!parse_results(&response, 5, 5).unwrap().has_more);
         response["message"]["total-results"] = json!(11);
-        let middle = parse_results(&response, 5, 1).unwrap();
+        let middle = parse_results(&response, 5, 5).unwrap();
         assert!(middle.has_more && middle.records.is_empty());
-        assert!(!parse_results(&response, 5, 2).unwrap().has_more);
+        assert!(!parse_results(&response, 5, 10).unwrap().has_more);
     }
 
     #[test]
@@ -439,9 +464,15 @@ mod tests {
         // Exercise multiplication and the end-of-page check beyond a 32-bit offset.
         body["message"]["total-results"] = json!(8_589_934_592_u64);
         let (endpoint, witness) = mock(200, body.to_string());
-        let page = page_at(&client, &endpoint, "a b", &settings, u32::MAX)
-            .await
-            .unwrap();
+        let page = page_at(
+            &client,
+            &endpoint,
+            "a b",
+            &settings,
+            u64::from(u32::MAX) * 2,
+        )
+        .await
+        .unwrap();
         assert!(!page.has_more);
         assert_eq!(page.records[0].title, "下一页");
         let request = witness.join().unwrap();

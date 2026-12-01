@@ -68,7 +68,7 @@ impl ResearchTools for Script {
                 .collect(),
         })
     }
-    async fn fetch(&self, page: u32) -> Result<Page, String> {
+    async fn fetch(&self, page: u32, _: u64, _: Option<usize>) -> Result<Page, String> {
         self.fetches.lock().unwrap().push(page);
         self.pages
             .lock()
@@ -80,6 +80,7 @@ impl ResearchTools for Script {
 
 fn page(ids: &[u32], has_more: bool) -> Result<Page, String> {
     Ok(Page {
+        advanced_by: ids.len() as u64,
         records: ids
             .iter()
             .map(|id| Citation {

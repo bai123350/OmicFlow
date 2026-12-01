@@ -1,20 +1,19 @@
 use crate::research::numbers::counts;
 pub(crate) use kagent_core::agent::research_loop::coverage::Coverage;
 
+pub(super) const FIRST_PAGE_CONTROLS: &[&str] = &[
+    "只查一页",
+    "只查第一页",
+    "只看第一页",
+    "只检索一页",
+    "仅看第一页",
+    "只取第一页",
+    "first page only",
+    "only the first page",
+];
 pub(crate) fn first_page_only(question: &str) -> bool {
     let text = question.to_lowercase();
-    [
-        "只查一页",
-        "只查第一页",
-        "只看第一页",
-        "只检索一页",
-        "仅看第一页",
-        "只取第一页",
-        "first page only",
-        "only the first page",
-    ]
-    .iter()
-    .any(|phrase| {
+    FIRST_PAGE_CONTROLS.iter().any(|phrase| {
         text.match_indices(phrase).any(|(start, _)| {
             let before = text[..start].trim_end();
             ![
@@ -315,7 +314,7 @@ fn ends_with(text: &str, markers: &[&str]) -> bool {
 
 // Return the unconsumed text so "五篇至十篇" and "5 papers or more"
 // can use the same quantity parser as "五至十篇" and "5 papers".
-fn paper_unit(s: &str) -> Option<&str> {
+pub(super) fn paper_unit(s: &str) -> Option<&str> {
     let mut s = s.trim_start();
     for unit in ["篇", "条文献", "条题录"] {
         if let Some(rest) = s.strip_prefix(unit) {

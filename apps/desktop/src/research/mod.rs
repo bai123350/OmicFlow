@@ -1,5 +1,9 @@
 pub(crate) mod coverage;
 mod crossref;
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CROSSREF_ENDPOINT: String;
+}
 pub(crate) mod doi;
 pub(crate) mod extensions;
 pub(crate) mod local;

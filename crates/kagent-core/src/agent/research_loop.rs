@@ -1,5 +1,5 @@
 //! Bounded decisions over public bibliographic metadata for one explicit user query.
-//! The tool port accepts only a page number. The user query and filters are bound by the caller.
+//! The host advances the source offset and bounds each fetch. The caller binds the query and filters.
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, future::Future, ops::RangeInclusive};
 
@@ -89,6 +89,8 @@ pub struct Citation {
 
 pub struct Page {
     pub records: Vec<Citation>,
+    /// Source positions covered, including duplicate or unusable records.
+    pub advanced_by: u64,
     pub has_more: bool,
     pub empty_result: bool,
 }
@@ -244,7 +246,12 @@ pub trait ResearchTools: Sync {
         records: &[Citation],
         has_more: bool,
     ) -> impl Future<Output = Result<DecisionReceipt, DecisionError>> + Send;
-    fn fetch(&self, page: u32) -> impl Future<Output = Result<Page, String>> + Send;
+    fn fetch(
+        &self,
+        page: u32,
+        offset: u64,
+        remaining: Option<usize>,
+    ) -> impl Future<Output = Result<Page, String>> + Send;
 }
 
 pub struct ResearchOutcome {
@@ -300,6 +307,7 @@ pub async fn run_research(
     let mut synthesis_sources = None;
     let requested = tools.coverage();
     let maximum = requested.max_sources.unwrap_or(usize::MAX);
+    let mut offset = 0_u64;
     let mut pages_without_new_records = 0;
     let (reason, message) = loop {
         let unmet = sources.len() < requested.min_sources || run.tool_calls < requested.min_pages;
@@ -401,7 +409,10 @@ pub async fn run_research(
         let page_index = run.tool_calls;
         run.tool_calls += 1;
         tools.progress(&run, Phase::Searching);
-        let page = match tools.fetch(page_index).await {
+        let remaining = requested
+            .max_sources
+            .map(|max| max.saturating_sub(sources.len()));
+        let page = match tools.fetch(page_index, offset, remaining).await {
             Ok(page) => {
                 tool_status = Some(if sources.is_empty() && page.records.is_empty() {
                     ResearchToolStatus::NoResults
@@ -416,6 +427,7 @@ pub async fn run_research(
             }
         };
         let previous_count = sources.len();
+        offset = offset.saturating_add(page.advanced_by);
         for citation in page.records {
             if seen_dois.insert(citation.doi_url.to_ascii_lowercase()) {
                 sources.push(citation);

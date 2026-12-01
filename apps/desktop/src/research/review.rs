@@ -16,6 +16,7 @@ use serde_json::json;
 
 struct LiteratureReview<'a, 'b> {
     query: &'a str,
+    question: &'a str,
     agent: &'a DesktopAgent<'b>,
     selected: ModelSelection,
     filters: LiteratureSettings,
@@ -107,7 +108,7 @@ impl ResearchTools for LiteratureReview<'_, '_> {
             "source_count": records.len(),
             "sources": observations,
         });
-        let decision = models::research_decision(self.query, context, &self.selected, || {
+        let decision = models::research_decision(self.question, context, &self.selected, || {
             self.progress(run, Phase::Thinking)
         })
         .await?;
@@ -117,7 +118,16 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         })
     }
 
-    async fn fetch(&self, page: u32) -> Result<Page, String> {
+    async fn fetch(
+        &self,
+        page: u32,
+        offset: u64,
+        remaining: Option<usize>,
+    ) -> Result<Page, String> {
+        let mut filters = self.filters.clone();
+        if let Some(remaining) = remaining.and_then(|n| u8::try_from(n).ok()) {
+            filters.rows = filters.rows.min(remaining);
+        }
         let operation = self.agent.console.start(
             Source::Research,
             &format!(
@@ -126,12 +136,12 @@ impl ResearchTools for LiteratureReview<'_, '_> {
                 u64::from(page) + 1
             ),
         )?;
-        let result = crossref::search_page(self.query, &self.filters, page).await;
+        let result = crossref::search_window(self.query, &filters, offset).await;
         match &result {
             Ok(page) if page.empty_result => {
-                operation.no_results(&crossref::format_search(page, &self.filters))
+                operation.no_results(&crossref::format_search(page, &filters))
             }
-            Ok(page) => operation.finish(Ok(&crossref::format_search(page, &self.filters))),
+            Ok(page) => operation.finish(Ok(&crossref::format_search(page, &filters))),
             Err(error) => operation.finish(Err(error)),
         }
         result
@@ -163,15 +173,12 @@ pub(crate) async fn handle(
         settings.max_search_pages = Some(1);
     }
     let coverage = super::coverage::from_question(query, true);
-    let mut filters = LiteratureSettings::load(agent.store).await?;
-    if let Some(maximum) = coverage.max_sources.and_then(|n| u8::try_from(n).ok()) {
-        filters.rows = filters.rows.min(maximum.max(1));
-    }
     let tools = LiteratureReview {
-        query,
+        query: query_terms(query)?,
+        question,
         agent,
         selected: agent.store.model_for_turn(agent.model_selection).await?,
-        filters,
+        filters: LiteratureSettings::load(agent.store).await?,
         coverage,
     };
     let outcome = run_research(
@@ -185,9 +192,120 @@ pub(crate) async fn handle(
     Ok(turn)
 }
 
+// Strip standalone control clauses at the boundaries. Keep commas and all
+// internal wording in the bibliographic subject itself.
+fn query_terms(query: &str) -> Result<&str, String> {
+    let boundary = [',', '，', ';', '；'];
+    let mut subject = query.trim();
+    while let Some((clause, rest)) = subject.split_once(boundary) {
+        if !control_clause(clause) {
+            break;
+        }
+        subject = rest.trim_start();
+    }
+    while let Some((rest, clause)) = subject.rsplit_once(boundary) {
+        if !control_clause(clause) {
+            break;
+        }
+        subject = rest.trim_end();
+    }
+    if subject.is_empty() || control_clause(subject) {
+        return Err("请在检索数量之外提供文献主题。".into());
+    }
+    Ok(subject)
+}
+
+fn control_clause(clause: &str) -> bool {
+    let lower = clause
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！'])
+        .to_lowercase();
+    let clause = lower
+        .trim()
+        .strip_prefix("请")
+        .unwrap_or(lower.trim())
+        .trim_start();
+    let directive = ["不要", "别", "不能", "do not ", "don't ", "not "]
+        .iter()
+        .find_map(|prefix| clause.strip_prefix(prefix))
+        .unwrap_or(clause);
+    if super::coverage::FIRST_PAGE_CONTROLS.contains(&directive) {
+        return true;
+    }
+    let amounts = super::numbers::counts(clause);
+    let (start, end) = match amounts.as_slice() {
+        [(start, end, _)] => (*start, *end),
+        [(start, a, _), (b, end, _)] => {
+            let middle = clause[*a..*b].trim();
+            let separator = super::coverage::paper_unit(middle).unwrap_or(middle).trim();
+            if !matches!(
+                separator,
+                "-" | "–" | "—" | "~" | "～" | "至" | "到" | "to" | "and"
+            ) {
+                return false;
+            }
+            (*start, *end)
+        }
+        _ => return false,
+    };
+    let Some(after) = super::coverage::paper_unit(&clause[end..]) else {
+        return false;
+    };
+    matches!(
+        clause[..start].trim(),
+        "" | "只要"
+            | "只需"
+            | "仅要"
+            | "取"
+            | "返回"
+            | "至少"
+            | "最多"
+            | "至多"
+            | "不超过"
+            | "不少于"
+            | "only"
+            | "at most"
+            | "at least"
+            | "up to"
+            | "limit to"
+            | "return"
+            | "just"
+            | "between"
+    ) && matches!(
+        after.trim(),
+        "" | "文献" | "论文" | "文章" | "以内" | "以上" | "以下" | "or more" | "or fewer"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_controls_leave_the_topic_and_its_internal_punctuation_intact() {
+        for (request, terms) in [
+            ("liver cancer，只要 7 篇", "liver cancer"),
+            ("肝癌，5 篇至 7 篇", "肝癌"),
+            (
+                "liver cancer; between five and seven papers",
+                "liver cancer",
+            ),
+            ("肝癌，不要只看第一页", "肝癌"),
+            ("只要 7 篇，肝癌，PD-1 治疗；只看第一页", "肝癌，PD-1 治疗"),
+            (
+                "colorectal, liver cancer; at least two papers",
+                "colorectal, liver cancer",
+            ),
+            (
+                "Phase 2 studies, advanced liver cancer",
+                "Phase 2 studies, advanced liver cancer",
+            ),
+            ("肝癌，只要 7 篇肿瘤代谢研究", "肝癌，只要 7 篇肿瘤代谢研究"),
+        ] {
+            assert_eq!(query_terms(request).unwrap(), terms);
+        }
+        assert!(query_terms("只要 7 篇；只看第一页").is_err());
+    }
 
     #[test]
     fn long_reviews_keep_global_ids_and_the_newest_page_in_the_request() {

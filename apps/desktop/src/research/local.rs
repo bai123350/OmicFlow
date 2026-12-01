@@ -282,6 +282,7 @@ mod tests {
                 assert_eq!(query, "图神经网络");
                 assert_eq!(settings, latest);
                 Ok(Page {
+                    advanced_by: 1,
                     records: vec![kagent_core::agent::research_loop::Citation {
                         title: "示例引用".into(),
                         doi_url: "https://doi.org/10.1000/abc".into(),
@@ -332,6 +333,7 @@ mod tests {
             |_, _| async {
                 store.clear().await.unwrap();
                 Ok(Page {
+                    advanced_by: 0,
                     records: Vec::new(),
                     has_more: false,
                     empty_result: true,
