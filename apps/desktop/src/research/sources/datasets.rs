@@ -18,6 +18,11 @@ pub(super) const SOURCES: &[Source] = &[
         title: "Figshare",
         description: "检索 Figshare 的公开数据集及其 DOI 或记录页。",
     },
+    Source {
+        id: "dryad",
+        title: "Dryad",
+        description: "查找 Dryad 已发表的数据集及其可引用的 DOI。",
+    },
 ];
 
 pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
@@ -38,6 +43,9 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
         "figshare" => client
             .post("https://api.figshare.com/v2/articles/search")
             .json(&serde_json::json!({"search_for": query, "item_type": 3, "page_size": LIMIT})),
+        "dryad" => client
+            .get("https://datadryad.org/api/v2/search")
+            .query(&[("q", query), ("per_page", limit.as_str())]),
         _ => return Err("未知的数据集来源。".into()),
     };
     parse(source, &json(request).await?)
@@ -48,10 +56,14 @@ fn parse(source: &str, value: &Value) -> Result<Vec<Record>, String> {
         "datacite" => (&value["data"], datacite_record),
         "zenodo" => (&value["hits"]["hits"], zenodo_record),
         "figshare" => (value, figshare_record),
+        "dryad" => (&value["_embedded"]["stash:datasets"], dryad_record),
         _ => return Err("未知的数据集来源。".into()),
     };
     if let Some(rows) = rows.as_array() {
         return Ok(rows.iter().filter_map(parse_row).take(LIMIT).collect());
+    }
+    if source == "dryad" && rows.is_null() && value["total"].as_u64() == Some(0) {
+        return Ok(Vec::new());
     }
     Err("数据集来源返回了无法识别的记录列表。".into())
 }
@@ -141,6 +153,18 @@ fn figshare_record(row: &Value) -> Option<Record> {
     record(&id, title, url.as_str(), detail)
 }
 
+fn dryad_record(row: &Value) -> Option<Record> {
+    let identifier = row["identifier"].as_str()?;
+    let doi = identifier.strip_prefix("doi:").unwrap_or(identifier);
+    let url = doi_url(doi)?;
+    record(
+        doi,
+        row["title"].as_str()?,
+        &url,
+        row["publicationDate"].as_str(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +194,10 @@ mod tests {
             "id":42,"title":"Classification data","defined_type":3,
             "url_public_html":"https://figshare.com/articles/dataset/classification/42"
         }]);
+        let dryad = json!({"total":1,"_embedded":{"stash:datasets":[{
+            "identifier":"doi:10.5061/dryad.fixture",
+            "title":"Field observations"
+        }]}});
         for (site, value, expected_id, expected_url) in [
             (
                 "datacite",
@@ -183,6 +211,12 @@ mod tests {
                 figshare,
                 "42",
                 "https://figshare.com/articles/dataset/classification/42",
+            ),
+            (
+                "dryad",
+                dryad,
+                "10.5061/dryad.fixture",
+                "https://doi.org/10.5061/dryad.fixture",
             ),
         ] {
             let records = parse(site, &value).unwrap();
@@ -203,5 +237,6 @@ mod tests {
         ]);
         assert!(parse("figshare", &values).unwrap().is_empty());
         assert!(parse("zenodo", &json!({"message":"error"})).is_err());
+        assert!(parse("dryad", &json!({"total":0})).unwrap().is_empty());
     }
 }
