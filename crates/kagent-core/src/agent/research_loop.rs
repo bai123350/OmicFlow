@@ -234,6 +234,9 @@ pub struct ResearchToolActivity {
 
 pub trait ResearchTools: Sync {
     fn tool_label(&self) -> &str;
+    fn coverage(&self) -> coverage::Coverage {
+        coverage::Coverage::default()
+    }
     fn progress(&self, run: &AgentRun, phase: Phase);
     fn decide(
         &self,
@@ -295,26 +298,63 @@ pub async fn run_research(
     let mut has_more = true;
     let mut tool_status = None;
     let mut synthesis_sources = None;
+    let requested = tools.coverage();
+    let maximum = requested.max_sources.unwrap_or(usize::MAX);
+    let mut pages_without_new_records = 0;
     let (reason, message) = loop {
-        let page_limit_reached = run
+        let unmet = sources.len() < requested.min_sources || run.tool_calls < requested.min_pages;
+        let stop_search = if sources.len() >= maximum {
+            Some((StopReason::Completed, "已达到要求的书目数量。"))
+        } else if !has_more {
+            Some((StopReason::EvidenceExhausted, "本次可用书目已读完。"))
+        } else if pages_without_new_records >= 3 {
+            Some((
+                StopReason::EvidenceExhausted,
+                "连续三页没有新增可用书目，已停止翻页。",
+            ))
+        } else if run
             .max_search_pages
-            .is_some_and(|limit| run.tool_calls >= limit);
-        if uses_model {
-            if run.iterations == run.max_iterations {
-                break (
-                    StopReason::IterationLimit,
-                    "已达到本次迭代上限，已取得的书目见下方。".to_owned(),
-                );
+            .is_some_and(|limit| run.tool_calls >= limit)
+        {
+            Some((StopReason::SearchPageLimit, "已达到本次检索页数上限。"))
+        } else {
+            None
+        };
+        if sources.is_empty() {
+            if let Some((reason, note)) = stop_search {
+                break (reason, note.to_owned());
             }
+        }
+        if uses_model && run.iterations == run.max_iterations {
+            break (
+                StopReason::IterationLimit,
+                "已达到本次迭代上限，已取得的书目见下方。".to_owned(),
+            );
+        }
+        // When only the summary decision is left, the ordinary survey has a
+        // bounded target. Explicit, potentially very large requests still
+        // require model decisions to authorize further pages.
+        let reserve_summary = requested == coverage::Coverage::survey()
+            && run.tool_calls > 0
+            && unmet
+            && run.max_iterations - run.iterations == 1;
+        let advance = stop_search.is_none() && (pages_without_new_records > 0 || reserve_summary);
+        if uses_model && !advance {
             run.iterations += 1;
-            match tools
-                .decide(&run, &sources, has_more && !page_limit_reached)
-                .await
-            {
+            match tools.decide(&run, &sources, stop_search.is_none()).await {
                 Ok(DecisionReceipt {
                     decision: Decision::ReadNext {},
                     ..
                 }) => (),
+                Ok(DecisionReceipt {
+                    decision: Decision::Finish { .. },
+                    ..
+                }) if stop_search.is_none()
+                    && unmet
+                    && (requested.min_sources > 0 || requested.min_pages > 1) =>
+                {
+                    ()
+                }
                 Ok(DecisionReceipt {
                     decision: Decision::Finish { summary },
                     visible_sources,
@@ -335,10 +375,14 @@ pub async fn run_research(
                         );
                     }
                     synthesis_sources = Some(visible_sources);
-                    break (
-                        StopReason::Completed,
-                        format!("基于书目元数据的调研小结\n{}", summary.trim()),
-                    );
+                    let mut answer = format!("基于书目元数据的调研小结\n{}", summary.trim());
+                    if let Some((reason, note)) =
+                        stop_search.filter(|_| unmet || pages_without_new_records >= 3)
+                    {
+                        answer.push_str(&format!("\n\n{note}已收录 {} 篇。", sources.len()));
+                        break (reason, answer);
+                    }
+                    break (StopReason::Completed, answer);
                 }
                 Err(error) => {
                     if !error.attempted {
@@ -351,14 +395,8 @@ pub async fn run_research(
                 }
             }
         }
-        if !has_more {
-            break (StopReason::EvidenceExhausted, "本次可用书目已读完。".into());
-        }
-        if page_limit_reached {
-            break (
-                StopReason::SearchPageLimit,
-                "已达到本次检索页数上限，已取得的书目见下方。".into(),
-            );
+        if let Some((reason, note)) = stop_search {
+            break (reason, note.to_owned());
         }
         let page_index = run.tool_calls;
         run.tool_calls += 1;
@@ -381,10 +419,18 @@ pub async fn run_research(
         for citation in page.records {
             if seen_dois.insert(citation.doi_url.to_ascii_lowercase()) {
                 sources.push(citation);
+                if sources.len() == maximum {
+                    break;
+                }
             }
         }
-        has_more = page.has_more && sources.len() > previous_count;
-        if sources.is_empty() {
+        has_more = page.has_more;
+        pages_without_new_records = if sources.len() == previous_count {
+            pages_without_new_records + 1
+        } else {
+            0
+        };
+        if sources.is_empty() && (!uses_model || !has_more) {
             break (
                 StopReason::EvidenceExhausted,
                 "本次查询未取得含有效题名和 DOI 的书目。".into(),

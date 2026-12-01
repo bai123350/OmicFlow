@@ -1,8 +1,11 @@
 use super::*;
 use std::{collections::VecDeque, sync::Mutex};
 
+mod crossref_coverage;
+
 #[derive(Default)]
 struct Script {
+    coverage: coverage::Coverage,
     decisions: Mutex<VecDeque<Result<Decision, String>>>,
     pages: Mutex<VecDeque<Result<Page, String>>>,
     observations: Mutex<Vec<(u32, usize, bool)>>,
@@ -13,6 +16,10 @@ struct Script {
 impl ResearchTools for Script {
     fn tool_label(&self) -> &str {
         "Test literature index"
+    }
+
+    fn coverage(&self) -> coverage::Coverage {
+        self.coverage
     }
 
     fn progress(&self, run: &AgentRun, phase: Phase) {

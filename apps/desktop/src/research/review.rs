@@ -6,8 +6,8 @@ use crate::{
 };
 use kagent_core::{
     agent::research_loop::{
-        run_research, AgentRun, Citation, DecisionError, DecisionReceipt, Page, Phase,
-        ResearchTools, SynthesisSource,
+        coverage::Coverage, run_research, AgentRun, Citation, DecisionError, DecisionReceipt, Page,
+        Phase, ResearchTools, SynthesisSource,
     },
     chat::ChatTurn,
 };
@@ -19,6 +19,7 @@ struct LiteratureReview<'a, 'b> {
     agent: &'a DesktopAgent<'b>,
     selected: ModelSelection,
     filters: LiteratureSettings,
+    coverage: Coverage,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -72,6 +73,10 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         "Crossref"
     }
 
+    fn coverage(&self) -> Coverage {
+        self.coverage
+    }
+
     fn progress(&self, run: &AgentRun, phase: Phase) {
         self.agent.report_progress(
             run,
@@ -94,6 +99,9 @@ impl ResearchTools for LiteratureReview<'_, '_> {
             "max_iterations": run.max_iterations,
             "pages_read": run.tool_calls,
             "max_search_pages": run.max_search_pages,
+            "minimum_sources": self.coverage.min_sources,
+            "maximum_sources": self.coverage.max_sources,
+            "minimum_pages": self.coverage.min_pages,
             "has_more": has_more,
             "filters": self.filters,
             "source_count": records.len(),
@@ -150,12 +158,21 @@ pub(crate) async fn handle(
     if let Some(turn) = conversation.cached_review(request_id, &binding, question)? {
         return Ok(turn);
     }
-    let settings = settings::for_review(agent.store, agent.max_iterations).await?;
+    let mut settings = settings::for_review(agent.store, agent.max_iterations).await?;
+    if super::coverage::first_page_only(query) {
+        settings.max_search_pages = Some(1);
+    }
+    let coverage = super::coverage::from_question(query, true);
+    let mut filters = LiteratureSettings::load(agent.store).await?;
+    if let Some(maximum) = coverage.max_sources.and_then(|n| u8::try_from(n).ok()) {
+        filters.rows = filters.rows.min(maximum.max(1));
+    }
     let tools = LiteratureReview {
         query,
         agent,
         selected: agent.store.model_for_turn(agent.model_selection).await?,
-        filters: LiteratureSettings::load(agent.store).await?,
+        filters,
+        coverage,
     };
     let outcome = run_research(
         &tools,
