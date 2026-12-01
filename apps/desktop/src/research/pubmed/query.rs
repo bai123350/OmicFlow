@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Query<'a> {
-    original: &'a str,
+    original: Cow<'a, str>,
     pub(super) terms: Cow<'a, str>,
 }
 
@@ -21,7 +21,21 @@ impl<'a> Query<'a> {
         let terms = english_terms(original)
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(original));
-        Ok(Self { original, terms })
+        Ok(Self {
+            original: Cow::Borrowed(original),
+            terms,
+        })
+    }
+
+    pub(super) fn original(&self) -> &str {
+        &self.original
+    }
+
+    pub(super) fn into_owned(self) -> Query<'static> {
+        Query {
+            original: Cow::Owned(self.original.into_owned()),
+            terms: Cow::Owned(self.terms.into_owned()),
+        }
     }
 
     pub(crate) fn input(&self) -> String {

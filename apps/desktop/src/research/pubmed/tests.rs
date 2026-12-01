@@ -33,6 +33,11 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             "tools/call",
             "tools/call",
             "delete",
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "delete",
         ]
         .into_iter()
         .enumerate()
@@ -50,7 +55,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             }
             assert!(!headers.contains("authorization:") && !headers.contains("cookie:"));
             assert!(headers.contains("application/json, text/event-stream"));
-            if i > 0 {
+            if i != 0 && i != 13 {
                 assert!(headers.contains("mcp-protocol-version: 2025-06-18"));
                 assert!(headers.contains("mcp-session-id: fixture"));
             }
@@ -71,9 +76,11 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                 request
             };
             let result = match i {
-                0 => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
-                1 | 12 => Value::Null,
-                2 => json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
+                0 | 13 => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+                1 | 12 | 14 | 17 => Value::Null,
+                2 | 15 => {
+                    json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]})
+                }
                 3 => {
                     assert_eq!(
                         request["params"],
@@ -125,6 +132,13 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["21"]}));
                     json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"abstract":"wrong result"},{"identifiers":{"pmid":"21"},"title":"First","abstract":null}]}})
                 }
+                16 => {
+                    assert_eq!(
+                        request["params"],
+                        json!({"name":"get_article_metadata","arguments":{"pmids":["21"]}})
+                    );
+                    json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"21"},"abstract":"Freshly fetched after reopening"}]}})
+                }
                 _ => {
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["23"]}));
                     let body = format!(
@@ -136,8 +150,8 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
             };
             let rpc = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
             let (headers, body) = match i {
-                0 => ("200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: application/json",rpc.to_string()),
-                1 | 12 => ("202 Accepted", String::new()),
+                0 | 13 => ("200 OK\r\nMcp-Session-Id: fixture\r\nContent-Type: application/json",rpc.to_string()),
+                1 | 12 | 14 | 17 => ("202 Accepted", String::new()),
                 4 => ("200 OK\r\nContent-Type: text/event-stream", format!(": keepalive\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\n\r\nevent: message\r\ndata: {rpc}\r\n\r\n")),
                 _ => ("200 OK\r\nContent-Type: application/json",rpc.to_string()),
             };
@@ -153,6 +167,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     let mut session = Session::open(client, &endpoint).await.unwrap();
     let query = Query::new("调研12篇肝癌相关文献").unwrap();
     let mut pages = SearchPages::new(query.clone());
+    pages.enable_abstracts();
     let records = pages.search_in(&mut session, PAGE_SIZE).await.unwrap();
     assert!(records.has_more);
     let articles = &records.articles;
@@ -177,14 +192,29 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         result.contains("https://pubmed.ncbi.nlm.nih.gov/21/")
             && result.contains("https://doi.org/10.1234/example")
     );
+    let persisted = serde_json::to_string(&pages.cursor()).unwrap();
+    assert!(!persisted.contains("not part of a search observation"));
+    let checkpoint: SearchCursor = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(checkpoint.offset(), 3); // The first page contained one repeated PMID.
+    assert!(checkpoint.has_more());
+    drop(pages);
+    let mut pages = SearchPages::resume(&checkpoint).unwrap();
+    assert!(pages.can_read_abstracts());
+    assert_eq!(pages.query().input(), query.input());
+    assert!(pages.abstracts.as_ref().unwrap().is_empty());
     assert!(pages.search_in(&mut session, 2).await.is_err());
+    assert_eq!(pages.cursor(), checkpoint); // Failed metadata can be retried at the same offset.
     let next = pages.search_in(&mut session, 2).await.unwrap();
     assert!(next.has_more);
     assert_eq!(next.articles.len(), 1);
     assert_eq!(next.articles[0].id, "25");
     let end = pages.search_in(&mut session, 1).await.unwrap();
     assert!(!end.has_more && end.articles.is_empty());
-    assert!(pages.next(1).await.is_err());
+    let end = pages.cursor();
+    assert_eq!(end.offset(), 6);
+    assert!(!end.has_more());
+    let mut finished = SearchPages::resume(&end).unwrap();
+    assert!(finished.next(1).await.is_err());
 
     let absent = abstract_in(&mut session, "21", MAX_EXPLICIT_ABSTRACT)
         .await
@@ -201,6 +231,17 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     assert_eq!(text.chars().count(), MAX_EVIDENCE_ABSTRACT + 1);
     assert!(!text.contains("ignored"));
     session.close().await;
+    drop(session);
+    assert!(finished.read_abstracts(&["999"]).await.is_err());
+    let abstracts = FIXTURE_ENDPOINT
+        .scope(endpoint, finished.read_abstracts(&["21"]))
+        .await
+        .unwrap();
+    assert_eq!(abstracts.fetched, 1);
+    assert_eq!(
+        abstracts.texts[0].as_deref(),
+        Some("Freshly fetched after reopening")
+    );
     server.join().unwrap();
 }
 
@@ -212,6 +253,33 @@ async fn validates_arguments_before_contacting_pubmed() {
     }
     assert!(Query::new("a\nb").unwrap_err().contains("单行文本"));
     assert!(Query::new(" ").is_err());
+}
+
+#[test]
+fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
+    let cursor = json!({
+        "original_query": "肝癌", "sent_query": "liver cancer", "offset": 3,
+        "seen_pmids": ["21", "23"], "finished": false, "include_abstracts": false
+    });
+    let restored = |data| {
+        let cursor: SearchCursor = serde_json::from_value(data).unwrap();
+        SearchPages::resume(&cursor)
+    };
+    let pages = restored(cursor.clone()).unwrap();
+    assert_eq!(pages.cursor().offset(), 3);
+    assert!(!pages.can_read_abstracts());
+    for (field, value) in [
+        ("sent_query", json!("a different topic")),
+        ("original_query", json!("")),
+        ("offset", json!(1)),
+        ("seen_pmids", json!(["21", "21"])),
+        ("seen_pmids", json!(["21", "001"])),
+        ("seen_pmids", json!([])),
+    ] {
+        let mut malformed = cursor.clone();
+        malformed[field] = value;
+        assert!(restored(malformed).is_err());
+    }
 }
 
 #[test]

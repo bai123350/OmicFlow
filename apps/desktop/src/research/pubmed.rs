@@ -1,9 +1,11 @@
 //! Read-only PubMed search and abstract retrieval through Anthropic's public MCP connector.
+mod cursor;
 mod query;
 #[cfg(test)]
 mod tests;
 mod transport;
 
+pub(crate) use cursor::SearchCursor;
 pub(crate) use query::Query;
 use reqwest::Client;
 use serde::Serialize;
@@ -243,6 +245,10 @@ impl<'a> SearchPages<'a> {
         {
             return Err("PubMed 检索回执中的 PMID 与匹配数量不一致。".into());
         }
+        let next_offset = self
+            .offset
+            .checked_add(items.len() as u64)
+            .ok_or("PubMed 检索偏移超出可用范围。")?;
         let mut records = Vec::with_capacity(ids.len());
         if !ids.is_empty() {
             let metadata = articles(session, &ids).await?;
@@ -262,7 +268,7 @@ impl<'a> SearchPages<'a> {
         }
         // Advance by the server's raw page length, including overlapping PMIDs.
         // Commit both the offset and seen IDs only after the metadata call succeeds.
-        self.offset += items.len() as u64;
+        self.offset = next_offset;
         self.seen
             .extend(records.iter().map(|record| record.id.clone()));
         self.finished = self.offset >= total || items.is_empty();

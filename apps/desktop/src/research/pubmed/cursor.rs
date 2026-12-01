@@ -1,0 +1,68 @@
+use super::{valid_pmid, Query, SearchPages};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// Committed public search state. The MCP session and its unselected abstracts
+/// stay transient; selected evidence belongs to the conversation receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SearchCursor {
+    original_query: String,
+    sent_query: String,
+    offset: u64,
+    seen_pmids: Vec<String>,
+    finished: bool,
+    include_abstracts: bool,
+}
+
+impl SearchCursor {
+    pub(crate) fn query(&self) -> &str {
+        &self.original_query
+    }
+
+    pub(crate) fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub(crate) fn has_more(&self) -> bool {
+        !self.finished
+    }
+}
+
+impl SearchPages<'_> {
+    pub(crate) fn cursor(&self) -> SearchCursor {
+        let mut seen_pmids: Vec<_> = self.seen.iter().cloned().collect();
+        seen_pmids.sort_unstable();
+        SearchCursor {
+            original_query: self.query.original().into(),
+            sent_query: self.query.terms.to_string(),
+            offset: self.offset,
+            seen_pmids,
+            finished: self.finished,
+            include_abstracts: self.can_read_abstracts(),
+        }
+    }
+}
+
+impl SearchPages<'static> {
+    pub(crate) fn resume(cursor: &SearchCursor) -> Result<Self, String> {
+        let query = Query::new(cursor.query())?;
+        if query.terms != cursor.sent_query {
+            return Err("PubMed 检索式已变更，请重新发起检索。".into());
+        }
+        let seen: HashSet<String> = cursor.seen_pmids.iter().cloned().collect();
+        if seen.len() != cursor.seen_pmids.len()
+            || seen.len() as u64 > cursor.offset
+            || (cursor.offset > 0 && seen.is_empty())
+            || seen.iter().any(|id| !valid_pmid(id))
+        {
+            return Err("保存的 PubMed 检索位置与已取得的 PMID 不一致。".into());
+        }
+        Ok(Self {
+            query: query.into_owned(),
+            offset: cursor.offset,
+            seen,
+            finished: cursor.finished,
+            abstracts: cursor.include_abstracts.then(HashMap::new),
+        })
+    }
+}
