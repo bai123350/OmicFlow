@@ -8,6 +8,10 @@ Wisp Science 将每次工具结果按调用 ID 写回模型上下文。它的 Pu
 
 项目 `.mcp.json` 可直接挂载 `wisp-study`，指定库 ID。本机环境变量 `OMICFLOW_WISP_STUDY` 选择已安装的 CLI。模型选中且配置仍匹配时，宿主按需启动固定的 `mcp --read-only`，通过 stdio 核对库 ID，先查询全文后按需查询题录。论文 ID 和页码由宿主生成回执。设置与侧栏显示挂载就绪状态。Crossref 书目检索和 SSH/tmux 实验沿用各自的适配器。[WispStudy 实现](../../../apps/desktop/src/research/wisp_study.rs) · [配置示例](../../../apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
 
+### 核对回答中的引文
+
+点击正文中的 `[3]` 会定位到同一条回答的第 3 条书目。可在书目里打开来源，也可选择“返回引用处”回到刚才那句话。每条回答各自解析编号，历史会话使用相同的规则。Wisp Science 的研究历程支持从摘要定位到对应的研究记录，OmicFlow 将这个设计用于文献综述与书目之间的核对。[Wisp Science 研究历程](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/ui/src/research_journey.rs#L646-L653) · [回答与书目视图](../../../apps/desktop/ui/features/chat/answer-view.js)
+
 ## 内置科研 MCP 目录
 
 wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务只提供一个 `search`，底层连接该来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)

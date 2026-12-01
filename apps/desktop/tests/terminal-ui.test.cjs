@@ -1210,7 +1210,8 @@ async function checkResearchAnswerLayout() {
   const answer = [
     "科研回答 · " + tool + " · 文献证据综述", "", title, "",
     "**1. 疾病全貌：先明确研究对象。**《Liver cancer》的题名覆盖这一主题 [1]。", "",
-    "## 下一步阅读", "", "- 阅读**摘要**", "- 按研究人群筛选", "",
+    "## 下一步阅读", "", "- 阅读**摘要** [1]", "- 按研究人群筛选", "",
+    "`[1]`、\\[1] 和 [99] 是格式示例。", "",
     "<img data-answer-fixture> [外部来源](https://example.invalid/read)", "",
     "来源", "", "[1] Liver cancer. · 题录", "PMID " + pmid + " · https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/",
     "DOI：https://doi.org/" + doi,
@@ -1243,6 +1244,15 @@ async function checkResearchAnswerLayout() {
     const reference = body.querySelector(".answer-sources ol > li");
     check(reference?.textContent.includes("Liver cancer.") && !prose.textContent.includes("PMID " + pmid) &&
       reference.querySelectorAll(".doi-source").length === 2, "PMID and DOI belong to the matching item in a separate bibliography");
+    const jumps = prose.querySelectorAll(".citation-jump");
+    check(jumps.length === 2 && jumps[1].closest("li") && jumps[0].title.includes("Liver cancer.") &&
+      prose.querySelector("code")?.textContent === "[1]", "only matching prose and list citations navigate");
+    for (const jump of jumps) {
+      jump.click();
+      check(document.activeElement === reference, "a citation focuses its own source in this answer");
+      reference.querySelector(".citation-return").click();
+      check(document.activeElement === jump, "return to the exact citation that was activated");
+    }
     const originalTheme = document.documentElement.dataset.theme;
     try {
       for (const theme of ["light", "dark"]) {

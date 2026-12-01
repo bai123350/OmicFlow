@@ -46,12 +46,16 @@
 
   function sourceSection(bib, link) {
     const section = element("section", "answer-sources");
+    const targets = new Map();
     section.append(element("h4", "", bib.heading));
     const list = document.createElement("ol");
     for (const record of bib.records) {
       const item = document.createElement("li");
       item.value = record.number;
+      item.tabIndex = -1;
       item.append(element("div", "citation-title", record.title));
+      // Old or malformed receipts can repeat a number. Leave ambiguous citations as text.
+      targets.set(record.number, targets.has(record.number) ? null : item);
       const links = element("div", "answer-source-links");
       for (const line of record.details) {
         const control = link(line);
@@ -63,7 +67,26 @@
     }
     section.append(list);
     if (bib.footer.length) section.append(element("p", "answer-source-info", bib.footer.join("\n")));
-    return section;
+    const back = element("button", "citation-return", "返回引用处");
+    back.type = "button";
+    function citation(number) {
+      const item = targets.get(number);
+      if (!item) return null;
+      const button = element("button", "citation-jump", "[" + number + "]");
+      button.type = "button";
+      button.title = "查看来源 " + number + " · " + item.querySelector(".citation-title").textContent;
+      button.setAttribute("aria-label", button.title);
+      button.onclick = () => {
+        item.append(back);
+        back.onclick = () => {
+          button.focus();
+          back.remove();
+        };
+        item.focus();
+      };
+      return button;
+    }
+    return {section, citation};
   }
 
   function render(turn, sourceControl) {
@@ -77,6 +100,7 @@
     notice.setAttribute("role", "alert");
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
+    const sources = bib && sourceSection(bib, link);
     const prose = element("div", "answer-prose");
     const status = turn.research_tool?.status;
     if (status === "no_results") prose.classList.add("research-answer-empty");
@@ -87,10 +111,10 @@
       prose.classList.add("answer-verbatim");
       prose.textContent = text;
     } else {
-      prose.append(window.KagentAnswerMarkup.render(text, link));
+      prose.append(window.KagentAnswerMarkup.render(text, link, sources?.citation));
     }
     if (prose.hasChildNodes()) body.append(prose);
-    if (bib) body.append(sourceSection(bib, link));
+    if (sources) body.append(sources.section);
     if (link) body.append(notice);
     return body;
   }
