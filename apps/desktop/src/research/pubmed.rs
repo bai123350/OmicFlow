@@ -275,16 +275,18 @@ impl<'a> SearchPages<'a> {
                 ids.push(id);
             }
         }
-        if items.len() > limit
-            || total < page_ids.len() as u64
-            || (self.offset == 0 && total > 0 && items.is_empty())
-        {
-            return Err("PubMed 检索回执中的 PMID 与匹配数量不一致。".into());
-        }
         let next_offset = self
             .offset
             .checked_add(items.len() as u64)
             .ok_or("PubMed 检索偏移超出可用范围。")?;
+        // A changing index can shrink below a committed offset. Only an empty
+        // page at or beyond its current total is consistent in that case.
+        if items.len() > limit
+            || (items.is_empty() && self.offset < total)
+            || (!items.is_empty() && next_offset > total)
+        {
+            return Err("PubMed 检索回执中的 PMID 与匹配数量不一致。".into());
+        }
         let mut records = Vec::with_capacity(ids.len());
         if !ids.is_empty() {
             let metadata = articles(session, &ids).await?;
@@ -307,7 +309,7 @@ impl<'a> SearchPages<'a> {
         self.offset = next_offset;
         self.seen
             .extend(records.iter().map(|record| record.id.clone()));
-        self.finished = self.offset >= total || items.is_empty();
+        self.finished = self.offset >= total;
         Ok(SearchResult {
             total,
             articles: records,
