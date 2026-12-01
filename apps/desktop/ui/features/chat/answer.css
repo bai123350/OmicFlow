@@ -131,6 +131,18 @@
   font-size: .95rem;
   font-weight: 550;
 }
+.answer-sources .citation-title:has(+ .retrieval-providers) { display: inline; }
+.retrieval-providers {
+  display: inline-block;
+  max-width: calc(100% - .4em);
+  margin-inline-start: .4em;
+  padding: .05em .45em;
+  border-radius: .3em;
+  background: var(--raised);
+  color: var(--execution-tool);
+  font-size: .76rem;
+  overflow-wrap: anywhere;
+}
 .answer-source-links,.answer-source-info {
   margin-top: .2em;
   color: var(--dim);

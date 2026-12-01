@@ -1407,6 +1407,60 @@ async function checkSourceRelations() {
   }
 }
 
+async function checkSourceProviders() {
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const pmid = "https://pubmed.ncbi.nlm.nih.gov/1234/";
+  const doi = "https://doi.org/10.1234/shared";
+  const base = {user:"调研肝癌文献", mode:"model", action:"research", evidence:[], source_urls:[pmid, doi],
+    answer:["核对原始论文 [2]。", "来源", "[1] 首批论文", "PMID 1234 · " + pmid,
+      "[2] 多来源收录的论文", "DOI：" + doi, "[3] 其他论文", "正文自述检索来源 · OpenAlex"].join("\n")};
+  const providers = (id, ...providers) => ({id, providers});
+  const turn = (entries, override = {}) => ({...base,
+    research_tool:{label:"PubMed",status:"succeeded",source_providers:entries}, ...override});
+  const list = row => [...row.querySelectorAll(".answer-sources li")];
+  const label = item => item.querySelector(".retrieval-providers")?.textContent;
+  const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  function verify(row) {
+    const [first, shared, other] = list(row);
+    check(label(first) === "检索来源 · PubMed" && label(shared) === "检索来源 · PubMed、OpenAlex" && !label(other),
+      "only the host-recorded providers label each paper; duplicate providers appear once");
+    const jump = row.querySelector(".answer-prose .citation-jump");
+    jump.focus();
+    check(document.activeElement === jump && !jump.getAttribute("aria-label").includes("检索来源"), "the citation retains the paper title");
+    jump.click();
+    check(document.activeElement === shared && shared.querySelector(".doi-source") && !shared.querySelector(".retrieval-providers button"),
+      "the source remains keyboard-readable and keeps its DOI opener without extra tab stops");
+    const badge = shared.querySelector(".retrieval-providers").getBoundingClientRect();
+    const bounds = shared.getBoundingClientRect();
+    check(badge.width > 0 && badge.left >= bounds.left - 1 && badge.right <= bounds.right + 1, "provider labels fit the narrow bibliography");
+    shared.querySelector(".citation-return").click();
+    check(document.activeElement === jump, "return to the original citation");
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    const crossref = {action:"literature_search", mode:"local",
+      answer:"Crossref 书目检索 · 1 条结果\n1. 数据集研究\nDOI：" + doi};
+    window.turns.push(turn([providers(2, "pubmed", "openalex", "pubmed"), providers(1, "pubmed")]),
+      turn([providers(1, "crossref")], crossref),
+      turn(undefined), turn([providers(1, "pubmed"), providers(1, "openalex"), providers("2", "pubmed"), providers(3, "bogus")]),
+      turn([providers(1, "pubmed")], {answer:base.answer.replace("[2] 多来源", "[1] 多来源")}));
+    await window.KagentChat.selectSession(1, 1);
+    const [initial, direct, ...invalid] = rows();
+    verify(initial);
+    check(label(list(direct)[0]) === "检索来源 · Crossref", "the desktop's explicit Crossref bibliography uses the same host metadata");
+    check(invalid.every(row => row.querySelector(".answer-sources") && !row.querySelector(".retrieval-providers")),
+      "historical, ambiguous and malformed sources stay unlabelled even when their text or URLs name a provider");
+    await window.KagentChat.selectSession(null, 1);
+    await window.KagentChat.selectSession(1, 2);
+    check(rows()[0] !== initial, "the session restored a new DOM");
+    verify(rows()[0]);
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSynthesisMaterials() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const material = (id, level, text_truncated = false) => ({id, level, text_truncated});
@@ -2864,6 +2918,8 @@ test("sidebar distinguishes unconfirmed extensions from an empty catalog and ret
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
+test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>
+  runConsoleRegression("560,620", checkSourceProviders));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
   runConsoleRegression("580,720", checkSynthesisMaterials));
 test("explicit Crossref reviews mark the scoped bibliography separately from simple searches", () =>

@@ -69,6 +69,25 @@
     return ids;
   }
 
+  function showProviders(targets, entries) {
+    if (!Array.isArray(entries)) return;
+    const names = {pubmed:"PubMed", openalex:"OpenAlex", crossref:"Crossref", "wisp-study":"WispStudy",
+      arxiv:"arXiv", "open-library":"Open Library", datacite:"DataCite", zenodo:"Zenodo", figshare:"Figshare",
+      dryad:"Dryad", doaj:"DOAJ", "nasa-ntrs":"NASA NTRS", "loc-archives":"Library of Congress"};
+    const byId = new Map();
+    for (const entry of entries) {
+      const {id, providers} = entry || {};
+      if (!Number.isSafeInteger(id) || id < 1 || !targets.get(id)) continue;
+      byId.set(id, byId.has(id) || !Array.isArray(providers) ? [] : [...new Set(providers)]
+        .filter(key => typeof key === "string" && Object.hasOwn(names, key)));
+    }
+    for (const [id, providers] of byId) {
+      if (!providers.length) continue;
+      const label = "检索来源 · " + providers.map(key => names[key]).join("、");
+      targets.get(id).querySelector(".citation-title").after(element("span", "retrieval-providers", label));
+    }
+  }
+
   function sourceSection(bib, link, activity, readAbstract) {
     const section = element("section", "answer-sources");
     const targets = new Map();
@@ -101,6 +120,7 @@
       if (links.childElementCount) item.append(links);
       list.append(item);
     }
+    showProviders(targets, activity?.source_providers);
     section.append(list);
     if (bib.footer.length) section.append(element("p", "answer-source-info", bib.footer.join("\n")));
     const back = element("button", "citation-return", "返回引用处");
@@ -155,8 +175,11 @@
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
     let activity = turn.action === "research" ? turn.research_tool : null;
-    if (turn.action === "literature_search" && turn.mode === "model" && bib?.heading === "Crossref 书目来源") {
-      activity = {synthesis_sources:turn.research_tool?.synthesis_sources};
+    if (turn.action === "literature_search") {
+      activity = {source_providers:turn.research_tool?.source_providers};
+      if (turn.mode === "model" && bib?.heading === "Crossref 书目来源") {
+        activity.synthesis_sources = turn.research_tool?.synthesis_sources;
+      }
     }
     const sources = bib && sourceSection(bib, link, activity, readAbstract);
     const prose = element("div", "answer-prose");
