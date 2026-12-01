@@ -126,7 +126,7 @@ impl ChatStore {
             }
             let mut conversation = conversation;
             conversation.remember_project_plan(&project,id);
-            jobs::insert_turn(&tx, revision, &conversation, &turn, id)?;
+            jobs::insert_turn(&tx, revision, &mut conversation, &turn, id)?;
             tx.execute(
                 "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",
                 params![id, topic, project, goal],

@@ -86,10 +86,12 @@ pub(super) fn previous(
 pub(super) fn insert_turn(
     conn: &Connection,
     revision: i64,
-    conversation: &Conversation,
+    conversation: &mut Conversation,
     turn: &ChatTurn,
     id: &str,
 ) -> Result<(), String> {
+    crate::servers::local_console::trace::attach(conversation);
+    let saved_turn = conversation.history().last().unwrap_or(turn);
     if conn
         .execute(
             "UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1 AND revision=?2",
@@ -105,7 +107,10 @@ pub(super) fn insert_turn(
     }
     conn.execute(
         "INSERT INTO job_requests(id,turn) VALUES (?1,?2)",
-        params![id, serde_json::to_string(turn).map_err(|e| e.to_string())?],
+        params![
+            id,
+            serde_json::to_string(saved_turn).map_err(|e| e.to_string())?
+        ],
     )
     .map_err(db_error)?;
     Ok(())
@@ -256,7 +261,7 @@ impl ChatStore {
     pub async fn reserve(
         &self,
         revision: i64,
-        conversation: Conversation,
+        mut conversation: Conversation,
         turn: ChatTurn,
         workdir: String,
         steps: Vec<JobKind>,
@@ -268,7 +273,7 @@ impl ChatStore {
             if let Some(accepted) = previous(&tx, id, &turn.user)? {
                 return Ok(accepted);
             }
-            insert_turn(&tx, revision, &conversation, &turn, id)?;
+            insert_turn(&tx, revision, &mut conversation, &turn, id)?;
             if !bindings.is_empty() {
                 let hosts = bindings.iter().map(|b| &b.host).collect::<Vec<_>>();
                 tx.execute("INSERT INTO workflow_contracts(id,hosts,step_count) VALUES (?1,?2,?3)",

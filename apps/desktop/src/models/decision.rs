@@ -14,14 +14,32 @@ fn decode(provider: Provider, bytes: &[u8]) -> Result<Proposal, String> {
     serde_json::from_str(&text).map_err(|_| "科研模型提案格式无效，本轮已停止。".into())
 }
 
+impl super::ModelOutput for Proposal {
+    fn console_result(&self) -> String {
+        match self {
+            Self::Plan { steps } => format!("模型建议执行 {} 个研究步骤。", steps.len()),
+            Self::Clarify { slot, .. } => format!("模型建议澄清{}。", slot.label()),
+            Self::Finish {} => "模型建议完成研究计划。".into(),
+        }
+    }
+}
+
 pub(crate) async fn propose(
     goal: &str,
     context: Value,
     selected: &ModelSelection,
 ) -> Result<Proposal, String> {
-    model_call(goal, context, selected, SYSTEM, decode, || ())
-        .await?
-        .ok_or_else(|| "当前任务使用本地模式。".into())
+    model_call(
+        goal,
+        context,
+        selected,
+        "核对研究计划",
+        SYSTEM,
+        decode,
+        || (),
+    )
+    .await?
+    .ok_or_else(|| "当前任务使用本地模式。".into())
 }
 
 #[cfg(test)]

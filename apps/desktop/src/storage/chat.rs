@@ -52,6 +52,7 @@ impl ChatStore {
         work: impl FnOnce(Connection) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let directory = self.directory.clone();
+        let recorder = crate::servers::local_console::trace::current();
         tauri::async_runtime::spawn_blocking(move || {
             fs::create_dir_all(&directory).map_err(|e| format!("无法打开对话目录：{e}"))?;
             let mut conn = Connection::open(directory.join("conversation.sqlite3"))
@@ -127,7 +128,7 @@ impl ChatStore {
             super::artifacts::initialize(&conn)?;
             conn.execute_batch(include_str!("sql/report_exports.sql"))
                 .map_err(|e| format!("初始化报告导出记录失败：{e}"))?;
-            work(conn)
+            crate::servers::local_console::trace::with_recorder(recorder, || work(conn))
         })
         .await
         .map_err(|e| format!("无法访问本地对话：{e}"))?
@@ -149,7 +150,8 @@ impl ChatStore {
         .await
     }
 
-    pub async fn save(&self, revision: i64, conversation: Conversation) -> Result<(), String> {
+    pub async fn save(&self, revision: i64, mut conversation: Conversation) -> Result<(), String> {
+        crate::servers::local_console::trace::attach(&mut conversation);
         self.run(move |conn| {
             let body = serde_json::to_string(&conversation).map_err(|e| e.to_string())?;
             let changed = conn

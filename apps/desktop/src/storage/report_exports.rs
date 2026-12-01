@@ -188,7 +188,7 @@ impl ChatStore {
             let turn = chat.record_job_report(&request.question, answer);
             // Replace this request's reservation with the normal idempotent chat receipt.
             tx.execute("DELETE FROM job_requests WHERE id=?1 AND turn IS NULL", [&request.id]).map_err(db)?;
-            jobs::insert_turn(&tx, revision, &chat, &turn, &request.id)?;
+            jobs::insert_turn(&tx, revision, &mut chat, &turn, &request.id)?;
             tx.execute(
                 "UPDATE research_report_exports SET sha256=?2,pending_markdown=NULL WHERE request_id=?1",
                 params![request.id, digest],

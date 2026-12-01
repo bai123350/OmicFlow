@@ -92,6 +92,7 @@ pub(super) async fn handle(
                 question,
                 request_id,
                 "PubMed · 检索书目",
+                &format!("检索词 · {query}"),
                 pubmed::search(query),
             )
             .await
@@ -102,6 +103,7 @@ pub(super) async fn handle(
                 question,
                 request_id,
                 "PubMed · 读取摘要",
+                &format!("PMID · {pmid}"),
                 pubmed::abstract_by_pmid(pmid),
             )
             .await
@@ -246,6 +248,7 @@ async fn fetch_pubmed(
     question: &str,
     request_id: Option<&str>,
     label: &str,
+    input: &str,
     fetch: impl std::future::Future<Output = Result<String, String>>,
 ) -> Result<ChatTurn, String> {
     if !ExtensionPreferences::load(agent.store)
@@ -265,6 +268,9 @@ async fn fetch_pubmed(
         }
     }
     let op = agent.console.start(Source::Research, label)?;
+    if !input.chars().any(char::is_control) {
+        op.append(input);
+    }
     let answer = fetch.await;
     op.finish(answer.as_deref().map_err(String::as_str));
     let turn = chat.record_pubmed(receipt, question, answer?);

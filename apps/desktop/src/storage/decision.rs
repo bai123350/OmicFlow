@@ -260,7 +260,7 @@ impl ChatStore {
                 serde_json::from_str(&body).map_err(|e| e.to_string())?;
             let turn =
                 conversation.record_job_report(&q, format!("已将澄清答复保存到研究计划 {id}。"));
-            jobs::insert_turn(&tx, revision, &conversation, &turn, &request_id)?;
+            jobs::insert_turn(&tx, revision, &mut conversation, &turn, &request_id)?;
             tx.commit().map_err(db)?;
             Ok(turn)
         })

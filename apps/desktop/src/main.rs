@@ -208,7 +208,28 @@ async fn chat_send(
             project: project_path.as_deref(),
         },
     };
-    respond(&agent, &question, request_id.as_deref()).await
+    let event_app = app.clone();
+    let event_id = request_id.clone().filter(|id| id.len() <= 64);
+    let recorder = local_console::trace::Recorder::new(
+        agent.console.console.clone(),
+        project_path.clone(),
+        move |trace| {
+            if let Some(id) = event_id.as_deref() {
+                let _ = event_app.emit(
+                    "agent-run-trace",
+                    serde_json::json!({
+                        "request_id": id,
+                        "steps": trace.steps,
+                        "elapsed_ms": trace.elapsed_ms,
+                        "omitted_steps": trace.omitted_steps,
+                    }),
+                );
+            }
+        },
+    );
+    recorder
+        .run(respond(&agent, &question, request_id.as_deref()))
+        .await
 }
 
 fn main() {

@@ -1,7 +1,13 @@
 use crate::models::CredentialSnapshot;
+use kagent_core::chat::trace::StepState as Status;
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 use tauri::State;
+
+pub(crate) mod trace;
 
 const MAX_ENTRIES: usize = 96;
 const MAX_OUTPUT: usize = 8192;
@@ -11,14 +17,8 @@ const MAX_OUTPUT: usize = 8192;
 pub enum Source {
     PowerShell,
     Research,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Status {
-    Running,
-    Succeeded,
-    Failed,
+    Model,
+    Local,
 }
 
 #[derive(Clone, Serialize)]
@@ -38,8 +38,8 @@ struct History {
     entries: VecDeque<Entry>,
 }
 
-#[derive(Default)]
-pub struct LocalConsole(Mutex<History>);
+#[derive(Default, Clone)]
+pub struct LocalConsole(Arc<Mutex<History>>);
 
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
@@ -48,7 +48,7 @@ pub struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub fn start(self, source: Source, command: &str) -> Result<Activity<'a>, String> {
+    pub fn start(self, source: Source, command: &str) -> Result<Activity, String> {
         if self.project.is_some_and(|path| path.len() > 2048) {
             return Err("项目路径过长。".into());
         }
@@ -64,18 +64,26 @@ impl<'a> Scope<'a> {
         }
         history.next_id += 1;
         let id = history.next_id;
-        history.entries.push_back(Entry {
+        let entry = Entry {
             id,
             project: self.project.map(str::to_owned),
             command: display_text(command, &credentials).into(),
             source,
             state: Status::Running,
             output: String::new(),
-        });
+        };
+        let recorder = trace::current();
+        history.entries.push_back(entry.clone());
+        drop(history);
+        if let Some(recorder) = &recorder {
+            recorder.observe(&entry, true);
+        }
         Ok(Activity {
-            console: self.console,
+            console: self.console.clone(),
             id,
             credentials,
+            recorder,
+            finished: false,
         })
     }
 }
@@ -88,17 +96,24 @@ fn display_text<'a>(text: &'a str, credentials: &CredentialSnapshot) -> &'a str 
     }
 }
 
-pub struct Activity<'a> {
-    console: &'a LocalConsole,
+pub struct Activity {
+    console: LocalConsole,
     id: u64,
     credentials: CredentialSnapshot,
+    recorder: Option<Arc<trace::Recorder>>,
+    finished: bool,
 }
 
-impl Activity<'_> {
+impl Activity {
     fn update(&self, write: impl FnOnce(&mut Entry)) {
         let mut history = self.console.0.lock().expect("local console poisoned");
         if let Some(entry) = history.entries.iter_mut().find(|e| e.id == self.id) {
             write(entry);
+            if let Some(recorder) = &self.recorder {
+                let updated = entry.clone();
+                drop(history);
+                recorder.observe(&updated, false);
+            }
         }
     }
 
@@ -125,18 +140,24 @@ impl Activity<'_> {
         });
     }
 
-    pub fn finish(self, result: Result<&str, &str>) {
+    pub fn finish(mut self, result: Result<&str, &str>) {
         let (status, text) = match result {
             Ok(text) => (Status::Succeeded, text),
             Err(error) => (Status::Failed, error),
         };
-        self.append(text);
+        if !text.is_empty() {
+            self.append(text);
+        }
         self.update(|entry| entry.state = status);
+        self.finished = true;
     }
 }
 
-impl Drop for Activity<'_> {
+impl Drop for Activity {
     fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
         self.update(|entry| {
             if entry.state == Status::Running {
                 entry.state = Status::Failed;
@@ -200,7 +221,7 @@ pub async fn local_console_run(
 }
 
 #[cfg(not(windows))]
-async fn run_shell(_: Option<&str>, _: ShellAction, _: &Activity<'_>) -> Result<(), String> {
+async fn run_shell(_: Option<&str>, _: ShellAction, _: &Activity) -> Result<(), String> {
     Err("本机 PowerShell 终端需要 Windows 桌面。".into())
 }
 
@@ -208,7 +229,7 @@ async fn run_shell(_: Option<&str>, _: ShellAction, _: &Activity<'_>) -> Result<
 async fn run_shell(
     project: Option<&str>,
     action: ShellAction,
-    activity: &Activity<'_>,
+    activity: &Activity,
 ) -> Result<(), String> {
     use std::{
         ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, process::Stdio, time::Duration,
@@ -263,7 +284,7 @@ async fn run_shell(
 
     async fn read_lines(
         pipe: impl AsyncRead + Unpin,
-        activity: &Activity<'_>,
+        activity: &Activity,
         stderr: bool,
     ) -> std::io::Result<()> {
         let mut lines = BufReader::new(pipe.take(256 * 1024)).lines();

@@ -3,6 +3,7 @@
 mod planner;
 #[cfg(test)]
 mod tests;
+pub mod trace;
 
 use crate::monitor::{Availability, HostStatus};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,8 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_trace: Option<trace::ExecutionTrace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +206,7 @@ impl Conversation {
         let turn = ChatTurn {
             source_urls: Vec::new(),
             agent_run: None,
+            execution_trace: None,
             research_tool: None,
             request_id: Some(request_id.to_owned()),
             action: Action::Dispatch,
@@ -243,6 +247,22 @@ impl Conversation {
         &self.turns
     }
 
+    pub fn attach_execution_trace(&mut self, trace: trace::ExecutionTrace) {
+        let Some(last) = self.turns.last_mut() else {
+            return;
+        };
+        if let Some(task) = self.latest_task.as_mut() {
+            if task.action == last.action
+                && task.request_id == last.request_id
+                && task.user == last.user
+                && task.answer == last.answer
+            {
+                task.execution_trace = Some(trace.clone());
+            }
+        }
+        last.execution_trace = Some(trace);
+    }
+
     /// Only the immediately preceding paper receipt supplies material for a follow-up.
     pub fn remember_paper_source(&mut self, project: Option<&str>, material: String) {
         if !material.trim().is_empty()
@@ -278,6 +298,7 @@ impl Conversation {
             evidence: Vec::new(),
             source_urls: Vec::new(),
             agent_run: Some(run),
+            execution_trace: None,
             research_tool: None,
         })
     }
@@ -312,6 +333,7 @@ impl Conversation {
             source_urls: Vec::new(),
             evidence: Vec::new(),
             agent_run: None,
+            execution_trace: None,
             research_tool: None,
         })
     }
@@ -359,6 +381,7 @@ impl Conversation {
             source_urls: Vec::new(),
             evidence: Vec::new(),
             agent_run: None,
+            execution_trace: None,
             research_tool: None,
         })
     }
@@ -416,6 +439,7 @@ impl Conversation {
             .into(),
             evidence: Vec::new(),
             agent_run: Some(outcome.run),
+            execution_trace: None,
             research_tool: outcome.research_tool,
         })
     }
@@ -450,6 +474,7 @@ impl Conversation {
             .filter(|t| t.action == Action::LiteratureSearch)?
             .clone();
         turn.user = question.to_owned();
+        turn.execution_trace = None;
         // This turn re-displays an old receipt without another model call.
         if turn.agent_run.take().is_some() {
             turn.mode = "replay".into();
@@ -487,6 +512,7 @@ impl Conversation {
         self.remember(ChatTurn {
             source_urls,
             agent_run: None,
+            execution_trace: None,
             research_tool: None,
             request_id: None,
             action,
@@ -639,6 +665,7 @@ impl Conversation {
         let turn = ChatTurn {
             source_urls: Vec::new(),
             agent_run,
+            execution_trace: None,
             research_tool: None,
             request_id: None,
             action: plan.action,

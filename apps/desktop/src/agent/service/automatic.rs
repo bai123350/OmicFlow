@@ -450,11 +450,19 @@ pub(super) async fn execute(
         }
     }
     let skill = match skill {
-        Some(name) => Some(
-            catalog
+        Some(name) => {
+            let operation = agent.console.start(Source::Research, "加载科研技能").ok();
+            let result = catalog
                 .load_skill(&name, agent.console.project, &preferences, call.is_some())
-                .await?,
-        ),
+                .await;
+            if let Some(op) = operation {
+                match &result {
+                    Ok((title, _)) => op.finish(Ok(&format!("已加载 {title} ({name})"))),
+                    Err(error) => op.finish(Err(error)),
+                }
+            }
+            Some(result?)
+        }
         None => None,
     };
     agent.store.model_for_turn(Some(model)).await?;

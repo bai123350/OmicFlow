@@ -346,7 +346,7 @@ impl ChatStore {
                     view.revision
                 ),
             );
-            jobs::insert_turn(&tx, revision, &conversation, &turn, &request)?;
+            jobs::insert_turn(&tx, revision, &mut conversation, &turn, &request)?;
             tx.commit().map_err(db)?;
             Ok(turn)
         })
