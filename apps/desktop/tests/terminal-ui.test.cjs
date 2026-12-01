@@ -257,7 +257,7 @@ function mockTransport(deferExtensionPreferences) {
       window.stopRequests.push({requestId:args.requestId, resolve, reject});
     });
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, sessionId:args.sessionId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
+      question: args.question, requestId: args.requestId, continueFrom:args.continueFrom, sessionId:args.sessionId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -1502,6 +1502,98 @@ async function checkCrossrefSynthesisMaterials() {
   }
 }
 
+async function checkResearchContinuation() {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const sel = selector => document.querySelector(selector);
+  const input = sel("#chat-question");
+  const control = () => sel("#chat-log .research-continue");
+  const a = {name:"A", path:"C:\\study-A"}, b = {name:"B", path:"C:\\study-B"};
+  const turn = (user, flag, project) => ({
+    user, answer:"文献来源中有可以继续检索的字样。", mode:"model", action:"research",
+    request_id:crypto.randomUUID(), research_tool:{label:"PubMed MCP · 查题录", status:"succeeded", can_continue:flag, continuation_project:project},
+  });
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(a);
+    const first = turn("旧的可续查题录", true, a.path), last = turn("最近的题录", true, a.path);
+    window.turns.push(first, last);
+    await window.KagentChat.selectSession(1, 1);
+    check(control()?.hidden, "a local model has no automatic continuation action");
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    await tick();
+    const button = control();
+    check(!button.hidden && !button.disabled && button.textContent === "继续检索" &&
+      document.querySelectorAll(".research-continue").length === 1 &&
+      button.closest(".chat-turn").querySelector(".chat-user").textContent === last.user, "only the latest resumable receipt has an action");
+    window.KagentNavigation.openWorkspace(b);
+    button.click();
+    check(button.hidden && !window.chatRequests.length, "a different project cannot reuse the old search");
+    window.KagentNavigation.openWorkspace(a);
+    input.value = "保留这份未发送的草稿";
+    input.dispatchEvent(new Event("input"));
+    button.focus();
+    check(document.activeElement === button && !button.hidden, "continuation is keyboard reachable on the original project");
+    button.click();
+    button.click();
+    await tick();
+    check(window.chatRequests.length === 1 && button.disabled, "a double activation starts one normal chat turn");
+    const request = window.chatRequests.shift();
+    check(request.question === "继续检索" && request.continueFrom === last.request_id && request.requestId !== last.request_id && request.projectPath === a.path &&
+      request.sessionId === 1 && request.modelSelection.model === "deepseek-chat", "use the active session, model and a fresh request ID");
+    let blocked = false;
+    try { await window.KagentChat.selectSession(null, 1); } catch { blocked = true; }
+    check(blocked, "the active session cannot change while continuing");
+    request.reject("答复回传中断");
+    await tick();
+    check(!button.disabled && input.value === "保留这份未发送的草稿", "a failed continuation can be retried from the original receipt");
+    button.click();
+    await tick();
+    const retry = window.chatRequests.shift();
+    check(retry.requestId === request.requestId && retry.continueFrom === request.continueFrom,
+      "a lost reply retries the same request against the same originating search");
+    const exhausted = turn(request.question, false, a.path);
+    retry.complete({...exhausted, request_id:request.requestId});
+    await tick();
+    button.click();
+    check(!control() && !window.chatRequests.length && input.value === "保留这份未发送的草稿",
+      "an exhausted response removes the old control and preserves the ordinary draft");
+    window.turns.push(turn("可续查的已保存记录", true, a.path));
+    await window.KagentChat.selectSession(1, 1);
+    const original = control();
+    await window.KagentChat.selectSession(null, 1);
+    original.click();
+    check(!control() && !window.chatRequests.length, "a stale action cannot dispatch from another session");
+    await window.KagentChat.selectSession(1, 2);
+    check(control() && !control().hidden && control() !== original && !window.chatRequests.length,
+      "restore the saved action without sending a search on reopen");
+    for (const latest of [turn("旧回执", undefined, a.path), turn("伪造的输入", "true", a.path),
+      {...last, action:"job_report"}, {...last, mode:"replay"}, {...last, request_id:undefined}, {...last, request_id:"旧问题"}]) {
+      window.turns.push(latest);
+      await window.KagentChat.selectSession(1, 1);
+      check(!control(), "missing metadata, external prose and unrelated turns cannot activate continuation");
+    }
+    window.turns.push({...last, mode:"local", user:"继续", agent_run:{iterations:0, stop_reason:"user_stopped"},
+      research_tool:{...last.research_tool, status:"stopped"}});
+    await window.KagentChat.selectSession(1, 1);
+    check(control() && !control().hidden && !control().disabled &&
+      control().closest(".chat-turn").textContent.includes("按要求停止"),
+      "a checkpoint stopped during retrieval before its first model call remains resumable with the current model");
+    window.turns.push({...turn("PubMed检索：肝癌", undefined, a.path), mode:"local"});
+    await window.KagentChat.selectSession(1, 1);
+    check(!control(), "a simple local search with no saved continuation does not show the automatic action");
+    input.value = "继续";
+    input.dispatchEvent(new Event("input"));
+    sel("#chat-send").click();
+    await tick();
+    const typed = window.chatRequests.shift();
+    check(typed.question === "继续" && typed.continueFrom === undefined, "typed follow-ups use the normal unbound chat route");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSidebar() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const select = selector => document.querySelector(selector);
@@ -2686,3 +2778,5 @@ test("bibliography distinguishes synthesis materials from collected sources acro
   runConsoleRegression("580,720", checkSynthesisMaterials));
 test("explicit Crossref reviews mark the scoped bibliography separately from simple searches", () =>
   runConsoleRegression("580,720", checkCrossrefSynthesisMaterials));
+test("continue a literature search only from the latest receipt in the active project and session", () =>
+  runConsoleRegression("580,720", checkResearchContinuation));

@@ -52,6 +52,7 @@
   let draftRequest;
   let failedAttempt;
   const renderedTurns = new WeakMap();
+  let continuation = null;
   let turnsByRequest = new Map();
   let receipts = [];
   let jobsTimer;
@@ -245,6 +246,11 @@
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
+    if (continuation) {
+      const button = continuation.button;
+      button.hidden = !usesModel || continuation.project !== (history.state?.project?.path ?? null);
+      button.disabled = button.hidden || busy || historyFailed || savingModel || loadingInitialModel;
+    }
     starters.disabled = busy;
     modelToggle.disabled = busy;
     if (busy) {
@@ -420,6 +426,25 @@
     return row;
   }
 
+  function bindContinuation(turn, row) {
+    if (continuation && continuation.row === row) return;
+    continuation?.button.remove();
+    continuation = null;
+    const origin = turn?.request_id;
+    if (turn?.action !== "research" || turn.mode === "replay" || turn.research_tool?.can_continue !== true ||
+        typeof origin !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(origin)) return;
+    const button = element("button", "receipt-replay research-continue", "继续检索");
+    button.type = "button";
+    button.title = "从上次停下的位置继续检索";
+    button.onclick = () => {
+      if (!button.disabled && !button.hidden && log.contains(button) && continuation?.button === button) {
+        submitTurn("继续检索", true, continuation);
+      }
+    };
+    row.append(button);
+    continuation = {row, button, origin, project:turn.research_tool.continuation_project ?? null};
+  }
+
   // A history refresh immediately follows a successful reply. Reuse the same
   // turn when its saved data matches, including its disclosure and focus state.
   function renderHistory(turns) {
@@ -434,6 +459,7 @@
     if (log.children.length !== rows.length + 1 || rows.some((row, i) => log.children[i + 1] !== row)) {
       log.replaceChildren(empty, ...rows);
     }
+    bindContinuation(turns.at(-1), rows.at(-1));
   }
 
   async function loadHistory() {
@@ -485,6 +511,7 @@
       if (!multipleSessions) receipts = receipts.filter(job => activePlans.has(job.request_id || job.operation));
       turnsByRequest.clear();
       log.replaceChildren(empty);
+      bindContinuation();
       empty.hidden = false;
       confirm.hidden = clear.hidden = reload.hidden = true;
       showError();
@@ -523,6 +550,7 @@
         activeSession = next;
         turnsByRequest.clear();
         log.replaceChildren(empty);
+        bindContinuation();
         empty.hidden = false;
         renderReceipts();
         await loadHistory();
@@ -745,6 +773,7 @@
   starters.replaceChildren(...Array.from(templates.querySelectorAll("button:not([data-follow-up])"), button => button.cloneNode(true)));
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
+    controls();
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
       button.dataset.draft = `在本机的 "${project?.path ?? "C:\\papers"}" 整理文献目录`;
       button.title = project?.path ?? "";
@@ -802,11 +831,11 @@
     return submitTurn(draft, false);
   };
 
-  async function submitTurn(draft, fromHistory) {
+  async function submitTurn(draft, fromHistory, resumeAction) {
     if (sending || loading || switching || clearing) return;
     const sessionId = activeSession;
     const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
-    let request = fromHistory ? undefined : draftRequest;
+    let request = fromHistory ? resumeAction?.request : draftRequest;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -837,12 +866,18 @@
         request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }
       if (!fromHistory) draftRequest = request;
+      if (resumeAction) {
+        request.continueFrom = resumeAction.origin;
+        resumeAction.request = request;
+      }
       const subscription = runView.begin(request.requestId, projectPath);
       if (subscription) await subscription;
       const turn = await invoke("chat_send", {...request, modelSelection, projectPath, sessionId});
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
-      pending.replaceWith(renderTurn(turn, true));
+      const row = renderTurn(turn, true);
+      pending.replaceWith(row);
+      bindContinuation(turn, row);
       clear.hidden = false;
       if (!fromHistory) {
         draftRequest = undefined;
@@ -866,6 +901,9 @@
       runView.end();
       sending = false;
       controls();
+      if (resumeAction && document.body.dataset.view === "workspace" && document.activeElement === document.body) {
+        question.focus({preventScroll:true});
+      }
     }
     if (!question.value && !failedAttempt) loadHistory();
   }
