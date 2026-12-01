@@ -55,6 +55,7 @@ function mockTransport(deferExtensionPreferences) {
   };
   window.chatRequests = [];
   window.openedDois = [];
+  window.openedPmids = [];
   window.jobChecks = [];
   window.replayReads = [];
   window.evidenceChecks = [];
@@ -194,6 +195,10 @@ function mockTransport(deferExtensionPreferences) {
       projects.unshift(project);
       sessionStorage.setItem("fixture.projects", JSON.stringify(projects));
       return Promise.resolve(project);
+    }
+    if (name === "open_pubmed_record") {
+      window.openedPmids.push(args.pmid);
+      return Promise.resolve();
     }
     if (name === "open_literature_doi") {
       window.openedDois.push(args.doi);
@@ -368,6 +373,7 @@ async function exercise() {
       await Promise.resolve();
       check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
       await checkReopenedPubmedRetry();
+      await checkResearchAnswerLayout();
       await checkModelSettings();
       const pending = takeResource("watch_local_resources");
       window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
@@ -1187,6 +1193,91 @@ async function checkReopenedPubmedRetry() {
   await window.KagentChat.selectSession(1, 2);
   check(rowFor(request.question)?.textContent.includes("36968098") && input.value === draft,
     "returning to the original session restores the hit, old receipt and ordinary draft");
+}
+
+async function checkResearchAnswerLayout() {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const input = document.querySelector("#chat-question");
+  const user = "请整理肝癌文献的阅读顺序";
+  const tool = "PubMed MCP · 查题录";
+  const doi = "10.1038/516s1a";
+  const pmid = "25470192";
+  const title = "这批肝癌文献可以作为一份初步阅读地图。";
+  const answer = [
+    "科研回答 · " + tool + " · 文献证据综述", "", title, "",
+    "**1. 疾病全貌：先明确研究对象。**《Liver cancer》的题名覆盖这一主题 [1]。", "",
+    "## 下一步阅读", "", "- 阅读**摘要**", "- 按研究人群筛选", "",
+    "<img data-answer-fixture> [外部来源](https://example.invalid/read)", "",
+    "来源", "", "[1] Liver cancer. · 题录", "PMID " + pmid + " · https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/",
+    "DOI：https://doi.org/" + doi,
+  ].join("\n");
+  input.value = user;
+  input.dispatchEvent(new Event("input"));
+  document.querySelector("#chat-form").requestSubmit();
+  await tick();
+  const request = window.chatRequests.shift();
+  request.complete({user, answer, request_id:request.requestId, mode:"model", action:"research",
+    source_urls:["https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/", "https://doi.org/" + doi],
+    research_tool:{label:tool, status:"succeeded"},
+    execution_trace:{elapsed_ms:900, steps:[{id:1, source:"model", label:"整理科研答复", state:"succeeded", output:"**模型日志原文**"}]}});
+  await tick();
+  const locate = () => [...document.querySelectorAll("#chat-log .chat-turn")].find(row => row.querySelector(".chat-user").textContent === user);
+  function verify(row) {
+    const body = row?.querySelector(".answer-content");
+    const prose = body?.querySelector(".answer-prose");
+    check(prose && body.querySelector(".answer-provenance")?.textContent.includes("文献证据综述"),
+      "the answer has a distinct provenance line and a readable body");
+    check([...prose.querySelectorAll("p")].some(p => p.textContent === title) &&
+      [...prose.querySelectorAll("strong,h2,h3,h4,h5,h6")].some(label => label.textContent.includes("先明确研究对象")) &&
+      prose.querySelector("ul li strong")?.textContent === "摘要" &&
+      !prose.textContent.includes("**") && !prose.textContent.includes("## ") &&
+      [...prose.querySelectorAll("h2,h3,h4,h5,h6")].some(h => h.textContent === "下一步阅读") && prose.querySelectorAll("ul > li").length === 2,
+      "Chinese paragraphs, bold numbered leads, headings and lists are rendered as semantic elements");
+    check(!prose.querySelector("img, [data-answer-fixture], a[href^='https://example.invalid']") &&
+      row.querySelector(".agent-trace-output")?.textContent === "**模型日志原文**",
+      "model HTML and external links stay inert while the execution transcript retains its literal output");
+    const reference = body.querySelector(".answer-sources ol > li");
+    check(reference?.textContent.includes("Liver cancer.") && !prose.textContent.includes("PMID " + pmid) &&
+      reference.querySelectorAll(".doi-source").length === 2, "PMID and DOI belong to the matching item in a separate bibliography");
+    const originalTheme = document.documentElement.dataset.theme;
+    try {
+      for (const theme of ["light", "dark"]) {
+        document.documentElement.dataset.theme = theme;
+        const rect = node => node.getBoundingClientRect();
+        check(rect(prose).width > 0 && prose.scrollWidth <= prose.clientWidth + 1 && rect(reference).right <= rect(body).right + 1,
+          "the reading column and references fit the current window in " + theme + " theme");
+      }
+    } finally {
+      if (originalTheme === undefined) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = originalTheme;
+    }
+    return reference;
+  }
+  const first = locate();
+  const ref = verify(first);
+  for (const btn of ref.querySelectorAll(".doi-source")) btn.click();
+  await tick();
+  check(window.openedDois.at(-1) === doi && window.openedPmids.at(-1) === pmid, "the verified bibliography passes each exact identifier to its native opener");
+  await window.KagentChat.selectSession(2, 1);
+  await window.KagentChat.selectSession(1, 2);
+  check(locate() !== first, "the saved answer is rendered from restored session data");
+  verify(locate());
+  check(window.turns.find(turn => turn.request_id === request.requestId)?.answer === answer, "layout changes preserve the original stored answer");
+
+  input.value = "举例说明来源的保存格式";
+  input.dispatchEvent(new Event("input"));
+  document.querySelector("#chat-form").requestSubmit();
+  await tick();
+  const example = window.chatRequests.shift();
+  const sample = "来源\n[1] Liver cancer. · 题录\nDOI：https://doi.org/" + doi;
+  example.complete({user:example.question, request_id:example.requestId, mode:"model", action:"research",
+    source_urls:["https://doi.org/" + doi], answer:["格式示例", "", "~~~text", sample, "~~~"].join("\n")});
+  await tick();
+  const exampleBody = document.querySelector("#chat-log .chat-turn:last-child .answer-content");
+  check(exampleBody?.querySelector("pre code")?.textContent.trimEnd() === sample &&
+    !exampleBody.querySelector(".answer-sources, .doi-source, button, a"),
+    "a source heading and verified DOI inside a code fence remain literal text with no opener");
 }
 
 async function checkSidebar() {
@@ -2273,7 +2364,7 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${checkResearchAnswerLayout}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

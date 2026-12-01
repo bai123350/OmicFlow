@@ -303,6 +303,38 @@
     return null;
   }
 
+  function sourceControl(line, verifiedUrls, pubmed, notice) {
+    const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
+    const pmidMatch = pubmed && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
+    const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
+    const link = line.startsWith("来源链接：") && line.slice("来源链接：".length);
+    const source = link && verifiedUrls?.has(link) ? link : null;
+    if (!doi && !pmid && !source) return null;
+    const button = element("button", "doi-source", pmid || doi || "打开来源");
+    button.type = "button";
+    button.title = source ? "使用系统浏览器打开科研来源" : pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
+    button.setAttribute("aria-label", button.title + " " + (pmid || doi || source));
+    button.onclick = async () => {
+      if (button.getAttribute("aria-busy") === "true") return;
+      button.setAttribute("aria-busy", "true");
+      notice.hidden = true;
+      try {
+        if (source) await invoke("open_research_source", {url:source});
+        else if (pmid) await invoke("open_pubmed_record", {pmid});
+        else await invoke("open_literature_doi", {doi});
+      } catch (reason) {
+        notice.textContent = (source ? "打开科研来源失败 · " : pmid ? "打开 PubMed 失败 · " : "打开 DOI 失败 · ") + reason;
+        notice.hidden = false;
+      } finally {
+        button.removeAttribute("aria-busy");
+      }
+    };
+    const control = element("span", "answer-source-link", source ? "来源链接：" : pmid ? "PMID " : "DOI：");
+    control.append(button);
+    return control;
+  }
+
+  // Task replay can supply line-specific navigation. Keep its original line indices.
   function literatureAnswer(answer, verifiedUrls, decorateLine, pubmed = false) {
     const body = element("div", "chat-body", "");
     const notice = element("p", "doi-notice", "");
@@ -310,35 +342,8 @@
     notice.hidden = true;
     for (const [index, line] of answer.split("\n").entries()) {
       if (index) body.append("\n");
-      const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
-      const pmidMatch = pubmed && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
-      const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
-      const link = line.startsWith("来源链接：") && line.slice("来源链接：".length);
-      const source = link && verifiedUrls?.has(link) ? link : null;
-      if (!doi && !pmid && !source) {
-        body.append(decorateLine?.(line,index) ?? (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
-        continue;
-      }
-      const button = element("button", "doi-source", pmid || doi || "打开来源");
-      button.type = "button";
-      button.title = source ? "使用系统浏览器打开科研来源" : pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
-      button.setAttribute("aria-label", button.title + " " + (pmid || doi || source));
-      button.onclick = async () => {
-        if (button.getAttribute("aria-busy") === "true") return;
-        button.setAttribute("aria-busy", "true");
-        notice.hidden = true;
-        try {
-          if (source) await invoke("open_research_source", {url:source});
-          else if (pmid) await invoke("open_pubmed_record", {pmid});
-          else await invoke("open_literature_doi", {doi});
-        } catch (reason) {
-          notice.textContent = (source ? "打开科研来源失败 · " : pmid ? "打开 PubMed 失败 · " : "打开 DOI 失败 · ") + reason;
-          notice.hidden = false;
-        } finally {
-          button.removeAttribute("aria-busy");
-        }
-      };
-      body.append(source ? "来源链接：" : pmid ? "PMID " : "DOI：", button);
+      body.append(sourceControl(line, verifiedUrls, pubmed, notice) || decorateLine?.(line, index) ||
+        (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
     }
     body.append(notice);
     return body;
@@ -370,15 +375,10 @@
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
     const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
     const researchSources = turn.action === "research" && hasVerifiedSources;
-    function researchLine(line, index) {
-      if (!researchTool || !line) return;
-      if (index === 0 && line.startsWith("科研回答 · ")) return element("span", "research-answer-heading", line);
-      if (researchTool.status === "no_results") return element("span", "research-answer-empty", line);
-      if (researchTool.status === "failed") return element("span", "research-answer-error", line);
-    }
-    const body = literature || sourcedReport || pubmed || researchSources || researchTool
-      ? literatureAnswer(turn.answer, verified, researchLine, pubmed || researchSources)
-      : element("p", "chat-body", turn.answer);
+    const hasBibliography = literature || sourcedReport || pubmed || researchSources || Boolean(researchTool);
+    const body = window.KagentAnswerView.render(turn, hasBibliography
+      ? (line, notice) => sourceControl(line, verified, pubmed || researchSources, notice)
+      : null);
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
