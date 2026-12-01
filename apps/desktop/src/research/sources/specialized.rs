@@ -2,11 +2,19 @@ use super::{client, doi_url, json, record, Record, Source, LIMIT};
 use reqwest::{RequestBuilder, Url};
 use serde_json::Value;
 
-pub(super) const SOURCES: &[Source] = &[Source {
-    id: "doaj",
-    title: "DOAJ",
-    description: "检索收录在 DOAJ 开放获取期刊中的论文题录。适合限定来源为纯开放获取期刊的检索。",
-}];
+pub(super) const SOURCES: &[Source] = &[
+    Source {
+        id: "doaj",
+        title: "DOAJ",
+        description:
+            "检索收录在 DOAJ 开放获取期刊中的论文题录。适合限定来源为纯开放获取期刊的检索。",
+    },
+    Source {
+        id: "nasa-ntrs",
+        title: "NASA NTRS",
+        description: "检索 NASA 公开科研报告、会议文献及地球与空间科学题录。可回查报告编号。",
+    },
+];
 
 pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
     let limit = LIMIT.to_string();
@@ -24,6 +32,11 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
                 .push(&literal);
             (http.get(url).query(&[("pageSize", limit.as_str())]), doaj)
         }
+        "nasa-ntrs" => (
+            http.get("https://ntrs.nasa.gov/api/citations/search")
+                .query(&[("q", query), ("page.size", limit.as_str())]),
+            ntrs,
+        ),
         _ => return Err("未知的专业科研来源。".into()),
     };
     parse(&json(request).await?)
@@ -82,6 +95,31 @@ fn doaj(payload: &Value) -> Result<Vec<Record>, String> {
     )
 }
 
+fn ntrs(payload: &Value) -> Result<Vec<Record>, String> {
+    reports(
+        payload,
+        |row| {
+            if row["distribution"].as_str()? != "PUBLIC" || row["disseminated"] == "NONE" {
+                return None;
+            }
+            let raw = &row["id"];
+            let id = match raw.as_u64() {
+                Some(value) => value.to_string(),
+                None => raw.as_str()?.to_owned(),
+            };
+            if id.len() != 11 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let publication = row["publications"][0]["publicationDate"].as_str();
+            let date = publication.and_then(|value| value.split('T').next());
+            let detail = joined_detail(row["stiType"].as_str(), date);
+            let url = format!("https://ntrs.nasa.gov/citations/{id}");
+            record(&id, row["title"].as_str()?, &url, Some(&detail))
+        },
+        "NASA NTRS 响应缺少报告列表。",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +147,26 @@ mod tests {
         );
         assert!(doaj(&json!({"results":[]})).unwrap().is_empty());
         assert!(doaj(&json!({})).is_err());
+    }
+
+    #[test]
+    fn specialized_ntrs_only_returns_public_numeric_citation_records() {
+        let data = json!({"results":[
+            {"id":20240012345_u64,"title":"Public telescope report","distribution":"PUBLIC",
+                "stiType":"TECHNICAL_REPORT","publications":[{"publicationDate":"2024-01-20T00:00:00Z"}]},
+            {"id":"20240012346","title":"Public second record","distribution":"PUBLIC"},
+            {"id":20240012347_u64,"title":"Restricted","distribution":"RESTRICTED"},
+            {"id":"../invalid","title":"Unsafe ID","distribution":"PUBLIC"},
+            {"id":20240012348_u64,"title":"Unknown distribution"},
+            {"id":20240012349_u64,"title":"Removed from dissemination","distribution":"PUBLIC","disseminated":"NONE"}
+        ]});
+        let rows = ntrs(&data).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].url, "https://ntrs.nasa.gov/citations/20240012345");
+        assert_eq!(
+            rows[0].detail.as_deref(),
+            Some("TECHNICAL_REPORT · 2024-01-20")
+        );
+        assert_eq!(rows[1].id, "20240012346");
     }
 }
