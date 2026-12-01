@@ -14,6 +14,11 @@ pub(super) const SOURCES: &[Source] = &[
         title: "NASA NTRS",
         description: "检索 NASA 公开科研报告、会议文献及地球与空间科学题录。可回查报告编号。",
     },
+    Source {
+        id: "loc-archives",
+        title: "Library of Congress",
+        description: "检索美国国会图书馆的公共档案目录，适用于历史地图、照片、手稿和其他一手材料。",
+    },
 ];
 
 pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
@@ -36,6 +41,15 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
             http.get("https://ntrs.nasa.gov/api/citations/search")
                 .query(&[("q", query), ("page.size", limit.as_str())]),
             ntrs,
+        ),
+        "loc-archives" => (
+            http.get("https://www.loc.gov/search/").query(&[
+                ("q", query),
+                ("fo", "json"),
+                ("at", "results"),
+                ("c", limit.as_str()),
+            ]),
+            loc,
         ),
         _ => return Err("未知的专业科研来源。".into()),
     };
@@ -120,6 +134,39 @@ fn ntrs(payload: &Value) -> Result<Vec<Record>, String> {
     )
 }
 
+fn loc(payload: &Value) -> Result<Vec<Record>, String> {
+    reports(
+        payload,
+        |row| {
+            let upstream = Url::parse(row["id"].as_str()?).ok()?;
+            if !matches!(upstream.host_str(), Some("www.loc.gov" | "loc.gov"))
+                || !matches!(upstream.scheme(), "http" | "https")
+                || upstream.port().is_some()
+                || !upstream.username().is_empty()
+                || upstream.password().is_some()
+            {
+                return None;
+            }
+            let id = upstream
+                .path()
+                .strip_prefix("/item/")?
+                .trim_end_matches('/');
+            if id.is_empty()
+                || id.len() > 128
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                return None;
+            }
+            let detail = joined_detail(row["original_format"][0].as_str(), row["date"].as_str());
+            let url = format!("https://www.loc.gov/item/{id}/");
+            record(id, row["title"].as_str()?, &url, Some(&detail))
+        },
+        "美国国会图书馆响应缺少档案列表。",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +215,20 @@ mod tests {
             Some("TECHNICAL_REPORT · 2024-01-20")
         );
         assert_eq!(rows[1].id, "20240012346");
+    }
+
+    #[test]
+    fn specialized_archives_keep_only_canonical_item_locators() {
+        let data = json!({"results":[
+            {"id":"http://www.loc.gov/item/2004662283/","title":"Astronomy drawing",
+                "date":"1896","original_format":["still image"]},
+            {"id":"https://www.loc.gov.evil.invalid/item/2004662283/","title":"Wrong origin"},
+            {"id":"https://www.loc.gov/resource/test/","title":"Resource alias"},
+            {"id":"https://www.loc.gov/item/%2fprivate/","title":"Encoded path"}
+        ]});
+        let rows = loc(&data).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url, "https://www.loc.gov/item/2004662283/");
+        assert_eq!(rows[0].detail.as_deref(), Some("still image · 1896"));
     }
 }

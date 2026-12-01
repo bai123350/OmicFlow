@@ -92,7 +92,7 @@ mod tests {
             builtin_ids().count()
         );
         assert!(builtin_ids().all(|id| wire["enabled"][id] == true));
-        assert_eq!(wire["builtin_sources"].as_array().unwrap().len(), sources::all().count());
+        assert_eq!(wire["builtin_sources"].as_array().unwrap().len(), 11);
         assert_eq!(
             wire["builtin_skills"],
             serde_json::to_value(paper_skills::all().collect::<Vec<_>>()).unwrap()
@@ -126,9 +126,9 @@ mod tests {
             .await
             .unwrap();
         assert!(prefs.enabled("pubmed") && !prefs.enabled("paper-close-reading"));
-        let prefs = ExtensionPreferences::set(&reopened, "crossref", false)
+        let prefs = ExtensionPreferences::set(&reopened, "datacite", false)
             .await
             .unwrap();
-        assert!(!prefs.enabled("crossref") && prefs.enabled("pubmed"));
+        assert!(!prefs.enabled("datacite") && prefs.enabled("zenodo"));
     }
 }

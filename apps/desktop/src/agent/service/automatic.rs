@@ -566,17 +566,17 @@ mod tests {
                 .iter()
                 .filter(|entry| entry["type"] == "mcp_source")
                 .count(),
-            sources::all().count()
+            11
         );
         let query = "graph classification";
         let proposal = ResearchTool::SourceSearch {
-            source: "crossref".into(),
+            source: "datacite".into(),
             query: query.into(),
         };
         assert!(
-            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, _)) if source.id == "crossref")
+            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, _)) if source.id == "datacite")
         );
-        let prefs = ExtensionPreferences::set(&store, "crossref", false)
+        let prefs = ExtensionPreferences::set(&store, "datacite", false)
             .await
             .unwrap();
         assert!(catalog.prepare_tool(&proposal, query, &prefs).is_err());
