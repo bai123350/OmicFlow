@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 
 mod citations;
 mod continuation;
+use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
-mod coverage;
 mod retrieval;
 use continuation::{Checkpoint, Origin, SearchState};
 use retrieval::{Page, Retrieved};
@@ -64,17 +64,17 @@ impl Catalog {
     pub(super) fn publish(&self, entries: &mut Vec<Value>) {
         if self.pubmed {
             entries.extend([
-                json!({"type":"mcp","name":"pubmed_search","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
+                json!({"type":"mcp","name":"pubmed_search","supports_paging":true,"description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
         }
         if self.wisp_study.is_some() {
-            entries.push(json!({"type":"mcp","name":"wisp_study_search",
+            entries.push(json!({"type":"mcp","name":"wisp_study_search","supports_paging":false,
                 "description":"在本项目绑定的 WispStudy 文献库查全文命中及页码。无全文命中时查题录。参数 query。"}));
         }
         for source in &self.sources {
             entries.push(json!({"type":"mcp_source","name":source.id,
-                "title":source.title,"description":source.description}));
+                "title":source.title,"description":source.description,"supports_paging":sources::supports_paging(source)}));
         }
         for skill in &self.builtin {
             entries.push(
@@ -618,8 +618,8 @@ pub(super) async fn execute(
     } else {
         question.to_owned()
     };
-    let requested = saved_origin.as_ref().map_or_else(
-        || coverage::Coverage::from_question(question, survey),
+    let mut requested = saved_origin.as_ref().map_or_else(
+        || coverage::from_question(question, survey),
         |origin| {
             continuation::coverage(
                 origin,
@@ -629,6 +629,19 @@ pub(super) async fn execute(
             )
         },
     );
+    if !resuming {
+        if coverage::first_page_only(question) {
+            run.max_search_pages = Some(1);
+        }
+        let pageable = match &call {
+            Some(Call::PubmedSearch(..)) => true,
+            Some(Call::Source(source, _)) => sources::supports_paging(source),
+            _ => false,
+        };
+        if !pageable && requested == coverage::Coverage::survey() {
+            requested = coverage::Coverage::default();
+        }
+    }
     if let Some(Call::WispStudy(mount, _)) = &call {
         let project = agent.console.project.map(str::to_owned);
         let current = tauri::async_runtime::spawn_blocking(move || {

@@ -195,7 +195,7 @@ pub(super) fn command(input: &str) -> Option<Followup> {
     {
         return None;
     }
-    Coverage::from_question(quantity, false)
+    coverage::from_question(quantity, false)
         .max_sources
         .filter(|n| *n > 0)
         .map(Followup::Additional)
@@ -210,7 +210,7 @@ pub(super) fn coverage(
     followup: &str,
 ) -> Coverage {
     let prior =
-        outstanding.unwrap_or_else(|| Coverage::from_question(&origin.question, origin.survey));
+        outstanding.unwrap_or_else(|| coverage::from_question(&origin.question, origin.survey));
     if let Some(Followup::Additional(extra)) = command(followup) {
         let target = collected.saturating_add(extra);
         return Coverage {

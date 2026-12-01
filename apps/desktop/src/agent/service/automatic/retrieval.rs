@@ -267,7 +267,7 @@ impl Retrieved {
             }
             if collected < requested.min_sources {
                 coverage.push_str(&format!(
-                    "，距离请求的 {} 篇还差 {} 篇",
+                    "，距离本次检索目标 {} 篇还差 {} 篇",
                     requested.min_sources,
                     requested.min_sources - collected
                 ));
@@ -304,8 +304,13 @@ impl Retrieved {
         };
         run.stop_reason = reason;
         let note = if self.evidence.len() < requested.min_sources {
+            let target = if requested == Coverage::survey() {
+                "本次主题调研的默认初筛目标为"
+            } else {
+                "本次至少需要"
+            };
             let shortfall = format!(
-                "本次至少需要 {} 篇，实际收录 {} 篇。",
+                "{target} {} 篇，实际收录 {} 篇。",
                 requested.min_sources,
                 self.evidence.len()
             );
@@ -417,8 +422,25 @@ impl Retrieved {
             if !can_read_next && available.is_empty() && citation_sources.is_empty() {
                 return end_of_pages();
             }
-            // Leave the last model call available for the cited answer.
+            let remaining = requested.min_sources.saturating_sub(collected);
+            let next_batch = if remaining == 0 {
+                pubmed::PAGE_SIZE
+            } else {
+                remaining.min(pubmed::PAGE_SIZE)
+            };
+            // The last model call is for synthesis. A topic survey can still
+            // use its existing cursor to reach the default coverage without
+            // spending another model call. Source, stop and page limits apply.
             if run.max_iterations - run.iterations <= 1 {
+                if requested == Coverage::survey() {
+                    if needs_more && can_read_next {
+                        return Next::Page(next_batch);
+                    }
+                    if !needs_more {
+                        return Next::Finish(StopReason::Completed, None);
+                    }
+                    return end_of_pages();
+                }
                 return Next::Finish(
                     StopReason::IterationLimit,
                     Some(format!("已在本次运行预算内收录 {collected} 篇。")),
@@ -503,7 +525,7 @@ impl Retrieved {
                     progress.new_sources = self.evidence.len() - collected;
                 }
                 Ok(PageAction::Finish {}) if needs_more && can_read_next => {
-                    return Next::Page(pubmed::PAGE_SIZE);
+                    return Next::Page(next_batch);
                 }
                 Ok(PageAction::Finish {}) if needs_more => return end_of_pages(),
                 Ok(PageAction::Finish {}) => return Next::Finish(StopReason::Completed, None),

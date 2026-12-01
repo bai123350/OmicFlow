@@ -1,3 +1,4 @@
+pub(crate) mod coverage;
 mod crossref;
 pub(crate) mod doi;
 pub(crate) mod extensions;

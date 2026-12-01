@@ -305,7 +305,7 @@ async fn earlier_picks_survive_paging_without_displacing_the_next_review_window(
     let next = r#"{"action":"read_next","count":2,"keep_sources":[4]}"#;
     let answer = r#"{"answer":"首批来源 [4] 与第二批来源 [7] 涵盖了两个研究方向。"}"#;
     let (turn, contexts) = run(
-        "帮我调研一下肝癌相关研究",
+        "帮我找几篇肝癌论文，举例比较",
         vec![SELECT, next, FINISH, answer],
         vec![(0, 5, false), (5, 2, false)],
         None,
@@ -344,7 +344,7 @@ async fn the_model_can_replace_or_clear_earlier_picks_but_cannot_resurrect_an_un
             r#"{"answer":"后续检索结果见 [6]。"}"#
         };
         let (turn, contexts) = run(
-            "调研肝癌文献",
+            "查找肝癌论文，几篇即可",
             vec![SELECT, next, finish, answer],
             vec![(0, 5, false), (5, 2, false)],
             None,
@@ -363,7 +363,7 @@ async fn the_model_can_replace_or_clear_earlier_picks_but_cannot_resurrect_an_un
 async fn selective_read_reuses_metadata_and_keeps_earlier_abstract_in_the_final_window() {
     let answer = r#"{"answer":"根据摘要 [4] 和后续题录 [7] 整理。"}"#;
     let (turn, contexts) = run_scenario(
-        "调研肝癌相关论文的研究结果",
+        "举例介绍肝癌相关论文的研究结果和摘要",
         vec![SELECT_ABSTRACTS, READ_FOUR, NEXT, FINISH, answer],
         vec![(0, 5, false), (5, 2, false)],
         None,

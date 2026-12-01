@@ -165,6 +165,44 @@ fn assert_no_calls(listener: &TcpListener) {
 }
 
 #[tokio::test]
+async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_synthesis() {
+    let review = Review::configured().await;
+    ChatStore::new(review.directory.path().into())
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_iterations: 2,
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let provider = review.model(vec![SELECT, r#"{"answer":"第三批取得的题录见 [15]。"}"#]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages(
+            connector,
+            vec![(0, 5, false), (5, 5, false), (10, 5, false)],
+            None,
+            40,
+        )
+    });
+    let turn = review
+        .send("帮我调研一下肝癌相关文献", FIRST, None)
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = provider.join().unwrap();
+    assert_eq!(requests[1]["context"]["source_count"], 15);
+    let run = turn.agent_run.unwrap();
+    assert_eq!(
+        (run.iterations, run.tool_calls, run.stop_reason),
+        (2, 3, StopReason::Completed)
+    );
+    assert!(turn.answer.contains("第三批取得的题录见 [15]"));
+}
+
+#[tokio::test]
 async fn continue_after_reopen_uses_the_original_pubmed_cursor_and_keeps_prior_citations() {
     let review = Review::first_page(10).await;
     let model = review.model(vec![

@@ -8,11 +8,26 @@ const CITE_TEN: &str = r#"{"answer":"第二批收录的题录见 [10]。"}"#;
 const CITE_TWELVE: &str = r#"{"answer":"最后一批收录的题录见 [12]。"}"#;
 
 #[tokio::test]
-async fn broad_review_with_more_matches_reads_another_page_before_accepting_finish() {
+async fn first_page_only_is_a_real_limit_even_if_the_provider_has_more_results() {
+    let (turn, _) = run(
+        "调研肝癌相关文献，只看第一页",
+        vec![SELECT, CITE_FIVE],
+        vec![(0, 5, false)],
+        None,
+    )
+    .await;
+    let run = turn.agent_run.unwrap();
+    assert_eq!((run.tool_calls, run.max_search_pages), (1, Some(1)));
+    assert_eq!(turn.source_urls.len(), 5);
+}
+
+#[tokio::test]
+async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliography() {
+    let cite_last = r#"{"answer":"第三批题录见 [15]。"}"#;
     let (turn, contexts) = run(
         "帮我调研一下肝癌相关文献",
-        vec![SELECT, FINISH, FINISH, CITE_TEN],
-        vec![(0, 5, false), (5, 5, false)],
+        vec![SELECT, FINISH, FINISH, FINISH, cite_last],
+        vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )
     .await;
@@ -20,9 +35,11 @@ async fn broad_review_with_more_matches_reads_another_page_before_accepting_fini
     assert_eq!(contexts[1]["pages_read"], 1);
     assert_eq!(contexts[2]["pages_read"], 2);
     assert_eq!(contexts[2]["source_count"], 10);
+    assert_eq!(contexts[3]["minimum_sources"], 15);
+    assert_eq!(contexts[3]["source_count"], 15);
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
-    assert!(turn.answer.contains("第二批收录的题录见 [10]"));
-    assert!(turn.answer.contains("[10] Article 110"));
+    assert!(turn.answer.contains("第三批题录见 [15]"));
+    assert!(turn.answer.contains("[15] Article 115"));
 }
 
 #[tokio::test]
@@ -30,15 +47,21 @@ async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_exp
     let survey = r#"{"action":"research","survey":true,"tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
     let (open, contexts) = run(
         "肝癌领域有哪些研究方向和争议？",
-        vec![survey, FINISH, FINISH, CITE_TEN],
-        vec![(0, 5, false), (5, 5, false)],
+        vec![
+            survey,
+            FINISH,
+            FINISH,
+            FINISH,
+            r#"{"answer":"题录见 [15]。"}"#,
+        ],
+        vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )
     .await;
     assert_eq!(contexts[1]["minimum_pages"], 2);
     assert_eq!(contexts[2]["pages_read"], 2);
     assert_eq!(open.agent_run.unwrap().stop_reason, StopReason::Completed);
-    assert!(open.answer.contains("第二批收录的题录见 [10]"));
+    assert!(open.answer.contains("[15] Article 115"));
 
     let (limited, contexts) = run(
         "肝癌领域有哪些研究方向和争议？只需 2 篇论文。",
