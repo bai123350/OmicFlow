@@ -117,6 +117,10 @@ async fn text(request: RequestBuilder) -> Result<String, String> {
     String::from_utf8(response(request).await?).map_err(|_| "科研数据编码无效。".into())
 }
 
+fn doi_url(value: &str) -> Option<String> {
+    super::doi::resolver_url(value).map(|url| url.to_string())
+}
+
 pub(crate) fn citation_url(value: &str) -> Option<Url> {
     if value.len() > 2048 || value.chars().any(char::is_control) {
         return None;
@@ -181,7 +185,7 @@ mod tests {
     fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
         let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
         assert_eq!(ids.len(), all().count());
-        assert_eq!(ids.len(), 4);
+        assert_eq!(ids.len(), 5);
         assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
         assert!(public_query("graph classification"));
         assert!(!public_query("C:\\private\\experiment"));
