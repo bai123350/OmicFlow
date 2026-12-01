@@ -247,7 +247,7 @@ function mockTransport(deferExtensionPreferences) {
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
+      question: args.question, requestId: args.requestId, sessionId:args.sessionId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -367,6 +367,7 @@ async function exercise() {
       links[0].click();
       await Promise.resolve();
       check(window.openedDois[0] === "10.1234.5/graphs/a#1", "reopened source resolves to the original DOI");
+      await checkReopenedPubmedRetry();
       await checkModelSettings();
       const pending = takeResource("watch_local_resources");
       window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
@@ -991,7 +992,7 @@ async function checkFirstRun() {
   const emptyOutput = "检索词 · 肝癌\n文献工具没有返回匹配资料。";
   const skillStep = {id:32,source:"skill",label:"加载科研技能",state:"succeeded",output:"已加载 文献证据综述 (literature-evidence)"};
   window.turns.push({user:"上次结果", mode:"replay", action:"literature_search", answer:"未找到书目。"},
-    {user:"旧记录里的肝癌检索", mode:"model", action:"research",
+    {user:"旧记录里的肝癌检索", request_id:"26671f8e-c322-43f6-af57-b78e283083b3", mode:"model", action:"research",
       answer:"科研回答 · " + pubmedTool + " · 文献证据综述\n\n文献工具没有返回匹配资料。",
       research_tool:{label:pubmedTool,status:"no_results"}, execution_trace:{elapsed_ms:6000,steps:[
         {id:31,label:"分析对话请求 · OpenAI · model",state:"succeeded",output:"模型建议检索资料，正在核对科研工具。"},
@@ -1132,7 +1133,60 @@ async function checkFirstRun() {
   check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
     "a new review uses the application default and requires a topic");
   input.value = ""; input.dispatchEvent(new Event("input"));
-  sessionStorage.setItem("fixture.literatureTurns", JSON.stringify(window.turns));
+  sessionStorage.setItem("fixture.literatureTurns", JSON.stringify([...window.turns,
+    {user:"PubMed检索：睡眠",mode:"local",action:"research",answer:"PubMed 文献检索\n未找到匹配题录。",
+      execution_trace:{elapsed_ms:200,steps:[{id:1,label:"PubMed · 检索书目",source:"research",state:"no_results",output:"检索词 · 睡眠 → sleep\n未找到匹配题录。"}]}},
+    {user:"没有保存检索词的旧问题",mode:"model",action:"research",answer:"文献工具没有返回匹配资料。",
+      research_tool:{label:pubmedTool,status:"no_results"}},
+    {user:"另一个书目工具",mode:"model",action:"research",answer:"文献工具没有返回匹配资料。",
+      research_tool:{label:"Crossref",status:"no_results"}}]));
+}
+
+async function checkReopenedPubmedRetry() {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const log = document.querySelector("#chat-log");
+  const input = document.querySelector("#chat-question");
+  const rowFor = user => [...log.querySelectorAll(".chat-turn")].find(row => row.querySelector(".chat-user").textContent === user);
+  const user = "旧记录里的肝癌检索";
+  const original = window.turns.find(turn => turn.user === user);
+  const before = JSON.stringify(original);
+  const button = rowFor(user).querySelector(".pubmed-retry");
+  check(button?.textContent.includes("重新检索 PubMed") && rowFor("PubMed检索：睡眠").querySelector(".pubmed-retry"),
+    "reopening a legacy or explicit empty PubMed receipt offers a manual retry using its recorded query");
+  check(!window.chatRequests.length && ["另一个书目工具","没有保存检索词的旧问题"].every(name => !rowFor(name).querySelector(".pubmed-retry")),
+    "reopening history never dispatches a search or guesses missing tool queries");
+  const draft = "调研文献：另外一个课题";
+  input.value = draft;
+  input.dispatchEvent(new Event("input"));
+  button.click();
+  button.click();
+  await tick();
+  check(window.chatRequests.length === 1, "repeated clicks start one request");
+  const request = window.chatRequests.shift();
+  check(request.question === "PubMed检索：肝癌" && request.sessionId === 1 &&
+    request.projectPath === (history.state?.project?.path ?? null) &&
+    /^[0-9a-f-]{36}$/i.test(request.requestId) && request.requestId !== original.request_id,
+    "a fresh request in the active session uses the original empty PubMed step rather than an earlier hit");
+  let blocked = false;
+  try { await window.KagentChat.selectSession(null, 1); } catch { blocked = true; }
+  check(blocked && input.value === draft, "during a retry, preserve the draft and prevent switching the target session");
+  const hit = "PubMed 文献检索 · 共 1 条匹配，本次显示 1 条\n\n1. 肝癌题录\nPMID 36968098 · https://pubmed.ncbi.nlm.nih.gov/36968098/";
+  request.complete({user:request.question,request_id:request.requestId,mode:"local",action:"research",answer:hit,
+    execution_trace:{elapsed_ms:100,steps:[{id:99,source:"research",state:"succeeded",label:"PubMed · 检索书目",output:hit}]}});
+  await tick();
+  const hitRow = rowFor(request.question);
+  check(hitRow?.querySelector(".doi-source")?.textContent === "36968098" && !hitRow.querySelector(".pubmed-retry") &&
+    rowFor(user).querySelector('[data-state="no_results"]') && JSON.stringify(original) === before && input.value === draft,
+    "append the fresh result and keep both the original receipt and the unsent draft");
+  await window.KagentChat.selectSession(null, 1);
+  button.click();
+  await tick();
+  check(!window.chatRequests.length && !log.querySelector(".pubmed-retry") && !log.textContent.includes("36968098") && input.value === "",
+    "switching to a new session does not leak the retried result or draft");
+  await window.KagentChat.selectSession(1, 2);
+  check(rowFor(request.question)?.textContent.includes("36968098") && input.value === draft,
+    "returning to the original session restores the hit, old receipt and ordinary draft");
 }
 
 async function checkSidebar() {
@@ -2219,7 +2273,7 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);

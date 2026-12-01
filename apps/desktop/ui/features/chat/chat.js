@@ -244,6 +244,7 @@
     send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
+    log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
     starters.disabled = busy;
     modelToggle.disabled = busy;
     if (busy) {
@@ -343,6 +344,22 @@
     return body;
   }
 
+  function pubmedRetryQuery(turn) {
+    if (turn.action !== "research" || turn.mode === "replay" || turn.source_urls?.length) return null;
+    const explicit = /^PubMed检索\s*[:：]\s*([^\r\n]+)$/u.exec(turn.user.trim())?.[1]?.trim();
+    const tool = turn.research_tool;
+    if (tool && (tool.label !== "PubMed MCP · 查题录" || tool.status !== "no_results")) return null;
+    const steps = turn.execution_trace?.steps || [];
+    const search = steps.findLast(step => step.label === "PubMed MCP · 查题录" || step.label === "PubMed · 检索书目");
+    if (search && window.KagentExecutionOutput.stateOf(search, "research", tool) === "no_results") {
+      // Only the first output line is the host-recorded input. Later lines can contain external titles.
+      const input = /^检索词 · ([^\r\n]+)/u.exec(search.output || "")?.[1];
+      return explicit || input?.split(" → ")[0]?.trim();
+    }
+    if (explicit && !search && (tool || turn.answer === "PubMed 文献检索 · 共 0 条匹配，本次显示 0 条")) return explicit;
+    return null;
+  }
+
   function renderTurn(turn, finishLive = false) {
     const row = turnNode(turn.user);
     const hasVerifiedSources = Array.isArray(turn.source_urls) && turn.source_urls.length > 0;
@@ -375,6 +392,16 @@
       provenance = source ? `来源 · ${source}` : turn.mode === "local" ? "本地回复" : "模型回复";
     }
     const meta = element("div", "turn-meta", provenance);
+    const retryQuery = pubmedRetryQuery(turn);
+    if (retryQuery) {
+      const retry = element("button", "receipt-replay pubmed-retry", "重新检索 PubMed");
+      retry.type = "button";
+      retry.title = "使用原检索词重新查询 · " + retryQuery;
+      retry.onclick = () => {
+        if (log.contains(retry) && !retry.disabled) submitTurn("PubMed检索：" + retryQuery, true);
+      };
+      meta.append(retry);
+    }
     if (plan) {
       const open = element("button", "receipt-replay", "研究计划");
       open.type = "button";
@@ -768,11 +795,18 @@
     event.preventDefault();
     if (!send.disabled && !event.repeat) form.requestSubmit();
   });
-  form.onsubmit = async event => {
+  form.onsubmit = event => {
     event.preventDefault();
     const draft = question.value.trim();
     if (composing || !draft || send.disabled) return;
-    const maxIterations = !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
+    return submitTurn(draft, false);
+  };
+
+  async function submitTurn(draft, fromHistory) {
+    if (sending || loading || switching || clearing) return;
+    const sessionId = activeSession;
+    const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
+    let request = fromHistory ? undefined : draftRequest;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -790,35 +824,38 @@
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
       const reading = /^(?:论文精读|方法审读|论文对读|论文筛选)\s*[:：]/u.test(draft);
       const research = reading || review || planPrefix.test(draft);
-      const projectChanged = draftRequest && draftRequest.projectPath !== projectPath;
-      const modelChanged = draftRequest && !sameModel(draftRequest.modelSelection, modelSelection);
+      const projectChanged = request && request.projectPath !== projectPath;
+      const modelChanged = request && !sameModel(request.modelSelection, modelSelection);
       let changedScope = (research && (projectChanged || modelChanged)) || (projectChanged && exportPrefix.test(draft));
-      if (!changedScope && draftRequest?.question === draft && (projectChanged || modelChanged)) {
+      if (!changedScope && request?.question === draft && (projectChanged || modelChanged)) {
         // A lost reply can belong to a model-selected reading or to a remote job.
         // Only the saved reading needs a fresh identity for the new scope.
-        const receipts = await invoke("chat_history", {requestId:draftRequest.requestId});
-        changedScope = receipts.some(turn => turn.request_id === draftRequest.requestId && turn.action === "research");
+        const receipts = await invoke("chat_history", {requestId:request.requestId});
+        changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research");
       }
-      if (draftRequest?.question !== draft || draftRequest.maxIterations !== maxIterations || changedScope) {
-        draftRequest = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
+      if (request?.question !== draft || request.maxIterations !== maxIterations || changedScope) {
+        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }
-      const subscription = runView.begin(draftRequest.requestId);
+      if (!fromHistory) draftRequest = request;
+      const subscription = runView.begin(request.requestId);
       if (subscription) await subscription;
-      const turn = await invoke("chat_send", {...draftRequest, modelSelection, projectPath, sessionId:activeSession});
+      const turn = await invoke("chat_send", {...request, modelSelection, projectPath, sessionId});
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
-      turnsByRequest.set(turn.request_id || draftRequest.requestId, turn.user);
-      draftRequest = undefined;
+      turnsByRequest.set(turn.request_id || request.requestId, turn.user);
       pending.replaceWith(renderTurn(turn, true));
       clear.hidden = false;
-      question.value = "";
-      reviewLimit.value = "";
+      if (!fromHistory) {
+        draftRequest = undefined;
+        question.value = "";
+        reviewLimit.value = "";
+      }
       document.dispatchEvent(new Event("kagent:history-updated"));
       if (turn.action === "job_report") document.dispatchEvent(new Event("kagent:task-receipt"));
       refreshJobs();
       if (following) log.scrollTop = log.scrollHeight;
     } catch (reason) {
       runView.fail(reason);
-      pending.dataset.failedRequest = draftRequest?.requestId || "";
+      pending.dataset.failedRequest = request?.requestId || "";
       failedAttempt = pending;
       empty.hidden = log.childElementCount > 1;
       reload.hidden = false;
@@ -828,8 +865,8 @@
       sending = false;
       controls();
     }
-    if (!question.value) loadHistory();
-  };
+    if (!question.value && !failedAttempt) loadHistory();
+  }
   loadHistory();
   refreshJobs();
   loadModelCatalog(false);
