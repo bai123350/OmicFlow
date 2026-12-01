@@ -1,6 +1,6 @@
 use super::{
     paper_skills::{self, BuiltinSkill},
-    pubmed,
+    pubmed, sources,
 };
 use crate::storage::chat::ChatStore;
 use serde::Serialize;
@@ -9,13 +9,16 @@ use std::collections::BTreeMap;
 const SECTION: &str = "extensions";
 
 fn builtin_ids() -> impl Iterator<Item = &'static str> {
-    std::iter::once("pubmed").chain(paper_skills::all().map(|skill| skill.name))
+    std::iter::once("pubmed")
+        .chain(sources::all().map(|source| source.id))
+        .chain(paper_skills::all().map(|skill| skill.name))
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ExtensionPreferences {
     enabled: BTreeMap<&'static str, bool>,
     builtin_skills: Vec<&'static BuiltinSkill>,
+    builtin_sources: Vec<&'static sources::Source>,
     pubmed_url: &'static str,
 }
 
@@ -26,6 +29,7 @@ impl ExtensionPreferences {
                 .map(|id| (id, saved.get(id).copied().unwrap_or(true)))
                 .collect(),
             builtin_skills: paper_skills::all().collect(),
+            builtin_sources: sources::all().collect(),
             pubmed_url: pubmed::ENDPOINT,
         }
     }
@@ -88,6 +92,7 @@ mod tests {
             builtin_ids().count()
         );
         assert!(builtin_ids().all(|id| wire["enabled"][id] == true));
+        assert_eq!(wire["builtin_sources"].as_array().unwrap().len(), sources::all().count());
         assert_eq!(
             wire["builtin_skills"],
             serde_json::to_value(paper_skills::all().collect::<Vec<_>>()).unwrap()
@@ -121,5 +126,9 @@ mod tests {
             .await
             .unwrap();
         assert!(prefs.enabled("pubmed") && !prefs.enabled("paper-close-reading"));
+        let prefs = ExtensionPreferences::set(&reopened, "crossref", false)
+            .await
+            .unwrap();
+        assert!(!prefs.enabled("crossref") && prefs.enabled("pubmed"));
     }
 }

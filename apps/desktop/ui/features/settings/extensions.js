@@ -110,9 +110,12 @@
   }
 
   function renderPreferences() {
-    const key = prefs && JSON.stringify([prefs.builtin_skills, prefs.pubmed_url]);
+    const key = prefs && JSON.stringify([prefs.builtin_skills, prefs.pubmed_url, prefs.builtin_sources]);
     if (key && key !== catalogKey) {
-      get("extensions-mcp-builtins").replaceChildren(switchRow("mcp", "pubmed", "PubMed", prefs.pubmed_url));
+      get("extensions-mcp-builtins").replaceChildren(
+        switchRow("mcp", "pubmed", "PubMed", prefs.pubmed_url),
+        ...(prefs.builtin_sources || []).map(source =>
+          switchRow("mcp", source.id, source.title, source.description)));
       get("extensions-skills-builtins").replaceChildren(...prefs.builtin_skills.map(skill =>
         switchRow("skills", skill.name, skill.title, skill.description)));
       catalogKey = key;
@@ -175,6 +178,7 @@
     document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:{
       ...current, preferencesLoaded:Boolean(prefs), preferencesError:readError,
       builtinSkills:skills.filter(skill => prefs.enabled[skill.name]),
+      builtinSources:(prefs?.builtin_sources || []).filter(source => prefs.enabled[source.id]),
       skillCommands:skills.map(skill => skill.command).filter(Boolean), pubmedUrl:prefs?.enabled.pubmed ? prefs.pubmed_url : null,
     }}));
   }

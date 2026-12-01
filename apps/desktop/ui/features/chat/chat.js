@@ -310,29 +310,32 @@
       const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
       const pmidMatch = pubmed && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
       const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
-      if (!doi && !pmid) {
+      const link = line.startsWith("来源链接：") && line.slice("来源链接：".length);
+      const source = link && verifiedUrls?.has(link) ? link : null;
+      if (!doi && !pmid && !source) {
         body.append(decorateLine?.(line,index) ?? (/^(?:\d+\.|\[\d+\]) /u.test(line) ? element("strong", "citation-title", line) : line));
         continue;
       }
-      const button = element("button", "doi-source", pmid || doi);
+      const button = element("button", "doi-source", pmid || doi || "打开来源");
       button.type = "button";
-      button.title = pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
-      button.setAttribute("aria-label", button.title + " " + (pmid || doi));
+      button.title = source ? "使用系统浏览器打开科研来源" : pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
+      button.setAttribute("aria-label", button.title + " " + (pmid || doi || source));
       button.onclick = async () => {
         if (button.getAttribute("aria-busy") === "true") return;
         button.setAttribute("aria-busy", "true");
         notice.hidden = true;
         try {
-          if (pmid) await invoke("open_pubmed_record", {pmid});
+          if (source) await invoke("open_research_source", {url:source});
+          else if (pmid) await invoke("open_pubmed_record", {pmid});
           else await invoke("open_literature_doi", {doi});
         } catch (reason) {
-          notice.textContent = (pmid ? "打开 PubMed 失败 · " : "打开 DOI 失败 · ") + reason;
+          notice.textContent = (source ? "打开科研来源失败 · " : pmid ? "打开 PubMed 失败 · " : "打开 DOI 失败 · ") + reason;
           notice.hidden = false;
         } finally {
           button.removeAttribute("aria-busy");
         }
       };
-      body.append(pmid ? "PMID " : "DOI：", button);
+      body.append(source ? "来源链接：" : pmid ? "PMID " : "DOI：", button);
     }
     body.append(notice);
     return body;

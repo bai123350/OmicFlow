@@ -130,16 +130,28 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
         }
         // An iterative review can contain model-written text next to Crossref's source list.
-        let verified_sources = (markdown && turn.action == Action::LiteratureSearch).then(|| {
+        let verified_sources = (markdown
+            && matches!(turn.action, Action::LiteratureSearch | Action::Research))
+        .then(|| {
             turn.source_urls
                 .iter()
                 .map(String::as_str)
                 .collect::<HashSet<_>>()
         });
-        let legacy_local_list =
-            turn.mode == "local" && turn.agent_run.is_none() && turn.source_urls.is_empty();
+        let legacy_local_list = turn.action == Action::LiteratureSearch
+            && turn.mode == "local"
+            && turn.agent_run.is_none()
+            && turn.source_urls.is_empty();
         for line in turn.answer.lines() {
             if let Some(sources) = &verified_sources {
+                if let Some(url) = line
+                    .strip_prefix("来源链接：")
+                    .filter(|url| sources.contains(*url))
+                    .and_then(crate::research::sources::citation_url)
+                {
+                    writeln!(body, "来源链接：<{url}>  ").unwrap();
+                    continue;
+                }
                 if let Some(url) = line.strip_prefix("DOI：").filter(|url| {
                     (legacy_local_list || sources.contains(*url))
                         && url.strip_prefix("https://doi.org/").is_some_and(|suffix| {
@@ -286,6 +298,7 @@ mod tests {
             }
         }
     }
+
     #[tokio::test]
     async fn report_follows_saved_options_and_exports_only_to_a_registered_folder() {
         let app = tempfile::tempdir().unwrap();

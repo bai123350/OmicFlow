@@ -5,7 +5,7 @@ use crate::{
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
-        pubmed, wisp_study,
+        pubmed, sources, wisp_study,
     },
     servers::local_console::Source,
 };
@@ -21,6 +21,7 @@ const MAX_SOURCE_TEXT: usize = 1400;
 pub(super) struct Catalog {
     pubmed: bool,
     wisp_study: Option<wisp_study::Mount>,
+    sources: Vec<&'static sources::Source>,
     builtin: Vec<&'static BuiltinSkill>,
     project: Vec<ResearchSkill>,
 }
@@ -37,6 +38,9 @@ impl Catalog {
         Self {
             pubmed: preferences.enabled("pubmed"),
             wisp_study: mount.await.ok().and_then(Result::ok).flatten(),
+            sources: sources::all()
+                .filter(|source| preferences.enabled(source.id))
+                .collect(),
             builtin: AUTOMATIC_SKILLS
                 .iter()
                 .filter(|skill| preferences.enabled(skill.name))
@@ -55,6 +59,10 @@ impl Catalog {
         if self.wisp_study.is_some() {
             entries.push(json!({"type":"mcp","name":"wisp_study_search",
                 "description":"在本项目绑定的 WispStudy 文献库查全文命中及页码。无全文命中时查题录。参数 query。"}));
+        }
+        for source in &self.sources {
+            entries.push(json!({"type":"mcp_source","name":source.id,
+                "title":source.title,"description":source.description}));
         }
         for skill in &self.builtin {
             entries.push(
@@ -123,6 +131,16 @@ impl Catalog {
                 validate_query(query, question)?;
                 Ok(Call::WispStudy(mount, query.trim()))
             }
+            ResearchTool::SourceSearch { source, query } => {
+                let selected = self
+                    .sources
+                    .iter()
+                    .copied()
+                    .find(|known| known.id == source && preferences.enabled(known.id))
+                    .ok_or("模型选择的科研 MCP 未挂载或已关闭。")?;
+                validate_query(query, question)?;
+                Ok(Call::Source(selected, query.trim()))
+            }
             _ => Err("模型选择的 PubMed MCP 未开启。".into()),
         }
     }
@@ -130,12 +148,7 @@ impl Catalog {
 
 fn validate_query(query: &str, question: &str) -> Result<(), String> {
     let query = query.trim();
-    use kagent_core::agent::research::{self, LocalResearch};
-    if !matches!(
-        research::parse(&format!("检索文献：{query}")),
-        Some(LocalResearch::LiteratureSearch(_))
-    ) || models::contains_provider_key(query)
-    {
+    if !sources::public_query(query) {
         return Err("自动检索只接受简短的公开关键词，请移除目录、地址或凭据。".into());
     }
     if !question.to_lowercase().contains(&query.to_lowercase()) {
@@ -157,6 +170,7 @@ enum Call<'a> {
     PubmedSearch(&'a str),
     PubmedAbstract(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
+    Source(&'static sources::Source, &'a str),
 }
 
 impl Call<'_> {
@@ -165,6 +179,7 @@ impl Call<'_> {
             Self::PubmedSearch(_) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
             Self::WispStudy(..) => "WispStudy MCP · 查文献库",
+            Self::Source(source, _) => source.title,
         }
     }
 
@@ -194,6 +209,19 @@ impl Call<'_> {
                     })
                     .collect()
             }),
+            Self::Source(source, query) => {
+                sources::search_mounted(source, query).await.map(|rows| {
+                    rows.into_iter()
+                        .map(|row| Evidence {
+                            locator: format!("{} · {}", source.title, row.id),
+                            level: "目录元数据",
+                            title: row.title,
+                            text: row.detail,
+                            urls: vec![row.url],
+                        })
+                        .collect()
+                })
+            }
         }
     }
 }
@@ -301,8 +329,10 @@ fn outcome(
             for url in row.urls {
                 if url.starts_with("https://pubmed.ncbi.nlm.nih.gov/") {
                     text.push_str(" · ");
-                } else {
+                } else if url.starts_with("https://doi.org/") {
                     text.push_str("\nDOI：");
+                } else {
+                    text.push_str("\n来源链接：");
                 }
                 text.push_str(&url);
                 if !source_urls.contains(&url) {
@@ -521,5 +551,39 @@ mod tests {
             assert!(!result.answer.contains("未验证的结论"));
             assert_eq!(result.source_urls.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn only_advertised_and_still_enabled_source_profiles_can_be_selected() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::storage::chat::ChatStore::new(temp.path().into());
+        let prefs = ExtensionPreferences::load(&store).await.unwrap();
+        let catalog = Catalog::load(None, &prefs).await;
+        let mut entries = Vec::new();
+        catalog.publish(&mut entries);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["type"] == "mcp_source")
+                .count(),
+            sources::all().count()
+        );
+        let query = "graph classification";
+        let proposal = ResearchTool::SourceSearch {
+            source: "crossref".into(),
+            query: query.into(),
+        };
+        assert!(
+            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, _)) if source.id == "crossref")
+        );
+        let prefs = ExtensionPreferences::set(&store, "crossref", false)
+            .await
+            .unwrap();
+        assert!(catalog.prepare_tool(&proposal, query, &prefs).is_err());
+        let unknown = ResearchTool::SourceSearch {
+            source: "https://localhost/papers".into(),
+            query: query.into(),
+        };
+        assert!(catalog.prepare_tool(&unknown, query, &prefs).is_err());
     }
 }

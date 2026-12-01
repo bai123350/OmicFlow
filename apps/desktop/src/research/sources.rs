@@ -1,0 +1,148 @@
+//! Built-in read-only scholarly MCP profiles. A profile only contacts its fixed public API.
+mod datasets;
+mod literature;
+mod specialized;
+mod stdio;
+
+use kagent_core::agent::research::{self, LocalResearch};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+
+pub(crate) use stdio::{search_mounted, serve};
+
+const LIMIT: usize = 5;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Source {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub detail: Option<String>,
+}
+
+pub(crate) fn all() -> impl Iterator<Item = &'static Source> {
+    literature::SOURCES
+        .iter()
+        .chain(datasets::SOURCES)
+        .chain(specialized::SOURCES)
+}
+
+pub(crate) fn find(id: &str) -> Option<&'static Source> {
+    all().find(|source| source.id == id)
+}
+
+pub(crate) fn public_query(query: &str) -> bool {
+    matches!(
+        research::parse(&format!("检索文献：{query}")),
+        Some(LocalResearch::LiteratureSearch(_))
+    ) && !crate::models::contains_provider_key(query)
+}
+
+async fn lookup(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+    if !public_query(query) {
+        return Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into());
+    }
+    let mut rows = if literature::SOURCES
+        .iter()
+        .any(|entry| entry.id == source.id)
+    {
+        literature::search(source.id, query).await?
+    } else if datasets::SOURCES.iter().any(|entry| entry.id == source.id) {
+        datasets::search(source.id, query).await?
+    } else {
+        specialized::search(source.id, query).await?
+    };
+    let mut ids = std::collections::HashSet::new();
+    rows.retain(|row| ids.insert(row.id.clone()));
+    rows.truncate(LIMIT);
+    Ok(rows)
+}
+
+pub(crate) fn citation_url(value: &str) -> Option<Url> {
+    if value.len() > 2048 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "doi.org"
+                    | "arxiv.org"
+                    | "openalex.org"
+                    | "zenodo.org"
+                    | "figshare.com"
+                    | "doaj.org"
+                    | "ntrs.nasa.gov"
+                    | "www.loc.gov"
+                    | "openlibrary.org"
+            )
+        )
+        && url.path() != "/")
+        .then_some(url)
+}
+
+fn clean(text: &str, max: usize) -> String {
+    let doc = dom_query::Document::fragment(text);
+    doc.select("script, style").remove();
+    let plain = doc.text();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ").chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(max)
+        .collect()
+}
+
+fn record(id: &str, title: &str, url: &str, detail: Option<&str>) -> Option<Record> {
+    let url = citation_url(url)?;
+    if id.is_empty() || id.len() > 2048 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let title = clean(title, 500);
+    if title.is_empty() {
+        return None;
+    }
+    Some(Record {
+        id: id.into(),
+        title,
+        url: url.into(),
+        detail: detail
+            .map(|value| clean(value, 800))
+            .filter(|value| !value.is_empty()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
+        let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
+        assert_eq!(ids.len(), all().count());
+        assert_eq!(ids.len(), 1);
+        assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
+        assert!(public_query("graph classification"));
+        assert!(!public_query("C:\\private\\experiment"));
+        assert!(record("2", "Paper <i>title</i>", "https://arxiv.org/abs/1", None).is_some());
+        for url in [
+            "https://localhost/a",
+            "https://doi.org@localhost/a",
+            "http://doi.org/10.1/a",
+            "https://user@doi.org/10.1/a",
+            "file:///C:/private",
+        ] {
+            assert!(record("1", "Title", url, None).is_none(), "{url}");
+        }
+    }
+}

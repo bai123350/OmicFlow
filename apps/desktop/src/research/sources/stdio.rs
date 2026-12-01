@@ -1,0 +1,253 @@
+use super::{find, lookup, Record, Source, LIMIT};
+use crate::research::mcp_stdio::{Session, MAX_FRAME, VERSION};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    io::{self, BufRead, Read, Write},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::BufReader, process::Command};
+
+const TOOL: &str = "search";
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn name(source: &Source) -> String {
+    format!("omicflow-{}", source.id)
+}
+
+pub(crate) fn serve(id: &str) -> io::Result<()> {
+    let source = find(id).ok_or(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "unknown MCP profile",
+    ))?;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut server = Server {
+        source,
+        initialized: false,
+        ready: false,
+    };
+    loop {
+        let mut frame = Vec::new();
+        if (&mut input)
+            .take(MAX_FRAME + 1)
+            .read_until(b'\n', &mut frame)?
+            == 0
+        {
+            return Ok(());
+        }
+        if frame.len() as u64 > MAX_FRAME || frame.last() != Some(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid MCP frame",
+            ));
+        }
+        let response = match serde_json::from_slice(&frame) {
+            Ok(request) => tauri::async_runtime::block_on(server.handle(request)),
+            Err(_) => Some(error(Value::Null, -32700, "Parse error")),
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    name: String,
+    arguments: Query,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    query: String,
+}
+
+struct Server {
+    source: &'static Source,
+    initialized: bool,
+    ready: bool,
+}
+
+fn error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+impl Server {
+    async fn handle(&mut self, request: Value) -> Option<Value> {
+        let id = request.get("id");
+        let method = request["method"].as_str();
+        if request["jsonrpc"] != "2.0"
+            || method.is_none()
+            || id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64()))
+        {
+            return Some(error(Value::Null, -32600, "Invalid request"));
+        }
+        let method = method.unwrap();
+        let Some(id) = id.cloned() else {
+            if method == "notifications/initialized" && self.initialized {
+                self.ready = true;
+            }
+            return None;
+        };
+        let result = match method {
+            "initialize" if !self.initialized => {
+                if !request["params"]["protocolVersion"].is_string() {
+                    return Some(error(id, -32602, "Invalid initialization parameters"));
+                }
+                self.initialized = true;
+                json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},
+                    "serverInfo":{"name":name(self.source),"title":self.source.title,
+                        "version":env!("CARGO_PKG_VERSION")}})
+            }
+            "ping" => json!({}),
+            _ if !self.ready => return Some(error(id, -32002, "Server not initialized")),
+            "tools/list" => json!({"tools":[{
+                "name":TOOL,"title":self.source.title,"description":self.source.description,
+                "inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":256}},
+                    "required":["query"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
+            }]}),
+            "tools/call" => {
+                let Ok(call) = serde_json::from_value::<Call>(request["params"].clone()) else {
+                    return Some(error(id, -32602, "Invalid tool parameters"));
+                };
+                if call.name != TOOL {
+                    return Some(error(id, -32602, "Unknown tool"));
+                }
+                match lookup(self.source, call.arguments.query.trim()).await {
+                    Ok(rows) => {
+                        let result = json!({"records":rows});
+                        json!({"structuredContent":result,"content":[{"type":"text","text":result.to_string()}],"isError":false})
+                    }
+                    Err(message) => {
+                        json!({"content":[{"type":"text","text":message}],"isError":true})
+                    }
+                }
+            }
+            _ => return Some(error(id, -32601, "Method not found")),
+        };
+        Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+}
+
+pub(crate) async fn search_mounted(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+    // These public servers require pacing across desktop conversations, even
+    // though each selected MCP call runs in its own child process.
+    type Slot = tokio::sync::Mutex<Option<tokio::time::Instant>>;
+    static ARXIV: Slot = Slot::const_new(None);
+    static OPEN_LIBRARY: Slot = Slot::const_new(None);
+    static LOC: Slot = Slot::const_new(None);
+    let (slot, seconds) = match source.id {
+        "arxiv" => (&ARXIV, 3),
+        "open-library" => (&OPEN_LIBRARY, 1),
+        "loc-archives" => (&LOC, 3),
+        _ => return search_process(source, query).await,
+    };
+    let mut last = slot.lock().await;
+    if let Some(previous) = *last {
+        tokio::time::sleep_until(previous + Duration::from_secs(seconds)).await;
+    }
+    let result = search_process(source, query).await;
+    *last = Some(tokio::time::Instant::now());
+    result
+}
+
+async fn search_process(source: &Source, query: &str) -> Result<Vec<Record>, String> {
+    let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
+    let mut command = Command::new(executable);
+    command
+        .args(["--mcp-source", source.id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|_| "无法启动内置科研 MCP 服务。")?;
+    let stdin = child.stdin.take().ok_or("科研 MCP 缺少输入流。")?;
+    let stdout = child.stdout.take().ok_or("科研 MCP 缺少输出流。")?;
+    let result = tokio::time::timeout(CLIENT_TIMEOUT, async {
+        let mut session = Session::new(BufReader::new(stdout), stdin, source.title);
+        session.initialize(&name(source)).await?;
+        let catalog = session.request("tools/list", json!({})).await?;
+        let read_only = catalog["tools"].as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|tool| tool["name"] == TOOL && tool["annotations"]["readOnlyHint"] == true)
+        });
+        if !read_only {
+            return Err("科研 MCP 缺少注册的只读检索能力。".into());
+        }
+        let result = session.call(TOOL, json!({"query":query}), true).await?;
+        let rows = serde_json::from_value::<Vec<Record>>(result["records"].clone())
+            .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
+        if rows.len() > LIMIT
+            || rows
+                .iter()
+                .any(|row| super::citation_url(&row.url).is_none())
+        {
+            return Err("科研 MCP 返回超量或无法核验的来源。".into());
+        }
+        Ok(rows)
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+    result.map_err(|_| "科研 MCP 检索超时，请缩短关键词或稍后重试。")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn every_registered_profile_exposes_one_read_only_search_and_rejects_private_input() {
+        for source in super::super::all() {
+            let mut server = Server {
+                source,
+                initialized: false,
+                ready: false,
+            };
+            let init = server
+                .handle(json!({"jsonrpc":"2.0","id":"start","method":"initialize",
+                "params":{"protocolVersion":VERSION}}))
+                .await
+                .unwrap();
+            assert_eq!(init["result"]["serverInfo"]["name"], name(source));
+            assert_eq!(init["id"], "start");
+            let early = server
+                .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                .await
+                .unwrap();
+            assert_eq!(early["error"]["code"], -32002);
+            assert!(server
+                .handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .await
+                .is_none());
+            let catalog = server
+                .handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}))
+                .await
+                .unwrap();
+            let tools = catalog["result"]["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+            let blocked = server
+                .handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"search","arguments":{"query":"C:\\private"}}}))
+                .await
+                .unwrap();
+            assert_eq!(blocked["result"]["isError"], true);
+            let unknown = server
+                .handle(json!({"jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{"name":"delete","arguments":{"query":"text"}}}))
+                .await
+                .unwrap();
+            assert_eq!(unknown["error"]["code"], -32602);
+        }
+    }
+}

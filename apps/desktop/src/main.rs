@@ -210,6 +210,17 @@ async fn chat_send(
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mcp-source")) {
+        let status = match (
+            args.next().and_then(|arg| arg.into_string().ok()),
+            args.next(),
+        ) {
+            (Some(profile), None) => research::sources::serve(&profile).map_or(1, |()| 0),
+            _ => 2,
+        };
+        std::process::exit(status);
+    }
     tauri::Builder::default()
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
@@ -298,7 +309,8 @@ fn main() {
             agent::dispatcher::reports::task_replay,
             chat_job_evidence,
             research::doi::open_literature_doi,
-            research::doi::open_pubmed_record
+            research::doi::open_pubmed_record,
+            research::doi::open_research_source
         ])
         .run(tauri::generate_context!())
         .expect("cannot start OmicFlow desktop");

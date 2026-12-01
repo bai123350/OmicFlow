@@ -67,8 +67,10 @@
     for (const kind of ["mcp","skills"]) {
       const group = inventory?.[kind];
       const count = get(`sidebar-${kind}-count`);
-      const builtins = kind === "skills" ? inventory.builtinSkills.length : Number(Boolean(inventory.pubmedUrl));
-      const total = builtins + (group?.names?.length ?? 0);
+      const builtinIds = kind === "skills"
+        ? inventory.builtinSkills.map(skill => skill.name)
+        : [...(inventory.builtinSources || []).map(source => source.id), ...(inventory.pubmedUrl ? ["pubmed"] : [])];
+      const total = new Set([...builtinIds, ...(group?.names || [])]).size;
       const projectPending = group && !group.names;
       const unloaded = !inventory.preferencesLoaded;
       const unavailable = group?.error || (unloaded && inventory.preferencesError);
@@ -171,11 +173,21 @@
     } else if (!inventory?.preferencesLoaded) {
       body.append(node("p", "正在读取内置扩展…", "library-summary"));
     }
-    if (isMcp && inventory?.pubmedUrl) {
-      body.append(node("h3", "内置 PubMed MCP"),
-        commandButton("PubMed检索", "检索 PubMed", "输入关键词，查看题名与 PMID。"),
-        commandButton("PubMed摘要", "读取论文摘要", "输入 PMID，查看该条目的摘要。"));
-    } else if (!isMcp && inventory?.builtinSkills?.length) {
+    if (isMcp) {
+      if (inventory?.pubmedUrl) {
+        body.append(node("h3", "内置 PubMed MCP"),
+          commandButton("PubMed检索", "检索 PubMed", "输入关键词，查看题名与 PMID。"),
+          commandButton("PubMed摘要", "读取论文摘要", "输入 PMID，查看该条目的摘要。"));
+      }
+      if (inventory?.builtinSources?.length) {
+        body.append(node("h3", "内置科研 MCP"));
+        for (const source of inventory.builtinSources) {
+          const entry = node("div", source.title, "library-item");
+          entry.append(node("small", source.description, "library-summary"));
+          body.append(entry);
+        }
+      }
+    } else if (inventory?.builtinSkills?.length) {
       body.append(node("h3", "内置科研技能"));
       for (const skill of inventory.builtinSkills) {
         if (skill.command) {

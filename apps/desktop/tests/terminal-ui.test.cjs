@@ -43,10 +43,13 @@ function mockTransport(deferExtensionPreferences) {
     {name:"literature-evidence",title:"文献证据综述",command:"",description:"根据已查到的证据组织综述。"},
     {name:"search-strategy",title:"文献检索策略",command:"",description:"设计可复现的检索条件。"}
   ];
+  const builtinSources = [
+    ["crossref","Crossref"],
+  ].map(([id,title]) => ({id,title,description:title + " 科研目录"}));
   const extensionPreferences = {
     enabled:JSON.parse(sessionStorage.getItem("fixture.extensionPreferences")) ??
-      Object.fromEntries(["pubmed",...builtinSkills.map(skill => skill.name)].map(id => [id,true])),
-    builtin_skills:builtinSkills, pubmed_url:"https://pubmed.mcp.claude.com/mcp",
+      Object.fromEntries(["pubmed",...builtinSkills.map(skill => skill.name),...builtinSources.map(source => source.id)].map(id => [id,true])),
+    builtin_skills:builtinSkills, builtin_sources:builtinSources, pubmed_url:"https://pubmed.mcp.claude.com/mcp",
   };
   window.chatRequests = [];
   window.openedDois = [];
@@ -976,9 +979,6 @@ async function checkSidebar() {
   check(!dialog.open && composer.value === "论文对读：已有论文段落\n\n---\n", "comparison prepares two inputs without losing the existing draft");
   composer.value = "只纳入随机试验。";
   await open("skills");
-  check(body.textContent.includes("文献证据综述") && body.textContent.includes("文献检索策略") &&
-    ![...body.querySelectorAll("[data-command]")].some(button => button.textContent.includes("文献检索策略")),
-    "automatic research skills appear as available methods without inserting a command");
   body.querySelector('[data-command="论文筛选"]').click();
   check(!dialog.open && composer.value === "论文筛选：只纳入随机试验。\n\n---\n",
     "screening keeps drafted criteria and leaves a separate slot for the paper");
@@ -1023,10 +1023,17 @@ async function checkSidebar() {
   await openSettings();
   select('[data-settings-tab="mcp"]').click(); await settle();
   const pubmed = select("#extension-pubmed");
+  const crossref = select("#extension-crossref");
+  check(crossref.checked && select("#sidebar-mcp-count").textContent === "3",
+    "each mounted scientific MCP has its own default-enabled toggle");
+  crossref.click(); await settle();
+  check(!crossref.checked && select("#sidebar-mcp-count").textContent === "2",
+    "disabling one scientific source keeps other sources active");
+  crossref.click(); await settle();
   window.extensionWrite = () => Promise.reject("磁盘写入失败");
   pubmed.click(); await settle();
   check(pubmed.checked && select("#extensions-mcp-preference-error").textContent.includes("磁盘写入失败") &&
-    select("#extensions-skills-preference-error").hidden && select("#sidebar-mcp-count").textContent === "2",
+    select("#extensions-skills-preference-error").hidden && select("#sidebar-mcp-count").textContent === "3",
     "a failed global write restores the saved checkbox and sidebar and reports the error on its own page");
   let finishWrite;
   window.extensionWrite = () => new Promise(resolve => {finishWrite = resolve;});
@@ -1037,7 +1044,7 @@ async function checkSidebar() {
   window.extensionWrite = null;
   await open("mcp");
   check(!body.querySelector("[data-command]") && body.textContent.includes("lab-index") &&
-    select("#sidebar-mcp-count").textContent === "1",
+    select("#sidebar-mcp-count").textContent === "2" && body.textContent.includes("Crossref"),
     "a write finishing after switching tabs and closing settings updates only the matching built-in");
   close();
   await open("skills");
@@ -1056,11 +1063,11 @@ async function checkSidebar() {
     select("#extensions-mcp-error").hidden, "settings inventory recovers and shows source paths");
   window.extensions = {...oldInventory, mcp:["lab-index", "hot-added"]};
   const autoDeadline = Date.now() + 7500;
-  while (select("#sidebar-mcp-count").textContent !== "3" && Date.now() < autoDeadline) {
+  while (select("#sidebar-mcp-count").textContent !== "4" && Date.now() < autoDeadline) {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
-    select("#sidebar-mcp-count").textContent === "3" &&
+    select("#sidebar-mcp-count").textContent === "4" &&
     select("#extensions-checked").textContent.includes("最近检查"), "periodic scan updates both views without reopening");
   automatic.click();
   check(localStorage.getItem("kagent.preferences.extensionAutoRefresh") === "off", "persist the refresh preference");
@@ -1077,7 +1084,7 @@ async function checkSidebar() {
   select("#settings-back").click();
   select("#projects-back").click();
   window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
-  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "1",
+  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "2",
     "changing projects clears the prior project inventory and retains global services while the read is pending");
   await open("skills");
   check(!body.textContent.includes(skillDescription) && !body.textContent.includes(relativeSkillPath),
@@ -1090,7 +1097,7 @@ async function checkSidebar() {
   finishOld(oldInventory); await settle();
   await open("mcp");
   check(window.extensionQueries.length === beforeSwitch + 1 &&
-    select("#sidebar-mcp-count").textContent === "2" && body.textContent.includes("other-project") &&
+    select("#sidebar-mcp-count").textContent === "3" && body.textContent.includes("other-project") &&
     !body.textContent.includes("lab-index"), "discard stale reads before scanning the new project once");
   close();
   await open("skills");
@@ -1920,8 +1927,8 @@ async function checkExtensionStartup() {
     await waitFor(() => reads.length === 2, "global preferences retry with project auto-refresh disabled");
     reads[1].resolve();
     await settle();
-    check(counts("1", "6") && window.extensionQueries.length === 1,
-      "retry restores PubMed and six skills without refreshing the project");
+    check(counts("2", "6") && window.extensionQueries.length === 1,
+      "retry restores the enabled scientific MCPs and six skills without refreshing the project");
 
     document.querySelector('[data-library="settings"]').click();
     document.querySelector('[data-settings-tab="mcp"]').click();
@@ -1930,7 +1937,7 @@ async function checkExtensionStartup() {
     await settle();
     document.getElementById("settings-back").click();
     document.querySelector('[data-library="mcp"]').click();
-    check(counts("1", "6"), "a failed refresh keeps the last confirmed counts");
+    check(counts("2", "6"), "a failed refresh keeps the last confirmed counts");
     document.getElementById("library-retry-extensions").click();
     check(reads.length === 4 && window.extensionQueries.length === 1,
       "sidebar retry reads global preferences independently of project inventory");

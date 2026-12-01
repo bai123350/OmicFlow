@@ -41,6 +41,12 @@ pub(crate) async fn open_pubmed_record(pmid: String) -> Result<(), String> {
     open_source(url).await
 }
 
+#[tauri::command]
+pub(crate) async fn open_research_source(url: String) -> Result<(), String> {
+    let source = super::sources::citation_url(&url).ok_or("科研来源地址不在支持的来源范围内。")?;
+    open_source(source).await
+}
+
 #[cfg(windows)]
 async fn open_source(url: Url) -> Result<(), String> {
     use std::ptr::{null, null_mut};
