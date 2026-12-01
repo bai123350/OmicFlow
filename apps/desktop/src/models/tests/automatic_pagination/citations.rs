@@ -3,7 +3,8 @@ use crate::research::sources::CITATION_FIXTURE_ENDPOINT;
 use kagent_core::agent::research_loop::{RelationDirection, SourceRelation};
 
 const REFERENCES: &str = r#"{"action":"follow_citations","source_id":4,"direction":"references"}"#;
-const BOTH: &str = r#"{"action":"follow_citations","source_id":4,"direction":"both"}"#;
+const KEEP_AND_FOLLOW: &str =
+    r#"{"action":"follow_citations","source_id":4,"direction":"both","keep_sources":[4]}"#;
 
 // Let the real OpenAlex adapter resolve source [4] and send its directional GETs.
 // Both directions can arrive in either order.
@@ -84,6 +85,13 @@ async fn verified_reference_edges_keep_numbering_and_the_original_pubmed_cursor(
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
     assert_eq!(contexts[2]["source_count"], 7);
     assert_eq!(contexts[2]["pages_read"], 1);
+    // Linked entries [6] and [7] are visible here, but their seed [4] is not.
+    for row in contexts[2]["observations"].as_array().unwrap() {
+        assert!(row.get("source_relations").is_none());
+    }
+    assert!(contexts[3]["observations"][0]
+        .get("source_relations")
+        .is_none());
     assert!(turn.answer.contains("[8] Article 106"));
     let edges = &turn.research_tool.unwrap().source_relations;
     for related in [5, 6, 7] {
@@ -106,12 +114,16 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
         ),
         ("cites:W104", "200 OK", json!({"results":[work(230)]})),
     ]);
-    let (turn, _) = CITATION_FIXTURE_ENDPOINT
+    let (turn, contexts) = CITATION_FIXTURE_ENDPOINT
         .scope(
             endpoint,
             run_fixture(
                 "请查6篇肝癌相关论文并核对参考文献和引用本文的研究",
-                vec![SELECT, BOTH, r#"{"answer":"引用该研究的题录见 [6]。"}"#],
+                vec![
+                    SELECT,
+                    KEEP_AND_FOLLOW,
+                    r#"{"answer":"引用该研究的题录见 [6]。"}"#,
+                ],
                 None,
                 2,
                 6,
@@ -121,6 +133,13 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
         .await;
     server.join().unwrap();
     assert!(turn.answer.contains("[6] Linked work 230"));
+    let visible = &contexts.last().unwrap()["observations"];
+    assert_eq!(visible[0]["id"], 4);
+    assert_eq!(visible[1]["id"], 6);
+    assert_eq!(
+        visible[1]["source_relations"],
+        json!([{"seed":4,"related":6,"direction":"cited_by"}])
+    );
     assert!(turn
         .research_tool
         .unwrap()

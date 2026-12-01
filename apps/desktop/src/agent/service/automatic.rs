@@ -386,10 +386,6 @@ fn observations(
             .map(|text| bounded(text, MAX_SOURCE_TEXT));
         let mut observation =
             json!({"id":id,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
-        let incoming: Vec<_> = relations.iter().filter(|edge| edge.related == id).collect();
-        if !incoming.is_empty() {
-            observation["source_relations"] = json!(incoming);
-        }
         if excerpt != row.text.as_deref() {
             observation["text_truncated"] = true.into();
         }
@@ -403,6 +399,32 @@ fn observations(
         };
         remaining = left;
         window.push(observation);
+    }
+    if !relations.is_empty() {
+        let visible: std::collections::HashSet<_> =
+            window.iter().filter_map(|row| row["id"].as_u64()).collect();
+        for row in &mut window {
+            let incoming: Vec<_> = relations
+                .iter()
+                .filter(|edge| {
+                    row["id"].as_u64() == Some(edge.related as u64)
+                        && visible.contains(&(edge.seed as u64))
+                })
+                .collect();
+            if incoming.is_empty() {
+                continue;
+            }
+            // Both endpoints need their paper in this request. Give the papers
+            // first use of the byte budget and add their links in the space left.
+            let links = json!(incoming);
+            let size = json!(json!({"source_relations":links}).to_string())
+                .to_string()
+                .len();
+            if let Some(left) = remaining.checked_sub(size) {
+                row["source_relations"] = links;
+                remaining = left;
+            }
+        }
     }
     window.sort_unstable_by_key(|row| row["id"].as_u64());
     window
