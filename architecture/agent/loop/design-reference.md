@@ -76,6 +76,8 @@ flowchart TD
 
 普通科研对话先给模型启用的能力描述。模型可直接回答，也可选择已挂载的科研 MCP 和适用的 Skill。对于支持分页的文献来源，宿主将已取题录和匹配数交回模型。模型可要求继续读取或开始整理，宿主检查页数、模型预算及服务开关，保留最后一次模型调用生成答复。每页沿用整个任务的来源编号，最终回执保存已取得的书目。独立多轮书目调研的逐页持久化仍使用上文的恢复设计。[MCP 目录](../mcp/README.md#内置科研-mcp-目录) · [Skills 设计](../skills/README.md)
 
+自动科研启动后，输入框会显示“停止调研”。宿主按当前请求编号停止等待模型或 MCP，保存此前已取得的书目、执行记录及用户停止的原因。研究者可以修改原问题重新发送。远端作业仍由各自的任务控制入口管理。Wisp Science 在决策边界以及模型流式返回期间都检查停止信号。[Wisp 决策边界](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L513-L525) · [Wisp 等待模型时取消](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L1341-L1356)
+
 ## 用真实循环做回归
 
 wisp-science 用脚本化模型和临时工作区驱动生产 Agent 循环。OmicFlow 可以在现有 Rust 入口验证相同的轨迹，观察模型轮数、已放行步骤、实际派工数、保留的证据和终止原因。本次 SQLite 回归在每轮重新打开存储，依次提交四条提案，并检查零新增派工和第五轮无可领取决策。共享核心回归覆盖新证据、用户补充和旧检查点读取。[wisp-science 无界面测试](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/headless-agent-testing.md#L3-L18) · [核心回归](../../../crates/kagent-core/src/agent/decision/tests.rs)

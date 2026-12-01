@@ -6,12 +6,60 @@
     search_page_limit:"已达到检索范围上限",
     tool_error:"检索失败",
     model_error:"整理结果失败",
+    user_stopped:"调研已按要求停止",
   };
-  const outcomes = {succeeded:"已返回结果", no_results:"未找到匹配资料", failed:"检索失败"};
-  const states = {running:"运行中", succeeded:"已完成", no_results:"未找到匹配资料", failed:"失败", interrupted:"状态待确认"};
+  const outcomes = {succeeded:"已返回结果", no_results:"未找到匹配资料", failed:"检索失败", stopped:"已停止"};
+  const states = {running:"运行中", succeeded:"已完成", no_results:"未找到匹配资料", failed:"失败", interrupted:"状态待确认", stopped:"已停止"};
   const outputView = window.KagentExecutionOutput;
   const subscriptions = new Map();
+  const stop = document.getElementById("chat-stop");
+  const send = document.getElementById("chat-send");
+  const stopStatus = document.getElementById("chat-stop-status");
   let active;
+
+  function syncControl() {
+    const sameProject = active && document.body.dataset.view === "workspace" &&
+      (history.state?.project?.path ?? null) === active.projectPath;
+    const available = Boolean(sameProject && active.canStop);
+    if (!available && document.activeElement === stop) {
+      document.getElementById("chat-question").focus({preventScroll:true});
+    }
+    stop.hidden = !available;
+    send.hidden = available;
+    stop.setAttribute("aria-disabled", String(!available || Boolean(active?.stopping)));
+    stopStatus.textContent = (sameProject && active.message) || "";
+  }
+
+  function controlEvent({payload}) {
+    if (!active?.id || active.id !== payload?.request_id || typeof payload.can_stop !== "boolean" || active.closed) return;
+    active.canStop = payload.can_stop;
+    active.closed = !payload.can_stop;
+    if (!active.canStop && !active.stopping) active.message = "";
+    syncControl();
+  }
+
+  stop.addEventListener("click", async () => {
+    const run = active;
+    if (!run?.canStop || run.stopping || stop.hidden) return;
+    run.stopping = true;
+    run.message = "正在停止调研…";
+    syncControl();
+    try {
+      const accepted = await window.__TAURI__.core.invoke("stop_automatic_research", {requestId:run.id});
+      if (active !== run || accepted) return;
+      run.closed = true;
+      run.canStop = false;
+      run.message = "正在等候本次调研的回执…";
+      syncControl();
+    } catch (error) {
+      if (active !== run || !run.canStop) return;
+      run.stopping = false;
+      run.message = "未能停止调研 · " + error;
+      syncControl();
+    }
+  });
+  document.addEventListener("kagent:workspace-left", syncControl);
+  document.addEventListener("kagent:project-opened", syncControl);
 
   function element(tag, className, text = "") {
     const node = document.createElement(tag);
@@ -138,7 +186,8 @@
     return pending;
   }
   function listen() {
-    const pending = [subscribe("agent-run-trace", traceEvent), subscribe("agent-run-progress", progressEvent)].filter(Boolean);
+    const pending = [subscribe("agent-run-trace", traceEvent), subscribe("agent-run-progress", progressEvent),
+      subscribe("agent-run-control", controlEvent)].filter(Boolean);
     return pending.length ? Promise.all(pending) : null;
   }
 
@@ -166,13 +215,15 @@
       active = {view, started, id:null, trace:null, tool:null, progressSteps:[]};
       active.timer = setInterval(() => showTime(view, performance.now() - active.started), 1000);
     },
-    begin(id) {
+    begin(id, projectPath) {
       active.id = id;
+      active.projectPath = projectPath;
       return listen();
     },
     end() {
       if (active) clearInterval(active.timer);
       active = null;
+      syncControl();
     },
     fail(reason) {
       if (!active) return;

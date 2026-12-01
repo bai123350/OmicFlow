@@ -168,17 +168,32 @@ impl<'a> Session<'a> {
             .ok_or_else(|| "PubMed MCP 未返回可核对的书目数据。".into())
     }
 
-    pub(super) async fn close(&self) {
-        if self.session_id.is_some() {
-            // Some stateless servers do not implement session termination.
-            let _ = self
-                .client
-                .delete(self.endpoint)
-                .headers(self.headers())
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await;
+    fn terminate(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.session_id.as_ref()?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let request = self
+            .client
+            .delete(self.endpoint)
+            .headers(self.headers())
+            .timeout(Duration::from_secs(3));
+        self.session_id = None;
+        Some(runtime.spawn(async move {
+            let _ = request.send().await;
+        }))
+    }
+
+    pub(super) async fn close(&mut self) {
+        if let Some(cleanup) = self.terminate() {
+            let _ = cleanup.await;
         }
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        // A stopped request drops its network future. Release any established
+        // session even when the caller cannot reach the normal close().await.
+        drop(self.terminate());
     }
 }
 

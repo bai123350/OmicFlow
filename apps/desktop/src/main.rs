@@ -170,6 +170,11 @@ async fn chat_add_model(
 }
 
 #[tauri::command]
+fn stop_automatic_research(request_id: String, store: State<'_, ChatStore>) -> bool {
+    store.stop_research(&request_id)
+}
+
+#[tauri::command]
 async fn chat_send(
     question: String,
     request_id: Option<String>,
@@ -182,10 +187,19 @@ async fn chat_send(
     let store = app.state::<ChatStore>();
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
+    let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
                     phase: kagent_core::agent::research_loop::Phase,
                     tool: Option<&str>| {
         if let Some(id) = request_id.as_deref().filter(|id| id.len() <= 64) {
+            if store.can_stop_research(id)
+                && !announced_control.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let _ = app.emit(
+                    "agent-run-control",
+                    serde_json::json!({"request_id":id, "can_stop":true}),
+                );
+            }
             let _ = app.emit(
                 "agent-run-progress",
                 serde_json::json!({
@@ -227,9 +241,16 @@ async fn chat_send(
             }
         },
     );
-    recorder
+    let result = recorder
         .run(respond(&agent, &question, request_id.as_deref()))
-        .await
+        .await;
+    if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = app.emit(
+            "agent-run-control",
+            serde_json::json!({"request_id":request_id, "can_stop":false}),
+        );
+    }
+    result
 }
 
 fn main() {
@@ -321,6 +342,7 @@ fn main() {
             model_credentials::model_save_key,
             model_credentials::model_remove_key,
             chat_send,
+            stop_automatic_research,
             chat_clear,
             chat_jobs,
             list_task_runs,

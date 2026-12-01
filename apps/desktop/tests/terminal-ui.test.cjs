@@ -102,6 +102,8 @@ function mockTransport(deferExtensionPreferences) {
   window.researchCalls = [];
   const eventHandlers = new Map();
   window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
+  window.emitAgentControl = payload => eventHandlers.get("agent-run-control")?.({payload});
+  window.stopRequests = [];
   window.emitAgentTrace = payload => eventHandlers.get("agent-run-trace")?.({payload});
   window.__TAURI__ = {event: {async listen(name, callback) {
     eventHandlers.set(name, callback);
@@ -251,6 +253,9 @@ function mockTransport(deferExtensionPreferences) {
     if (name === "chat_history") return window.historyError
       ? Promise.reject(window.historyError) : Promise.resolve([...window.turns]);
     if (name === "chat_clear") { window.turns = []; window.clearCount++; return Promise.resolve(); }
+    if (name === "stop_automatic_research") return new Promise((resolve, reject) => {
+      window.stopRequests.push({requestId:args.requestId, resolve, reject});
+    });
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
       question: args.question, requestId: args.requestId, sessionId:args.sessionId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
@@ -1113,6 +1118,8 @@ async function checkFirstRun() {
 
   input.value = "继续"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
   const discussion = window.chatRequests.shift();
+  const stop = sel("#chat-stop");
+  check(stop.hidden, "a normal model or remote task has no automatic research stop control");
   check(log.querySelector("details.agent-run-progress")?.open, "a plain continuation has a console from the start");
   const modelStep = {id:1,label:"生成模型回复",state:"succeeded",output:"已生成方向说明"};
   // A completed console command starts a fresh one-second polling interval.
@@ -1138,6 +1145,39 @@ async function checkFirstRun() {
     !modelReceipt.textContent.includes("PubMed") && !hasCounters(modelReceipt.textContent),
     "ordinary replies keep their real model-only transcript without fabricating a research call");
 
+  input.value = "接着查找睡眠研究"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
+  const controlled = window.chatRequests.shift();
+  window.emitAgentControl({request_id:discussion.requestId, can_stop:true});
+  check(stop.hidden, "ignore stale control events for a previous request");
+  window.emitAgentControl({request_id:controlled.requestId, can_stop:true});
+  check(!stop.hidden && sel("#chat-send").hidden && stop.getClientRects().length, "replace send only for a registered automatic run");
+  stop.focus(); stop.click(); stop.click();
+  check(window.stopRequests.length === 1 && window.stopRequests[0].requestId === controlled.requestId &&
+    stop.getAttribute("aria-disabled") === "true" && sel("#chat-stop-status").textContent.includes("正在停止"),
+    "send one stop request for exactly the current run, with pending feedback");
+  window.stopRequests.shift().reject("网络错误");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(stop.getAttribute("aria-disabled") === "false" && sel("#chat-stop-status").textContent.includes("网络错误"),
+    "keep the registered control usable after a failed stop request");
+  stop.click();
+  const acceptedStop = window.stopRequests.shift();
+  window.emitAgentControl({request_id:controlled.requestId, can_stop:false});
+  window.emitAgentControl({request_id:controlled.requestId, can_stop:true});
+  check(stop.hidden && document.activeElement === input, "closing the stop window restores keyboard focus and ignores stale events");
+  const stoppedStep = {id:4,source:"research",label:"读取文献摘要",state:"stopped",output:"已停止"};
+  controlled.complete({request_id:controlled.requestId,user:controlled.question,action:"research",mode:"model",
+    answer:"已停止调研，已取得的文献保存在来源中。", source_urls:["https://doi.org/10.1234/verified"],
+    research_tool:{label:stoppedStep.label,status:"stopped"},execution_trace:{elapsed_ms:1800,steps:[completedQuery,stoppedStep]},
+    agent_run:{iterations:2,max_iterations:8,tool_calls:2,stop_reason:"user_stopped"}});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  acceptedStop.resolve(true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const stoppedReceipt = findTurn(controlled.question)?.querySelector(".agent-run-receipt");
+  check(stoppedReceipt?.textContent.includes("按要求停止") && stoppedReceipt.querySelector('[data-state="stopped"]') &&
+    stoppedReceipt.querySelector('[data-state="succeeded"]') && stop.hidden && !sel("#chat-stop-status").textContent &&
+    input.value === controlled.question && !input.readOnly, "keep completed work, distinguish stopped steps and preserve the interrupted draft");
+  input.value = ""; input.dispatchEvent(new Event("input"));
+
   sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
   check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
     "a new review uses the application default and requires a topic");
@@ -1159,6 +1199,8 @@ async function checkReopenedPubmedRetry() {
   const rowFor = user => [...log.querySelectorAll(".chat-turn")].find(row => row.querySelector(".chat-user").textContent === user);
   const user = "旧记录里的肝癌检索";
   const original = window.turns.find(turn => turn.user === user);
+  check(rowFor("接着查找睡眠研究").querySelector('.agent-run-receipt [data-state="stopped"]') &&
+    document.querySelector("#chat-stop").hidden, "reopen a stopped receipt without reviving the live control");
   const before = JSON.stringify(original);
   const button = rowFor(user).querySelector(".pubmed-retry");
   check(button?.textContent.includes("重新检索 PubMed") && rowFor("PubMed检索：睡眠").querySelector(".pubmed-retry"),

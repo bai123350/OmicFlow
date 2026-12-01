@@ -45,6 +45,7 @@ impl AgentSettings {
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     Completed,
+    UserStopped,
     IterationLimit,
     SearchPageLimit,
     EvidenceExhausted,
@@ -114,6 +115,7 @@ pub enum Phase {
 #[serde(rename_all = "snake_case")]
 pub enum ResearchToolStatus {
     Succeeded,
+    Stopped,
     NoResults,
     Failed,
 }

@@ -837,7 +837,7 @@
         request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }
       if (!fromHistory) draftRequest = request;
-      const subscription = runView.begin(request.requestId);
+      const subscription = runView.begin(request.requestId, projectPath);
       if (subscription) await subscription;
       const turn = await invoke("chat_send", {...request, modelSelection, projectPath, sessionId});
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
@@ -846,8 +846,10 @@
       clear.hidden = false;
       if (!fromHistory) {
         draftRequest = undefined;
-        question.value = "";
-        reviewLimit.value = "";
+        if (turn.agent_run?.stop_reason !== "user_stopped") {
+          question.value = "";
+          reviewLimit.value = "";
+        }
       }
       document.dispatchEvent(new Event("kagent:history-updated"));
       if (turn.action === "job_report") document.dispatchEvent(new Event("kagent:task-receipt"));

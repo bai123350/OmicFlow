@@ -159,8 +159,13 @@ impl Drop for Activity {
         }
         self.update(|entry| {
             if entry.state == Status::Running {
-                entry.state = Status::Failed;
-                entry.output.push_str("\n操作中断。");
+                if crate::agent::research_stop::stopping() {
+                    entry.state = Status::Stopped;
+                    entry.output.push_str("\n用户已停止本次调研。");
+                } else {
+                    entry.state = Status::Failed;
+                    entry.output.push_str("\n操作中断。");
+                }
             }
         });
     }

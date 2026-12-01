@@ -1,23 +1,50 @@
 use kagent_core::chat::Conversation;
 use rusqlite::{params, Connection, TransactionBehavior};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::watch;
+
+// Every active review reserves its ID. Only an automatic research operation
+// exposes a stop signal while it is retrieving evidence or calling its model.
+type ActiveReviews = Mutex<HashMap<String, Option<watch::Sender<bool>>>>;
 
 #[derive(Clone)]
 pub struct ChatStore {
     directory: PathBuf,
     pub session_gate: Arc<tokio::sync::RwLock<()>>,
-    active_reviews: Arc<Mutex<HashSet<String>>>,
+    active_reviews: Arc<ActiveReviews>,
 }
 
 pub(crate) struct RunningReview<'a> {
     id: &'a str,
-    active: &'a Mutex<HashSet<String>>,
+    active: &'a ActiveReviews,
+}
+
+impl RunningReview<'_> {
+    pub(crate) fn allow_stop(&self) -> watch::Receiver<bool> {
+        let (sender, receiver) = watch::channel(false);
+        self.active
+            .lock()
+            .unwrap()
+            .insert(self.id.into(), Some(sender));
+        receiver
+    }
+
+    /// Close the stop window before committing the final receipt. A stop already
+    /// acknowledged by the command wins even if the model finished concurrently.
+    pub(crate) fn finish_stop(&self) -> bool {
+        self.active
+            .lock()
+            .unwrap()
+            .get_mut(self.id)
+            .and_then(Option::take)
+            .is_some_and(|sender| *sender.borrow())
+    }
 }
 
 impl Drop for RunningReview<'_> {
@@ -38,13 +65,35 @@ impl ChatStore {
     // chat_send holds session_gate through completion. Only one session is active
     // in the desktop, and dropping the guard also handles errors and cancellation.
     pub(crate) fn start_review<'a>(&'a self, id: &'a str) -> Result<RunningReview<'a>, String> {
-        if !self.active_reviews.lock().unwrap().insert(id.into()) {
-            return Err("此调研请求已在运行，请等待原任务完成。".into());
+        match self.active_reviews.lock().unwrap().entry(id.into()) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                return Err("此调研请求已在运行，请等待原任务完成。".into())
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(None);
+            }
         }
         Ok(RunningReview {
             id,
             active: &self.active_reviews,
         })
+    }
+
+    pub(crate) fn can_stop_research(&self, id: &str) -> bool {
+        self.active_reviews
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(Option::is_some)
+    }
+
+    pub(crate) fn stop_research(&self, id: &str) -> bool {
+        let active = self.active_reviews.lock().unwrap();
+        let Some(Some(sender)) = active.get(id) else {
+            return false;
+        };
+        sender.send_replace(true);
+        true
     }
 
     pub(crate) async fn run<T: Send + 'static>(

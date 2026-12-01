@@ -22,6 +22,7 @@
 :is(.agent-trace-step,.local-operation)[data-state="running"] { --state-ink: var(--execution-input); }
 :is(.agent-trace-step,.local-operation)[data-state="succeeded"] { --state-ink: var(--cyan); }
 :is(.agent-trace-step,.local-operation)[data-state="no_results"],
+:is(.agent-trace-step,.local-operation)[data-state="stopped"],
 .agent-trace-step[data-state="interrupted"] { --state-ink: var(--amber); }
 :is(.agent-trace-step,.local-operation)[data-state="failed"] { --state-ink: var(--execution-error); }
 

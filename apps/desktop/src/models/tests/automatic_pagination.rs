@@ -1,4 +1,5 @@
 use super::*;
+mod stop;
 use crate::{
     agent::{dispatcher::Dispatcher, service::DesktopAgent},
     models::picker::ModelPicker,

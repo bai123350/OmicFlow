@@ -7,5 +7,6 @@ pub(crate) mod memory;
 pub(crate) mod mixed;
 pub(crate) mod plans;
 mod provenance;
+pub(crate) mod research_stop;
 pub(crate) mod service;
 pub(crate) mod settings;

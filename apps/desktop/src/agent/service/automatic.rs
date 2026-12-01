@@ -504,7 +504,7 @@ pub(super) async fn execute(
     } = request;
     let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
     let binding = binding(agent, model);
-    let _running = agent.store.start_review(id)?;
+    let running = agent.store.start_review(id)?;
     let (current, mut chat) = agent.store.load().await?;
     if let Some(prior) = chat.cached_review(id, &binding, question)? {
         return Ok(prior);
@@ -549,9 +549,64 @@ pub(super) async fn execute(
     };
     agent.store.model_for_turn(Some(model)).await?;
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
-    let mut fetched = match call.as_mut() {
-        Some(call) => Retrieved::collect(agent, call, question, model, &mut run).await?,
-        None => Retrieved::default(),
+    let mut fetched = Retrieved::default();
+    let mut visible = Vec::new();
+    let flag = running.allow_stop();
+    let work = async {
+        if let Some(call) = call.as_mut() {
+            fetched
+                .collect(agent, call, question, model, &mut run)
+                .await?;
+        }
+        let instructions = skill.as_ref().map(|(_, text)| text.as_str());
+        let window = observations(
+            &fetched.evidence,
+            run.max_context_sources,
+            question,
+            instructions,
+            true,
+        );
+        visible = window
+            .iter()
+            .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+            .collect();
+        if fetched.evidence.is_empty() {
+            if let Some(error) = fetched.note.take() {
+                return Err(error);
+            }
+        }
+        agent.store.model_for_turn(Some(model)).await?;
+        let context = json!({"observations":window, "source_count":fetched.evidence.len(),
+            "skill_instructions":instructions});
+        models::answer_research(question, context, model, || {
+            run.iterations += 1;
+            agent.report_progress(&run, Phase::Thinking, None);
+        })
+        .await
+    };
+    let result = crate::agent::research_stop::until_stopped(flag, work).await;
+    let stopped = running.finish_stop();
+    let answer = match result {
+        Some(answer) if !stopped => answer,
+        _ => {
+            run.stop_reason = StopReason::UserStopped;
+            fetched.note = None;
+            if fetched.research_tool.is_none() {
+                fetched.research_tool = call.as_ref().map(|call| ResearchToolActivity {
+                    label: call.label().into(),
+                    status: ResearchToolStatus::Stopped,
+                });
+            }
+            let message = if fetched.evidence.is_empty() {
+                "已停止本次调研。".into()
+            } else {
+                format!(
+                    "已停止本次调研，保留已取得的 {} 条来源。",
+                    fetched.evidence.len()
+                )
+            };
+            Err(message)
+        }
     };
     let paper = if matches!(call, Some(Call::PubmedAbstract(_))) {
         fetched.evidence.first().and_then(|row| {
@@ -561,39 +616,6 @@ pub(super) async fn execute(
         })
     } else {
         None
-    };
-    let instructions = skill.as_ref().map(|(_, text)| text.as_str());
-    let window = observations(
-        &fetched.evidence,
-        run.max_context_sources,
-        question,
-        instructions,
-        true,
-    );
-    let visible: Vec<_> = window
-        .iter()
-        .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
-        .collect();
-    let fetch_error = if fetched.evidence.is_empty() {
-        fetched.note.take()
-    } else {
-        None
-    };
-    let answer = if let Some(error) = fetch_error {
-        Err(error)
-    } else {
-        match agent.store.model_for_turn(Some(model)).await {
-            Ok(_) => {
-                let context = json!({"observations":window, "source_count":fetched.evidence.len(),
-                    "skill_instructions":instructions});
-                models::answer_research(question, context, model, || {
-                    run.iterations += 1;
-                    agent.report_progress(&run, Phase::Thinking, None);
-                })
-                .await
-            }
-            Err(error) => Err(error),
-        }
     };
     let turn = chat.record_paper_reading(
         id,

@@ -9,7 +9,7 @@
   const list = document.getElementById("local-list");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const pending = new Set();
-  const states = {running:"执行中", succeeded:"完成", no_results:"未找到匹配资料", failed:"失败"};
+  const states = {running:"执行中", succeeded:"完成", no_results:"未找到匹配资料", stopped:"已停止", failed:"失败"};
   const prompts = {powershell:"PS>", research:"[科研工具]", model:"[模型]", skill:"[技能]", local:"[本机]"};
   let view;
 

@@ -105,6 +105,7 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
         if let Some(run) = &turn.agent_run {
             let reason = match run.stop_reason {
                 StopReason::Completed => "已完成",
+                StopReason::UserStopped => "用户已停止",
                 StopReason::IterationLimit => "达到迭代上限",
                 StopReason::SearchPageLimit => "达到书目检索页数上限",
                 StopReason::EvidenceExhausted => "没有更多可用书目",

@@ -39,13 +39,13 @@ pub(super) struct Retrieved {
 
 impl Retrieved {
     pub(super) async fn collect(
+        &mut self,
         agent: &DesktopAgent<'_>,
         call: &mut Call<'_>,
         question: &str,
         model: &ModelSelection,
         run: &mut AgentRun,
-    ) -> Result<Self, String> {
-        let mut result = Self::default();
+    ) -> Result<(), String> {
         let mut seen = HashSet::new();
         let mut count = match call {
             Call::PubmedSearch(_, count) => *count,
@@ -64,7 +64,7 @@ impl Retrieved {
             };
             let op = match agent.console.start(Source::Research, &command) {
                 Ok(op) => op,
-                Err(error) if result.evidence.is_empty() => return Err(error),
+                Err(error) if self.evidence.is_empty() => return Err(error),
                 Err(error) => {
                     status = ResearchToolStatus::Failed;
                     break (StopReason::ToolError, Some(error));
@@ -89,13 +89,13 @@ impl Retrieved {
                     break (StopReason::ToolError, Some(error));
                 }
             };
-            let previous = result.evidence.len();
+            let previous = self.evidence.len();
             for row in page.records {
                 if !matches!(call, Call::Source(..)) || seen.insert(row.locator.clone()) {
-                    result.evidence.push(row);
+                    self.evidence.push(row);
                 }
             }
-            let collected = result.evidence.len();
+            let collected = self.evidence.len();
             let added = collected - previous;
             if added == 0 {
                 let message = if previous > 0 {
@@ -116,7 +116,7 @@ impl Retrieved {
                 coverage.push_str(&format!("，检索共匹配 {total} 条"));
             }
             op.append(&coverage);
-            for (index, row) in result.evidence[previous..].iter().enumerate() {
+            for (index, row) in self.evidence[previous..].iter().enumerate() {
                 op.append(&row.console_output(previous + index + 1));
             }
             op.finish(Ok(""));
@@ -126,7 +126,7 @@ impl Retrieved {
                 total: page.total,
                 has_more: page.has_more,
             };
-            match result
+            match self
                 .review_page(
                     agent,
                     call,
@@ -148,12 +148,12 @@ impl Retrieved {
             }
         };
         run.stop_reason = reason;
-        result.note = note;
-        result.research_tool = Some(ResearchToolActivity {
+        self.note = note;
+        self.research_tool = Some(ResearchToolActivity {
             label: label.into(),
             status,
         });
-        Ok(result)
+        Ok(())
     }
 
     async fn review_page(
