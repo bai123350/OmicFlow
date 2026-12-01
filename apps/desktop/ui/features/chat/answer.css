@@ -111,6 +111,16 @@
   border-top: 1px solid var(--line);
 }
 .answer-sources h4 { font-size: .95rem; font-weight: 650; }
+.answer-sources .synthesis-summary {
+  margin: .25em 0 .65em;
+  color: var(--dim);
+  font-size: .86rem;
+}
+.synthesis-material {
+  color: var(--dim);
+  font-size: .8rem;
+}
+.synthesis-material.synthesis-included { color: var(--execution-tool); }
 .answer-sources ol { margin: .5rem 0 0; padding-inline-start: 1.8em; }
 .answer-sources li { padding-inline-start: .25em; line-height: 1.5; }
 .answer-sources li::marker { content: "[" counter(list-item) "] "; }

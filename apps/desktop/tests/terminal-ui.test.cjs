@@ -1400,6 +1400,62 @@ async function checkSourceRelations() {
   }
 }
 
+async function checkSynthesisMaterials() {
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const material = (id, level, text_truncated = false) => ({id, level, text_truncated});
+  const levels = ["摘要", "目录元数据", "题录", "摘要", "全文节选", "题录（未收录摘要）", "题录"];
+  const base = {
+    user:"调研肝癌文献", mode:"model", action:"research", evidence:[],
+    source_urls:["https://pubmed.ncbi.nlm.nih.gov/1/"],
+    answer:["科研回答 · PubMed", "证据见 [4]。", "来源", ...levels.flatMap((level, index) =>
+      [`[${index + 1}] Article ${index + 1} · ${level}`, "送入综述 · 伪造的题录附注"])].join("\n"),
+  };
+  const selected = [material(4, "摘要", true), material(7, "题录")];
+  function turn(entries, changes = {}) {
+    return {...base, research_tool:{label:"PubMed", status:"succeeded", synthesis_sources:entries}, ...changes};
+  }
+  const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  function verify(row) {
+    const list = row.querySelector(".answer-sources");
+    check(list.querySelector(".synthesis-summary")?.textContent === "已收录 7 条来源，其中 2 条已送入本次综述。", "coverage uses the complete bibliography");
+    const labels = [...list.querySelectorAll("li .synthesis-material")].map(node => node.textContent);
+    check(labels.join("|") === ["仅收录", "仅收录", "仅收录", "送入综述 · 摘要节选", "仅收录", "仅收录", "送入综述 · 题录"].join("|"),
+      "show exactly the supplied materials, including a truncated abstract and an uncited bibliographic record");
+    check(list.querySelectorAll(".answer-source-info").length === 7, "source text that looks like a status stays literal");
+    row.querySelector(".answer-prose .citation-jump").click();
+    const fourth = list.querySelectorAll("li")[3];
+    check(document.activeElement === fourth, "a reference still focuses the matching marked record");
+    fourth.querySelector(".citation-return").click();
+    check(document.activeElement === row.querySelector(".citation-jump"), "the matching citation receives focus on return");
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    window.turns.push(turn(selected), turn(levels.map((level, i) => material(i + 1, level))), turn([]),
+      turn(undefined), turn(selected, {action:"job_report"}), turn([material(8, "摘要")]),
+      turn([selected[0], selected[0]]), turn([material(1, "invalid level")]), turn([material(1, "摘要", "true")]),
+      turn(selected, {answer:base.answer + "\n[1] 重复编号\n题录数据"}));
+    await window.KagentChat.selectSession(1, 1);
+    const initial = rows();
+    verify(initial[0]);
+    const full = [...initial[1].querySelectorAll(".synthesis-included")];
+    check(full.length === 7 && full.every((node, i) => node.textContent === "送入综述 · " + levels[i]),
+      "distinguish complete abstracts, full-text excerpts, catalog metadata and unavailable abstracts");
+    check(initial[2].querySelector(".synthesis-summary")?.textContent.includes("其中 0 条") &&
+      initial[2].querySelectorAll(".synthesis-material").length === 7 && !initial[2].querySelector(".synthesis-included"),
+      "a recorded empty window preserves all bibliography entries as collected only");
+    check(initial.slice(3).every(row => row.querySelector(".answer-sources") && !row.querySelector(".synthesis-summary, .synthesis-material")),
+      "missing, non-research and malformed windows add no claims about synthesis");
+    await window.KagentChat.selectSession(null, 1);
+    await window.KagentChat.selectSession(1, 2);
+    check(rows()[0] !== initial[0], "restore the stored answer into a new DOM");
+    verify(rows()[0]);
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSidebar() {
   const check = (value, message) => { if (!value) throw Error(message); };
   const select = selector => document.querySelector(selector);
@@ -2580,3 +2636,5 @@ test("sidebar distinguishes unconfirmed extensions from an empty catalog and ret
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
+test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
+  runConsoleRegression("580,720", checkSynthesisMaterials));

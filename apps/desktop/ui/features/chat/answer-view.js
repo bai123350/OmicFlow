@@ -44,16 +44,38 @@
     return {intro:lines.slice(0, heading >= 0 ? heading : 1), heading:lines[heading] || "文献题录", records, footer};
   }
 
-  function sourceSection(bib, link, relations) {
+  function synthesisMaterials(records, entries) {
+    if (!Array.isArray(entries) || !records.every((record, i) => record.number === i + 1)) return null;
+    const levels = ["题录", "题录（未收录摘要）", "摘要", "全文节选", "目录元数据"];
+    const materials = new Map();
+    for (const entry of entries) {
+      if (!entry || !Number.isSafeInteger(entry.id) || entry.id < 1 || entry.id > records.length ||
+          materials.has(entry.id) || !levels.includes(entry.level) || typeof entry.text_truncated !== "boolean") return null;
+      const label = entry.text_truncated ? (entry.level === "摘要" ? "摘要节选" : entry.level + "（已截短）") : entry.level;
+      materials.set(entry.id, label);
+    }
+    return materials;
+  }
+
+  function sourceSection(bib, link, activity) {
     const section = element("section", "answer-sources");
     const targets = new Map();
     section.append(element("h4", "", bib.heading));
+    const materials = synthesisMaterials(bib.records, activity?.synthesis_sources);
+    if (materials) section.append(element("p", "synthesis-summary",
+      `已收录 ${bib.records.length} 条来源，其中 ${materials.size} 条已送入本次综述。`));
     const list = document.createElement("ol");
     for (const record of bib.records) {
       const item = document.createElement("li");
       item.value = record.number;
       item.tabIndex = -1;
       item.append(element("div", "citation-title", record.title));
+      if (materials) {
+        const material = materials.get(record.number);
+        const label = element("div", "synthesis-material", material ? "送入综述 · " + material : "仅收录");
+        if (material) label.classList.add("synthesis-included");
+        item.append(label);
+      }
       // Old or malformed receipts can repeat a number. Leave ambiguous citations as text.
       targets.set(record.number, targets.has(record.number) ? null : item);
       const links = element("div", "answer-source-links");
@@ -89,6 +111,7 @@
     }
     // Only host-recorded edges may link bibliography items. Paper text remains literal.
     const shown = new Set();
+    const relations = activity?.source_relations;
     for (const edge of Array.isArray(relations) ? relations : []) {
       const {seed, related, direction} = edge || {};
       const item = targets.get(related);
@@ -117,8 +140,7 @@
     notice.setAttribute("role", "alert");
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
-    const sources = bib && sourceSection(bib, link,
-      turn.action === "research" ? turn.research_tool?.source_relations : null);
+    const sources = bib && sourceSection(bib, link, turn.action === "research" ? turn.research_tool : null);
     const prose = element("div", "answer-prose");
     const status = turn.research_tool?.status;
     if (status === "no_results") prose.classList.add("research-answer-empty");
