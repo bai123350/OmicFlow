@@ -1413,12 +1413,43 @@ async function checkSidebar() {
   const pubmed = select("#extension-pubmed");
   const datacite = select("#extension-datacite");
   const zenodo = select("#extension-zenodo");
+  const mcpQuery = select("#extensions-mcp-query");
+  const mcpScope = select("#extensions-mcp-scope");
+  const setFilter = (input, value, eventName) => {
+    input.value = value;
+    input.dispatchEvent(new Event(eventName, {bubbles:true}));
+  };
+  setFilter(mcpQuery, "医学", "input");
+  check(pubmed.getClientRects().length && !zenodo.getClientRects().length &&
+    select("#extensions-mcp-matches").textContent === "匹配 1 项" &&
+    select("#sidebar-mcp-count").textContent === "13", "search descriptions without changing mounted services");
+  setFilter(mcpQuery, "unknown-fixture", "input");
+  check(select("#extensions-mcp-matches").textContent === "没有匹配项", "report an empty service filter");
+  mcpQuery.focus();
+  mcpQuery.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+  check(!mcpQuery.value && document.activeElement === mcpQuery && select("#workspace-settings").open,
+    "Escape clears the inventory query and keeps keyboard focus in settings");
   check(datacite.checked && zenodo.checked && select("#sidebar-mcp-count").textContent === "13",
     "each mounted scientific MCP has its own default-enabled toggle");
   datacite.click(); await settle();
   check(!datacite.checked && zenodo.checked && select("#sidebar-mcp-count").textContent === "12",
     "disabling one scientific source keeps other sources active");
+  setFilter(mcpScope, "disabled", "change");
+  check(datacite.getClientRects().length && !zenodo.getClientRects().length &&
+    select("#extensions-mcp-matches").textContent === "匹配 1 项", "show only disabled global services");
+  datacite.focus();
   datacite.click(); await settle();
+  check(select("#extensions-mcp-matches").textContent === "没有匹配项" && document.activeElement === mcpScope,
+    "reconcile the visible filter and keyboard focus when a toggle leaves the filtered list");
+  setFilter(mcpScope, "all", "change");
+  select('[data-settings-tab="skills"]').click(); await settle();
+  const skillsQuery = select("#extensions-skills-query");
+  setFilter(skillsQuery, skillDescription.toUpperCase(), "input");
+  check(select("#extensions-skills-matches").textContent === "匹配 1 项" &&
+    !select("#extensions-skills-project").hidden && select("#extensions-skills-global").hidden,
+    "include project skill descriptions in the independent skills filter");
+  setFilter(skillsQuery, "", "input");
+  select('[data-settings-tab="mcp"]').click(); await settle();
   window.extensionWrite = () => Promise.reject("磁盘写入失败");
   pubmed.click(); await settle();
   check(pubmed.checked && select("#extensions-mcp-preference-error").textContent.includes("磁盘写入失败") &&
@@ -1450,6 +1481,8 @@ async function checkSidebar() {
     select("#extensions-skills-list").textContent.includes(".agents/skills/paper-review/SKILL.md") &&
     select("#extensions-mcp-list").textContent.includes("lab-index") &&
     select("#extensions-mcp-error").hidden, "settings inventory recovers and shows source paths");
+  setFilter(mcpScope, "project", "change");
+  setFilter(mcpQuery, "HOT-ADDED", "input");
   window.extensions = {...oldInventory, mcp:["lab-index", "hot-added"]};
   const autoDeadline = Date.now() + 7500;
   while (select("#sidebar-mcp-count").textContent !== "14" && Date.now() < autoDeadline) {
@@ -1458,6 +1491,11 @@ async function checkSidebar() {
   check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
     select("#sidebar-mcp-count").textContent === "14" &&
     select("#extensions-checked").textContent.includes("最近检查"), "periodic scan updates both views without reopening");
+  check(select("#extensions-mcp-matches").textContent === "匹配 1 项" &&
+    select('#extensions-mcp-list [data-extension-name="hot-added"]').getClientRects().length &&
+    !pubmed.getClientRects().length, "asynchronous project discovery reapplies the current scope and query");
+  setFilter(mcpQuery, "", "input");
+  setFilter(mcpScope, "all", "change");
   automatic.click();
   check(localStorage.getItem("kagent.preferences.extensionAutoRefresh") === "off", "persist the refresh preference");
   window.extensions = {...oldInventory, mcp:[], mcp_error:"配置损坏", skills:["new-skill"]};
@@ -2302,6 +2340,11 @@ async function checkExtensionStartup() {
     check(reads.length === 1, "startup begins one global extension preference read");
     window.KagentNavigation.openWorkspace();
     check(counts("—", "—") && !window.extensionQueries.length, "workspace without a project keeps unconfirmed counts pending");
+    const mcpQuery = document.getElementById("extensions-mcp-query");
+    const mcpMatches = document.getElementById("extensions-mcp-matches");
+    mcpQuery.value = "PubMed";
+    mcpQuery.dispatchEvent(new Event("input", {bubbles:true}));
+    check(mcpMatches.textContent === "正在读取清单…", "defer an empty search result until the catalog is known");
 
     const path = "C:\\research\\empty";
     window.extensions = {skills:[], mcp:[], skills_error:null, mcp_error:null};
@@ -2313,10 +2356,16 @@ async function checkExtensionStartup() {
     await settle();
     check(counts("!", "!") && kinds.every(kind => count(kind).title.includes("模拟启动设置暂不可用")),
       "both sidebar groups explain a failed initial global read");
+    check(mcpMatches.textContent === "已读取的清单中没有匹配项" &&
+      !document.getElementById("extensions-mcp-global").hidden,
+      "an initial catalog read failure leaves the diagnostic and retry controls available in filtered results");
 
     await waitFor(() => reads.length === 2, "global preferences retry with project auto-refresh disabled");
     reads[1].resolve();
     await settle();
+    check(mcpMatches.textContent === "匹配 1 项", "a successful retry fulfills a pending search");
+    mcpQuery.value = "";
+    mcpQuery.dispatchEvent(new Event("input", {bubbles:true}));
     check(counts("12", "6") && window.extensionQueries.length === 1,
       "retry restores twelve scientific MCPs and six skills without refreshing the project");
 

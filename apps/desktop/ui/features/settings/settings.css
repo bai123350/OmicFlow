@@ -103,6 +103,11 @@
 .settings-preview code { font: var(--settings-terminal-size, 12px)/1.6 var(--mono); color: var(--cyan); }
 html[data-terminal-size] .screen { font-size: var(--settings-terminal-size); }
 #settings-hosts { margin: 12px 0; padding-inline-start: 20px; }
+.extension-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.extension-filters input { flex: 1 1 14rem; min-width: 0; }
+.extension-filters select { max-width: 100%; }
+.extension-matches { margin: 8px 0; font-size: 13px; color: var(--dim); }
+.extension-matches:empty { margin: 0; }
 .extension-items { margin: 10px 0 20px; padding: 0; list-style: none; }
 .extension-items li { padding: 8px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 .project-skill { overflow-wrap: anywhere; }

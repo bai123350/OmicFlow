@@ -78,6 +78,7 @@
     const list = get("extensions-" + kind + "-list");
     const entries = (group?.names || []).map(name => {
       const item = document.createElement("li");
+      item.dataset.extensionName = name;
       if (kind === "skills") return projectSkillRow(item, name, group.details?.get(name));
       return projectMcpRow(item, name, group);
     });
@@ -87,6 +88,47 @@
       entries.push(empty);
     }
     list.replaceChildren(...entries);
+    filterCatalog(kind);
+  }
+
+  function filterCatalog(kind) {
+    const prefix = "extensions-" + kind + "-";
+    const query = get(prefix + "query").value.trim().toLocaleLowerCase();
+    const scope = get(prefix + "scope").value;
+    const filtered = Boolean(query) || scope !== "all";
+    const showGlobal = scope !== "project";
+    const showProject = scope === "all" || scope === "project";
+    const group = current?.[kind];
+    let globalMatches = 0;
+    let projectMatches = 0;
+    for (const row of get(prefix + "builtins").children) {
+      const id = row.querySelector("input").dataset.extensionId;
+      const stateMatches = scope === "all" || (scope === "enabled" && prefs?.enabled[id]) ||
+        (scope === "disabled" && prefs?.enabled[id] === false);
+      row.hidden = !stateMatches || !(id + " " + row.textContent).toLocaleLowerCase().includes(query);
+      if (!row.hidden) globalMatches++;
+    }
+    for (const row of get(prefix + "list").children) {
+      const isEntry = row.hasAttribute("data-extension-name");
+      row.hidden = !showProject || (filtered && (!isEntry || !row.textContent.toLocaleLowerCase().includes(query)));
+      if (isEntry && !row.hidden) projectMatches++;
+    }
+    get(prefix + "global").hidden = !showGlobal || (filtered && !globalMatches && !readError && !saveErrors[kind]);
+    get(prefix + "project").hidden = !showProject || (filtered && !projectMatches && !group?.error);
+    let status = "";
+    if (filtered) {
+      const count = globalMatches + projectMatches;
+      if (scope === "project" && !current) status = "请先打开项目";
+      else if ((showGlobal && !prefs && !readError) || (showProject && current && !group?.names && !group?.error)) {
+        status = "正在读取清单…";
+      } else if (!count && ((showGlobal && readError) || (showProject && group?.error))) {
+        status = "已读取的清单中没有匹配项";
+      } else {
+        status = count ? "匹配 " + count + " 项" : "没有匹配项";
+      }
+    }
+    const message = get(prefix + "matches");
+    if (message.textContent !== status) message.textContent = status;
   }
 
   function switchRow(kind, id, title, description) {
@@ -113,7 +155,7 @@
     const key = prefs && JSON.stringify([prefs.builtin_skills, prefs.pubmed_url, prefs.builtin_sources]);
     if (key && key !== catalogKey) {
       get("extensions-mcp-builtins").replaceChildren(
-        switchRow("mcp", "pubmed", "PubMed", prefs.pubmed_url),
+        switchRow("mcp", "pubmed", "PubMed", "检索医学与生命科学文献、读取摘要 · " + prefs.pubmed_url),
         ...(prefs.builtin_sources || []).map(source =>
           switchRow("mcp", source.id, source.title, source.description)));
       get("extensions-skills-builtins").replaceChildren(...prefs.builtin_skills.map(skill =>
@@ -129,6 +171,7 @@
       const error = get("extensions-" + kind + "-preference-error");
       error.textContent = readError || saveErrors[kind];
       error.hidden = !error.textContent;
+      filterCatalog(kind);
     }
     for (const button of all("[data-retry-extension-preferences]")) {
       button.hidden = !readError;
@@ -158,6 +201,8 @@
 
   async function savePreference(kind, id, enabled) {
     if (loadingPreferences || saving || !prefs) return;
+    const control = get("extension-" + id);
+    const hadFocus = document.activeElement === control;
     saving = {id, enabled};
     saveErrors[kind] = "";
     renderPreferences();
@@ -169,6 +214,11 @@
     } finally {
       saving = null;
       renderPreferences();
+      const scope = get("extensions-" + kind + "-scope");
+      if (hadFocus && scope.getClientRects().length &&
+          (document.activeElement === document.body || document.activeElement === control)) {
+        (control.getClientRects().length ? control : scope).focus({preventScroll:true});
+      }
     }
   }
 
@@ -251,6 +301,18 @@
   }
 
   const automaticInputs = all("[data-extension-auto]");
+  for (const kind of kinds) {
+    const query = get("extensions-" + kind + "-query");
+    query.addEventListener("input", () => filterCatalog(kind));
+    query.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing && query.value) {
+        event.preventDefault();
+        query.value = "";
+        filterCatalog(kind);
+      }
+    });
+    get("extensions-" + kind + "-scope").addEventListener("change", () => filterCatalog(kind));
+  }
   for (const input of automaticInputs) {
     input.checked = automatic;
     input.addEventListener("change", () => {

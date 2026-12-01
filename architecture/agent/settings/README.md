@@ -33,6 +33,8 @@
 
 ## 运行期间更新设置
 
+MCP 和 Skills 设置页可按名称、标识或描述搜索，再筛选已启用的内置项、已停用的内置项或项目清单。筛选时仍可切换开关，当前视图会随保存结果及项目重新扫描更新。借鉴了 Wisp Science 技能页的搜索和启用状态筛选。[Wisp Science 设置实现](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/ui/src/settings_view.rs#L7781-L7825)
+
 Wisp Science 在设置里展示技能范围和来源路径，提供重新扫描入口。其模型设置会区分当前会话与新会话的模型，并按供应商、地址和模型识别过期的能力查询。这为 Kagent 的两个入口提供了参考。[Wisp Skills 文档](https://github.com/xuzhougeng/wisp-science/wiki/Skills-zh) · [Wisp v1.24.0 设置设计](https://github.com/xuzhougeng/wisp-science/blob/c99d24a6de0d8b59cd7a1954b636ee07b5f41e01/docs/settings-layout.md#L7-L28) · [模型请求识别](https://github.com/xuzhougeng/wisp-science/blob/c99d24a6de0d8b59cd7a1954b636ee07b5f41e01/ui/src/app_support/model_settings.rs#L38-L71)
 
 | 用户的操作 | 生效时间与范围 |
