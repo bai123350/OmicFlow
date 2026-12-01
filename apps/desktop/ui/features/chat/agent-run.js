@@ -156,18 +156,21 @@
 
   function progressEvent({payload}) {
     if (!active?.id || active.trace || payload?.request_id !== active.id) return;
-    const view = active.view;
+    const {view, progressSteps} = active;
+    const previous = progressSteps.at(-1);
     if (payload.phase === "searching") {
-      active.tool = payload.tool || "正在检索资料";
-      active.progressSteps = [{id:"search", source:"research", label:active.tool, state:"running", result:"检索中"}];
-      update(view, active.progressSteps, true);
+      const label = payload.tool || "正在检索资料";
+      if (previous?.state === "running" && previous.label === label) return;
+      if (previous?.state === "running") previous.state = "succeeded";
+      progressSteps.push({id:"search-" + (progressSteps.length + 1), source:"research", label, state:"running"});
+      update(view, progressSteps, true);
       note(view, "");
     } else if (payload.phase === "thinking") {
-      if (active.tool) {
-        active.progressSteps = [{id:"search", source:"research", label:active.tool, state:"succeeded", result:"已返回"}];
-        update(view, active.progressSteps, true);
+      if (previous?.state === "running") {
+        previous.state = "succeeded";
+        update(view, progressSteps, true);
       }
-      note(view, active.tool ? "正在整理结果" : "正在分析请求");
+      note(view, previous ? "正在整理结果" : "正在分析请求");
     }
   }
 
@@ -212,7 +215,7 @@
       note(view, "正在发送请求…");
       const started = performance.now();
       showTime(view, 0);
-      active = {view, started, id:null, trace:null, tool:null, progressSteps:[]};
+      active = {view, started, id:null, trace:null, progressSteps:[]};
       active.timer = setInterval(() => showTime(view, performance.now() - active.started), 1000);
     },
     begin(id, projectPath) {

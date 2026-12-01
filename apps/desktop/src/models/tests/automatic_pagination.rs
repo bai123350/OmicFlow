@@ -281,6 +281,16 @@ async fn model_reads_second_batch_then_cites_a_new_source() {
     );
     assert_eq!(turn.source_urls.len(), 7);
     let trace = turn.execution_trace.unwrap();
+    let pages = trace
+        .steps
+        .iter()
+        .filter(|step| step.label.starts_with("PubMed MCP · 查题录"))
+        .collect::<Vec<_>>();
+    assert_eq!(pages.len(), 2);
+    assert_ne!(pages[0].id, pages[1].id);
+    assert!(pages[0].output.contains("本批新增 5 条，累计取得 5 条"));
+    assert!(pages[1].label.contains("第 2 批"));
+    assert!(pages[1].output.contains("本批新增 2 条，累计取得 7 条"));
     let synthesis = trace.steps.last().unwrap();
     assert!(synthesis.label.starts_with("整理科研答复"));
     assert_eq!(

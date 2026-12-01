@@ -981,6 +981,11 @@ async function checkFirstRun() {
   window.emitAgentProgress({...event, tool_calls:2});
   checkProgress("正在整理结果", "show synthesis after a named search");
   check(progressText().includes("Crossref"), "keep the source visible while organizing its results");
+  const nextPage = {...event, phase:"searching", tool:"Crossref · 第 2 批", tool_calls:3};
+  window.emitAgentProgress(nextPage);
+  window.emitAgentProgress(nextPage);
+  check([...pendingTrace.querySelectorAll(".agent-trace-label")].map(el => el.textContent).join("|") ===
+    "正在检索资料|Crossref|Crossref · 第 2 批", "progress alone preserves each actual search and ignores duplicate notifications");
   const queryStep = {id:2,label:"Crossref · 查询书目",source:"research",state:"running",output:"检索词 · 文献图谱"};
   const decisionStep = {id:1,label:"分析请求",source:"model",state:"succeeded",output:"已选择 Crossref"};
   const completedQuery = {...queryStep,state:"succeeded",output:queryStep.output + "\n取得 1 条资料\n[1] 图文献记录 <em>原文</em> · 题录\nDOI 10.1234/verified"};
@@ -994,7 +999,8 @@ async function checkFirstRun() {
     "the currently running tool has a distinct status color from a completed model request");
   liveQuery.querySelector("summary").click();
   pendingTrace.querySelector("summary").click();
-  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:6400,steps:[decisionStep,completedQuery]});
+  const secondPage = {id:3,label:"Crossref · 第 2 批",source:"research",state:"succeeded",output:"本批新增 1 条，累计取得 2 条"};
+  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:6400,steps:[decisionStep,completedQuery,secondPage]});
   check(!pendingTrace.open && namedStep(queryStep.id) === liveQuery && !liveQuery.open &&
     liveQuery.querySelector("pre").textContent === completedQuery.output,
     "updates retain the user's group and operation folds while new output arrives");
@@ -1021,7 +1027,7 @@ async function checkFirstRun() {
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
     answer:"DOI：https://doi.org/10.1234/unverified\nDOI：https://doi.org/10.1234/verified",
     research_tool:{label:"Crossref",status:"succeeded"},
-    execution_trace:{elapsed_ms:6400,steps:[decisionStep,completedQuery]},
+    execution_trace:{elapsed_ms:6400,steps:[decisionStep,completedQuery,secondPage]},
     source_urls:["https://doi.org/10.1234/verified"], agent_run:{iterations:2,max_iterations:8,
       max_search_pages:2,max_context_sources:3,tool_calls:2,stop_reason:"search_page_limit"}});
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -1033,7 +1039,8 @@ async function checkFirstRun() {
   check(!log.querySelector(".agent-run-progress") && receipt?.textContent.includes("Crossref") &&
     receipt.textContent.includes("已达到检索范围上限") && !hasCounters(receipt.textContent) &&
     receipt.querySelector(".agent-trace-time")?.textContent &&
-    receipt.querySelector('details[data-step-id="2"] pre')?.textContent === completedQuery.output,
+    receipt.querySelector('details[data-step-id="2"] pre')?.textContent === completedQuery.output &&
+    receipt.querySelector('details[data-step-id="3"] pre')?.textContent === secondPage.output,
     "the saved transcript keeps actual command output, elapsed time and the stop reason");
   const reviewAnswer = savedReview.querySelector(".chat-body:not(.chat-user)");
   check(receipt.compareDocumentPosition(reviewAnswer) & Node.DOCUMENT_POSITION_FOLLOWING,
