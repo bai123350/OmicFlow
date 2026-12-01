@@ -151,7 +151,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     });
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
-    let query = Query::new("帮我调研一下肝癌相关文献").unwrap();
+    let query = Query::new("调研12篇肝癌相关文献").unwrap();
     let mut pages = SearchPages::new(query.clone());
     let records = pages.search_in(&mut session, PAGE_SIZE).await.unwrap();
     assert!(records.has_more);
@@ -219,6 +219,16 @@ fn composed_topics_preserve_specificity_and_leave_unknown_or_advanced_queries_in
     for (original, wire) in [
         ("肝癌", "liver cancer"),
         ("帮我调研一下肝癌相关文献", "liver cancer"),
+        ("调研12篇肝癌相关文献", "liver cancer"),
+        ("帮我找 12 篇 关于肝癌的论文", "liver cancer"),
+        ("十二篇肝癌相关文献", "liver cancer"),
+        ("检索二十五篇关于2型糖尿病的文献", "type 2 diabetes"),
+        ("调研2型糖尿病相关文献", "type 2 diabetes"),
+        ("调研12篇儿童肝癌相关文献", "调研12篇儿童肝癌相关文献"),
+        (
+            "检索两篇肝癌[Title] OR 肺癌[Title]",
+            "检索两篇肝癌[Title] OR 肺癌[Title]",
+        ),
         ("请找几篇关于肝癌的论文", "liver cancer"),
         (
             "请帮我查找关于肝细胞癌的免疫治疗的论文。",

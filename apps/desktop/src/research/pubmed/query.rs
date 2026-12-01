@@ -96,15 +96,24 @@ fn topic_in_request(query: &str) -> &str {
     ]
     .iter()
     .find_map(|verb| request.strip_prefix(verb))
-    .map(|rest| {
-        let rest = rest.trim_start();
-        let rest = rest.strip_prefix("一下").unwrap_or(rest).trim_start();
-        rest.strip_prefix("几篇")
-            .or_else(|| rest.strip_prefix("一些"))
-            .unwrap_or(rest)
-            .trim_start()
-    })
+    .map(str::trim_start)
+    .map(|rest| rest.strip_prefix("一下").unwrap_or(rest).trim_start())
     .unwrap_or(text);
+    let rest = rest
+        .strip_prefix("一些")
+        .or_else(|| {
+            let (count, topic) = rest.split_once('篇')?;
+            let count = count.trim_end();
+            let number = !count.is_empty()
+                && count.chars().all(|c| {
+                    c.is_ascii_digit()
+                        || ('０'..='９').contains(&c)
+                        || "零一二两三四五六七八九十百千万".contains(c)
+                });
+            (count == "几" || number).then_some(topic)
+        })
+        .unwrap_or(rest)
+        .trim_start();
     let topic = rest.strip_prefix("关于").unwrap_or(rest).trim_start();
     let Some(stem) = topic
         .strip_suffix("文献")
