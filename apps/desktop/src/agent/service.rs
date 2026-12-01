@@ -193,7 +193,9 @@ impl AgentServices for DesktopAgent<'_> {
             .iter()
             .filter(|s| {
                 !scoped
-                    && s.command != research::PAPER_SCREENING_COMMAND
+                    && (s.command != research::PAPER_SCREENING_COMMAND
+                        || material
+                            .is_some_and(|input| papers::screening_available(question, input)))
                     && preferences.enabled(s.name)
             })
             .collect();
@@ -228,7 +230,7 @@ impl AgentServices for DesktopAgent<'_> {
         let catalog = if scoped || material.is_some() {
             automatic::Catalog::default()
         } else {
-            automatic::Catalog::load(&preferences)
+            automatic::Catalog::load(self.console.project, &preferences).await
         };
         catalog.publish(&mut extensions);
         context["research_extensions"] = extensions.into();
@@ -245,7 +247,7 @@ impl AgentServices for DesktopAgent<'_> {
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
-            Some(models::ChatDecision::Research { tool }) => Some(ChatProposal::Research(
+            Some(models::ChatDecision::Research { tool, skill }) => Some(ChatProposal::Research(
                 automatic::execute(
                     self,
                     &catalog,
@@ -256,6 +258,7 @@ impl AgentServices for DesktopAgent<'_> {
                         model: &selected,
                         run,
                         tool,
+                        skill,
                     },
                 )
                 .await?,

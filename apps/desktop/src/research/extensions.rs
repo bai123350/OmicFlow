@@ -1,5 +1,5 @@
 use super::{
-    paper_skills::{PaperSkill, PAPER_SKILLS},
+    paper_skills::{self, BuiltinSkill},
     pubmed,
 };
 use crate::storage::chat::ChatStore;
@@ -9,13 +9,13 @@ use std::collections::BTreeMap;
 const SECTION: &str = "extensions";
 
 fn builtin_ids() -> impl Iterator<Item = &'static str> {
-    std::iter::once("pubmed").chain(PAPER_SKILLS.iter().map(|skill| skill.name))
+    std::iter::once("pubmed").chain(paper_skills::all().map(|skill| skill.name))
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ExtensionPreferences {
     enabled: BTreeMap<&'static str, bool>,
-    builtin_skills: &'static [PaperSkill],
+    builtin_skills: Vec<&'static BuiltinSkill>,
     pubmed_url: &'static str,
 }
 
@@ -25,7 +25,7 @@ impl ExtensionPreferences {
             enabled: builtin_ids()
                 .map(|id| (id, saved.get(id).copied().unwrap_or(true)))
                 .collect(),
-            builtin_skills: PAPER_SKILLS,
+            builtin_skills: paper_skills::all().collect(),
             pubmed_url: pubmed::ENDPOINT,
         }
     }
@@ -84,14 +84,13 @@ mod tests {
         let prefs = ExtensionPreferences::load(&store).await.unwrap();
         let wire = serde_json::to_value(&prefs).unwrap();
         assert_eq!(
-            wire["enabled"],
-            serde_json::json!({
-                "pubmed":true, "paper-close-reading":true, "paper-methods-review":true, "paper-comparison":true, "paper-screening":true
-            })
+            wire["enabled"].as_object().unwrap().len(),
+            builtin_ids().count()
         );
+        assert!(builtin_ids().all(|id| wire["enabled"][id] == true));
         assert_eq!(
             wire["builtin_skills"],
-            serde_json::to_value(PAPER_SKILLS).unwrap()
+            serde_json::to_value(paper_skills::all().collect::<Vec<_>>()).unwrap()
         );
         assert_eq!(wire["pubmed_url"], pubmed::ENDPOINT);
         assert!(!prefs.enabled("project-only"));

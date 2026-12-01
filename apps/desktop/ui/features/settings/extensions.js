@@ -163,7 +163,7 @@
     document.dispatchEvent(new CustomEvent("kagent:extension-inventory", {detail:{
       ...current, preferencesLoaded:Boolean(prefs), preferencesError:readError,
       builtinSkills:skills.filter(skill => prefs.enabled[skill.name]),
-      skillCommands:skills.map(skill => skill.command), pubmedUrl:prefs?.enabled.pubmed ? prefs.pubmed_url : null,
+      skillCommands:skills.map(skill => skill.command).filter(Boolean), pubmedUrl:prefs?.enabled.pubmed ? prefs.pubmed_url : null,
     }}));
   }
 

@@ -176,9 +176,15 @@
         commandButton("PubMed检索", "检索 PubMed", "输入关键词，查看题名与 PMID。"),
         commandButton("PubMed摘要", "读取论文摘要", "输入 PMID，查看该条目的摘要。"));
     } else if (!isMcp && inventory?.builtinSkills?.length) {
-      body.append(node("h3", "内置读论文技能"));
+      body.append(node("h3", "内置科研技能"));
       for (const skill of inventory.builtinSkills) {
-        body.append(commandButton(skill.command, skill.title, skill.description));
+        if (skill.command) {
+          body.append(commandButton(skill.command, skill.title, skill.description));
+        } else {
+          const description = node("div", skill.title, "library-item");
+          description.append(node("small", skill.description, "library-summary"));
+          body.append(description);
+        }
       }
     }
     body.append(node("p", isMcp ? "项目配置 · .mcp.json" : "项目技能目录 · .agents/skills/", "library-summary"));

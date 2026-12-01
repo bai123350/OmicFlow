@@ -1,7 +1,11 @@
 use super::DesktopAgent;
 use crate::{
     models::{self, ModelSelection, ResearchTool},
-    research::{extensions::ExtensionPreferences, pubmed},
+    research::{
+        extensions::ExtensionPreferences,
+        paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
+        pubmed,
+    },
     servers::local_console::Source,
 };
 use kagent_core::{
@@ -15,12 +19,17 @@ const MAX_SOURCE_TEXT: usize = 1400;
 #[derive(Default)]
 pub(super) struct Catalog {
     pubmed: bool,
+    builtin: Vec<&'static BuiltinSkill>,
 }
 
 impl Catalog {
-    pub(super) fn load(preferences: &ExtensionPreferences) -> Self {
+    pub(super) async fn load(_project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
         Self {
             pubmed: preferences.enabled("pubmed"),
+            builtin: AUTOMATIC_SKILLS
+                .iter()
+                .filter(|skill| preferences.enabled(skill.name))
+                .collect(),
         }
     }
 
@@ -31,6 +40,30 @@ impl Catalog {
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
         }
+        for skill in &self.builtin {
+            entries.push(
+                json!({"type":"research_skill","name":skill.name,"title":skill.title,
+                "description":skill.description}),
+            );
+        }
+    }
+
+    fn load_skill(
+        &self,
+        name: &str,
+        preferences: &ExtensionPreferences,
+        uses_mcp: bool,
+    ) -> Result<(String, String), String> {
+        if let Some(skill) = self.builtin.iter().find(|skill| skill.name == name) {
+            if !preferences.enabled(name) {
+                return Err("模型选择的科研技能已关闭。".into());
+            }
+            if name == "literature-evidence" && !uses_mcp {
+                return Err("文献证据综述需要已挂载的文献工具查找来源。".into());
+            }
+            return Ok((skill.title.into(), skill.instructions.into()));
+        }
+        Err("模型选择了未启用或未知的科研技能。".into())
     }
 
     fn prepare_tool<'a>(
@@ -170,9 +203,15 @@ fn outcome(
     mut run: AgentRun,
     answer: Result<String, String>,
     evidence: Vec<Evidence>,
-    tool: &str,
+    skill: Option<&str>,
+    tool: Option<&str>,
 ) -> ResearchOutcome {
-    let mut text = format!("科研回答 · {tool}\n\n");
+    let mut text = String::from("科研回答");
+    for label in [tool, skill].into_iter().flatten() {
+        text.push_str(" · ");
+        text.push_str(label);
+    }
+    text.push_str("\n\n");
     match answer {
         Ok(answer)
             if evidence.is_empty()
@@ -239,7 +278,8 @@ pub(super) struct Request<'a> {
     pub revision: i64,
     pub model: &'a ModelSelection,
     pub run: AgentRun,
-    pub tool: ResearchTool,
+    pub tool: Option<ResearchTool>,
+    pub skill: Option<String>,
 }
 
 pub(super) async fn execute(
@@ -254,6 +294,7 @@ pub(super) async fn execute(
         model,
         mut run,
         tool,
+        skill,
     } = request;
     let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
     let binding = binding(agent, model);
@@ -269,11 +310,20 @@ pub(super) async fn execute(
         return Err("自动科研需要至少两轮模型预算。".into());
     }
     let preferences = ExtensionPreferences::load(agent.store).await?;
-    let call = catalog.prepare_tool(&tool, question, &preferences)?;
+    let call = tool
+        .as_ref()
+        .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
+        .transpose()?;
+    let skill = match skill {
+        Some(name) => Some(catalog.load_skill(&name, &preferences, call.is_some())?),
+        None => None,
+    };
     agent.store.model_for_turn(Some(model)).await?;
+    let tool_label = call.as_ref().map(Call::label);
+    let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let mut evidence = Vec::new();
     let mut paper = None;
-    let fetched = {
+    let fetched = if let Some(call) = &call {
         run.tool_calls = 1;
         agent.report_progress(&run, Phase::Searching);
         let op = agent.console.start(Source::Research, call.label())?;
@@ -303,11 +353,14 @@ pub(super) async fn execute(
                 Err(error)
             }
         }
+    } else {
+        Ok(())
     };
     let answer = match fetched {
         Ok(()) => match agent.store.model_for_turn(Some(model)).await {
             Ok(_) => {
-                let context = json!({"observations":observations(&evidence)});
+                let context = json!({"observations":observations(&evidence),
+                        "skill_instructions":skill.as_ref().map(|(_, instructions)| instructions)});
                 models::answer_research(question, context, model, || {
                     run.iterations = 2;
                     agent.report_progress(&run, Phase::Thinking);
@@ -322,7 +375,7 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(run, answer, evidence, call.label()),
+        outcome(run, answer, evidence, skill_label, tool_label),
     );
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
@@ -377,7 +430,8 @@ mod tests {
             run,
             Ok("从题录可见该文涉及图基准 [1]。".into()),
             vec![row()],
-            "PubMed MCP",
+            Some("文献证据综述"),
+            Some("PubMed MCP"),
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -385,7 +439,13 @@ mod tests {
             .contains("PMID 33241247 · https://pubmed.ncbi.nlm.nih.gov/33241247/"));
         assert_eq!(result.source_urls.len(), 1);
         for invalid in ["未验证的结论 [2]。", "未验证的结论 [1] doi 10.9999/fake。"] {
-            let result = outcome(run, Ok(invalid.into()), vec![row()], "PubMed MCP");
+            let result = outcome(
+                run,
+                Ok(invalid.into()),
+                vec![row()],
+                None,
+                Some("PubMed MCP"),
+            );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));
             assert_eq!(result.source_urls.len(), 1);

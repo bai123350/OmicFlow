@@ -4,7 +4,7 @@ use crate::{
     models::{self, catalog::ModelProvider, ModelSelection},
     research::{
         extensions::ExtensionPreferences,
-        paper_skills::{PaperSkill, PAPER_SKILLS},
+        paper_skills::{BuiltinSkill, PAPER_SKILLS},
         pubmed,
     },
     servers::local_console::Source,
@@ -59,6 +59,14 @@ fn screening_input(input: &str) -> Result<(&str, &str), String> {
         offset += line.len();
     }
     Err("请先粘贴筛选标准，再用单独一行 --- 分隔，并粘贴论文摘要或原文。".into())
+}
+
+pub(super) fn screening_available(question: &str, material: &str) -> bool {
+    let head = research::paper_material(question).map_or(question, |(head, _)| head);
+    ["筛选", "纳入", "排除"]
+        .iter()
+        .any(|word| head.contains(word))
+        && screening_input(material).is_ok()
 }
 
 pub(super) async fn handle(
@@ -116,7 +124,7 @@ pub(super) fn model_material<'a>(
 
 pub(super) fn binding(
     agent: &DesktopAgent<'_>,
-    skill: &PaperSkill,
+    skill: &BuiltinSkill,
     selected: &ModelSelection,
 ) -> String {
     json!([skill.name, agent.console.project, selected]).to_string()
@@ -126,7 +134,7 @@ pub(super) async fn read(
     agent: &DesktopAgent<'_>,
     question: &str,
     request_id: Option<&str>,
-    skill: &PaperSkill,
+    skill: &BuiltinSkill,
     supplied: &str,
     planned: Option<(i64, &ModelSelection)>,
 ) -> Result<ChatTurn, String> {

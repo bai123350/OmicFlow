@@ -1,4 +1,4 @@
-use crate::{models::CredentialSnapshot, research::paper_skills::PAPER_SKILLS};
+use crate::{models::CredentialSnapshot, research::paper_skills};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_saphyr::{Budget, Options};
 use std::{
@@ -127,10 +127,7 @@ pub(super) fn describe(
     name: &str,
     credentials: &CredentialSnapshot,
 ) -> Result<String, &'static str> {
-    if PAPER_SKILLS
-        .iter()
-        .any(|skill| skill.name.eq_ignore_ascii_case(name))
-    {
+    if paper_skills::all().any(|skill| skill.name.eq_ignore_ascii_case(name)) {
         return Err("项目技能与同名内置技能冲突。");
     }
     let file = super::open_regular(path, initial, "SKILL.md")
