@@ -53,6 +53,7 @@
   let failedAttempt;
   const renderedTurns = new WeakMap();
   let continuation = null;
+  const receiptId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
   let turnsByRequest = new Map();
   let receipts = [];
   let jobsTimer;
@@ -246,6 +247,10 @@
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
+    log.querySelectorAll(".source-read-abstract").forEach(button => {
+      button.hidden = (button.dataset.project ?? null) !== (history.state?.project?.path ?? null);
+      button.disabled = button.hidden || busy || historyFailed || savingModel || loadingInitialModel;
+    });
     if (continuation) {
       const button = continuation.button;
       button.hidden = !usesModel || continuation.project !== (history.state?.project?.path ?? null);
@@ -382,9 +387,24 @@
     const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
     const researchSources = turn.action === "research" && hasVerifiedSources;
     const hasBibliography = literature || sourcedReport || pubmed || researchSources || Boolean(researchTool);
+    const readAbstract = researchTool && !replay && typeof turn.request_id === "string" && receiptId.test(turn.request_id)
+      ? (number, title) => {
+        const button = element("button", "receipt-replay source-read-abstract", "读摘要");
+        button.type = "button";
+        button.setAttribute("aria-label", `读摘要 · 第 ${number} 篇 · ${title}`);
+        const project = researchTool.pubmed_bibliography.project;
+        if (project !== null) button.dataset.project = project;
+        const action = {binding:{readFrom:turn.request_id}};
+        button.onclick = () => {
+          if (!button.disabled && !button.hidden && log.contains(button) && project === (history.state?.project?.path ?? null)) {
+            submitTurn(`读第 ${number} 篇的摘要`, true, action);
+          }
+        };
+        return button;
+      } : null;
     const body = window.KagentAnswerView.render(turn, hasBibliography
       ? (line, notice) => sourceControl(line, verified, pubmed || researchSources, notice)
-      : null);
+      : null, readAbstract);
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
@@ -432,7 +452,7 @@
     continuation = null;
     const origin = turn?.request_id;
     if (turn?.action !== "research" || turn.mode === "replay" || turn.research_tool?.can_continue !== true ||
-        typeof origin !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(origin)) return;
+        typeof origin !== "string" || !receiptId.test(origin)) return;
     const button = element("button", "receipt-replay research-continue", "继续检索");
     button.type = "button";
     button.title = "从上次停下的位置继续检索";
@@ -442,7 +462,7 @@
       }
     };
     row.append(button);
-    continuation = {row, button, origin, project:turn.research_tool.continuation_project ?? null};
+    continuation = {row, button, binding:{continueFrom:origin}, project:turn.research_tool.continuation_project ?? null};
   }
 
   // A history refresh immediately follows a successful reply. Reuse the same
@@ -831,11 +851,11 @@
     return submitTurn(draft, false);
   };
 
-  async function submitTurn(draft, fromHistory, resumeAction) {
+  async function submitTurn(draft, fromHistory, sourceAction) {
     if (sending || loading || switching || clearing) return;
     const sessionId = activeSession;
     const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
-    let request = fromHistory ? resumeAction?.request : draftRequest;
+    let request = fromHistory ? sourceAction?.request : draftRequest;
     sending = true;
     confirm.hidden = true;
     controls();
@@ -866,13 +886,11 @@
         request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
       }
       if (!fromHistory) draftRequest = request;
-      if (resumeAction) {
-        request.continueFrom = resumeAction.origin;
-        resumeAction.request = request;
-      }
+      if (sourceAction) sourceAction.request = request;
       const subscription = runView.begin(request.requestId, projectPath);
       if (subscription) await subscription;
-      const turn = await invoke("chat_send", {...request, modelSelection, projectPath, sessionId});
+      const turn = await invoke("chat_send", {...request, ...sourceAction?.binding, modelSelection, projectPath, sessionId});
+      if (sourceAction) sourceAction.request = undefined;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
       const row = renderTurn(turn, true);
@@ -901,7 +919,7 @@
       runView.end();
       sending = false;
       controls();
-      if (resumeAction && document.body.dataset.view === "workspace" && document.activeElement === document.body) {
+      if (sourceAction && document.body.dataset.view === "workspace" && document.activeElement === document.body) {
         question.focus({preventScroll:true});
       }
     }

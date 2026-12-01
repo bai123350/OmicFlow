@@ -57,11 +57,24 @@
     return materials;
   }
 
-  function sourceSection(bib, link, activity) {
+  function readableIds(records, bibliography) {
+    if (!bibliography || (bibliography.project !== null && typeof bibliography.project !== "string") ||
+        !Array.isArray(bibliography.sources) || !records.every((record, i) => record.number === i + 1)) return null;
+    const ids = new Set();
+    for (const entry of bibliography.sources) {
+      if (!entry || !Number.isSafeInteger(entry.id) || entry.id < 1 || entry.id > records.length || ids.has(entry.id) ||
+          typeof entry.pmid !== "string" || !/^[1-9]\d{0,8}$/u.test(entry.pmid)) return null;
+      ids.add(entry.id);
+    }
+    return ids;
+  }
+
+  function sourceSection(bib, link, activity, readAbstract) {
     const section = element("section", "answer-sources");
     const targets = new Map();
     section.append(element("h4", "", bib.heading));
     const materials = synthesisMaterials(bib.records, activity?.synthesis_sources);
+    const readable = readAbstract && readableIds(bib.records, activity?.pubmed_bibliography);
     if (materials) section.append(element("p", "synthesis-summary",
       `已收录 ${bib.records.length} 条来源，其中 ${materials.size} 条已送入本次综述。`));
     const list = document.createElement("ol");
@@ -84,6 +97,7 @@
         if (control) links.append(control);
         else item.append(element("div", "answer-source-info", line));
       }
+      if (readable?.has(record.number)) links.append(readAbstract(record.number, record.title));
       if (links.childElementCount) item.append(links);
       list.append(item);
     }
@@ -129,7 +143,7 @@
     return {section, citation};
   }
 
-  function render(turn, sourceControl) {
+  function render(turn, sourceControl, readAbstract) {
     const body = element("div", "chat-body answer-content");
     const lines = turn.answer.replace(/\r\n?/gu, "\n").split("\n");
     if (turn.action === "research" && /^科研回答(?: · |$)/u.test(lines[0])) {
@@ -144,7 +158,7 @@
     if (turn.action === "literature_search" && turn.mode === "model" && bib?.heading === "Crossref 书目来源") {
       activity = {synthesis_sources:turn.research_tool?.synthesis_sources};
     }
-    const sources = bib && sourceSection(bib, link, activity);
+    const sources = bib && sourceSection(bib, link, activity, readAbstract);
     const prose = element("div", "answer-prose");
     const status = turn.research_tool?.status;
     if (status === "no_results") prose.classList.add("research-answer-empty");

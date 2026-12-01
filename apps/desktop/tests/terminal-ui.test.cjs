@@ -257,7 +257,7 @@ function mockTransport(deferExtensionPreferences) {
       window.stopRequests.push({requestId:args.requestId, resolve, reject});
     });
     if (name === "chat_send") return new Promise((resolve, reject) => window.chatRequests.push({
-      question: args.question, requestId: args.requestId, continueFrom:args.continueFrom, sessionId:args.sessionId, projectPath:args.projectPath, modelSelection: args.modelSelection, maxIterations:args.maxIterations, reject,
+      ...args, reject,
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
@@ -1496,6 +1496,89 @@ async function checkCrossrefSynthesisMaterials() {
     await window.KagentChat.selectSession(null, 1);
     await window.KagentChat.selectSession(1, 2);
     verify(rows()[0]);
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
+async function checkAbstractReading() {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  const readers = row => [...row.querySelectorAll(".source-read-abstract")];
+  const input = document.getElementById("chat-question");
+  const a = {name:"A", path:"C:\\study-A"}, b = {name:"B", path:"C:\\study-B"};
+  function turn(name, pmid, scope = a.path) {
+    return {
+      user:name, mode:"model", action:"research", request_id:crypto.randomUUID(),
+      answer:["科研回答 · PubMed", "见 [2]。", "来源", "[1] 第一篇", "PMID 888 · https://pubmed.ncbi.nlm.nih.gov/888/",
+        "[2] " + name, "PMID " + pmid + " · https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/"].join("\n"),
+      evidence:[], source_urls:["https://pubmed.ncbi.nlm.nih.gov/888/", "https://pubmed.ncbi.nlm.nih.gov/" + pmid + "/"],
+      research_tool:{label:"PubMed", status:"succeeded", pubmed_bibliography:{project:scope,sources:[{id:2,pmid}]}},
+    };
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(a);
+    const first = turn("首份肝癌书目", "1234"), second = turn("另一份文献书目", "5678");
+    const legacy = turn("旧回执", "9012");
+    delete legacy.research_tool.pubmed_bibliography;
+    const ambiguous = turn("同号来源", "7777");
+    ambiguous.answer = ambiguous.answer.replace("[1] 第一篇", "[2] 第一篇");
+    const malformed = turn("缺少项目绑定", "2222");
+    delete malformed.research_tool.pubmed_bibliography.project;
+    const duplicate = turn("重复的宿主编号", "3333");
+    duplicate.research_tool.pubmed_bibliography.sources.push({id:2,pmid:"4444"});
+    const invalidPmid = turn("格式不完整的 PMID", "12");
+    invalidPmid.research_tool.pubmed_bibliography.sources[0].pmid = "12e4";
+    const withoutId = {...first, request_id:"not-a-receipt"};
+    const unscoped = turn("未选项目时保存的书目", "4321", null);
+    window.turns.push(first, second, unscoped, legacy, ambiguous, malformed, duplicate, invalidPmid, withoutId, {...first, mode:"replay"});
+    await window.KagentChat.selectSession(1, 1);
+    const [older, newer, noProject, ...invalid] = rows();
+    const [button] = readers(older), [other] = readers(newer);
+    check(button?.textContent === "读摘要" && other && readers(older).length === 1 &&
+      button.closest("li").value === 2 && button.getAttribute("aria-label").includes("第 2 篇"),
+      "show a keyboard-accessible abstract action only beside the host-indexed source in each answer");
+    check(invalid.every(row => !readers(row).length), "legacy, ambiguous, malformed and replay receipts have no reading action");
+    window.KagentNavigation.openWorkspace(null);
+    check(readers(noProject).length === 1 && !readers(noProject)[0].hidden && button.hidden, "an explicitly unscoped bibliography works in the project-free workspace");
+    window.KagentNavigation.openWorkspace(b);
+    button.click();
+    check(button.hidden && !window.chatRequests.length, "the origin project is required even with a valid visible PMID");
+    window.KagentNavigation.openWorkspace(a);
+    input.value = "给以后用的草稿";
+    input.dispatchEvent(new Event("input"));
+    button.focus();
+    check(document.activeElement === button && !button.disabled && !button.hidden, "the local model can read the original PubMed abstract");
+    button.click(); other.click(); button.click();
+    await tick();
+    const request = window.chatRequests.shift();
+    check(request?.question === "读第 2 篇的摘要" && request.readFrom === first.request_id && request.continueFrom === undefined &&
+      request.pmid === undefined && request.requestId !== first.request_id && request.modelSelection.provider === "local" &&
+      request.projectPath === a.path && !window.chatRequests.length && other.disabled, "bound reading uses the chosen historical receipt and the normal chat route");
+    request.reject("回复传回时中断");
+    await tick();
+    check(!button.disabled && input.value === "给以后用的草稿", "an interrupted read preserves the draft and offers retry");
+    button.click();
+    await tick();
+    const retry = window.chatRequests.shift();
+    check(retry.readFrom === request.readFrom && retry.requestId === request.requestId, "retry both the same request and its origin");
+    retry.complete({mode:"local", action:"research", user:request.question, answer:"已读首份书目的第 2 篇。", request_id:retry.requestId});
+    await tick();
+    check(input.value === "给以后用的草稿" && rows().at(-1).textContent.includes("已读首份书目"), "the result arrives as a chat answer");
+    await window.KagentChat.selectSession(null, 1);
+    button.click();
+    check(!window.chatRequests.length && !readers(document).length, "detached controls cannot dispatch into another session");
+    await window.KagentChat.selectSession(1, 2);
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    await tick();
+    readers(rows()[1])[0].click();
+    await tick();
+    const next = window.chatRequests.shift();
+    check(next?.readFrom === second.request_id && next.modelSelection.model === "deepseek-chat" &&
+      next.requestId !== request.requestId, "a reopened book keeps its own actionable numbering in model mode");
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) {
     await fetch("/report", {method:"POST", body:String(error.stack || error)});
@@ -2780,3 +2863,5 @@ test("explicit Crossref reviews mark the scoped bibliography separately from sim
   runConsoleRegression("580,720", checkCrossrefSynthesisMaterials));
 test("continue a literature search only from the latest receipt in the active project and session", () =>
   runConsoleRegression("580,720", checkResearchContinuation));
+test("read a numbered abstract from its saved bibliography in the active project", () =>
+  runConsoleRegression("580,720", checkAbstractReading));
