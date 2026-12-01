@@ -43,6 +43,27 @@ async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliogr
 }
 
 #[tokio::test]
+async fn a_rejected_five_paper_limit_keeps_the_pubmed_survey_paging() {
+    let (turn, contexts) = run(
+        "帮我调研肝癌相关文献，不要只给我5篇",
+        vec![
+            SELECT_FIVE,
+            FINISH,
+            FINISH,
+            FINISH,
+            r#"{"answer":"第三批见 [15]。"}"#,
+        ],
+        vec![(0, 5, false), (5, 5, false), (10, 5, false)],
+        None,
+    )
+    .await;
+    assert!(contexts[1]["maximum_sources"].is_null());
+    assert_eq!(turn.agent_run.unwrap().tool_calls, 3);
+    assert_eq!(turn.source_urls.len(), 15);
+    assert!(turn.answer.contains("第三批见 [15]"));
+}
+
+#[tokio::test]
 async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_explicit_target() {
     let survey = r#"{"action":"research","survey":true,"tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
     let (open, contexts) = run(

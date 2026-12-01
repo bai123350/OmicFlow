@@ -42,6 +42,7 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
     let mut coverage = Coverage::default();
     let mut amounts = counts(&text).into_iter().peekable();
     let mut specified = false;
+    let mut rejected_limit = false;
     let mut ordinal_paper = false;
     while let Some((start, end, value)) = amounts.next() {
         let before = text[..start].trim_end();
@@ -65,6 +66,7 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
         if specified && is_subset(before, unit.unwrap_or(&text[end..]).trim_start()) {
             continue;
         }
+        let mut range_end = None;
         if let Some(&(next_start, next_end, upper)) = amounts.peek() {
             let between = &text[end..next_start];
             let separator = paper_unit(between).unwrap_or(between).trim();
@@ -81,16 +83,22 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
                 && (["-", "–", "—", "~", "～", "至", "到", "to"].contains(&separator)
                     || (separator == "and" && before.ends_with("between")))
             {
-                coverage.min_sources = value;
-                coverage.max_sources = Some(upper);
-                specified = true;
                 amounts.next();
-                continue;
+                range_end = Some(upper);
             }
         }
-        let Some(after) = unit else { continue };
-        let after = after.trim_start();
-        if ends_with(
+        if unit.is_none() && range_end.is_none() {
+            continue;
+        }
+        if rejects_count_limit(before) {
+            rejected_limit = true;
+            continue;
+        }
+        let after = unit.unwrap_or("").trim_start();
+        if let Some(upper) = range_end {
+            coverage.min_sources = value;
+            coverage.max_sources = Some(upper);
+        } else if ends_with(
             before,
             &[
                 "不少于",
@@ -113,11 +121,17 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
                 "最多",
                 "至多",
                 "不超过",
+                "不要超过",
+                "别超过",
+                "不能超过",
                 "不多于",
                 "上限为",
                 "at most",
                 "up to",
                 "no more than",
+                "do not exceed",
+                "don't exceed",
+                "don’t exceed",
                 "a maximum of",
                 "<=",
                 "≤",
@@ -205,12 +219,68 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
         && !specific_pmid
         && !specific_doi
         && !first_page_only(&text)
-        && (survey || broad.iter().any(|s| text.contains(s)) || related_papers)
+        && (survey || rejected_limit || broad.iter().any(|s| text.contains(s)) || related_papers)
         && !focused.iter().any(|s| text.contains(s))
     {
         return Coverage::survey();
     }
     coverage
+}
+
+// Match the negation attached to this quantity. A later affirmative count
+// in the same request still sets the scope.
+fn rejects_count_limit(before: &str) -> bool {
+    let prefix = [
+        "给我", "给出", "返回", "检索", "列出", "收录", "给", "找", "查", "列", "取", "看",
+        "give me", "show me", "return", "list", "find",
+    ]
+    .iter()
+    .find_map(|verb| before.strip_suffix(verb))
+    .unwrap_or(before)
+    .trim_end();
+    let chinese_limit = ["仅仅", "只", "仅", "局限于", "限于", "限制在"]
+        .iter()
+        .find_map(|restriction| prefix.strip_suffix(restriction));
+    if chinese_limit.is_some_and(|text| ends_with(text, &["不", "不要", "别", "不能"]))
+        || ends_with(
+            prefix,
+            &[
+                "not just",
+                "not only",
+                "don't just",
+                "don’t just",
+                "do not just",
+            ],
+        )
+    {
+        return true;
+    }
+    let Some(limit) = before.strip_suffix(" to") else {
+        return false;
+    };
+    let predicate = [
+        " the review",
+        " the survey",
+        " the search",
+        " the results",
+        " it",
+    ]
+    .iter()
+    .find_map(|object| limit.strip_suffix(object))
+    .unwrap_or(limit);
+    ends_with(
+        predicate,
+        &[
+            "don't limit",
+            "don’t limit",
+            "do not limit",
+            "not limited",
+            "don't restrict",
+            "don’t restrict",
+            "do not restrict",
+            "not restricted",
+        ],
+    )
 }
 
 fn is_subset(before: &str, after: &str) -> bool {
@@ -343,6 +413,36 @@ mod tests {
                     max_sources: max,
                     min_pages: 1
                 },
+                "{question}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_limits_do_not_override_real_targets() {
+        for question in [
+            "帮我调研肝癌相关文献，不要只给我5篇",
+            "别只找五篇，要多翻几页",
+            "Don't limit the review to 5 papers.",
+            "调研肝癌，不要局限于五到八篇",
+        ] {
+            assert_eq!(
+                from_question(question, false),
+                Coverage::survey(),
+                "{question}"
+            );
+        }
+        for (question, minimum, maximum) in [
+            ("不要只给5篇，要12篇", 12, 12),
+            ("要12篇，不要只给5篇", 12, 12),
+            ("调研肝癌，不要超过5篇", 0, 5),
+            ("Do not exceed five papers", 0, 5),
+            ("不要只找5篇，也不要超过12篇", 0, 12),
+        ] {
+            let coverage = from_question(question, true);
+            assert_eq!(
+                (coverage.min_sources, coverage.max_sources),
+                (minimum, Some(maximum)),
                 "{question}"
             );
         }
