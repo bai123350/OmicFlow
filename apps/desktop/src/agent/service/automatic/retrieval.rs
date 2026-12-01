@@ -34,6 +34,8 @@ pub(super) struct SearchProgress {
     pub pending: Vec<Evidence>,
     pub last_total: Option<u64>,
     pub pubmed_cursor: Option<pubmed::SearchCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<comparison::IndexComparison>,
 }
 
 impl Default for SearchProgress {
@@ -44,13 +46,24 @@ impl Default for SearchProgress {
             pending: Vec::new(),
             last_total: None,
             pubmed_cursor: None,
+            comparison: None,
         }
     }
 }
 
 impl SearchProgress {
     pub(super) fn can_continue(&self) -> bool {
-        self.next_page > 0 && (self.has_more || !self.pending.is_empty())
+        self.next_page > 0 && (self.primary_available() || self.comparison_pending())
+    }
+
+    fn primary_available(&self) -> bool {
+        self.has_more || !self.pending.is_empty()
+    }
+
+    pub(super) fn comparison_pending(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(comparison::IndexComparison::pending)
     }
 
     fn take_records(
@@ -143,6 +156,17 @@ impl Retrieved {
         };
         let maximum = requested.max_sources.unwrap_or(usize::MAX);
         let mut count = first_count.min(maximum - self.evidence.len());
+        // Leave space in a small requested bibliography for an observation
+        // from the second index. A one-page budget is entirely for the primary.
+        let first_maximum = if checkpoint.next_page == 0
+            && checkpoint.comparison_pending()
+            && run.max_search_pages != Some(1)
+        {
+            maximum.saturating_sub(1).max(1)
+        } else {
+            maximum
+        };
+        count = count.min(first_maximum);
         let label = call.label();
         self.research_tool
             .get_or_insert_with(|| ResearchToolActivity {
@@ -162,125 +186,203 @@ impl Retrieved {
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
         let (reason, note) = loop {
-            let buffered = !checkpoint.pending.is_empty();
-            if !buffered && !checkpoint.has_more {
-                break (
-                    StopReason::EvidenceExhausted,
-                    Some("已读完当前来源的匹配题录。".into()),
-                );
-            }
-            let page_index = checkpoint.next_page;
-            let page_number = u64::from(page_index) + 1;
-            let command = if buffered {
-                format!("{label} · 补入第 {page_index} 批剩余题录")
-            } else if page_index == 0 {
-                label.to_owned()
-            } else {
-                format!("{label} · 第 {page_number} 批")
-            };
-            let op = match agent.console.start(Source::Research, &command) {
-                Ok(op) => op,
-                Err(error) => {
-                    status = ResearchToolStatus::Failed;
-                    break (StopReason::ToolError, Some(error));
-                }
-            };
-            op.append(&call.input());
-            if page_index > 0 {
-                if let Err(error) = call.recheck_source(agent).await {
-                    op.finish(Err(&error));
-                    status = ResearchToolStatus::Failed;
-                    break (StopReason::ToolError, Some(error));
-                }
-            }
-            if !buffered {
-                run.tool_calls += 1;
-                agent.report_progress(run, Phase::Searching, Some(&command));
-                let page = match call
-                    .fetch(page_index, count, |message| op.append(message))
-                    .await
+            let pending = checkpoint
+                .comparison
+                .as_mut()
+                .filter(|c| checkpoint.next_page > 0 && c.pending());
+            let added = if let Some(comparison) = pending {
+                if run
+                    .max_search_pages
+                    .is_some_and(|limit| pages_fetched >= limit)
                 {
-                    Ok(page) => page,
+                    break (
+                        StopReason::SearchPageLimit,
+                        Some(format!(
+                            "已达到本次检索页数上限，{} 补充检索尚未执行。",
+                            comparison.label()
+                        )),
+                    );
+                }
+                let result = comparison
+                    .collect(call, agent, run, search, self, maximum)
+                    .await;
+                let added = match result {
+                    Ok(added) => added,
+                    Err(message) => {
+                        if comparison.pending()
+                            || (self.evidence.is_empty() && !checkpoint.primary_available())
+                        {
+                            status = ResearchToolStatus::Failed;
+                            break (StopReason::ToolError, Some(message));
+                        }
+                        self.note = Some(message);
+                        0
+                    }
+                };
+                pages_fetched += 1;
+                pages_read += 1;
+                if self.evidence.is_empty() && !checkpoint.primary_available() {
+                    status = ResearchToolStatus::NoResults;
+                    break (
+                        StopReason::EvidenceExhausted,
+                        Some("两个文献索引均未返回匹配题录。".into()),
+                    );
+                }
+                added
+            } else {
+                let buffered = !checkpoint.pending.is_empty();
+                if !buffered && !checkpoint.has_more {
+                    break (
+                        StopReason::EvidenceExhausted,
+                        Some("已读完当前来源的匹配题录。".into()),
+                    );
+                }
+                let page_index = checkpoint.next_page;
+                let page_number = u64::from(page_index) + 1;
+                let command = if buffered {
+                    format!("{label} · 补入第 {page_index} 批剩余题录")
+                } else if page_index == 0 {
+                    label.to_owned()
+                } else {
+                    format!("{label} · 第 {page_number} 批")
+                };
+                let op = match agent.console.start(Source::Research, &command) {
+                    Ok(op) => op,
                     Err(error) => {
-                        op.finish(Err(&error));
                         status = ResearchToolStatus::Failed;
                         break (StopReason::ToolError, Some(error));
                     }
                 };
-                checkpoint.has_more = page.has_more && page_index < u32::MAX;
-                checkpoint.next_page = page_index.saturating_add(1);
-                checkpoint.last_total = page.total;
-                checkpoint.pending = page.records;
-                if let Call::PubmedSearch(pages, _) = call {
-                    checkpoint.pubmed_cursor = Some(pages.cursor());
+                op.append(&call.input());
+                if page_index > 0 {
+                    if let Err(error) = call.recheck_source(agent).await {
+                        op.finish(Err(&error));
+                        status = ResearchToolStatus::Failed;
+                        break (StopReason::ToolError, Some(error));
+                    }
                 }
-                pages_fetched = pages_fetched.saturating_add(1);
-            }
-            pages_read = pages_read.saturating_add(1);
-            let previous = self.evidence.len();
-            checkpoint.take_records(&mut self.evidence, search, maximum);
-            let has_more = checkpoint.can_continue();
-            let collected = self.evidence.len();
-            let added = collected - previous;
-            if added == 0 {
-                consecutive_empty_pages += 1;
-                if has_more {
-                    let reached_limit = run.max_search_pages.is_some_and(|max| {
-                        pages_fetched
-                            .saturating_add(search.citation_pages() - initial_citation_pages)
-                            >= max
-                    });
-                    let note = if reached_limit {
-                        format!("已达到本次检索页数上限，收录 {collected} 篇。")
-                    } else if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
-                        format!("连续 {consecutive_empty_pages} 批未取得新的题录，已收录 {collected} 篇。")
-                    } else {
-                        op.no_results("本批没有新的可用题录，继续读取下一批。");
-                        continue;
+                if !buffered {
+                    run.tool_calls += 1;
+                    agent.report_progress(run, Phase::Searching, Some(&command));
+                    let page = match call
+                        .fetch(page_index, count, |message| op.append(message))
+                        .await
+                    {
+                        Ok(page) => page,
+                        Err(error) => {
+                            op.finish(Err(&error));
+                            status = ResearchToolStatus::Failed;
+                            let Some(comparison) =
+                                checkpoint.comparison.as_mut().filter(|c| c.pending())
+                            else {
+                                break (StopReason::ToolError, Some(error));
+                            };
+                            let mut note = format!("{label}未完成。{error}");
+                            if run
+                                .max_search_pages
+                                .is_some_and(|limit| pages_fetched + 1 >= limit)
+                            {
+                                note.push_str(&format!(
+                                    " 已达到本次检索页数上限，{} 补充检索尚未执行。",
+                                    comparison.label()
+                                ));
+                            } else if let Err(other) = comparison
+                                .collect(call, agent, run, search, self, maximum)
+                                .await
+                            {
+                                note.push_str(&format!(" {other}"));
+                            }
+                            break (StopReason::ToolError, Some(note));
+                        }
                     };
-                    op.no_results(&format!("本批没有新的可用题录。{note}"));
-                    if collected == 0 {
+                    checkpoint.has_more = page.has_more && page_index < u32::MAX;
+                    checkpoint.next_page = page_index.saturating_add(1);
+                    checkpoint.last_total = page.total;
+                    checkpoint.pending = page.records;
+                    if let Call::PubmedSearch(pages, _) = call {
+                        checkpoint.pubmed_cursor = Some(pages.cursor());
+                    }
+                    pages_fetched = pages_fetched.saturating_add(1);
+                }
+                pages_read = pages_read.saturating_add(1);
+                let previous = self.evidence.len();
+                let admission_limit = if checkpoint.comparison_pending() {
+                    first_maximum
+                } else {
+                    maximum
+                };
+                checkpoint.take_records(&mut self.evidence, search, admission_limit);
+                let has_more = checkpoint.primary_available();
+                let collected = self.evidence.len();
+                let added = collected - previous;
+                if added == 0 {
+                    if checkpoint.comparison_pending() {
+                        op.no_results("本批未取得新的可用题录。");
+                        continue;
+                    }
+                    consecutive_empty_pages += 1;
+                    if has_more {
+                        let reached_limit = run.max_search_pages.is_some_and(|max| {
+                            pages_fetched
+                                .saturating_add(search.citation_pages() - initial_citation_pages)
+                                >= max
+                        });
+                        let note = if reached_limit {
+                            format!("已达到本次检索页数上限，收录 {collected} 篇。")
+                        } else if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
+                            format!("连续 {consecutive_empty_pages} 批未取得新的题录，已收录 {collected} 篇。")
+                        } else {
+                            op.no_results("本批没有新的可用题录，继续读取下一批。");
+                            continue;
+                        };
+                        op.no_results(&format!("本批没有新的可用题录。{note}"));
+                        if collected == 0 {
+                            status = ResearchToolStatus::NoResults;
+                        }
+                        let reason = if reached_limit {
+                            StopReason::SearchPageLimit
+                        } else {
+                            StopReason::EvidenceExhausted
+                        };
+                        break (reason, Some(note));
+                    }
+                    let message = if previous > 0 {
+                        format!("本批没有新的题录，已保留 {previous} 篇。")
+                    } else if let Call::PubmedSearch(pages, _) = call {
+                        pages.query().empty_message()
+                    } else {
+                        "文献工具没有返回匹配资料。".into()
+                    };
+                    op.no_results(&message);
+                    if previous == 0 {
                         status = ResearchToolStatus::NoResults;
                     }
-                    let reason = if reached_limit {
-                        StopReason::SearchPageLimit
-                    } else {
-                        StopReason::EvidenceExhausted
-                    };
-                    break (reason, Some(note));
+                    break (StopReason::EvidenceExhausted, Some(message));
                 }
-                let message = if previous > 0 {
-                    format!("本批没有新的题录，已保留 {previous} 篇。")
-                } else if let Call::PubmedSearch(pages, _) = call {
-                    pages.query().empty_message()
-                } else {
-                    "文献工具没有返回匹配资料。".into()
-                };
-                op.no_results(&message);
-                if previous == 0 {
-                    status = ResearchToolStatus::NoResults;
+                consecutive_empty_pages = 0;
+                let mut coverage = format!("本批新增 {added} 条，累计取得 {collected} 条");
+                if let Some(total) = checkpoint.last_total {
+                    coverage.push_str(&format!("，检索共匹配 {total} 条"));
                 }
-                break (StopReason::EvidenceExhausted, Some(message));
-            }
-            consecutive_empty_pages = 0;
-            let mut coverage = format!("本批新增 {added} 条，累计取得 {collected} 条");
-            if let Some(total) = checkpoint.last_total {
-                coverage.push_str(&format!("，检索共匹配 {total} 条"));
-            }
-            if collected < requested.min_sources {
-                coverage.push_str(&format!(
-                    "，距离本次检索目标 {} 篇还差 {} 篇",
-                    requested.min_sources,
-                    requested.min_sources - collected
-                ));
-            } else if has_more && pages_read < requested.min_pages {
-                coverage.push_str(&format!("，主题调研需至少核对 {} 批", requested.min_pages));
-            }
-            op.append(&coverage);
-            for (index, row) in self.evidence[previous..].iter().enumerate() {
-                op.append(&row.console_output(previous + index + 1));
-            }
-            op.finish(Ok(""));
+                if collected < requested.min_sources {
+                    coverage.push_str(&format!(
+                        "，距离本次检索目标 {} 篇还差 {} 篇",
+                        requested.min_sources,
+                        requested.min_sources - collected
+                    ));
+                } else if has_more && pages_read < requested.min_pages {
+                    coverage.push_str(&format!("，主题调研需至少核对 {} 批", requested.min_pages));
+                }
+                op.append(&coverage);
+                for (index, row) in self.evidence[previous..].iter().enumerate() {
+                    op.append(&row.console_output(previous + index + 1));
+                }
+                op.finish(Ok(""));
+                if checkpoint.comparison_pending() {
+                    continue;
+                }
+                added
+            };
             let progress = PageProgress {
                 requested,
                 pages_read,
@@ -288,11 +390,20 @@ impl Retrieved {
                 initial_citation_pages,
                 new_sources: added,
                 total: checkpoint.last_total,
-                has_more,
+                has_more: checkpoint.primary_available(),
                 explore_citations,
             };
             match self
-                .review_page(agent, call, run, question, model, progress, search)
+                .review_page(
+                    agent,
+                    call,
+                    run,
+                    question,
+                    model,
+                    progress,
+                    search,
+                    checkpoint.comparison.as_ref(),
+                )
                 .await
             {
                 Next::Page(size) => count = size.min(maximum - self.evidence.len()),
@@ -347,6 +458,7 @@ impl Retrieved {
         model: &ModelSelection,
         mut progress: PageProgress,
         search: &mut LiteratureSearch,
+        comparison: Option<&comparison::IndexComparison>,
     ) -> Next {
         let requested = progress.requested;
         loop {
@@ -391,13 +503,15 @@ impl Retrieved {
                 .iter()
                 .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
                 .collect();
-            let available: Vec<usize> = if matches!(call, Call::PubmedSearch(pages, _) if pages.can_read_abstracts())
-            {
+            let available: Vec<usize> = if let Call::PubmedSearch(pages, _) = call {
                 visible
                     .iter()
                     .copied()
                     .filter(|id| {
-                        self.evidence[*id - 1].pmid.is_some()
+                        self.evidence[*id - 1]
+                            .pmid
+                            .as_deref()
+                            .is_some_and(|pmid| pages.can_read_abstract(pmid))
                             && !search.abstracts_attempted.contains(id)
                     })
                     .collect()
@@ -448,7 +562,7 @@ impl Retrieved {
                     Some(format!("已在本次运行预算内收录 {collected} 篇。")),
                 );
             }
-            let context = json!({
+            let mut context = json!({
                 "minimum_sources":requested.min_sources, "maximum_sources":requested.max_sources, "minimum_pages":requested.min_pages,
                 "source":call.label(), "pages_read":progress.pages_read, "source_count":collected,
                 "total_matches":progress.total, "new_sources":progress.new_sources, "supports_count":matches!(call, Call::PubmedSearch(..)),
@@ -458,6 +572,9 @@ impl Retrieved {
                 "max_context_sources":run.max_context_sources, "kept_sources":self.kept_sources,
                 "observations":window,
             });
+            if let Some(comparison) = comparison {
+                context["index_comparison"] = comparison.model_context(&window);
+            }
             let decision = match agent.store.model_for_turn(Some(model)).await {
                 Ok(_) => {
                     decide(question, context, model, || {
@@ -620,6 +737,7 @@ mod tests {
             pending: [1, 2, 2, 3, 1].map(paper).into(),
             last_total: Some(4),
             pubmed_cursor: None,
+            comparison: None,
         };
         let mut search = LiteratureSearch::default();
         let mut evidence = Vec::new();

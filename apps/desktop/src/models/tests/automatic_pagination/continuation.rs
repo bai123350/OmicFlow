@@ -1,6 +1,7 @@
 use super::*;
 mod crossref_quantity;
 mod fixed_page;
+mod index_comparison;
 mod numbered_abstracts;
 mod transport_retry;
 use crate::research::extensions::ExtensionPreferences;

@@ -130,7 +130,11 @@ impl Origin {
                 .progress
                 .pubmed_cursor
                 .as_ref()
-                .filter(|c| c.query() == self.query && c.offset() > 0 && c.has_more())
+                .filter(|c| {
+                    c.query() == self.query
+                        && ((c.offset() > 0 && c.has_more())
+                            || (!c.has_more() && state.progress.comparison_pending()))
+                })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
             return Ok(Call::PubmedSearch(
                 pubmed::SearchPages::resume(cursor)?,
@@ -330,6 +334,7 @@ pub(in crate::agent::service) async fn try_continue(
                     tool: None,
                     skill: None,
                     survey: checkpoint.origin.survey,
+                    secondary_index: None,
                     resume: Some(checkpoint),
                     continue_from: expected_source,
                 },

@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod citations;
+mod comparison;
 mod continuation;
 use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
@@ -64,7 +65,7 @@ impl Catalog {
     pub(super) fn publish(&self, entries: &mut Vec<Value>) {
         if self.pubmed {
             entries.extend([
-                json!({"type":"mcp","name":"pubmed_search","supports_paging":true,"description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
+                json!({"type":"mcp","name":"pubmed_search","supports_paging":true,"comparison_index":"pubmed","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
                 json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
             ]);
         }
@@ -73,8 +74,12 @@ impl Catalog {
                 "description":"在本项目绑定的 WispStudy 文献库查全文命中及页码。无全文命中时查题录。参数 query。"}));
         }
         for source in &self.sources {
-            entries.push(json!({"type":"mcp_source","name":source.id,
-                "title":source.title,"description":source.description,"supports_paging":sources::supports_paging(source)}));
+            let mut entry = json!({"type":"mcp_source","name":source.id,
+                "title":source.title,"description":source.description,"supports_paging":sources::supports_paging(source)});
+            if comparison::is_paper_index(source.id) {
+                entry["comparison_index"] = source.id.into();
+            }
+            entries.push(entry);
         }
         for skill in &self.builtin {
             entries.push(
@@ -572,6 +577,7 @@ pub(super) struct Request<'a> {
     pub tool: Option<ResearchTool>,
     pub skill: Option<String>,
     pub survey: bool,
+    pub secondary_index: Option<String>,
     pub resume: Option<Checkpoint>,
     pub continue_from: Option<&'a str>,
 }
@@ -590,6 +596,7 @@ pub(super) async fn execute(
         tool,
         skill,
         survey,
+        secondary_index,
         resume,
         continue_from,
     } = request;
@@ -619,6 +626,13 @@ pub(super) async fn execute(
             .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
             .transpose()?,
     };
+    if let Some(index) = secondary_index {
+        state.progress.comparison = Some(comparison::IndexComparison::new(
+            index,
+            call.as_ref(),
+            &preferences,
+        )?);
+    }
     let skill = saved_origin.as_ref().map_or(skill, |origin| {
         origin.skill.clone().filter(|name| {
             preferences.enabled(name)
@@ -717,12 +731,22 @@ pub(super) async fn execute(
                 .await?;
         }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
+        let comparison_picks = state.progress.comparison.as_ref().map(|comparison| {
+            comparison.synthesis_priority(
+                call.as_ref(),
+                &fetched.evidence,
+                &fetched.kept_sources,
+                run.max_context_sources,
+            )
+        });
         let window = observations(
             &fetched.evidence,
             run.max_context_sources,
             &research_question,
             instructions,
-            ObservationWindow::Synthesis(&fetched.kept_sources),
+            ObservationWindow::Synthesis(
+                comparison_picks.as_deref().unwrap_or(&fetched.kept_sources),
+            ),
             fetched.relations(),
         );
         visible = window
@@ -736,8 +760,16 @@ pub(super) async fn execute(
             }
         }
         agent.store.model_for_turn(Some(model)).await?;
-        let context = json!({"observations":window, "source_count":fetched.evidence.len(),
+        let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
+        if state.progress.comparison.is_some() {
+            if let Some(note) = &fetched.note {
+                context["retrieval_note"] = json!(note);
+            }
+        }
+        if let Some(comparison) = &state.progress.comparison {
+            context["index_comparison"] = comparison.model_context(&window);
+        }
         models::answer_research(&research_question, context, model, || {
             run.iterations += 1;
             agent.report_progress(&run, Phase::Thinking, None);

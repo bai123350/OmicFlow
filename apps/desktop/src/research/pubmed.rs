@@ -179,6 +179,10 @@ impl<'a> SearchPages<'a> {
         self.abstracts.is_some()
     }
 
+    pub(crate) fn can_read_abstract(&self, pmid: &str) -> bool {
+        self.can_read_abstracts() && self.seen.contains(pmid)
+    }
+
     pub(crate) async fn read_abstracts(&mut self, ids: &[&str]) -> Result<AbstractBatch, String> {
         let cache = self.abstracts.as_mut().ok_or("此检索未启用摘要阅读。")?;
         if ids.is_empty() || ids.len() > PAGE_SIZE || ids.iter().any(|id| !self.seen.contains(*id))

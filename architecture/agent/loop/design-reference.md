@@ -82,6 +82,8 @@ Wisp Science 的 PubMed 工具从实际返回的 PMID 数量计算下一页偏�
 
 Wisp Science 将界面上的工具输出与送入模型的内容分别处理，过长的结果按上下文预算缩减。OmicFlow 的自动科研也分别保存完整书目和最终答复所见的来源。翻页决策可以点名选留当前批次的文献，后续批次沿用或调整这些编号。生成综述时先放入选留来源，再按容量补充已读摘要和最近题录。通过引用校验的答复会保存实际发送的来源编号、材料类型和正文节选状态，重新打开时可逐篇查看。[Wisp 工具输出与上下文](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-core/src/agent.rs#L857-L870)
 
+Wisp 的综述 Skill 要求从选定文献追查引用，并把已查到的候选作品交回 Agent。OmicFlow 也允许模型为同一公开主题选两个已启用的论文索引，例如 PubMed 和 Crossref。主库沿原游标翻页，第二库用同一主题独立查询第一页，两者共用本轮页数和书目额度。第二库的匹配数和后续页状态保留在模型观察中。输入「继续」沿已确认的主库位置取证，已完成的补查不会重做。合并题录时以已核实的标识对齐，书目只标注实际返回该记录的数据库。两个库都收录一篇论文仍只算一条证据。[Wisp 综述检索与追引](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/skills/literature-review/SKILL.md#L69-L90)
+
 ## 用真实循环做回归
 
 科研对话中的「继续」从最近一次同项目调研留下的检索位置接着取证。PubMed 保存实际消费的偏移和已见 PMID。按固定页大小返回的来源会先补入上一页尚未展示的题录，再请求下一页。新回执累积书目，沿用原编号，旧回执保留当时的结果。模型仍可按本次预算选读摘要、追查引文和整理答复。Wisp Science 在桌面端按会话恢复工具消息，PubMed 工具返回可供后续调用的下一偏移。[Wisp 会话恢复](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/src-tauri/src/agent_turn.rs#L1241-L1251) · [Wisp PubMed 分页](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/crates/wisp-bio/src/pubmed.rs#L343-L359)

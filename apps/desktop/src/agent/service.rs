@@ -304,6 +304,7 @@ impl AgentServices for DesktopAgent<'_> {
                 tool,
                 skill,
                 survey,
+                secondary_index,
             }) => Some(ChatProposal::Research(
                 Box::pin(automatic::execute(
                     self,
@@ -321,6 +322,7 @@ impl AgentServices for DesktopAgent<'_> {
                         tool,
                         skill,
                         survey,
+                        secondary_index,
                         resume: None,
                         continue_from: None,
                     },

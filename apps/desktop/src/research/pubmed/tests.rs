@@ -200,6 +200,8 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     drop(pages);
     let mut pages = SearchPages::resume(&checkpoint).unwrap();
     assert!(pages.can_read_abstracts());
+    assert!(pages.can_read_abstract("21"));
+    assert!(!pages.can_read_abstract("25"));
     assert_eq!(pages.query().input(), query.input());
     assert!(pages.abstracts.as_ref().unwrap().is_empty());
     assert!(pages.search_in(&mut session, 2).await.is_err());
