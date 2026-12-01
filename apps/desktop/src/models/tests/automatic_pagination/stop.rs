@@ -98,6 +98,12 @@ async fn stop_during(second_page: bool) {
         (if second_page { 2 } else { 1 }, 2)
     );
     assert_eq!(turn.source_urls.len(), 5);
+    assert!(turn
+        .research_tool
+        .as_ref()
+        .unwrap()
+        .synthesis_sources
+        .is_none());
     assert!(turn.answer.contains("已停止") && turn.answer.contains("[5] Article 105"));
     let steps = &turn.execution_trace.as_ref().unwrap().steps;
     let interrupted = steps
@@ -114,6 +120,10 @@ async fn stop_during(second_page: bool) {
         .any(|step| matches!(step.state, StepState::Running | StepState::Failed)));
     let saved = ChatStore::new(root.path().into()).load().await.unwrap().1;
     assert_eq!(saved.history().last().unwrap().answer, turn.answer);
+    assert_eq!(
+        saved.history().last().unwrap().research_tool,
+        turn.research_tool
+    );
     assert_eq!(replay().await.unwrap().answer, turn.answer);
 }
 

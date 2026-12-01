@@ -12,10 +12,11 @@ use crate::{
 use kagent_core::{
     agent::research_loop::{
         cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
-        ResearchToolStatus, StopReason,
+        ResearchToolStatus, StopReason, SynthesisSource,
     },
     chat::ChatTurn,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod citations;
@@ -411,11 +412,11 @@ fn outcome(
     answer: Result<String, String>,
     fetched: Retrieved,
     skill: Option<&str>,
-    visible: &[usize],
+    visible: Vec<SynthesisSource>,
 ) -> ResearchOutcome {
     let Retrieved {
         evidence,
-        research_tool,
+        mut research_tool,
         note,
     } = fetched;
     let mut text = String::from("科研回答");
@@ -426,11 +427,14 @@ fn outcome(
     }
     text.push_str("\n\n");
     match answer {
+        Ok(answer) if evidence.is_empty() => text.push_str(&answer),
         Ok(answer)
-            if evidence.is_empty()
-                || (cites_known_sources(&answer, |n| visible.contains(&n))
-                    && !mentions_source_identifier(&answer)) =>
+            if cites_known_sources(&answer, |id| visible.iter().any(|source| source.id == id))
+                && !mentions_source_identifier(&answer) =>
         {
+            if let Some(activity) = &mut research_tool {
+                activity.synthesis_sources = Some(visible);
+            }
             text.push_str(&answer);
         }
         Ok(_) => {
@@ -585,8 +589,9 @@ pub(super) async fn execute(
         );
         visible = window
             .iter()
-            .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
-            .collect();
+            .map(SynthesisSource::deserialize)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         if fetched.evidence.is_empty() {
             if let Some(error) = fetched.note.take() {
                 return Err(error);
@@ -613,6 +618,7 @@ pub(super) async fn execute(
                     label: call.label().into(),
                     status: ResearchToolStatus::Stopped,
                     source_relations: Vec::new(),
+                    synthesis_sources: None,
                 });
             }
             if let Some(tool) = &mut fetched.research_tool {
@@ -642,7 +648,7 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(run, answer, fetched, skill_label, &visible),
+        outcome(run, answer, fetched, skill_label, visible),
     );
     if let Some(paper) = paper {
         chat.remember_paper_source(agent.console.project, paper);
@@ -698,7 +704,13 @@ mod tests {
             label: "PubMed MCP".into(),
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),
+            synthesis_sources: None,
         };
+        let visible = vec![SynthesisSource {
+            id: 1,
+            level: "题录".into(),
+            text_truncated: false,
+        }];
         let result = outcome(
             run,
             Ok("从题录可见该文涉及图基准 [1]。".into()),
@@ -708,7 +720,7 @@ mod tests {
                 note: None,
             },
             Some("文献证据综述"),
-            &[1],
+            visible.clone(),
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -725,7 +737,7 @@ mod tests {
                     note: None,
                 },
                 None,
-                &[1],
+                visible.clone(),
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));

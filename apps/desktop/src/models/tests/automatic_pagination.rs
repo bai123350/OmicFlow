@@ -241,6 +241,22 @@ async fn run_fixture(
     (turn, contexts)
 }
 
+fn assert_synthesis_sources(turn: &ChatTurn, contexts: &[Value]) {
+    let observations = contexts.last().unwrap()["observations"].as_array().unwrap();
+    let expected: Vec<_> = observations
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row["id"],
+                "level": row["level"],
+                "text_truncated": row["text_truncated"].as_bool().unwrap_or(false)
+            })
+        })
+        .collect();
+    let actual = &turn.research_tool.as_ref().unwrap().synthesis_sources;
+    assert_eq!(serde_json::to_value(actual).unwrap(), json!(expected));
+}
+
 #[tokio::test]
 async fn model_reads_second_batch_then_cites_a_new_source() {
     let (turn, contexts) = run(
@@ -254,6 +270,7 @@ async fn model_reads_second_batch_then_cites_a_new_source() {
     assert_eq!(contexts[1]["source_count"], 5);
     assert_eq!(contexts[2]["source_count"], 7);
     let observations = contexts[2]["observations"].as_array().unwrap();
+    assert_synthesis_sources(&turn, &contexts);
     assert_eq!(observations.len(), 2);
     assert_eq!(observations[0]["id"], 6);
     assert_eq!(observations[1]["id"], 7);
@@ -331,6 +348,7 @@ async fn single_last_result_can_be_read_and_page_cap_does_not_block_abstracts() 
         .unwrap()
         .starts_with("Verified abstract."));
     assert_eq!(abstract_row["text_truncated"], true);
+    assert_synthesis_sources(&turn, &contexts);
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
     let read = r#"{"action":"read_abstracts","source_ids":[4,5]}"#;
     let answer = r#"{"answer":"选读结果见 [4] [5]。"}"#;
@@ -351,6 +369,22 @@ async fn single_last_result_can_be_read_and_page_cap_does_not_block_abstracts() 
     );
     assert!(contexts[2]["observations"][1]["text"].is_null());
     assert!(turn.answer.contains("选读结果见 [4] [5]"));
+}
+
+#[tokio::test]
+async fn rejected_synthesis_does_not_label_retrieved_sources_as_used() {
+    let invalid = r#"{"answer":"推断依据见 [999]。"}"#;
+    let (turn, contexts) = run(
+        "请查两篇肝癌论文",
+        vec![SELECT, invalid],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    assert!(!contexts[1]["observations"].as_array().unwrap().is_empty());
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ModelError);
+    assert!(turn.answer.contains("模型回答未通过来源编号校验"));
+    assert!(turn.research_tool.unwrap().synthesis_sources.is_none());
 }
 
 #[tokio::test]

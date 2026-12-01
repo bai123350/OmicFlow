@@ -136,11 +136,22 @@ pub struct SourceRelation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SynthesisSource {
+    pub id: usize,
+    pub level: String,
+    #[serde(default)]
+    pub text_truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_relations: Vec<SourceRelation>,
+    /// Host observations supplied to the model that produced the accepted answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesis_sources: Option<Vec<SynthesisSource>>,
 }
 
 pub trait ResearchTools: Sync {
@@ -318,6 +329,7 @@ pub async fn run_research(
             label: tools.tool_label().into(),
             status,
             source_relations: Vec::new(),
+            synthesis_sources: None,
         }),
     })
 }

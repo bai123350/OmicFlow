@@ -78,6 +78,7 @@ impl Retrieved {
             label: label.into(),
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),
+            synthesis_sources: None,
         });
         let mut status = ResearchToolStatus::Succeeded;
         let mut pages_read = 0;

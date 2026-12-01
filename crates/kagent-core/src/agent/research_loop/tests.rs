@@ -347,6 +347,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
                 label: "Test literature index".into(),
                 status,
                 source_relations: Vec::new(),
+                synthesis_sources: None,
             })
         );
     }
@@ -369,4 +370,11 @@ async fn later_empty_page_keeps_a_successful_search_and_an_error_keeps_prior_sou
         assert_eq!(outcome.source_urls, ["https://doi.org/10.1234/1"]);
         assert_eq!(outcome.research_tool.unwrap().status, status);
     }
+}
+#[test]
+fn historical_activity_without_a_synthesis_window_remains_unknown() {
+    let original = serde_json::json!({"label": "PubMed MCP", "status": "succeeded"});
+    let activity: ResearchToolActivity = serde_json::from_value(original.clone()).unwrap();
+    assert!(activity.synthesis_sources.is_none());
+    assert_eq!(serde_json::to_value(activity).unwrap(), original);
 }
