@@ -78,14 +78,52 @@ const TERMS: &[(&str, &str)] = &[
     ("记忆", "memory"),
 ];
 
+// A planner may select the entire sentence instead of just the public topic.
+// Remove conversational framing only if the remaining terms can all be parsed.
+fn topic_in_request(query: &str) -> &str {
+    let text = query.trim_end_matches(['。', '？', '?']).trim_end();
+    let polite = text.strip_prefix("请").unwrap_or(text).trim_start();
+    let request = polite.strip_prefix("帮我").unwrap_or(polite).trim_start();
+    let rest = [
+        "调研",
+        "检索",
+        "查找",
+        "搜索",
+        "查一查",
+        "找一找",
+        "查",
+        "找",
+    ]
+    .iter()
+    .find_map(|verb| request.strip_prefix(verb))
+    .map(|rest| {
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("一下").unwrap_or(rest).trim_start();
+        rest.strip_prefix("几篇")
+            .or_else(|| rest.strip_prefix("一些"))
+            .unwrap_or(rest)
+            .trim_start()
+    })
+    .unwrap_or(text);
+    let topic = rest.strip_prefix("关于").unwrap_or(rest).trim_start();
+    let Some(stem) = topic
+        .strip_suffix("文献")
+        .or_else(|| topic.strip_suffix("论文"))
+    else {
+        return topic;
+    };
+    let stem = stem.trim_end_matches('的').trim_end();
+    stem.strip_suffix("相关")
+        .unwrap_or(stem)
+        .trim_end_matches('的')
+        .trim_end()
+}
+
 fn english_terms(query: &str) -> Option<String> {
     if query.is_ascii() {
         return None;
     }
-    let mut rest = query
-        .strip_suffix("的相关文献")
-        .or_else(|| query.strip_suffix("相关文献"))
-        .unwrap_or(query);
+    let mut rest = topic_in_request(query);
     let mut terms = Vec::new();
     while !rest.is_empty() {
         if let Some((source, english)) = TERMS.iter().find(|(source, _)| rest.starts_with(source)) {
