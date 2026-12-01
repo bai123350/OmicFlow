@@ -1,4 +1,5 @@
 use super::*;
+mod sparse;
 mod stop;
 use crate::{
     agent::{dispatcher::Dispatcher, service::DesktopAgent},
@@ -123,6 +124,31 @@ async fn run_scenario(
     supplement: Option<Value>,
     total: usize,
 ) -> (ChatTurn, Vec<Value>) {
+    let expected_calls = pages.len() + abstract_calls;
+    let expected_sources = pages
+        .iter()
+        .filter(|(_, _, fail)| !fail)
+        .map(|(_, size, _)| *size)
+        .sum();
+    run_fixture(
+        question,
+        answers,
+        page_budget,
+        expected_calls,
+        expected_sources,
+        move |listener| serve_pages(listener, pages, supplement, total),
+    )
+    .await
+}
+
+async fn run_fixture(
+    question: &str,
+    answers: Vec<&'static str>,
+    page_budget: Option<u32>,
+    expected_calls: usize,
+    expected_sources: usize,
+    serve: impl FnOnce(TcpListener) + Send + 'static,
+) -> (ChatTurn, Vec<Value>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}/v1/", server.local_addr().unwrap());
     let expected_decisions = answers.len();
@@ -140,13 +166,7 @@ async fn run_scenario(
     });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let expected_calls = pages.len() + abstract_calls;
-    let expected_sources: usize = pages
-        .iter()
-        .filter(|(_, _, fail)| !fail)
-        .map(|(_, size, _)| *size)
-        .sum();
-    let mcp = thread::spawn(move || serve_pages(listener, pages, supplement, total));
+    let mcp = thread::spawn(move || serve(listener));
     let root = tempfile::tempdir().unwrap();
     let store = ChatStore::new(root.path().into());
     store

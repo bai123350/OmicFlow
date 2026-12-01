@@ -326,6 +326,12 @@ mod tests {
         assert!(first.has_more);
         assert_eq!(first.total, Some(10));
         assert!(!parse_openalex(&payload, 1).unwrap().has_more);
+        let filtered =
+            json!({"results":[{"id":"invalid","title":"discarded"}],"meta":{"count":12}});
+        let middle = parse_openalex(&filtered, 1).unwrap();
+        assert!(middle.records.is_empty() && middle.has_more);
+        assert!(!parse_openalex(&filtered, 2).unwrap().has_more);
+        assert!(!parse_openalex(&json!({"results":[]}), 1).unwrap().has_more);
 
         let book = json!({"key":"/works/OL12W","title":"A book"});
         let payload = json!({"docs":vec![book; LIMIT], "numFound":7});

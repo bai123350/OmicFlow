@@ -2,6 +2,8 @@ use super::*;
 use crate::models::literature_paging::{decide, PageAction};
 use std::collections::HashSet;
 
+const MAX_PAGES_WITHOUT_NEW_RECORDS: usize = 3;
+
 pub(super) struct Page {
     pub records: Vec<Evidence>,
     pub total: Option<u64>,
@@ -55,6 +57,7 @@ impl Retrieved {
         let mut status = ResearchToolStatus::Succeeded;
         let mut pages_read = 0;
         let mut abstracts_attempted = HashSet::new();
+        let mut consecutive_empty_pages = 0;
         let (reason, note) = loop {
             let page_number = pages_read + 1;
             let command = if page_number == 1 {
@@ -98,6 +101,28 @@ impl Retrieved {
             let collected = self.evidence.len();
             let added = collected - previous;
             if added == 0 {
+                consecutive_empty_pages += 1;
+                if page.has_more {
+                    let reached_limit = run.max_search_pages.is_some_and(|max| pages_read >= max);
+                    let note = if reached_limit {
+                        format!("已达到本次检索页数上限，收录 {collected} 篇。")
+                    } else if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
+                        format!("连续 {consecutive_empty_pages} 批未取得新的题录，已收录 {collected} 篇。")
+                    } else {
+                        op.no_results("本批没有新的可用题录，继续读取下一批。");
+                        continue;
+                    };
+                    op.no_results(&format!("本批没有新的可用题录。{note}"));
+                    if collected == 0 {
+                        status = ResearchToolStatus::NoResults;
+                    }
+                    let reason = if reached_limit {
+                        StopReason::SearchPageLimit
+                    } else {
+                        StopReason::EvidenceExhausted
+                    };
+                    break (reason, Some(note));
+                }
                 let message = if previous > 0 {
                     format!("本批没有新的题录，已保留 {previous} 篇。")
                 } else if let Call::PubmedSearch(pages, _) = call {
@@ -111,6 +136,7 @@ impl Retrieved {
                 }
                 break (StopReason::EvidenceExhausted, Some(message));
             }
+            consecutive_empty_pages = 0;
             let mut coverage = format!("本批新增 {added} 条，累计取得 {collected} 条");
             if let Some(total) = page.total {
                 coverage.push_str(&format!("，检索共匹配 {total} 条"));

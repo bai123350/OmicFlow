@@ -46,7 +46,7 @@ impl SearchPage {
         total: Option<u64>,
     ) -> Self {
         let next = (u64::from(page_index) + 1) * LIMIT as u64;
-        let has_more = raw_count == LIMIT && total.is_none_or(|total| next < total);
+        let has_more = total.map_or(raw_count >= LIMIT, |total| next < total);
         Self {
             records,
             has_more,

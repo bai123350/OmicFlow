@@ -218,10 +218,11 @@ fn parse_results(response: &Value, rows: u8, page: u32) -> Result<Page, String> 
         });
     }
     let next_offset = (u64::from(page) + 1) * u64::from(rows);
-    let has_more = items.len() >= usize::from(rows)
-        && response["message"]["total-results"]
-            .as_u64()
-            .is_none_or(|total| next_offset < total);
+    let has_more = response["message"]["total-results"]
+        .as_u64()
+        .map_or(items.len() >= usize::from(rows), |total| {
+            next_offset < total
+        });
     Ok(Page {
         records,
         has_more,
@@ -273,6 +274,16 @@ mod tests {
 
     fn works(items: Value) -> Value {
         json!({"status":"ok","message-type":"work-list","message":{"items":items}})
+    }
+
+    #[test]
+    fn sparse_offset_page_uses_authoritative_total_before_stopping() {
+        let mut response = works(json!([{"DOI":"invalid","title":["Unusable record"]}]));
+        assert!(!parse_results(&response, 5, 1).unwrap().has_more);
+        response["message"]["total-results"] = json!(11);
+        let middle = parse_results(&response, 5, 1).unwrap();
+        assert!(middle.has_more && middle.records.is_empty());
+        assert!(!parse_results(&response, 5, 2).unwrap().has_more);
     }
 
     #[test]

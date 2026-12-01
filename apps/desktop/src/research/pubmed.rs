@@ -265,7 +265,7 @@ impl<'a> SearchPages<'a> {
         self.offset += items.len() as u64;
         self.seen
             .extend(records.iter().map(|record| record.id.clone()));
-        self.finished = self.offset >= total || records.is_empty();
+        self.finished = self.offset >= total || items.is_empty();
         Ok(SearchResult {
             total,
             articles: records,
