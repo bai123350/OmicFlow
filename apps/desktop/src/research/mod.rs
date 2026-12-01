@@ -3,6 +3,7 @@ pub(crate) mod doi;
 pub(crate) mod extensions;
 pub(crate) mod local;
 mod mcp_stdio;
+pub(crate) mod numbers;
 pub(crate) mod paper_skills;
 pub(crate) mod preferences;
 pub(crate) mod pubmed;
