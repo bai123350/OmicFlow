@@ -1,4 +1,5 @@
 use crate::models::CredentialSnapshot;
+pub use kagent_core::chat::trace::StepSource as Source;
 use kagent_core::chat::trace::StepState as Status;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,15 +12,6 @@ pub(crate) mod trace;
 
 const MAX_ENTRIES: usize = 96;
 const MAX_OUTPUT: usize = 8192;
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    PowerShell,
-    Research,
-    Model,
-    Local,
-}
 
 #[derive(Clone, Serialize)]
 pub struct Entry {
@@ -140,11 +132,18 @@ impl Activity {
         });
     }
 
-    pub fn finish(mut self, result: Result<&str, &str>) {
-        let (status, text) = match result {
-            Ok(text) => (Status::Succeeded, text),
-            Err(error) => (Status::Failed, error),
-        };
+    pub fn finish(self, result: Result<&str, &str>) {
+        match result {
+            Ok(text) => self.complete(Status::Succeeded, text),
+            Err(error) => self.complete(Status::Failed, error),
+        }
+    }
+
+    pub fn no_results(self, message: &str) {
+        self.complete(Status::NoResults, message);
+    }
+
+    fn complete(mut self, status: Status, text: &str) {
         if !text.is_empty() {
             self.append(text);
         }

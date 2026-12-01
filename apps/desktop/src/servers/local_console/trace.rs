@@ -102,6 +102,7 @@ impl Recorder {
         let mut trace = self.trace.lock().unwrap();
         let step = ExecutionStep {
             id: entry.id,
+            source: Some(entry.source),
             state: entry.state,
             label: entry.command.clone(),
             output: entry.output.clone(),
@@ -187,10 +188,43 @@ mod tests {
             let trace = turn.execution_trace.unwrap();
             assert_eq!(trace.steps.len(), 1);
             assert_eq!(trace.steps[0].label, expected);
+            assert_eq!(trace.steps[0].source, Some(Source::Research));
             assert_eq!(trace.steps[0].output, expected);
             assert_eq!(trace.steps[0].state, StepState::Succeeded);
         }
         assert_eq!(console.snapshot(Some("same-project")).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn zero_hits_survive_the_console_event_and_history_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(directory.path().into());
+        let console = LocalConsole::default();
+        let request = Recorder::new(console.clone(), None, |_| {});
+        let turn = request
+            .clone()
+            .run(async {
+                let (revision, mut chat) = store.load().await?;
+                let op = request.start(Source::Research, "PubMed MCP · 查题录")?;
+                op.no_results("未找到匹配资料。");
+                let turn = chat.record_research("查询文献", "未找到匹配资料。".into());
+                store.save(revision, chat).await?;
+                Ok(turn)
+            })
+            .await
+            .unwrap();
+        let saved = store.load().await.unwrap().1;
+        let entry = &console.snapshot(None)[0];
+        assert_eq!(entry.state, StepState::NoResults);
+        for trace in [
+            turn.execution_trace.as_ref(),
+            saved.history()[0].execution_trace.as_ref(),
+        ] {
+            let step = serde_json::to_value(&trace.unwrap().steps[0]).unwrap();
+            assert_eq!(step["source"], "research");
+            assert_eq!(step["state"], "no_results");
+            assert_eq!(step["output"], entry.output);
+        }
     }
 
     #[tokio::test]

@@ -889,9 +889,9 @@ mod tests {
         let model = thread::spawn(move || {
             [
                 r#"{"action":"discuss","message":"你好。"}"#,
-                r#"{"action":"research","skill":"literature-evidence","tool":{"name":"pubmed_search","query":"sleep and memory"}}"#,
+                r#"{"action":"research","skill":"literature-evidence","tool":{"name":"pubmed_search","query":"睡眠与记忆"}}"#,
                 r#"{"answer":"题录 [1] 对应睡眠与记忆的研究。"}"#,
-                r#"{"action":"research","tool":{"name":"pubmed_search","query":"sleep and memory"}}"#,
+                r#"{"action":"research","tool":{"name":"pubmed_search","query":"睡眠与记忆"}}"#,
                 r#"{"action":"research","skill":"project:fixture-strategy"}"#,
                 r#"{"answer":"先登记检索式，再记录筛选口径。"}"#,
             ]
@@ -924,7 +924,7 @@ mod tests {
                 mock_exchange(&mcp_listener, "200 OK", |_, rpc| {
                     assert_eq!(rpc["method"], method);
                     if rpc["params"]["name"] == "search_articles" {
-                        assert_eq!(rpc["params"]["arguments"]["query"], "sleep and memory");
+                        assert_eq!(rpc["params"]["arguments"]["query"], "sleep AND memory");
                     }
                     json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}).to_string()
                 });
@@ -980,7 +980,7 @@ mod tests {
         FIXTURE_ENDPOINT
             .scope(endpoint, async {
                 let id = "00000000-0000-4000-8000-000000000022";
-                let question = "找几篇研究 sleep and memory 的论文，再按证据总结。";
+                let question = "找几篇研究睡眠与记忆的论文，再按证据总结。";
                 let traces = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 let recorder = || {
                     let traces = traces.clone();
@@ -1007,7 +1007,7 @@ mod tests {
                     assert_eq!(progress[0].0.as_deref(), Some("PubMed MCP · 查题录"));
                     let live = progress[0].1.as_array().unwrap().last().unwrap();
                     assert_eq!(live["state"], "running");
-                    assert_eq!(live["output"], "检索词 · sleep and memory");
+                    assert_eq!(live["output"], "检索词 · 睡眠与记忆 → sleep AND memory");
                 }
                 assert_eq!(turn.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/21/"]);
                 assert_eq!(
@@ -1038,7 +1038,7 @@ mod tests {
                     .iter()
                     .any(|snapshot| snapshot.steps.iter().any(|step| {
                         step.state == kagent_core::chat::trace::StepState::Running
-                            && step.output == "检索词 · sleep and memory"
+                            && step.output == "检索词 · 睡眠与记忆 → sleep AND memory"
                     })));
                 let reopened = ChatStore::new(root.path().into()).load().await.unwrap().1;
                 let saved = reopened

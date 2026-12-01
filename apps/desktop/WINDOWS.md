@@ -8,6 +8,8 @@
 
 ## 通过 PubMed 找论文并审读
 
+例如，发送「帮我调研一下肝癌相关文献」或 `PubMed检索：肝癌`。当 PubMed 检索使用内置的中英主题词时，展开工具记录可以看到实际发出的检索词，如 `肝癌 → liver cancer`。未识别的词组和高级检索式按原文发送。已返回的题录附 PMID，零命中和连接失败各有单独的状态。
+
 打开项目，在侧栏「MCP」选择 PubMed 检索或摘要，补全草稿后发送。可以用 `PubMed检索：forecasting accuracy` 查找最多五条记录，用 `PubMed摘要：33241247` 读取一篇的题名和摘要，点击 PMID 回到 PubMed 原始记录。部分记录没有摘要。联网访问 Anthropic 托管的 PubMed MCP 即可检索，无需配置模型或 NCBI 密钥。[PubMed 连接器](https://claude.com/marketplace/connectors/pubmed)
 
 选好模型后，可直接问「找几篇研究 sleep and memory 的论文，再按证据总结」。模型判断是否调用已启用的 MCP，并可选用「文献证据综述」。问「帮我设计 sleep and memory 的文献检索式」时，可单独启用「文献检索策略」。自动检索词从本轮问题提取，建议把希望使用的公开关键词直接写入问题。自动科研使用一轮选择和最多一轮组织回答。回执显示所用工具、技能和已取得来源。

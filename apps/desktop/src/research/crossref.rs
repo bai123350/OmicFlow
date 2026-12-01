@@ -9,10 +9,6 @@ use std::{collections::HashSet, time::Duration};
 const WORKS_URL: &str = "https://api.crossref.org/works";
 const FIELDS: &str = "DOI,title,author,issued,container-title";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-pub(crate) async fn search(query: &str, settings: &LiteratureSettings) -> Result<String, String> {
-    let page = search_page(query, settings, 0).await?;
-    Ok(format_search(&page, settings))
-}
 
 pub(super) async fn search_page(
     query: &str,

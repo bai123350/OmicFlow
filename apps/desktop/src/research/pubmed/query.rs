@@ -1,0 +1,124 @@
+use std::borrow::Cow;
+
+#[derive(Debug)]
+pub(crate) struct Query<'a> {
+    original: &'a str,
+    pub(super) terms: Cow<'a, str>,
+}
+
+impl<'a> Query<'a> {
+    pub(crate) fn new(raw: &'a str) -> Result<Self, String> {
+        let original = raw.trim();
+        if original.is_empty()
+            || original.chars().count() > 500
+            || original.chars().any(char::is_control)
+        {
+            return Err("PubMed 检索词应为 1–500 个字符的单行文本。".into());
+        }
+        if crate::models::contains_provider_key(original) {
+            return Err("请移除 PubMed 检索词中的凭据。".into());
+        }
+        let terms = english_terms(original)
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(original));
+        Ok(Self { original, terms })
+    }
+
+    pub(crate) fn input(&self) -> String {
+        if self.terms == self.original {
+            format!("检索词 · {}", self.original)
+        } else {
+            format!("检索词 · {} → {}", self.original, self.terms)
+        }
+    }
+
+    pub(crate) fn empty_message(&self) -> String {
+        let suggestion = if self
+            .terms
+            .chars()
+            .any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch))
+        {
+            "可提供对应的英文主题词或 MeSH 术语再检索。"
+        } else {
+            "可减少限定词或更换同义词再检索。"
+        };
+        format!("PubMed 未找到与「{}」匹配的题录。{suggestion}", self.terms)
+    }
+}
+
+// Local aliases for common PubMed topics. English entry terms retain PubMed's
+// automatic term mapping (https://pubmed.ncbi.nlm.nih.gov/help/#automatic-term-mapping).
+// Liver Cancer and Hepatocellular Carcinoma are distinct search terms.
+const TERMS: &[(&str, &str)] = &[
+    ("肝细胞癌", "hepatocellular carcinoma"),
+    ("肝癌", "liver cancer"),
+    ("非小细胞肺癌", "non-small cell lung cancer"),
+    ("小细胞肺癌", "small cell lung cancer"),
+    ("肺癌", "lung cancer"),
+    ("乳腺癌", "breast cancer"),
+    ("结直肠癌", "colorectal cancer"),
+    ("胃癌", "gastric cancer"),
+    ("胰腺癌", "pancreatic cancer"),
+    ("2型糖尿病", "type 2 diabetes"),
+    ("1型糖尿病", "type 1 diabetes"),
+    ("糖尿病", "diabetes"),
+    ("高血压", "hypertension"),
+    ("阿尔茨海默病", "Alzheimer disease"),
+    ("免疫治疗", "immunotherapy"),
+    ("靶向治疗", "targeted therapy"),
+    ("放射治疗", "radiotherapy"),
+    ("化疗", "chemotherapy"),
+    ("生物标志物", "biomarkers"),
+    ("生存分析", "survival analysis"),
+    ("筛查", "screening"),
+    ("诊断", "diagnosis"),
+    ("预后", "prognosis"),
+    ("治疗", "treatment"),
+    ("睡眠", "sleep"),
+    ("记忆", "memory"),
+];
+
+fn english_terms(query: &str) -> Option<String> {
+    if query.is_ascii() {
+        return None;
+    }
+    let mut rest = query
+        .strip_suffix("的相关文献")
+        .or_else(|| query.strip_suffix("相关文献"))
+        .unwrap_or(query);
+    let mut terms = Vec::new();
+    while !rest.is_empty() {
+        if let Some((source, english)) = TERMS.iter().find(|(source, _)| rest.starts_with(source)) {
+            terms.push(*english);
+            rest = &rest[source.len()..];
+        } else {
+            // Keep English phrases and identifiers intact. A Boolean or fielded
+            // expression belongs to the user and passes through as originally entered.
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b' '))
+                .count();
+            let phrase = rest[..len].trim_end();
+            if !phrase.bytes().any(|b| b.is_ascii_alphanumeric())
+                || phrase.split_whitespace().any(|word| {
+                    ["and", "or", "not"]
+                        .iter()
+                        .any(|op| word.eq_ignore_ascii_case(op))
+                })
+            {
+                return None;
+            }
+            terms.push(phrase);
+            rest = &rest[len..];
+        }
+        rest = rest.trim_start();
+        if let Some(tail) = rest.strip_prefix(['和', '与', '的']) {
+            rest = tail.trim_start();
+            if rest.is_empty() {
+                return None;
+            }
+        }
+    }
+    let english = terms.join(" AND ");
+    (!english.is_empty() && english.len() <= 500).then_some(english)
+}

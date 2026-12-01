@@ -116,7 +116,7 @@ impl Catalog {
                 if self.pubmed && preferences.enabled("pubmed") =>
             {
                 validate_query(query, question)?;
-                Ok(Call::PubmedSearch(query.trim()))
+                Ok(Call::PubmedSearch(pubmed::Query::new(query)?))
             }
             ResearchTool::PubmedAbstract { pmid }
                 if self.pubmed && preferences.enabled("pubmed") =>
@@ -170,7 +170,7 @@ fn valid_pmid(pmid: &str, question: &str) -> bool {
 }
 
 enum Call<'a> {
-    PubmedSearch(&'a str),
+    PubmedSearch(pubmed::Query<'a>),
     PubmedAbstract(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
     Source(&'static sources::Source, &'a str),
@@ -189,7 +189,8 @@ impl Call<'_> {
     fn input(&self) -> String {
         match self {
             Self::PubmedAbstract(pmid) => format!("PMID · {pmid}"),
-            Self::PubmedSearch(query) | Self::WispStudy(_, query) | Self::Source(_, query) => {
+            Self::PubmedSearch(query) => query.input(),
+            Self::WispStudy(_, query) | Self::Source(_, query) => {
                 format!("检索词 · {query}")
             }
         }
@@ -197,9 +198,9 @@ impl Call<'_> {
 
     async fn fetch(&self) -> Result<Vec<Evidence>, String> {
         match self {
-            Self::PubmedSearch(query) => pubmed::search_evidence(query)
+            Self::PubmedSearch(query) => pubmed::search(query)
                 .await
-                .map(|rows| rows.into_iter().map(Evidence::from).collect()),
+                .map(|result| result.articles.into_iter().map(Evidence::from).collect()),
             Self::PubmedAbstract(pmid) => pubmed::abstract_evidence(pmid)
                 .await
                 .map(|row| vec![Evidence::from(row)]),
@@ -451,7 +452,7 @@ pub(super) async fn execute(
     }
     let skill = match skill {
         Some(name) => {
-            let operation = agent.console.start(Source::Research, "加载科研技能").ok();
+            let operation = agent.console.start(Source::Skill, "加载科研技能").ok();
             let result = catalog
                 .load_skill(&name, agent.console.project, &preferences, call.is_some())
                 .await;
@@ -487,9 +488,12 @@ pub(super) async fn execute(
         match result {
             Ok(rows) if rows.is_empty() => {
                 run.stop_reason = StopReason::EvidenceExhausted;
-                let message = "文献工具没有返回匹配资料。";
-                op.finish(Ok(message));
-                Err(message.into())
+                let message = match call {
+                    Call::PubmedSearch(query) => query.empty_message(),
+                    _ => "文献工具没有返回匹配资料。".into(),
+                };
+                op.no_results(&message);
+                Err(message)
             }
             Ok(rows) => {
                 op.append(&format!("取得 {} 条资料", rows.len()));

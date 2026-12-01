@@ -102,6 +102,9 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         )?;
         let result = crossref::search_page(self.query, &self.filters, page).await;
         match &result {
+            Ok(page) if page.empty_result => {
+                operation.no_results(&crossref::format_search(page, &self.filters))
+            }
             Ok(page) => operation.finish(Ok(&crossref::format_search(page, &self.filters))),
             Err(error) => operation.finish(Err(error)),
         }

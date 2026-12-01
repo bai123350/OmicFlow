@@ -87,13 +87,22 @@ pub(super) async fn handle(
             read(agent, question, request_id, skill, material, None).await
         }
         PaperCommand::PubMedSearch(query) => {
+            let query = pubmed::Query::new(query);
+            let input = query
+                .as_ref()
+                .map(|query| query.input())
+                .unwrap_or_default();
             fetch_pubmed(
                 agent,
                 question,
                 request_id,
                 "PubMed · 检索书目",
-                &format!("检索词 · {query}"),
-                pubmed::search(query),
+                &input,
+                async {
+                    let query = query?;
+                    let result = pubmed::search(&query).await?;
+                    Ok((result.display(&query), result.articles.is_empty()))
+                },
             )
             .await
         }
@@ -104,7 +113,11 @@ pub(super) async fn handle(
                 request_id,
                 "PubMed · 读取摘要",
                 &format!("PMID · {pmid}"),
-                pubmed::abstract_by_pmid(pmid),
+                async {
+                    pubmed::abstract_by_pmid(pmid)
+                        .await
+                        .map(|text| (text, false))
+                },
             )
             .await
         }
@@ -207,7 +220,7 @@ pub(super) async fn read(
         }
         run.iterations = 2;
     }
-    let op = agent.console.start(Source::Research, skill.title)?;
+    let op = agent.console.start(Source::Skill, skill.title)?;
     let on_send = || agent.report_progress(&run, Phase::Thinking, None);
     let answer = if let Some(criteria) = criteria {
         models::screen_paper(&selected, skill.instructions, criteria, material, on_send).await
@@ -249,7 +262,7 @@ async fn fetch_pubmed(
     request_id: Option<&str>,
     label: &str,
     input: &str,
-    fetch: impl std::future::Future<Output = Result<String, String>>,
+    fetch: impl std::future::Future<Output = Result<(String, bool), String>>,
 ) -> Result<ChatTurn, String> {
     if !ExtensionPreferences::load(agent.store)
         .await?
@@ -271,9 +284,21 @@ async fn fetch_pubmed(
     if !input.chars().any(char::is_control) {
         op.append(input);
     }
-    let answer = fetch.await;
-    op.finish(answer.as_deref().map_err(String::as_str));
-    let turn = chat.record_pubmed(receipt, question, answer?);
+    let answer = match fetch.await {
+        Ok((text, no_matches)) => {
+            if no_matches {
+                op.no_results(&text);
+            } else {
+                op.finish(Ok(&text));
+            }
+            text
+        }
+        Err(error) => {
+            op.finish(Err(&error));
+            return Err(error);
+        }
+    };
+    let turn = chat.record_pubmed(receipt, question, answer);
     if turn.answer.starts_with("PubMed 文献摘要\n")
         && !turn.answer.ends_with("PubMed 未收录该文献的摘要。")
     {

@@ -1,8 +1,10 @@
 //! Read-only PubMed search and abstract retrieval through Anthropic's public MCP connector.
+mod query;
 #[cfg(test)]
 mod tests;
 mod transport;
 
+pub(crate) use query::Query;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -62,13 +64,16 @@ impl Evidence {
     }
 }
 
-struct SearchResult {
+pub(crate) struct SearchResult {
     total: u64,
-    articles: Vec<Evidence>,
+    pub(crate) articles: Vec<Evidence>,
 }
 
 impl SearchResult {
-    fn display(&self) -> String {
+    pub(crate) fn display(&self, query: &Query<'_>) -> String {
+        if self.articles.is_empty() {
+            return format!("PubMed 文献检索\n{}", query.empty_message());
+        }
         let mut lines = vec![format!(
             "PubMed 文献检索 · 共 {} 条匹配，本次显示 {} 条",
             self.total,
@@ -102,22 +107,7 @@ pub(super) fn valid_pmid(id: &str) -> bool {
     (1..=9).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(crate) async fn search(query: &str) -> Result<String, String> {
-    Ok(search_articles(query).await?.display())
-}
-
-pub(crate) async fn search_evidence(query: &str) -> Result<Vec<Evidence>, String> {
-    Ok(search_articles(query).await?.articles)
-}
-
-async fn search_articles(query: &str) -> Result<SearchResult, String> {
-    let query = query.trim();
-    if query.is_empty() || query.chars().count() > 500 || query.chars().any(char::is_control) {
-        return Err("PubMed 检索词应为 1–500 个字符的单行文本。".into());
-    }
-    if crate::models::contains_provider_key(query) {
-        return Err("请移除 PubMed 检索词中的凭据。".into());
-    }
+pub(crate) async fn search(query: &Query<'_>) -> Result<SearchResult, String> {
     let (client, endpoint) = connection()?;
     let mut session = Session::open(client, &endpoint).await?;
     let result = search_in(&mut session, query).await;
@@ -147,11 +137,11 @@ async fn abstract_article(pmid: &str, limit: usize) -> Result<Evidence, String> 
     result
 }
 
-async fn search_in(session: &mut Session<'_>, query: &str) -> Result<SearchResult, String> {
+async fn search_in(session: &mut Session<'_>, query: &Query<'_>) -> Result<SearchResult, String> {
     let found = session
         .call(
             "search_articles",
-            json!({"query":query,"max_results":MAX_RESULTS}),
+            json!({"query":query.terms,"max_results":MAX_RESULTS}),
         )
         .await?;
     let total = found["total_count"]

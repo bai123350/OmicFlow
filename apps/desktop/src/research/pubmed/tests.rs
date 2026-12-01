@@ -72,7 +72,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                 3 => {
                     assert_eq!(
                         request["params"],
-                        json!({"name":"search_articles","arguments":{"query":"sleep","max_results":5}})
+                        json!({"name":"search_articles","arguments":{"query":"liver cancer","max_results":5}})
                     );
                     json!({"structuredContent":{"pmids":["21","23","21"],"total_count":6}})
                 }
@@ -118,7 +118,8 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     });
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
-    let records = search_in(&mut session, "sleep").await.unwrap();
+    let query = Query::new("肝癌").unwrap();
+    let records = search_in(&mut session, &query).await.unwrap();
     let articles = &records.articles;
     assert_eq!(
         articles.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
@@ -131,7 +132,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         Some("https://doi.org/10.1234/example")
     );
     assert!(articles.iter().all(|e| e.text.is_none()));
-    let result = records.display();
+    let result = records.display(&query);
     assert!(
         result.contains("共 6 条匹配，本次显示 2 条")
             && result.contains("1. First title")
@@ -165,19 +166,43 @@ async fn validates_arguments_before_contacting_pubmed() {
         assert!(abstract_by_pmid(id).await.unwrap_err().contains("PMID"));
         assert!(abstract_evidence(id).await.unwrap_err().contains("PMID"));
     }
-    assert!(search("a\nb").await.unwrap_err().contains("单行文本"));
-    assert!(search(" ").await.is_err());
-    assert!(search_evidence("a\nb")
-        .await
-        .unwrap_err()
-        .contains("单行文本"));
+    assert!(Query::new("a\nb").unwrap_err().contains("单行文本"));
+    assert!(Query::new(" ").is_err());
+}
+
+#[test]
+fn composed_topics_preserve_specificity_and_leave_unknown_or_advanced_queries_intact() {
+    for (original, wire) in [
+        ("肝癌", "liver cancer"),
+        ("肝细胞癌的相关文献", "hepatocellular carcinoma"),
+        (
+            "肝细胞癌的免疫治疗",
+            "hepatocellular carcinoma AND immunotherapy",
+        ),
+        ("非小细胞肺癌 PD-1", "non-small cell lung cancer AND PD-1"),
+        ("睡眠与记忆", "sleep AND memory"),
+        ("胆管癌肝转移", "胆管癌肝转移"),
+        ("转移性肝癌", "转移性肝癌"),
+        ("肝癌 OR 肺癌", "肝癌 OR 肺癌"),
+        ("肝癌 or 肺癌", "肝癌 or 肺癌"),
+        ("liver cancer 与免疫治疗", "liver cancer AND immunotherapy"),
+        ("肝癌[Title]", "肝癌[Title]"),
+        ("33241247[PMID]", "33241247[PMID]"),
+        ("liver cancer immunotherapy", "liver cancer immunotherapy"),
+    ] {
+        let query = Query::new(original).unwrap();
+        assert_eq!(query.terms, wire);
+        assert!(query.input().contains(original) && query.input().contains(wire));
+        assert!(query.empty_message().contains(wire));
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires the public PubMed MCP service"]
 async fn live_pubmed_search_and_abstract() {
     let id = "33241247";
-    let results = search("33241247[PMID]").await.unwrap();
+    let query = Query::new("33241247[PMID]").unwrap();
+    let results = search(&query).await.unwrap().display(&query);
     assert!(
         results.contains("Tracer-based characterization")
             && results.contains(&format!("PMID {id}"))
@@ -185,4 +210,16 @@ async fn live_pubmed_search_and_abstract() {
     let full = abstract_by_pmid(id).await.unwrap();
     assert!(full.contains(&format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
     assert!(full.len() > 500 && !full.contains("未收录"));
+}
+
+#[tokio::test]
+#[ignore = "requires the public PubMed MCP service"]
+async fn live_pubmed_chinese_liver_cancer_returns_verifiable_citations() {
+    let query = Query::new("肝癌").unwrap();
+    let results = search(&query).await.unwrap();
+    assert!(results.total > 0 && !results.articles.is_empty());
+    assert!(results
+        .articles
+        .iter()
+        .all(|article| valid_pmid(&article.id) && article.title != "PubMed 未提供题名"));
 }

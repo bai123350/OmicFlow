@@ -3,6 +3,7 @@ use crate::servers::local_console::{Scope, Source};
 use crate::storage::chat::ChatStore;
 use kagent_core::{
     agent::research::{parse, LocalResearch},
+    agent::research_loop::Page,
     chat::ChatTurn,
 };
 use std::{collections::BTreeMap, fs, path::Path};
@@ -167,12 +168,12 @@ pub async fn handle(
     scope: Scope<'_>,
 ) -> Result<Option<ChatTurn>, String> {
     handle_with(question, store, scope, |query, settings| async move {
-        super::crossref::search(&query, &settings).await
+        super::crossref::search_page(&query, &settings, 0).await
     })
     .await
 }
 
-async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
+async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
     question: &str,
     store: &ChatStore,
     scope: Scope<'_>,
@@ -192,9 +193,20 @@ async fn handle_with<F: std::future::Future<Output = Result<String, String>>>(
             let settings = LiteratureSettings::load(store).await?;
             let operation =
                 scope.start(Source::Research, &format!("Crossref · 检索书目「{query}」"))?;
-            let answer = search(query, settings).await;
-            operation.finish(answer.as_deref().map_err(String::as_str));
-            conversation.record_literature_search(question, answer?)
+            let page = match search(query, settings.clone()).await {
+                Ok(page) => page,
+                Err(error) => {
+                    operation.finish(Err(&error));
+                    return Err(error);
+                }
+            };
+            let answer = super::crossref::format_search(&page, &settings);
+            if page.empty_result {
+                operation.no_results(&answer);
+            } else {
+                operation.finish(Ok(&answer));
+            }
+            conversation.record_literature_search(question, answer)
         }
         LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
@@ -269,7 +281,15 @@ mod tests {
             |query, settings| async move {
                 assert_eq!(query, "图神经网络");
                 assert_eq!(settings, latest);
-                Ok("示例引用\nDOI https://doi.org/10.1000/abc".into())
+                Ok(Page {
+                    records: vec![kagent_core::agent::research_loop::Citation {
+                        title: "示例引用".into(),
+                        doi_url: "https://doi.org/10.1000/abc".into(),
+                        details: String::new(),
+                    }],
+                    has_more: false,
+                    empty_result: false,
+                })
             },
         )
         .await
@@ -311,7 +331,11 @@ mod tests {
             research_scope(&console),
             |_, _| async {
                 store.clear().await.unwrap();
-                Ok("late citation".into())
+                Ok(Page {
+                    records: Vec::new(),
+                    has_more: false,
+                    empty_result: true,
+                })
             },
         )
         .await;
