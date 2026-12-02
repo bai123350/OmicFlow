@@ -9,6 +9,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+mod legacy_pubmed;
+
 // Every active review reserves its ID. Only an automatic research operation
 // exposes a stop signal while it is retrieving evidence or calling its model.
 type ActiveReviews = Mutex<HashMap<String, Option<watch::Sender<bool>>>>;
@@ -192,8 +194,9 @@ impl ChatStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|e| format!("读取对话失败：{e}"))?;
-            let conversation = serde_json::from_str(&body)
+            let mut conversation = serde_json::from_str(&body)
                 .map_err(|e| format!("对话记录解析失败，可清空对话后重新开始：{e}"))?;
+            legacy_pubmed::restore_paper_source(&mut conversation);
             Ok((revision, conversation))
         })
         .await
@@ -253,6 +256,9 @@ impl ChatStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod legacy_pubmed_tests;
 
 #[cfg(test)]
 mod tests {

@@ -304,6 +304,10 @@ impl Conversation {
         &self.turns
     }
 
+    pub fn review_binding(&self, request_id: &str) -> Option<&str> {
+        self.review_bindings.get(request_id).map(String::as_str)
+    }
+
     /// A saved bibliography in this conversation, or the one still in use
     /// by consecutive abstract reads after its original turn rolled out.
     pub fn pubmed_bibliography(&self, request_id: &str) -> Option<&PubmedBibliography> {
@@ -396,6 +400,17 @@ impl Conversation {
         let start = self.paper_source.as_ref()?.pubmed_abstract_start?;
         (material.get(..start)?.ends_with("\n\n") && start < material.len())
             .then_some((material, start))
+    }
+
+    /// Fill an old cache entry or certify its exact material under its original project.
+    pub fn restore_pubmed_paper_source(&mut self, project: Option<&str>, material: String) {
+        if self.paper_source.as_ref().is_none_or(|saved| {
+            saved.pubmed_abstract_start.is_none()
+                && saved.project.as_deref() == project
+                && saved.material == material
+        }) {
+            self.remember_pubmed_paper_source(project, material);
+        }
     }
 
     fn last_literature_request(&self) -> Option<&str> {
@@ -649,9 +664,7 @@ impl Conversation {
         else {
             return Ok(None);
         };
-        if existing.user != question
-            || self.review_bindings.get(id).map(String::as_str) != Some(binding)
-        {
+        if existing.user != question || self.review_binding(id) != Some(binding) {
             return Err("该请求编号已用于其他调研参数，请重新发起任务。".into());
         }
         Ok(Some(existing.clone()))
