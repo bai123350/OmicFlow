@@ -1,0 +1,26 @@
+.wf-layout { display: grid; grid-template-columns: minmax(128px, 23%) minmax(0,1fr); align-items: start; gap: 16px; }
+.wf-library,.wf-editor { min-width: 0; }
+.wf-library,.wf-editor #wf-detail { padding: 14px; border: 1px solid var(--settings-edge); border-radius: 10px; background: var(--settings-card); }
+.wf-library button,#wf-graph button { display: block; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.wf-library h4 { margin: 14px 0 5px; color: var(--dim); font-size: 12px; }
+#wf-library button { width: 100%; margin-block: 2px; border-color: transparent; background: transparent; }
+#wf-library [aria-current="true"],#wf-graph [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.wf-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 12px; }
+.wf-actions strong { margin-inline-end: auto; }
+.wf-editor fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+#wf-config,#wf-step { display: grid; gap: 5px; }
+#wf-step { padding-top: 6px; }
+#wf-step label,#wf-config label,#wf-step legend { font-size: 13px; }
+.wf-editor textarea { width: 100%; resize: vertical; padding: 7px 10px; color: var(--text); background: var(--settings-paper); border: 1px solid var(--settings-edge); border-radius: 7px; }
+#wf-graph { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 8px; }
+#wf-graph > div { flex: 1 0 min(115px,80%); }
+#wf-graph h4 { margin: 0 0 5px; color: var(--dim); font-size: 12px; }
+#wf-graph button { width: 100%; margin: 3px 0; }
+#wf-graph small { display: block; color: var(--dim); }
+#wf-deps { display: flex; gap: 10px; flex-wrap: wrap; color: var(--dim); font-size: 13px; }
+#wf-deps label { display: inline-flex; align-items: center; gap: 4px; }
+#wf-status { overflow-wrap: anywhere; color: var(--dim); }
+#wf-status[data-error="true"] { color: var(--amber); }
+#wf-confirm { max-width: min(32rem,95vw); border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 10px; }
+#wf-confirm form { display: flex; justify-content: flex-end; padding: 12px 0 0; }
+@container (max-width: 590px) { .wf-layout { grid-template-columns: 1fr; } }

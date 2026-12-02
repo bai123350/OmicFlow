@@ -155,6 +155,9 @@ fn remove(conn: &mut Connection, previous: Specialist) -> Result<(), String> {
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     check_original(&tx, &previous)?;
+    if super::templates::uses_specialist(&tx, &previous.id)? {
+        return Err("已有工作流使用这个专家，请先更改相应的工作流步骤。".into());
+    }
     tx.execute("DELETE FROM desktop_specialists WHERE id=?1", [previous.id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())

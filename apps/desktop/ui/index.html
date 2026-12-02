@@ -37,6 +37,8 @@
   <script src="features/settings/memory.js" defer></script>
   <script src="features/settings/updates.js" defer></script>
   <script src="features/settings/settings.js" defer></script>
+  <link rel="stylesheet" href="features/settings/workflows.css">
+  <script src="features/settings/workflows.js" defer></script>
   <script src="navigation.js" defer></script>
 </head>
 <body data-view="home">
@@ -188,6 +190,7 @@
           <h3 id="settings-research-group">AI 配置</h3>
           <button type="button" data-settings-tab="models" data-aliases="Models API Key 服务商">模型</button>
           <button type="button" data-settings-tab="specialists" data-aliases="Specialists persona">专家</button>
+          <button type="button" data-settings-tab="workflows" data-aliases="Workflows DAG 流程模板">工作流</button>
           <button type="button" data-settings-tab="literature" data-aliases="Literature search">文献检索</button>
           <button type="button" data-settings-tab="memory" data-aliases="Memory 项目">记忆</button>
         </div>
@@ -258,6 +261,47 @@
           <button type="button" data-settings-open="models">配置模型</button></div>
         <div class="setting-row"><div><strong>Crossref 书目</strong><p>按检索条数、年份和文献类型筛选每页结果。</p></div>
           <button type="button" data-settings-open="literature">配置检索</button></div>
+      </section>
+      <section data-settings-section="workflows" data-search-terms="工作流 模板 步骤 依赖 编排 workflow DAG" aria-labelledby="wf-heading" hidden>
+        <h2 id="wf-heading">工作流</h2>
+        <div class="wf-layout">
+          <aside class="wf-library" aria-label="工作流模板库">
+            <button type="button" id="wf-new">新建工作流</button>
+            <div id="wf-library"></div>
+          </aside>
+          <div class="wf-editor">
+            <div id="wf-detail" hidden>
+              <div class="wf-actions">
+                <strong id="wf-kind"></strong>
+                <button type="button" id="wf-copy">复制</button>
+                <button type="button" id="wf-delete">删除</button>
+                <button type="button" id="wf-use">在对话中使用</button>
+              </div>
+              <fieldset id="wf-config">
+                <label for="wf-title">工作流名称</label><input id="wf-title" required maxlength="80">
+                <label for="wf-description">目标与说明</label><textarea id="wf-description" rows="2" maxlength="400"></textarea>
+              </fieldset>
+              <h3>执行顺序</h3>
+              <div id="wf-graph" aria-label="按依赖排列的步骤"></div>
+              <div class="wf-actions">
+                <button type="button" id="wf-add">添加步骤</button><button type="button" id="wf-after">添加后续步骤</button>
+              </div>
+              <fieldset id="wf-step">
+                <legend>步骤配置</legend>
+                <label for="wf-step-title">步骤名称</label><input id="wf-step-title" required maxlength="80">
+                <label for="wf-instructions">任务指令</label><textarea id="wf-instructions" rows="3" required maxlength="1000"></textarea>
+                <label for="wf-specialist">执行专家</label><select id="wf-specialist"></select>
+                <fieldset><legend>前置步骤</legend><div id="wf-deps"></div></fieldset>
+              </fieldset>
+              <div class="wf-actions">
+                <button type="button" id="wf-remove">移除步骤</button>
+                <button type="button" id="wf-save" class="settings-primary">保存工作流</button>
+              </div>
+            </div>
+            <p id="wf-status" role="status"></p><button type="button" id="wf-retry" hidden>重新读取</button>
+          </div>
+        </div>
+        <dialog id="wf-confirm"><p id="wf-confirm-text"></p><form method="dialog"><button value="cancel" autofocus>取消</button><button value="ok">确认</button></form></dialog>
       </section>
       <section data-settings-section="literature" data-search-terms="Crossref 论文 书目 来源 发表年份 起始年份 截止年份" aria-labelledby="literature-title" hidden>
         <h2 id="literature-title">文献检索</h2>
@@ -591,6 +635,7 @@
                   <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
                   <button type="button" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
                   <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看科研任务</button>
+                  <button type="button" id="choose-workflow" data-follow-up>选择工作流…</button>
                   <button type="button" data-follow-up data-draft="导出研究报告"><i class="task-icon icon-research" aria-hidden="true">↓</i>导出研究报告</button>
                 </div>
               </div>

@@ -1,0 +1,264 @@
+use super::{find, valid_id, Step, WorkflowTemplate};
+use crate::agent::{service::DesktopAgent, specialists};
+use crate::models::{self, catalog::ModelProvider, ModelSelection};
+use kagent_core::{
+    agent::{
+        research::MAX_PAPER_MATERIAL_BYTES,
+        research_loop::{AgentRun, Phase, ResearchOutcome, StopReason},
+    },
+    chat::ChatTurn,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+// Bound the total predecessor excerpts carried forward so the original user material fits.
+fn context(
+    workflow: &WorkflowTemplate,
+    step: &Step,
+    outputs: &BTreeMap<String, String>,
+    material: &str,
+) -> Value {
+    let limit = 6144 / step.depends_on.len().max(1);
+    let predecessors: Vec<_> = step
+        .depends_on
+        .iter()
+        .map(|id| {
+            let answer = &outputs[id];
+            let excerpt = crate::research::byte_prefix(answer, limit);
+            json!({"step_id":id, "answer":excerpt, "excerpted":excerpt.len() < answer.len()})
+        })
+        .collect();
+    json!({"workflow":{"title":workflow.title,"goal":workflow.description}, "step_id":step.id,
+           "user_material":material, "predecessor_outputs":predecessors})
+}
+
+struct Execution<'a, 'b> {
+    agent: &'a DesktopAgent<'b>,
+    model: &'a ModelSelection,
+    template: &'a WorkflowTemplate,
+    experts: BTreeMap<String, String>,
+    material: &'a str,
+    calls: AtomicU32,
+    run: AgentRun,
+}
+
+impl Execution<'_, '_> {
+    async fn call(
+        &self,
+        index: usize,
+        outputs: &BTreeMap<String, String>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Option<Result<String, String>> {
+        if *stop.borrow() {
+            return None;
+        }
+        let step = &self.template.steps[index];
+        let mut instructions = step.instructions.clone();
+        if let Some(expert) = step
+            .specialist_id
+            .as_ref()
+            .and_then(|id| self.experts.get(id))
+        {
+            instructions.push_str("\n专家分工\n");
+            instructions.push_str(expert);
+        }
+        let response = models::run_text_task(
+            self.model,
+            &step.title,
+            &instructions,
+            context(self.template, step, outputs, self.material),
+            || {
+                let iterations = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                self.agent.report_progress(
+                    &AgentRun {
+                        iterations,
+                        ..self.run
+                    },
+                    Phase::Thinking,
+                    Some(&step.title),
+                );
+            },
+        );
+        tokio::select! {
+            biased;
+            _ = stop.changed() => None,
+            answer = response => Some(answer),
+        }
+    }
+}
+
+pub(crate) async fn execute(
+    agent: &DesktopAgent<'_>,
+    template_id: &str,
+    question: &str,
+    request_id: Option<&str>,
+) -> Result<ChatTurn, String> {
+    let request = request_id
+        .filter(|id| kagent_core::agent::valid_request_id(id))
+        .ok_or("运行工作流需要有效的请求编号。")?;
+    let session = agent
+        .session_id
+        .filter(|id| *id > 0)
+        .ok_or("请先打开科研会话再运行工作流。")?;
+    if !valid_id(template_id)
+        || question.trim().is_empty()
+        || question.len() > MAX_PAPER_MATERIAL_BYTES
+        || models::contains_provider_key(question)
+    {
+        return Err("请提供有效工作流和不含凭据的目标或材料（最多 16 KiB）。".into());
+    }
+    if agent
+        .console
+        .project
+        .is_some_and(|p| p.trim().is_empty() || p.len() > 2048)
+    {
+        return Err("项目路径无效，请重新打开项目。".into());
+    }
+    let selected = agent.store.model_for_turn(agent.model_selection).await?;
+    let binding = json!([
+        "workflow",
+        template_id,
+        agent.console.project,
+        session,
+        &selected,
+        agent.max_iterations
+    ])
+    .to_string();
+    let guard = agent.store.start_review(request)?;
+    let (revision, mut chat) = agent.store.load().await?;
+    if let Some(prior) = chat.cached_review(request, &binding, question)? {
+        return Ok(prior);
+    }
+    if selected.provider == ModelProvider::Local {
+        return Err("请在对话框选择已配置的模型，再运行工作流。".into());
+    }
+    models::validate_selection(&selected)?;
+    let id = template_id.to_owned();
+    let (template, experts) = agent
+        .store
+        .run(move |mut conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let template = find(&tx, &id)?;
+            let mut experts = BTreeMap::new();
+            for id in template
+                .steps
+                .iter()
+                .filter_map(|s| s.specialist_id.as_ref())
+            {
+                if !experts.contains_key(id) {
+                    experts.insert(id.clone(), specialists::find(&tx, id)?.instructions);
+                }
+            }
+            Ok((template, experts))
+        })
+        .await?;
+    let layers = template.layers()?;
+    let settings = agent.run_settings().await?;
+    if template.steps.len() > settings.max_iterations as usize {
+        return Err(format!(
+            "此工作流需要 {} 轮模型调用，当前上限为 {}。可调高本次轮数后再发送。",
+            template.steps.len(),
+            settings.max_iterations
+        ));
+    }
+    let mut run = AgentRun {
+        iterations: 0,
+        ..AgentRun::single_decision(settings)
+    };
+    let execution = Execution {
+        agent,
+        model: &selected,
+        template: &template,
+        experts,
+        material: question,
+        calls: AtomicU32::new(0),
+        run,
+    };
+    let mut outputs = BTreeMap::new();
+    let mut sections = Vec::new();
+    let stop = guard.allow_stop();
+    'run: for layer in layers {
+        for batch in layer.chunks(2) {
+            let results = if let [a, b] = batch {
+                let (first, second) = tokio::join!(
+                    execution.call(*a, &outputs, stop.clone()),
+                    execution.call(*b, &outputs, stop.clone())
+                );
+                vec![first, second]
+            } else {
+                vec![execution.call(batch[0], &outputs, stop.clone()).await]
+            };
+            for (&index, result) in batch.iter().zip(results) {
+                let step = &template.steps[index];
+                match result {
+                    Some(Ok(answer)) => {
+                        sections.push((index, answer.clone()));
+                        outputs.insert(step.id.clone(), answer);
+                    }
+                    Some(Err(error)) => {
+                        sections.push((index, format!("执行失败：{error}")));
+                        run.stop_reason = StopReason::ModelError;
+                    }
+                    None => {
+                        sections.push((index, "已停止。".to_owned()));
+                        run.stop_reason = StopReason::UserStopped;
+                    }
+                }
+            }
+            if run.stop_reason != StopReason::Completed {
+                break 'run;
+            }
+        }
+    }
+    if guard.finish_stop() {
+        run.stop_reason = StopReason::UserStopped;
+    }
+    run.iterations = execution.calls.load(Ordering::Relaxed);
+    let state = match run.stop_reason {
+        StopReason::UserStopped => "已停止",
+        StopReason::ModelError => "执行中断",
+        _ => "已完成",
+    };
+    let mut answer = format!(
+        "## {}\n\n{state} · 完成 {} / {} 步",
+        template.title,
+        outputs.len(),
+        template.steps.len()
+    );
+    let mut processed = vec![false; template.steps.len()];
+    for (index, section) in sections {
+        processed[index] = true;
+        let step = &template.steps[index];
+        answer.push_str(&format!("\n\n### {} (`{}`)", step.title, step.id));
+        if !step.depends_on.is_empty() {
+            answer.push_str(&format!("\n\n前置步骤 · {}", step.depends_on.join("、")));
+        }
+        answer.push_str(&format!("\n\n{section}"));
+    }
+    let skipped: Vec<_> = template
+        .steps
+        .iter()
+        .zip(processed)
+        .filter(|(_, done)| !done)
+        .map(|(step, _)| format!("{} (`{}`)", step.title, step.id))
+        .collect();
+    if !skipped.is_empty() {
+        answer.push_str(&format!("\n\n未执行步骤 · {}", skipped.join("、")));
+    }
+    let turn = chat.record_paper_reading(
+        request,
+        binding,
+        question,
+        ResearchOutcome {
+            run,
+            answer,
+            source_urls: Vec::new(),
+            research_tool: None,
+        },
+    );
+    agent.store.save(revision, chat).await?;
+    Ok(turn)
+}

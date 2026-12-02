@@ -65,7 +65,7 @@ pub(super) fn agent_settings(
     Ok((settings.validate()?, project_override))
 }
 
-pub(super) fn read<T: DeserializeOwned + Default>(
+pub(crate) fn read<T: DeserializeOwned + Default>(
     conn: &rusqlite::Connection,
     section: &str,
 ) -> Result<T, String> {
@@ -164,7 +164,7 @@ impl ChatStore {
     }
 }
 
-fn write<T: Serialize>(
+pub(crate) fn write<T: Serialize>(
     conn: &rusqlite::Connection,
     section: &str,
     value: &T,

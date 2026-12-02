@@ -1,0 +1,152 @@
+use super::*;
+use crate::{
+    agent::{dispatcher::Dispatcher, service::DesktopAgent, templates},
+    models::picker::ModelPicker,
+    projects::ProjectStore,
+    servers::local_console::{LocalConsole, Scope},
+    storage::chat::ChatStore,
+};
+use kagent_core::{agent::research_loop::StopReason, monitor::FleetMonitor};
+
+#[tokio::test]
+async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let witness = thread::spawn(move || {
+        for _ in 0..6 {
+            mock_exchange(&listener, "200 OK", |_, wire| {
+                let body: Value =
+                    serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
+                let task = body["question"].as_str().unwrap();
+                let material = &body["context"]["material"];
+                assert!(!material["workflow"]["goal"].as_str().unwrap().is_empty());
+                assert!(!material["workflow"]["title"].as_str().unwrap().is_empty());
+                let predecessors = material["predecessor_outputs"].as_array().unwrap();
+                let answer = if material["user_material"] == "验证后继停止" {
+                    assert_eq!(task, "梳理方法");
+                    "{\"wrong\":true}".to_owned()
+                } else if task == "核对证据" {
+                    assert_eq!(material["user_material"], "验证所给材料");
+                    assert_eq!(predecessors.len(), 2);
+                    assert_eq!(predecessors[0]["answer"], "提取结论");
+                    assert_eq!(predecessors[1]["answer"], "整理依据");
+                    "{\"wrong\":true}".to_owned()
+                } else if task == "复核清单" {
+                    assert_eq!(predecessors.len(), 1);
+                    assert_eq!(predecessors[0]["answer"], "梳理方法");
+                    json!({"answer":"最终检查结果"}).to_string()
+                } else {
+                    assert!(predecessors.is_empty());
+                    if task == "梳理方法" {
+                        assert!(body["context"]["instructions"]
+                            .as_str()
+                            .unwrap()
+                            .contains("专家分工"));
+                    }
+                    json!({"answer":task}).to_string()
+                };
+                reply(&answer, "stop").to_string()
+            });
+        }
+    });
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let projects = ProjectStore::new(data.path().into());
+    let project = projects.test_project(data.path(), "workflow");
+    let model = ModelPicker::default()
+        .add(
+            &store,
+            ModelSelection {
+                provider: Provider::Custom,
+                model: Some("workflow-fixture".into()),
+                base_url: Some(endpoint),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = DesktopAgent {
+        store: &store,
+        projects: &projects,
+        session_id: Some(1),
+        model_selection: Some(&model),
+        max_iterations: Some(2),
+        progress: None,
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        console: Scope {
+            console: &LocalConsole::default(),
+            project: Some(&project),
+        },
+    };
+    let id = Some("00000000-0000-4000-8000-000000000045");
+    assert!(
+        templates::execute(&agent, "evidence-review", "验证所给材料", id)
+            .await
+            .unwrap_err()
+            .contains("需要 3 轮")
+    );
+    let agent = DesktopAgent {
+        max_iterations: Some(3),
+        ..agent
+    };
+    let turn = templates::execute(&agent, "evidence-review", "验证所给材料", id)
+        .await
+        .unwrap();
+    assert!(
+        turn.answer.contains("证据审读")
+            && turn.answer.contains("2 / 3")
+            && turn.answer.contains("核对证据")
+    );
+    let run = turn.agent_run.unwrap();
+    assert_eq!(run.stop_reason, StopReason::ModelError);
+    assert_eq!(run.iterations, 3);
+    let reopened = ChatStore::new(data.path().into());
+    let agent = DesktopAgent {
+        store: &reopened,
+        ..agent
+    };
+    assert_eq!(
+        templates::execute(&agent, "evidence-review", "验证所给材料", id)
+            .await
+            .unwrap()
+            .answer,
+        turn.answer
+    );
+    assert!(
+        templates::execute(&agent, "methods-review", "验证所给材料", id)
+            .await
+            .is_err()
+    );
+    assert!(
+        templates::execute(&agent, "evidence-review", "其他材料", id)
+            .await
+            .is_err()
+    );
+    assert_eq!(reopened.load().await.unwrap().1.history().len(), 1);
+    let complete = templates::execute(
+        &agent,
+        "methods-review",
+        "验证所给材料",
+        Some("00000000-0000-4000-8000-000000000046"),
+    )
+    .await
+    .unwrap();
+    assert!(complete.answer.contains("2 / 2") && complete.answer.contains("最终检查结果"));
+    assert_eq!(
+        complete.agent_run.unwrap().stop_reason,
+        StopReason::Completed
+    );
+    assert!(complete.answer.contains("前置步骤 · method"));
+    let stopped = templates::execute(
+        &agent,
+        "methods-review",
+        "验证后继停止",
+        Some("00000000-0000-4000-8000-000000000047"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        stopped.answer.contains("未执行步骤 · 复核清单") && stopped.answer.contains("执行失败")
+    );
+    witness.join().unwrap();
+}

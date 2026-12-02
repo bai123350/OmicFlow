@@ -2476,6 +2476,85 @@ async function checkSpecialistSettings() {
   }
 }
 
+async function checkWorkflowEditor() {
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const set = (id, value, event = "input") => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event(event, {bubbles:true}));
+  };
+  const node = id => get("wf-graph").querySelector('[data-step-id="' + id + '"]');
+  const layers = () => [...get("wf-graph").children].map(group =>
+    [...group.querySelectorAll("button")].map(b => b.dataset.stepId).join(",")).join("/");
+  const builtin = {id:"evidence-review",title:"证据审读",description:"审读所给材料",builtin:true,
+    steps:[["claims","提取结论",[]],["evidence","整理依据",[]],["review","核对证据",["claims","evidence"]]]
+      .map(([id,title,depends_on]) => ({id,title,instructions:title,depends_on,specialist_id:null}))};
+  const profiles = [{id:"research-editor",name:"科研写作编辑",instructions:"保留原意",builtin:true}];
+  let stored = null, changed = null, removed;
+  const invoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = (name,args) => {
+    if (name === "list_specialists") return Promise.resolve(profiles);
+    if (name === "list_workflow_templates") return Promise.resolve(structuredClone(stored ? [builtin,stored] : [builtin]));
+    if (name === "save_workflow_template") {
+      changed = structuredClone(args);
+      if (JSON.stringify(changed.previous) !== JSON.stringify(stored)) return Promise.reject("过期版本");
+      stored = changed.template;
+      return Promise.resolve(structuredClone(stored));
+    }
+    if (name === "delete_workflow_template") {
+      removed = structuredClone(args);
+      stored = null;
+      return Promise.resolve();
+    }
+    return invoke(name,args);
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    window.KagentSettings.open("workflows"); await tick();
+    check(layers() === "claims,evidence/review" && get("wf-step").disabled && get("wf-save").hidden,
+      "built-in workflow shows two independent inputs and their dependent stage as read-only");
+    get("wf-copy").click();
+    check(!get("wf-step").disabled && get("wf-use").disabled, "a copy is editable and requires saving before use");
+    set("wf-title", "二次审读"); node("review").click();
+    const claim = [...get("wf-deps").children].find(label => label.textContent === "提取结论");
+    claim.querySelector("input").click();
+    set("wf-specialist", "research-editor", "change");
+    get("wf-after").click();
+    const finalId = get("wf-graph").querySelector('[aria-pressed="true"]').dataset.stepId;
+    set("wf-step-title", "交付意见"); set("wf-instructions", "汇总审读意见");
+    check(layers() === "claims,evidence/review/" + finalId, "adding a dependent step renders a new graph stage");
+    node("evidence").click(); get("wf-remove").click();
+    check(layers() === "claims,review/" + finalId, "removing a node clears its incoming references from remaining nodes");
+    get("wf-save").click(); await tick();
+    const first = structuredClone(stored);
+    check(changed?.previous === null && first.id !== builtin.id && !first.builtin &&
+      first.steps.find(s => s.id === "review")?.specialist_id === "research-editor" &&
+      first.steps.find(s => s.id === finalId)?.depends_on.join() === "review" && builtin.steps.length === 3,
+      "copy saves its own stable ID, specialist and surviving dependencies");
+    set("wf-description", "记录变更原因"); get("wf-save").click(); await tick();
+    check(changed.previous.description === first.description && stored.id === first.id &&
+      stored.description === "记录变更原因", "editing sends the previous saved revision with the same ID");
+    get("wf-use").click(); await tick();
+    check(!get("workspace-settings").open && get("chat-assistant-chip").textContent.includes("二次审读"), "attach saved workflow to chat");
+    set("chat-question", "审读这段结果"); get("chat-form").requestSubmit(); await tick();
+    const req = window.chatRequests.at(-1);
+    check(req?.workflowId === first.id && !req.specialistId && req.question === "审读这段结果", "chat submits the saved workflow ID with the user's material");
+    req.complete({user:req.question,answer:"工作流 · 二次审读",action:"research",mode:"model",evidence:[]}); await tick();
+    window.KagentWorkflows.open(first.id); await tick();
+    get("wf-delete").click(); await tick();
+    check(get("wf-confirm").open && !removed, "delete awaits confirmation");
+    get("wf-confirm").querySelector('[value="ok"]').click();
+    for (let attempt = 0; !removed && attempt < 40; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    check(removed?.id === first.id && removed.previous.description === "记录变更原因" &&
+      !get("wf-library").querySelector('[data-workflow-id="' + first.id + '"]') && node("evidence"),
+      "deletion uses the saved revision and restores the original built-in template");
+    await fetch("/report", {method:"POST",body:"ok"});
+  } catch (error) { await fetch("/report", {method:"POST",body:String(error.stack || error)}); }
+}
+
 async function exerciseChat() {
   const sel = selector => document.querySelector(selector);
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -3249,6 +3328,8 @@ test("settings catalog shows capability sources and updates matching built-ins i
   runConsoleRegression("580,720", checkCatalogActions));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
   runConsoleRegression("720,800", checkProjectBudgets));
+test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>
+  runConsoleRegression("900,760", checkWorkflowEditor));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
 test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>

@@ -586,6 +586,7 @@
   });
   window.KagentChat = {
     literatureAnswer,
+    get sessionId() { return activeSession; },
     clearAssistant,
     attachAssistant(profile, material = "") {
       if (templateToggle.disabled || document.body.dataset.view !== "workspace") throw Error("请先进入可编辑的对话。");

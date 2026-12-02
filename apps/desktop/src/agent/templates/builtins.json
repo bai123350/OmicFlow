@@ -1,0 +1,17 @@
+[
+  {
+    "id": "evidence-review", "title": "证据审读", "description": "提取所给材料中的结论和依据，复核两者的对应关系。", "builtin": true,
+    "steps": [
+      {"id":"claims","title":"提取结论","instructions":"列出材料中的主要结论，标明原文中的位置。"},
+      {"id":"evidence","title":"整理依据","instructions":"列出材料给出的数据、观察和限制，标明各自出处。"},
+      {"id":"review","title":"核对证据","instructions":"逐项对照前两步的结论和依据，指出哪些结论仍待验证。","depends_on":["claims","evidence"]}
+    ]
+  },
+  {
+    "id": "methods-review", "title": "方法审读", "description": "梳理方法、检查比较条件，再给出有依据的复核清单。", "builtin": true,
+    "steps": [
+      {"id":"method","title":"梳理方法","instructions":"根据所给材料梳理研究设计、数据来源与比较条件。","specialist_id":"methods-reviewer"},
+      {"id":"checks","title":"复核清单","instructions":"结合上一步的梳理，列出需要核实的假设、混杂因素和材料缺口。","depends_on":["method"]}
+    ]
+  }
+]

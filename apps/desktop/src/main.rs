@@ -182,6 +182,7 @@ fn stop_automatic_research(request_id: String, store: State<'_, ChatStore>) -> b
 async fn chat_send(
     question: String,
     specialist_id: Option<String>,
+    workflow_id: Option<String>,
     request_id: Option<String>,
     continue_from: Option<String>,
     read_from: Option<String>,
@@ -250,6 +251,12 @@ async fn chat_send(
     );
     let result = recorder
         .run(async {
+            if let Some(id) = workflow_id.as_deref() {
+                if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
+                    return Err("请选择单一工作流、专家或文献回执操作。".into());
+                }
+                return agent::templates::execute(&agent, id, &question, request_id.as_deref()).await;
+            }
             if let Some(id) = specialist_id.as_deref() {
                 if continue_from.is_some() || read_from.is_some() {
                     return Err("专家咨询与文献回执操作请分别发送。".into());
@@ -332,6 +339,9 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            agent::templates::list_workflow_templates,
+            agent::templates::save_workflow_template,
+            agent::templates::delete_workflow_template,
             updates::get_app_update_status,
             updates::check_app_update,
             updates::download_app_update,
