@@ -9,8 +9,8 @@
 //! Use the filter `live_configured_melanoma_continuation` to exercise a second
 //! question after reopening the disposable store. Both tests use the normal
 //! provider credential lookup, fixed public questions and no attached project.
-//! They report counts and public PMIDs. Individual claims still need comparison
-//! against the cited abstracts.
+//! They report counts, public PMIDs, and failure categories. Individual claims
+//! still need comparison against the cited abstracts.
 
 use crate::{
     agent::{dispatcher::Dispatcher, service::DesktopAgent},
@@ -28,7 +28,7 @@ use kagent_core::{
         },
         respond,
     },
-    chat::{Action, ChatTurn},
+    chat::{trace::StepState, Action, ChatTurn},
     monitor::FleetMonitor,
 };
 use std::{
@@ -90,8 +90,19 @@ async fn review_deadline_reports_timeout_instead_of_a_pass() {
     use std::future::pending;
     assert!(matches!(
         await_review(Duration::from_millis(1), pending()).await,
-        Err("public review exceeded its deadline")
+        Err(ReviewFailure::Deadline)
     ));
+}
+
+#[tokio::test]
+async fn public_review_failures_keep_http_status_without_logging_response_text() {
+    let request = async { Err("OpenAI 请求失败（HTTP 503），private response".into()) };
+    let failure = await_review(DEADLINE, request).await.unwrap_err();
+    assert_eq!(failure, ReviewFailure::Http(503));
+    assert_eq!(
+        ReviewFailure::from_message("unclassified private detail"),
+        ReviewFailure::Other
+    );
 }
 
 fn synthetic_review() -> ChatTurn {
@@ -224,14 +235,58 @@ fn cited_abstract_ids(
     Ok(cited_abstracts.into_inner())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReviewFailure {
+    Deadline,
+    Http(u16),
+    ModelConnection,
+    ModelResponse,
+    QueryRejected,
+    Other,
+}
+
+impl ReviewFailure {
+    // The desktop returns a localized message across its IPC boundary. Report only
+    // its status or category, never response bodies, paths or credential values.
+    fn from_message(message: &str) -> Self {
+        if let Some(status) = message
+            .split_once("（HTTP ")
+            .and_then(|(_, tail)| tail.split_once('）'))
+            .and_then(|(code, _)| code.parse::<u16>().ok())
+            .filter(|code| (100..=599).contains(code))
+        {
+            return Self::Http(status);
+        }
+        if message.starts_with("模型连接失败") || message.starts_with("模型请求超时") {
+            return Self::ModelConnection;
+        }
+        if [
+            "模型返回了无效",
+            "模型响应",
+            "模型未按约定",
+            "模型提案",
+            "模型未返回",
+        ]
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+        {
+            return Self::ModelResponse;
+        }
+        if message.starts_with("自动检索") {
+            return Self::QueryRejected;
+        }
+        Self::Other
+    }
+}
+
 async fn await_review(
     deadline: Duration,
     request: impl Future<Output = Result<ChatTurn, String>>,
-) -> Result<ChatTurn, &'static str> {
+) -> Result<ChatTurn, ReviewFailure> {
     tokio::time::timeout(deadline, request)
         .await
-        .map_err(|_| "public review exceeded its deadline")?
-        .map_err(|_| "public review request failed")
+        .map_err(|_| ReviewFailure::Deadline)?
+        .map_err(|error| ReviewFailure::from_message(&error))
 }
 
 async fn configured_review() -> (tempfile::TempDir, ModelSelection) {
@@ -299,9 +354,32 @@ async fn review_turn(
         },
     };
     let recorder = Recorder::new(console.clone(), None, |_| {});
-    await_review(DEADLINE, recorder.run(respond(&agent, question, Some(id))))
+    let turn = await_review(DEADLINE, recorder.run(respond(&agent, question, Some(id))))
         .await
-        .expect("run public live review")
+        .expect("run public live review");
+    if let Some(run) = turn.agent_run.filter(|run| {
+        matches!(
+            run.stop_reason,
+            StopReason::ToolError | StopReason::ModelError
+        )
+    }) {
+        let failed_step = turn
+            .execution_trace
+            .as_ref()
+            .and_then(|trace| {
+                trace
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|step| step.state == StepState::Failed)
+            })
+            .map(|step| (step.source, ReviewFailure::from_message(&step.output)));
+        eprintln!(
+            "review stopped: {:?}, {} rounds, {} tool calls, last failed step: {failed_step:?}",
+            run.stop_reason, run.iterations, run.tool_calls
+        );
+    }
+    turn
 }
 
 #[tokio::test]
