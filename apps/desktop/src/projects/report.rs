@@ -145,6 +145,17 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             && turn.source_urls.is_empty();
         for line in turn.answer.lines() {
             if let Some(sources) = &verified_sources {
+                if let Some((pmid, url)) = line
+                    .strip_prefix("PMID ")
+                    .and_then(|text| text.split_once(" · "))
+                    .filter(|(id, url)| {
+                        sources.contains(url)
+                            && crate::research::pubmed::id_from_url(url) == Some(*id)
+                    })
+                {
+                    writeln!(body, "PMID {pmid} · <{url}>  ").unwrap();
+                    continue;
+                }
                 if let Some(url) = line
                     .strip_prefix("来源链接：")
                     .filter(|url| sources.contains(*url))
@@ -353,6 +364,32 @@ mod tests {
                 assert!(!report.contains("<https://doi.org/10.1234/invented>"));
             }
         }
+    }
+
+    #[test]
+    fn exported_pubmed_links_require_a_matching_observed_pmid() {
+        let observed = "https://pubmed.ncbi.nlm.nih.gov/101/";
+        let other = "https://pubmed.ncbi.nlm.nih.gov/102/";
+        let turn: ChatTurn = serde_json::from_value(serde_json::json!({
+            "action":"research", "mode":"model", "user":"查文献", "evidence":[],
+            "answer":format!("来源\n\n[1] Paper\nDOI：https://doi.org/10.1234/shared\nPMID 101 · {observed}\nPMID 105 · {observed}\nPMID 102 · {other}"),
+            "source_urls":[observed,"https://doi.org/10.1234/shared"]
+        })).unwrap();
+        let turns = std::slice::from_ref(&turn);
+        let md = render(1, turns, ReportSettings::default());
+        assert!(md.contains(&format!("PMID 101 · <{observed}>")));
+        assert!(md.contains("DOI：<https://doi.org/10.1234/shared>"));
+        assert!(!md.contains(&format!("PMID 105 · <{observed}>")));
+        assert!(!md.contains(&format!("<{other}>")));
+        let txt = render(
+            1,
+            turns,
+            ReportSettings {
+                format: Format::Text,
+                ..ReportSettings::default()
+            },
+        );
+        assert!(txt.contains(&turn.answer));
     }
 
     #[test]
