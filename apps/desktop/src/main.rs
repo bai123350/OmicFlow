@@ -181,6 +181,7 @@ fn stop_automatic_research(request_id: String, store: State<'_, ChatStore>) -> b
 #[tauri::command]
 async fn chat_send(
     question: String,
+    specialist_id: Option<String>,
     request_id: Option<String>,
     continue_from: Option<String>,
     read_from: Option<String>,
@@ -249,6 +250,12 @@ async fn chat_send(
     );
     let result = recorder
         .run(async {
+            if let Some(id) = specialist_id.as_deref() {
+                if continue_from.is_some() || read_from.is_some() {
+                    return Err("专家咨询与文献回执操作请分别发送。".into());
+                }
+                return agent::specialists::consult(&agent,id,&question,request_id.as_deref()).await;
+            }
             match (continue_from.as_deref(), read_from.as_deref()) {
                 (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
                 (Some(source), None) => {
@@ -346,6 +353,9 @@ fn main() {
             resource_snapshot,
             unwatch_resources,
             chat_history,
+            agent::specialists::list_specialists,
+            agent::specialists::save_specialist,
+            agent::specialists::delete_specialist,
             agent::settings::get_agent_settings,
             agent::settings::save_agent_settings,
             agent::settings::get_project_agent_settings,

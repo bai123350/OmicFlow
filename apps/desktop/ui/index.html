@@ -31,6 +31,8 @@
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
+  <link rel="stylesheet" href="features/settings/specialists.css">
+  <script src="features/settings/specialists.js" defer></script>
   <script src="features/settings/agent-budget.js" defer></script>
   <script src="features/settings/memory.js" defer></script>
   <script src="features/settings/updates.js" defer></script>
@@ -185,6 +187,7 @@
         <div role="group" aria-labelledby="settings-research-group">
           <h3 id="settings-research-group">AI 配置</h3>
           <button type="button" data-settings-tab="models" data-aliases="Models API Key 服务商">模型</button>
+          <button type="button" data-settings-tab="specialists" data-aliases="Specialists persona">专家</button>
           <button type="button" data-settings-tab="literature" data-aliases="Literature search">文献检索</button>
           <button type="button" data-settings-tab="memory" data-aliases="Memory 项目">记忆</button>
         </div>
@@ -453,6 +456,24 @@
         <p data-extension-save-error role="alert" hidden></p>
         <div class="setting-row"><span data-extension-checked></span><button type="button" data-extension-refresh>重新加载清单</button></div>
       </section>
+      <section data-settings-section="specialists" data-search-terms="专家 角色 指令 咨询 Specialists persona" aria-labelledby="specialists-title" hidden>
+        <h2 id="specialists-title">专家</h2>
+        <p class="section-intro">为反复使用的分析方法保存专家指令。咨询时由当前对话模型按指令回答。</p>
+        <div class="profile-toolbar"><h3>专家配置</h3><button type="button" id="specialists-new">新建专家</button></div>
+        <div id="specialists-list"></div>
+        <button type="button" id="specialists-retry" hidden>重新读取专家</button>
+        <form id="specialists-form" hidden>
+          <h3 id="specialists-editor-title">新建专家</h3>
+          <label for="specialists-name">名称</label><input id="specialists-name" required maxlength="80">
+          <label for="specialists-instructions">专家指令</label>
+          <textarea id="specialists-instructions" required rows="5" placeholder="描述专家应使用的方法、需要核对的证据或回答格式"></textarea>
+          <div class="specialists-actions">
+            <button type="submit" id="specialists-save" class="settings-primary">保存专家</button>
+            <button type="button" id="specialists-cancel">关闭编辑</button>
+          </div>
+        </form>
+        <p id="specialists-status" role="status"></p>
+      </section>
       <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
         <h2 id="updates-title">软件更新</h2>
         <div class="setting-row"><div><strong>OmicFlow 桌面端</strong><p id="updates-channel" role="status">等待读取版本信息</p></div>
@@ -550,6 +571,7 @@
             <button type="button" id="chat-reload" hidden>重试读取</button>
           </div>
           <form id="chat-form" aria-label="给 OmicFlow 发消息">
+            <button id="chat-assistant-chip" type="button" hidden></button>
             <textarea id="chat-question" rows="1" aria-label="科研需求与工作目录" aria-describedby="composer-hint" placeholder="描述科研目标，或给出实验目录和要完成的任务…"></textarea>
             <p id="literature-hint" role="status" hidden>将检索关键词和筛选条件发送至 Crossref。</p>
             <div id="review-budget" hidden>

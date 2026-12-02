@@ -50,6 +50,8 @@
   const drafts = new Map();
   let composing = false;
   let draftRequest;
+  let attachment;
+  let attachmentProject;
   let failedAttempt;
   const renderedTurns = new WeakMap();
   let continuation = null;
@@ -219,14 +221,22 @@
 
   function controls() {
     const busy = loading || sending || clearing || switching;
-    const prefix = literaturePrefix.exec(question.value);
+    const prefix = !attachment && literaturePrefix.exec(question.value);
     const searching = Boolean(prefix);
     const review = prefix?.[1] === "调研文献";
-    const plan = planPrefix.test(question.value);
-    const exporting = exportPrefix.test(question.value);
+    const plan = !attachment && planPrefix.test(question.value);
+    const exporting = !attachment && exportPrefix.test(question.value);
     const usesModel = selectedModel && selectedModel.provider !== "local";
-    if (!review && !plan) reviewLimit.value = "";
-    reviewBudget.hidden = !(review || plan) || !usesModel;
+    const workflow = attachment?.kind === "workflow";
+    if (!review && !plan && !workflow) reviewLimit.value = "";
+    reviewBudget.hidden = !(review || plan || workflow) || !usesModel;
+    const attachmentChip = document.getElementById("chat-assistant-chip");
+    attachmentChip.hidden = !attachment;
+    attachmentChip.disabled = busy;
+    if (attachment) {
+      attachmentChip.textContent = (workflow ? "工作流 · " : "专家 · ") + attachment.title + "　×";
+      attachmentChip.setAttribute("aria-label", "移除" + (workflow ? "工作流" : "专家") + attachment.title);
+    }
     reviewLimit.disabled = busy || reviewBudget.hidden;
     reviewLimit.setAttribute("aria-invalid", String(!reviewLimit.validity.valid));
     reviewBudgetError.hidden = reviewLimit.validity.valid;
@@ -235,15 +245,17 @@
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
     const incomplete = searching && !question.value.slice(prefix[0].length).trim();
-    literatureHint.hidden = !searching && !plan && !exporting;
-    if (exporting) {
+    literatureHint.hidden = !searching && !plan && !exporting && !(attachment && !usesModel);
+    if (attachment && !usesModel) {
+      literatureHint.textContent = "请先选择对话模型。";
+    } else if (exporting) {
       literatureHint.textContent = "默认导出本会话在当前项目创建的最近一项科研计划。指定计划时，在命令后加空格和任务编号。";
     } else {
       literatureHint.textContent = plan ? (usesModel ? "所选模型将收到科研目标及证据摘要。文献关键词用于 Crossref 检索。" : "本机查书目，指定的服务器读取各自目录的指标。") : review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
         "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
-    send.disabled = busy || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
+    send.disabled = busy || (Boolean(attachment) && !usesModel) || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
@@ -564,8 +576,29 @@
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
   });
+  function clearAssistant() {
+    attachment = undefined;
+    controls();
+  }
+  document.getElementById("chat-assistant-chip").addEventListener("click", () => {
+    clearAssistant();
+    question.focus();
+  });
   window.KagentChat = {
     literatureAnswer,
+    clearAssistant,
+    attachAssistant(profile, material = "") {
+      if (templateToggle.disabled || document.body.dataset.view !== "workspace") throw Error("请先进入可编辑的对话。");
+      if (!["workflow", "specialist"].includes(profile.kind) || !profile.id || !profile.title) throw Error("所选配置无效。");
+      attachment = {kind:profile.kind, id:profile.id, title:profile.title};
+      attachmentProject = history.state?.project?.path ?? null;
+      if (material && question.value.trim() !== material.trim()) {
+        question.value += (question.value.trim() ? "\n\n" : "") + material;
+      }
+      setTemplatesOpen(false);
+      question.dispatchEvent(new Event("input", {bubbles:true}));
+      question.focus();
+    },
     async selectSession(id, expectedId) {
       if (loading || clearing || sending || switching) throw Error("当前对话正在处理，请稍后切换。");
       switching = true;
@@ -573,11 +606,15 @@
       try {
         const next = await invoke("chat_select_session", {id, expectedId});
         if (next !== expectedId) {
-          if (question.value || draftRequest) drafts.set(expectedId, {text:question.value, limit:reviewLimit.value, request:draftRequest});
+          if (question.value || draftRequest || attachment) drafts.set(expectedId, {
+            text:question.value, limit:reviewLimit.value, request:draftRequest, attachment, project:attachmentProject,
+          });
           else drafts.delete(expectedId);
           question.value = drafts.get(next)?.text ?? "";
           reviewLimit.value = drafts.get(next)?.limit ?? "";
           draftRequest = drafts.get(next)?.request;
+          attachmentProject = history.state?.project?.path ?? null;
+          attachment = drafts.get(next)?.project === attachmentProject ? drafts.get(next)?.attachment : undefined;
         }
         activeSession = next;
         turnsByRequest.clear();
@@ -806,6 +843,7 @@
   starters.replaceChildren(...Array.from(templates.querySelectorAll("button:not([data-follow-up])"), button => button.cloneNode(true)));
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
+    if (attachmentProject !== (project?.path ?? null)) attachment = undefined;
     controls();
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
       button.dataset.draft = `在本机的 "${project?.path ?? "C:\\papers"}" 整理文献目录`;
@@ -883,9 +921,12 @@
     try {
       const modelSelection = selectedModel ?? {provider:"local", model:null};
       const projectPath = history.state?.project?.path ?? null;
+      const attached = fromHistory ? null : attachment;
+      const workflowId = attached?.kind === "workflow" ? attached.id : undefined;
+      const specialistId = attached?.kind === "specialist" ? attached.id : undefined;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
       const reading = /^(?:论文精读|方法审读|论文对读|论文筛选)\s*[:：]/u.test(draft);
-      const research = reading || review || planPrefix.test(draft);
+      const research = Boolean(attached) || reading || review || planPrefix.test(draft);
       const projectChanged = request && request.projectPath !== projectPath;
       const modelChanged = request && !sameModel(request.modelSelection, modelSelection);
       let changedScope = (research && (projectChanged || modelChanged)) || (projectChanged && exportPrefix.test(draft));
@@ -895,8 +936,9 @@
         const receipts = await invoke("chat_history", {requestId:request.requestId});
         changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research");
       }
-      if (request?.question !== draft || request.maxIterations !== maxIterations || changedScope) {
-        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection};
+      if (request?.question !== draft || request.maxIterations !== maxIterations ||
+          request.workflowId !== workflowId || request.specialistId !== specialistId || changedScope) {
+        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId};
       }
       if (!fromHistory) draftRequest = request;
       if (sourceAction) sourceAction.request = request;
@@ -915,6 +957,7 @@
         if (turn.agent_run?.stop_reason !== "user_stopped") {
           question.value = "";
           reviewLimit.value = "";
+          attachment = undefined;
         }
       }
       document.dispatchEvent(new Event("kagent:history-updated"));

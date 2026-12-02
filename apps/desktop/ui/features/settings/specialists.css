@@ -1,0 +1,8 @@
+#specialists-list { display: grid; gap: 8px; }
+.specialist-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.specialist-card header, .specialists-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.specialist-card header { justify-content: space-between; }
+.specialist-card strong { overflow-wrap: anywhere; }
+.specialist-card p { margin: 4px 0 10px; color: var(--dim); overflow-wrap: anywhere; }
+#specialists-form textarea { width: 100%; resize: vertical; min-height: 6em; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+#specialists-status[data-error=true] { color: var(--amber); }

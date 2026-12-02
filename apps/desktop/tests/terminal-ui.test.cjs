@@ -2422,6 +2422,60 @@ async function checkSavedModelProfiles() {
   }
 }
 
+async function checkSpecialistSettings() {
+  const cards = () => [...document.querySelectorAll(".specialist-card")];
+  const button = (card, text) => [...card.querySelectorAll("button")].find(el => el.textContent === text);
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok,why) => { if (!ok) throw Error(why); };
+  const invoke = window.__TAURI__.core.invoke;
+  let profiles = [{id:"research-editor",name:"科研写作编辑",instructions:"保留原意",builtin:true}];
+  window.__TAURI__.core.invoke = (name,args) => {
+    if (name === "list_specialists") return Promise.resolve([...profiles]);
+    if (name === "save_specialist") {
+      const result = {id:args.previous?.id || "editor-id", name:args.name, instructions:args.instructions, builtin:false};
+      profiles = [...profiles.filter(p => p.id !== result.id),result];
+      return Promise.resolve(result);
+    }
+    if (name === "delete_specialist") {
+      profiles = profiles.filter(p => p.id !== args.previous.id);
+      return Promise.resolve(null);
+    }
+    return invoke(name,args);
+  };
+  try {
+    window.KagentNavigation.openWorkspace();
+    window.KagentSettings.open("specialists"); await tick();
+    await window.KagentModels.configure({provider:"deepseek", model:"deepseek-chat"});
+    button(cards()[0],"查看指令").click();
+    check(get("specialists-instructions").readOnly && get("specialists-save").hidden, "built-in instructions are read-only");
+    get("specialists-new").click();
+    get("specialists-name").value = "写作顾问";
+    get("specialists-instructions").value = "核对数字";
+    get("specialists-save").click(); await tick();
+    button(cards()[1],"编辑").click();
+    get("specialists-instructions").value = "核对数字和单位";
+    get("specialists-save").click(); await tick();
+    check(cards().length === 2 && cards()[1].textContent.includes("核对数字和单位"), "editing a specialist retains its ID");
+    button(cards()[1],"使用专家").click();
+    check(!get("workspace-settings").open && get("chat-assistant-chip").textContent.includes("写作顾问"), "attach the selected specialist");
+    get("chat-question").value = "审读结果段";
+    get("chat-question").dispatchEvent(new Event("input"));
+    get("chat-form").requestSubmit(); await tick();
+    const req = window.chatRequests.at(-1);
+    check(req?.specialistId === "editor-id" && req.question === "审读结果段" && !req.workflowId, "send one normal specialist consultation");
+    req.complete({user:req.question,answer:"专家咨询 · 写作顾问",action:"research",mode:"model",evidence:[]});
+    await tick();
+    window.KagentSettings.open("specialists"); await tick();
+    button(cards()[1],"删除").click();
+    button(cards()[1],"确认删除").click(); await tick();
+    check(cards().length === 1 && profiles.length === 1, "confirmed delete removes only the custom specialist");
+    await fetch("/report", {method:"POST",body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST",body:String(error.stack || error)});
+  }
+}
+
 async function exerciseChat() {
   const sel = selector => document.querySelector(selector);
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -3211,3 +3265,5 @@ test("minimum window keeps all grouped settings routes and search accessible", (
   runConsoleRegression("560,440", checkSettingsNavigation));
 test("model settings group saved profiles by endpoint and edit the selected profile", () =>
   runConsoleRegression("580,720", checkSavedModelProfiles));
+test("specialist editor creates a reusable expert and attaches it to one chat turn", () =>
+  runConsoleRegression("580,720", checkSpecialistSettings));

@@ -10,3 +10,4 @@ mod provenance;
 pub(crate) mod research_stop;
 pub(crate) mod service;
 pub(crate) mod settings;
+pub(crate) mod specialists;

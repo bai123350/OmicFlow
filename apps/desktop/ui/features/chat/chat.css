@@ -286,3 +286,5 @@ kbd { font: 11px/1.3 var(--mono); }
   #chat-jobs { margin-top: 5px; }
   #jobs-heading { padding-block: 3px; }
 }
+
+#chat-assistant-chip { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 12px; }
