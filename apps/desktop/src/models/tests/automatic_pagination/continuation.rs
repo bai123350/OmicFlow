@@ -4,6 +4,7 @@ mod crossref_quantity;
 mod findings_citations;
 mod fixed_page;
 mod index_comparison;
+mod live_melanoma;
 mod numbered_abstracts;
 mod publication_years;
 mod transport_retry;
@@ -75,14 +76,17 @@ impl Review {
         review
     }
 
-    fn model(&self, replies: Vec<&'static str>) -> thread::JoinHandle<Vec<Value>> {
+    fn model(
+        &self,
+        replies: Vec<impl AsRef<str> + Send + 'static>,
+    ) -> thread::JoinHandle<Vec<Value>> {
         let provider = self.provider.try_clone().unwrap();
         thread::spawn(move || {
             replies
                 .into_iter()
                 .map(|response| {
                     let (_, packet) = mock_exchange(&provider, "200 OK", |_, _| {
-                        reply(response, "stop").to_string()
+                        reply(response.as_ref(), "stop").to_string()
                     });
                     serde_json::from_str(packet["messages"][1]["content"].as_str().unwrap())
                         .unwrap()
@@ -124,6 +128,22 @@ impl Review {
         project: Option<&str>,
         receipt: Option<Receipt<'_>>,
     ) -> Result<ChatTurn, String> {
+        let endpoint = format!("http://{}/mcp", self.connector.local_addr().unwrap());
+        tokio::time::timeout(
+            Duration::from_secs(6),
+            FIXTURE_ENDPOINT.scope(endpoint, self.run_turn(question, id, project, receipt)),
+        )
+        .await
+        .expect("unexpected request to a model or MCP without a prepared response")
+    }
+
+    async fn run_turn(
+        &self,
+        question: &str,
+        id: &str,
+        project: Option<&str>,
+        receipt: Option<Receipt<'_>>,
+    ) -> Result<ChatTurn, String> {
         let store = ChatStore::new(self.directory.path().into());
         let console = LocalConsole::default();
         let agent = DesktopAgent {
@@ -140,26 +160,19 @@ impl Review {
                 project,
             },
         };
-        let endpoint = format!("http://{}/mcp", self.connector.local_addr().unwrap());
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            FIXTURE_ENDPOINT.scope(
-                endpoint,
-                Recorder::new(console.clone(), project.map(str::to_owned), |_| {}).run(async {
-                    match receipt {
-                        None => Box::pin(respond(&agent, question, Some(id))).await,
-                        Some(Receipt::Continue(source)) => {
-                            Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
-                        }
-                        Some(Receipt::Read(source)) => {
-                            Box::pin(agent.read_from_bibliography(question, Some(id), source)).await
-                        }
+        Recorder::new(console.clone(), project.map(str::to_owned), |_| {})
+            .run(async {
+                match receipt {
+                    None => Box::pin(respond(&agent, question, Some(id))).await,
+                    Some(Receipt::Continue(source)) => {
+                        Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
                     }
-                }),
-            ),
-        )
-        .await
-        .expect("unexpected request to a model or MCP without a prepared response")
+                    Some(Receipt::Read(source)) => {
+                        Box::pin(agent.read_from_bibliography(question, Some(id), source)).await
+                    }
+                }
+            })
+            .await
     }
 }
 
