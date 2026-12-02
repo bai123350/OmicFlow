@@ -637,6 +637,7 @@ async fn model_call<T: ModelOutput>(
 #[cfg(test)]
 mod tests {
     mod automatic_pagination;
+    mod live_public_review;
 
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
