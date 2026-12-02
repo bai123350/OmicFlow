@@ -2881,6 +2881,54 @@ async function exerciseChat() {
   checkWorkspace("empty conversation and no receipts");
 }
 
+async function checkSettingsNavigation() {
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    window.KagentSettings.open();
+    const rail = document.querySelector(".settings-rail");
+    const groups = [...rail.querySelectorAll("nav > [role=group]")];
+    const routes = [
+      ["应用偏好", "general", "appearance", "updates"],
+      ["科研任务", "agent", "literature", "memory", "reports"],
+      ["服务与扩展", "models", "servers", "mcp", "skills"],
+    ];
+    check(groups.length === routes.length && rail.querySelectorAll("[data-settings-tab]").length === 11,
+      "the settings rail groups all eleven routes");
+    for (const [i, group] of groups.entries()) {
+      const [title, ...expected] = routes[i];
+      const heading = document.getElementById(group.getAttribute("aria-labelledby"));
+      const buttons = [...group.querySelectorAll("[data-settings-tab]")];
+      check(group.contains(heading) && heading.textContent.trim() === title &&
+        buttons.map(b => b.dataset.settingsTab).join() === expected.join(), "settings group " + title);
+      for (const button of buttons) {
+        button.focus();
+        check(button.tagName === "BUTTON" && button.tabIndex === 0 && document.activeElement === button,
+          "keyboard focus reaches " + button.dataset.settingsTab);
+        const box = button.getBoundingClientRect();
+        check(button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+          "focused navigation item scrolls into view: " + button.dataset.settingsTab);
+        button.click();
+        const selected = document.querySelectorAll("[data-settings-section]:not([hidden])");
+        check(selected.length === 1 && selected[0].dataset.settingsSection === button.dataset.settingsTab &&
+          button.getAttribute("aria-current") === "page", "navigation opens " + button.dataset.settingsTab);
+      }
+    }
+    check(rail.scrollTop > 0, "the final group is reachable by scrolling the narrow settings rail");
+    const search = document.getElementById("settings-search");
+    search.focus();
+    search.value = "迭代";
+    search.dispatchEvent(new Event("input", {bubbles:true}));
+    search.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+    check(!document.querySelector('[data-settings-section="agent"]').hidden && !search.value,
+      "keyboard search opens the matching settings page across groups");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkExtensionStartup() {
   const kinds = ["mcp", "skills"];
   const count = kind => document.getElementById("sidebar-" + kind + "-count");
@@ -3043,3 +3091,5 @@ test("continue a literature search only from the latest receipt in the active pr
   runConsoleRegression("580,720", checkResearchContinuation));
 test("read a numbered abstract from its saved bibliography in the active project", () =>
   runConsoleRegression("580,720", checkAbstractReading));
+test("minimum window keeps all grouped settings routes and search accessible", () =>
+  runConsoleRegression("560,440", checkSettingsNavigation));

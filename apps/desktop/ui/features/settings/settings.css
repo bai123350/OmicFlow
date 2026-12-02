@@ -23,7 +23,9 @@
 }
 #settings-back { color: var(--dim); }
 #settings-back span, [data-settings-tab] span { flex: none; width: 18px; text-align: center; font: 18px/1 "Segoe UI Symbol", sans-serif; }
-.settings-rail nav { display: grid; gap: 3px; }
+.settings-rail nav { display: grid; gap: 14px; }
+.settings-rail nav [role="group"] { display: grid; gap: 2px; min-width: 0; }
+.settings-rail nav h3 { margin: 0 12px 2px; color: var(--dim); font-size: 12px; font-weight: 550; }
 #settings-search {
   width: 100%; min-width: 0; margin: 0 0 14px; padding: 7px 10px;
   border: 1px solid var(--line); background: var(--bg); border-radius: 7px;
@@ -124,6 +126,8 @@ html[data-terminal-size] .screen { font-size: var(--settings-terminal-size); }
   #workspace-settings[open] { grid-template-columns: 135px minmax(0, 1fr); }
   .settings-rail { padding: 16px 6px; }
   .settings-rail h2 { margin-top: 23px; }
+  .settings-rail nav { gap: 9px; }
+  .settings-rail nav h3 { margin-inline: 8px; }
   #settings-back, [data-settings-tab] { gap: 7px; padding-inline: 8px; }
   .settings-content { padding: 22px 15px; }
   .setting-row { flex-wrap: wrap; gap: 8px; }

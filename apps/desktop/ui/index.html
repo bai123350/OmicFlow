@@ -175,17 +175,26 @@
       <h2 id="settings-heading">设置</h2>
       <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置…" autocomplete="off" spellcheck="false">
       <nav aria-label="设置分类">
-        <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
-        <button type="button" data-settings-tab="agent"><span aria-hidden="true">↻</span>Agent 运行</button>
-        <button type="button" data-settings-tab="literature"><span aria-hidden="true">⌕</span>文献检索</button>
-        <button type="button" data-settings-tab="memory"><span aria-hidden="true">▥</span>项目记忆</button>
-        <button type="button" data-settings-tab="reports"><span aria-hidden="true">▧</span>报告与导出</button>
-        <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
-        <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
-        <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
-        <button type="button" data-settings-tab="mcp"><span aria-hidden="true">⊞</span>MCP</button>
-        <button type="button" data-settings-tab="skills"><span aria-hidden="true">▤</span>Skills</button>
-        <button type="button" data-settings-tab="updates"><span aria-hidden="true">↓</span>软件更新<small id="updates-indicator" hidden>有新版</small></button>
+        <div role="group" aria-labelledby="settings-app-group">
+          <h3 id="settings-app-group">应用偏好</h3>
+          <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
+          <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
+          <button type="button" data-settings-tab="updates"><span aria-hidden="true">↓</span>软件更新<small id="updates-indicator" hidden>有新版</small></button>
+        </div>
+        <div role="group" aria-labelledby="settings-research-group">
+          <h3 id="settings-research-group">科研任务</h3>
+          <button type="button" data-settings-tab="agent"><span aria-hidden="true">↻</span>Agent 运行</button>
+          <button type="button" data-settings-tab="literature"><span aria-hidden="true">⌕</span>文献检索</button>
+          <button type="button" data-settings-tab="memory"><span aria-hidden="true">▥</span>项目记忆</button>
+          <button type="button" data-settings-tab="reports"><span aria-hidden="true">▧</span>报告与导出</button>
+        </div>
+        <div role="group" aria-labelledby="settings-services-group">
+          <h3 id="settings-services-group">服务与扩展</h3>
+          <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
+          <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
+          <button type="button" data-settings-tab="mcp"><span aria-hidden="true">⊞</span>MCP</button>
+          <button type="button" data-settings-tab="skills"><span aria-hidden="true">▤</span>Skills</button>
+        </div>
       </nav>
     </aside>
     <div class="settings-content">
