@@ -1,8 +1,16 @@
 //! A user-configured WispStudy process with a fixed, library-scoped tool set.
 use super::mcp_stdio::Session;
-use crate::{models::CredentialSnapshot, projects::extensions::wisp_study_library};
+use crate::{
+    models::{catalog::ModelProvider, CredentialSnapshot},
+    projects::extensions::wisp_study_library,
+};
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
     process::Command,
@@ -14,6 +22,15 @@ mod tests;
 const MAX_RESULTS: usize = 5;
 const DEADLINE: Duration = Duration::from_secs(20);
 const INVALID_REPLY: &str = "WispStudy MCP 返回了无效响应。";
+
+fn study_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    // The read-only extension uses its own settings and needs no desktop model credentials.
+    for provider in ModelProvider::ALL {
+        command.env_remove(provider.key_env());
+    }
+    command
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Mount {
@@ -65,7 +82,7 @@ impl Mount {
         if CredentialSnapshot::read().contains_key(query) {
             return Err("请移除 WispStudy 检索词中的凭据。".into());
         }
-        let mut command = Command::new(&self.executable);
+        let mut command = study_command(&self.executable);
         command
             .args(["mcp", "--read-only"])
             .stdin(Stdio::piped())

@@ -3,6 +3,56 @@ use tokio::io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const LIBRARY: &str = "L-1200-0123456789abcdef";
 
+#[tokio::test]
+async fn extension_process_keeps_configuration_while_isolating_model_credentials() {
+    const STAGE: &str = "OMICFLOW_TEST_WISP_ENV_STAGE";
+    const SETTING: &str = "OMICFLOW_WISP_STUDY";
+    const FIXTURE: &str = "synthetic-wisp-setting";
+    const SYNTHETIC_KEY: &str = "synthetic-model-key";
+    const TEST: &str =
+        "research::wisp_study::tests::extension_process_keeps_configuration_while_isolating_model_credentials";
+
+    let executable = std::env::current_exe().unwrap();
+    let stage = std::env::var(STAGE);
+    let mut command = match stage.as_deref() {
+        Ok("extension") => {
+            assert!(std::env::var(SETTING).is_ok_and(|value| value == FIXTURE));
+            for provider in ModelProvider::ALL {
+                assert!(
+                    std::env::var_os(provider.key_env()).is_none(),
+                    "{} was inherited by the extension",
+                    provider.key_env()
+                );
+            }
+            return;
+        }
+        Ok("configured") => {
+            let mut command = study_command(&executable);
+            command.env(STAGE, "extension");
+            command
+        }
+        _ => {
+            let mut command = Command::new(&executable);
+            command.env(STAGE, "configured").env(SETTING, FIXTURE);
+            for provider in ModelProvider::ALL {
+                command.env(provider.key_env(), SYNTHETIC_KEY);
+            }
+            command
+        }
+    };
+    let output = command.args(["--exact", TEST]).output().await.unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && log.contains("1 passed"),
+        "WispStudy environment probe failed: {log}"
+    );
+    if stage.as_deref() == Ok("configured") {
+        for provider in ModelProvider::ALL {
+            assert!(std::env::var(provider.key_env()).is_ok_and(|value| value == SYNTHETIC_KEY));
+        }
+    }
+}
+
 fn startup(libraries: Value) -> Vec<(&'static str, Value, Value)> {
     vec![
         (
