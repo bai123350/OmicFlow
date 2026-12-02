@@ -144,6 +144,8 @@ struct LiteratureCursor {
 struct PaperSource {
     project: Option<String>,
     material: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pubmed_abstract_start: Option<usize>,
 }
 
 pub fn validate_question(question: &str) -> Result<&str, String> {
@@ -356,12 +358,28 @@ impl Conversation {
 
     /// Only the immediately preceding paper receipt supplies material for a follow-up.
     pub fn remember_paper_source(&mut self, project: Option<&str>, material: String) {
+        self.set_paper_source(project, material, None);
+    }
+
+    /// Called by the PubMed adapter after formatting its verified citation and abstract.
+    pub fn remember_pubmed_paper_source(&mut self, project: Option<&str>, material: String) {
+        let abstract_start = material.find("\n\n").map(|offset| offset + 2);
+        self.set_paper_source(project, material, abstract_start);
+    }
+
+    fn set_paper_source(
+        &mut self,
+        project: Option<&str>,
+        material: String,
+        pubmed_abstract_start: Option<usize>,
+    ) {
         if !material.trim().is_empty()
             && material.len() <= crate::agent::research::MAX_PAPER_MATERIAL_BYTES
         {
             self.paper_source = Some(PaperSource {
                 project: project.map(str::to_owned),
                 material,
+                pubmed_abstract_start,
             });
         }
     }
@@ -371,6 +389,13 @@ impl Conversation {
             .as_ref()
             .filter(|source| source.project.as_deref() == project)
             .map(|source| source.material.as_str())
+    }
+
+    pub fn pubmed_paper_source(&self, project: Option<&str>) -> Option<(&str, usize)> {
+        let material = self.paper_source(project)?;
+        let start = self.paper_source.as_ref()?.pubmed_abstract_start?;
+        (material.get(..start)?.ends_with("\n\n") && start < material.len())
+            .then_some((material, start))
     }
 
     fn last_literature_request(&self) -> Option<&str> {

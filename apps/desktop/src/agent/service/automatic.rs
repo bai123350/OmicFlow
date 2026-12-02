@@ -1270,7 +1270,7 @@ pub(super) async fn execute(
         chat.remember_literature_cursor(agent.console.project, id, checkpoint);
     }
     if let Some(paper) = paper {
-        chat.remember_paper_source(agent.console.project, paper);
+        chat.remember_pubmed_paper_source(agent.console.project, paper);
     }
     agent.store.save(revision, chat).await?;
     Ok(turn)

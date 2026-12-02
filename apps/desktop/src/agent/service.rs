@@ -252,8 +252,9 @@ impl AgentServices for DesktopAgent<'_> {
             .filter(|s| {
                 !scoped
                     && (s.command != research::PAPER_SCREENING_COMMAND
-                        || material
-                            .is_some_and(|input| papers::screening_available(question, input)))
+                        || material.is_some_and(|input| {
+                            papers::screening_available(question, input.text())
+                        }))
                     && preferences.enabled(s.name)
             })
             .collect();

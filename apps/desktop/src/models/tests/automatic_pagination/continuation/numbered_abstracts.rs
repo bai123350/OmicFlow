@@ -38,6 +38,40 @@ fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchTo
 }
 
 #[tokio::test]
+async fn direct_pubmed_receipt_keeps_its_quote_heavy_abstract_through_two_readings() {
+    let review = Review::first_page(10).await;
+    let opening = "目的：比较两组终点。";
+    let closing = "结论：主要终点相似。";
+    let original = format!("{opening}{}{closing}", "\\\"".repeat(4950));
+    let metadata = review.metadata("104", article("104", &original));
+    let read = review
+        .send("PubMed摘要：104", NEXT_TURN, None)
+        .await
+        .unwrap();
+    metadata.join().unwrap();
+    assert!(read.answer.contains(&original));
+    assert_no_calls(&review.provider);
+    for (question, id) in [("请解读这篇论文", LAST), ("请精读这篇论文", CONTINUE)] {
+        let model = review.model(vec![r#"{"answer":"研究报告了相似的主要终点。"}"#]);
+        let answer = review.send(question, id, None).await.unwrap();
+        assert_eq!(answer.answer, "研究报告了相似的主要终点。");
+        let requests = model.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let material = requests[0]["context"]["material"].as_str().unwrap();
+        assert!(material.contains("PMID 104") && material.contains(opening));
+        assert!(material.ends_with(closing));
+        assert_eq!(
+            material
+                .matches(crate::research::pubmed::ABSTRACT_GAP)
+                .count(),
+            1
+        );
+    }
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
 async fn long_numbered_abstract_survives_reopen_for_close_reading() {
     use kagent_core::agent::research::MAX_PAPER_MATERIAL_BYTES;
 

@@ -1,7 +1,7 @@
 use super::DesktopAgent;
 use crate::{
     agent::settings,
-    models::{self, catalog::ModelProvider, ModelSelection},
+    models::{self, catalog::ModelProvider, ModelSelection, PaperMaterial},
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, PAPER_SKILLS},
@@ -87,7 +87,15 @@ pub(super) async fn handle(
                 .iter()
                 .find(|s| s.command == command)
                 .ok_or("未找到对应的内置论文技能。")?;
-            read(agent, question, request_id, skill, material, None).await
+            read(
+                agent,
+                question,
+                request_id,
+                skill,
+                PaperMaterial::Supplied(material),
+                None,
+            )
+            .await
         }
         PaperCommand::PubMedSearch(query) => {
             let query = pubmed::Query::new(query);
@@ -158,13 +166,26 @@ pub(super) fn model_material<'a>(
     question: &'a str,
     chat: &'a Conversation,
     project: Option<&str>,
-) -> Option<&'a str> {
+) -> Option<PaperMaterial<'a>> {
     if let Some((_, body)) = research::pasted_paper_request(question) {
-        return has_excerpt(body).then_some(body);
+        return has_excerpt(body).then_some(PaperMaterial::Supplied(body));
     }
     research::refers_to_paper(question)
-        .then(|| chat.paper_source(project))
+        .then(|| remembered_paper(chat, project))
         .flatten()
+}
+
+fn remembered_paper<'a>(
+    chat: &'a Conversation,
+    project: Option<&str>,
+) -> Option<PaperMaterial<'a>> {
+    if let Some((material, abstract_start)) = chat.pubmed_paper_source(project) {
+        return Some(PaperMaterial::Pubmed {
+            material,
+            abstract_start,
+        });
+    }
+    chat.paper_source(project).map(PaperMaterial::Supplied)
 }
 
 pub(super) fn binding(
@@ -180,7 +201,7 @@ pub(super) async fn read(
     question: &str,
     request_id: Option<&str>,
     skill: &BuiltinSkill,
-    supplied: &str,
+    supplied: PaperMaterial<'_>,
     planned: Option<(i64, &ModelSelection)>,
 ) -> Result<ChatTurn, String> {
     if models::contains_provider_key(question) {
@@ -212,23 +233,24 @@ pub(super) async fn read(
             return Ok(prior);
         }
     }
-    let material = if supplied.is_empty()
+    let paper = if supplied.text().is_empty()
         && research::paper_command(question).is_none()
         && research::refers_to_paper(question)
     {
-        chat.paper_source(agent.console.project).unwrap_or("")
+        remembered_paper(&chat, agent.console.project).unwrap_or(supplied)
     } else {
         supplied
     };
-    if material.len() > research::MAX_PAPER_MATERIAL_BYTES {
+    if paper.text().len() > research::MAX_PAPER_MATERIAL_BYTES {
         return Err("论文材料单次最多 16 KiB，请分段粘贴与问题有关的原文。".into());
     }
-    let (criteria, material) = if skill.command == research::PAPER_SCREENING_COMMAND {
-        let (criteria, excerpt) = screening_input(material)?;
-        (Some(criteria), excerpt)
+    let (criteria, paper) = if skill.command == research::PAPER_SCREENING_COMMAND {
+        let (criteria, excerpt) = screening_input(paper.text())?;
+        (Some(criteria), PaperMaterial::Supplied(excerpt))
     } else {
-        (None, material)
+        (None, paper)
     };
+    let material = paper.text();
     if skill.command == "论文对读" && !has_two_excerpts(material) {
         return Err("请粘贴两篇论文的原文片段或摘要，中间用单独一行 --- 分隔。".into());
     }
@@ -259,7 +281,7 @@ pub(super) async fn read(
             &selected,
             skill.command,
             skill.instructions,
-            material,
+            paper,
             research::paper_command(question)
                 .is_none()
                 .then(|| research::paper_material(question).map_or(question, |(head, _)| head)),
@@ -268,6 +290,7 @@ pub(super) async fn read(
         .await
     };
     op.finish(answer.as_deref().map_err(String::as_str));
+    let from_pubmed = matches!(paper, PaperMaterial::Pubmed { .. });
     let material = material.to_owned();
     let turn = chat.record_paper_reading(
         id,
@@ -280,7 +303,11 @@ pub(super) async fn read(
             research_tool: None,
         },
     );
-    chat.remember_paper_source(agent.console.project, material);
+    if from_pubmed {
+        chat.remember_pubmed_paper_source(agent.console.project, material);
+    } else {
+        chat.remember_paper_source(agent.console.project, material);
+    }
     // Hold the in-flight request through the revision-checked write.
     agent.store.save(revision, chat).await?;
     Ok(turn)
@@ -362,8 +389,53 @@ async fn fetch_pubmed(
     let turn =
         chat.record_pubmed_result(receipt, question, result.text, result.source_urls, activity);
     if let Some(material) = result.followup_material {
-        chat.remember_paper_source(agent.console.project, material);
+        chat.remember_pubmed_paper_source(agent.console.project, material);
     }
     agent.store.save(revision, chat).await?;
     Ok(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_saved_pubmed_receipt_can_supply_a_trimmable_abstract() {
+        let material = "PubMed 文献摘要\n题名\nPMID 123\n\n摘要正文。";
+        let project = Some("论文项目");
+        let question = "这篇论文报告了什么？";
+        let mut chat = Conversation::default();
+        chat.remember_pubmed_paper_source(project, material.into());
+        let saved = serde_json::to_value(&chat).unwrap();
+        let restored: Conversation = serde_json::from_value(saved.clone()).unwrap();
+        assert!(matches!(
+            model_material(question, &restored, project),
+            Some(PaperMaterial::Pubmed { .. })
+        ));
+        assert!(model_material(question, &restored, Some("其他项目")).is_none());
+        assert!(matches!(
+            model_material(
+                &format!("这篇论文报告了什么：{material}"),
+                &restored,
+                project
+            ),
+            Some(PaperMaterial::Supplied(_))
+        ));
+
+        let mut old = saved;
+        old["paper_source"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pubmed_abstract_start");
+        let restored: Conversation = serde_json::from_value(old).unwrap();
+        assert!(matches!(
+            model_material(question, &restored, project),
+            Some(PaperMaterial::Supplied(_))
+        ));
+        chat.remember_paper_source(project, material.into());
+        assert!(matches!(
+            model_material(question, &chat, project),
+            Some(PaperMaterial::Supplied(_))
+        ));
+    }
 }

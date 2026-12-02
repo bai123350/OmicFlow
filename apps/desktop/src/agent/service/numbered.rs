@@ -148,7 +148,7 @@ pub(super) async fn try_read(
         }),
     );
     if let Some(material) = article.followup_material(Some(number)) {
-        chat.remember_paper_source(project, material);
+        chat.remember_pubmed_paper_source(project, material);
     }
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
