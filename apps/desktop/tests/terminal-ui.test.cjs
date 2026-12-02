@@ -229,7 +229,7 @@ function mockTransport(deferExtensionPreferences) {
         directoryNotices = window.discoveryNotices || [];
       }
       const options = modelOptions.filter(m => directoryFetched || m.provider === "local" || m.provider === selectedModel.provider);
-      const catalog = {selected:selectedModel, options, notices:directoryNotices, providers:providers.map(p => ({...p, has_key:p.has_key || savedKeys.has(p.id)}))};
+      const catalog = {selected:selectedModel, options, saved_profiles:[...window.addedModels], notices:directoryNotices, providers:providers.map(p => ({...p, has_key:p.has_key || savedKeys.has(p.id)}))};
       if (window.delaySettingsCatalog && !args.refresh) {
         window.delaySettingsCatalog = false;
         return new Promise(resolve => { window.resumeSettingsCatalog = () => resolve(catalog); });
@@ -252,6 +252,11 @@ function mockTransport(deferExtensionPreferences) {
       return Promise.resolve();
     }
     if (name === "chat_add_model") {
+      if (args.previous) {
+        const prior = window.addedModels.findIndex(profile => JSON.stringify(profile) === JSON.stringify(args.previous));
+        if (prior < 0) return Promise.reject("模型配置已变化");
+        window.addedModels.splice(prior, 1);
+      }
       selectedModel = {...args.selection};
       window.addedModels.push(selectedModel);
       modelOptions.push({...selectedModel, label:selectedModel.model});
@@ -2354,6 +2359,53 @@ async function checkModelSettings() {
   select("#chat-model-toggle").click();
 }
 
+async function checkSavedModelProfiles() {
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (value, message) => { if (!value) throw Error(message); };
+  const groups = () => [...get("settings-profiles").querySelectorAll(".profile-connection")];
+  const set = (id, value, event) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event(event, {bubbles:true}));
+  };
+  try {
+    window.KagentNavigation.openWorkspace();
+    window.KagentSettings.open("models");
+    await tick();
+    get("settings-refresh-models").click();
+    await tick();
+    check(!groups().length && get("settings-active-profile").textContent === "本地模式",
+      "discovery and local mode do not create saved profiles");
+    for (const [host, model] of [["a", "shared"], ["b", "shared"], ["a", "second"]]) {
+      get("settings-new-profile").click();
+      set("settings-provider", "custom", "change");
+      set("settings-endpoint", "https://" + host + ".example/v1", "input");
+      set("settings-model-id", model, "input");
+      get("settings-add-model").click();
+      await tick();
+    }
+    check(groups().length === 2 && groups()[0].querySelectorAll(".profile-model").length === 2,
+      "models share an API connection card only when their provider and endpoint match");
+    const other = groups()[1];
+    other.querySelector("button").click();
+    check(window.modelWrites.at(-1)?.selection.base_url === "https://b.example/v1", "select the named endpoint");
+    window.modelWrites.at(-1).save(); await tick();
+    check(get("settings-active-profile").textContent.includes("b.example") && groups()[1].querySelector("button").disabled,
+      "active identity distinguishes the same model at another address");
+    groups()[1].querySelector('button[aria-label^="编辑"]').click();
+    check(get("settings-endpoint").value === "https://b.example/v1" && get("settings-model-id").value === "shared",
+      "the edit form uses the exact selected saved profile");
+    set("settings-model-id", "updated", "input");
+    get("settings-add-model").click(); await tick();
+    check(groups().length === 2 && groups()[1].querySelector(".profile-model > span").textContent === "updated" &&
+      !groups()[1].textContent.includes("shared") && get("chat-model-name").textContent === "updated",
+      "editing replaces only the selected profile and changes the composer model");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function exerciseChat() {
   const sel = selector => document.querySelector(selector);
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -3093,3 +3145,5 @@ test("read a numbered abstract from its saved bibliography in the active project
   runConsoleRegression("580,720", checkAbstractReading));
 test("minimum window keeps all grouped settings routes and search accessible", () =>
   runConsoleRegression("560,440", checkSettingsNavigation));
+test("model settings group saved profiles by endpoint and edit the selected profile", () =>
+  runConsoleRegression("580,720", checkSavedModelProfiles));

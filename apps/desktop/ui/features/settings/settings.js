@@ -17,6 +17,7 @@
   const keyInput = get("settings-key");
   let currentTab = "general";
   let catalog;
+  let editingProfile = null;
   let catalogRequest = 0;
   let loadingProviders = false;
   let retryDiscovery = false;
@@ -78,6 +79,11 @@
     providerSelect.disabled = editingDisabled || !catalog?.providers?.length;
     get("settings-add-model").disabled = editingDisabled || !provider() || window.KagentModels.saving;
     get("settings-refresh-models").disabled = editingDisabled || window.KagentModels.saving;
+    const profilesDisabled = editingDisabled || !catalog || window.KagentModels.saving;
+    get("settings-new-profile").disabled = get("settings-cancel-edit").disabled = profilesDisabled;
+    for (const action of get("settings-profiles").querySelectorAll("button")) {
+      action.disabled = profilesDisabled || action.dataset.available === "false";
+    }
     modelInput.disabled = endpointInput.disabled = editingDisabled;
     keyInput.disabled = get("settings-save-key").disabled = editingDisabled || !keyStatus?.supported;
     get("settings-remove-key").disabled = editingDisabled || !keyStatus?.stored;
@@ -155,6 +161,86 @@
   }
   function stripTrailingSlash(url) { return url.replace(/\/+$/, ""); }
 
+  function sameProfile(a, b) {
+    return a?.provider === b?.provider && a?.model === b?.model && a?.base_url === b?.base_url;
+  }
+  function editProfile(profile, focus = true) {
+    editingProfile = profile;
+    const title = get("settings-profile-editor-title");
+    title.textContent = profile ? "编辑模型 · " + profile.model : "添加 API 接入";
+    get("settings-cancel-edit").hidden = !profile;
+    get("settings-add-model").textContent = profile ? "保存更改并使用" : "保存并使用模型";
+    keyInput.value = "";
+    feedback("");
+    if (profile) providerSelect.value = profile.provider;
+    const entry = provider();
+    modelInput.value = profile?.model || "";
+    endpointInput.value = profile?.base_url || entry?.base_url || "";
+    showProvider(true);
+    if (focus) {
+      title.scrollIntoView({block:"start"});
+      (profile ? modelInput : providerSelect).focus({preventScroll:true});
+    }
+  }
+  function renderProfiles() {
+    const list = get("settings-profiles");
+    list.replaceChildren();
+    const selected = catalog?.selected;
+    const connection = profile => catalog.providers.find(p => p.id === profile.provider);
+    get("settings-active-profile").textContent = selected
+      ? selected.provider === "local" ? "本地模式" :
+        [selected.model, connection(selected)?.label || selected.provider, selected.base_url || connection(selected)?.base_url].filter(Boolean).join(" · ")
+      : catalog ? "尚无可用模型" : "未取得模型配置";
+    if (!catalog) return;
+    const groups = new Map();
+    for (const profile of catalog.saved_profiles || []) {
+      const entry = connection(profile);
+      if (!entry) continue;
+      const address = profile.base_url || entry.base_url || "";
+      const key = JSON.stringify([profile.provider, address]);
+      let group = groups.get(key);
+      if (!group) {
+        group = document.createElement("article");
+        group.className = "profile-connection";
+        const heading = document.createElement("h4");
+        heading.textContent = entry.label;
+        const url = document.createElement("p");
+        url.className = "settings-path";
+        url.textContent = address;
+        group.append(heading, url);
+        list.append(group);
+        groups.set(key, group);
+      }
+      const row = document.createElement("div");
+      row.className = "profile-model";
+      const name = document.createElement("span");
+      name.textContent = profile.model;
+      const active = sameProfile(profile, selected);
+      const available = catalog.options.some(item => sameProfile(item, profile));
+      const use = document.createElement("button");
+      use.type = "button";
+      use.textContent = active ? "当前使用" : available ? "使用" : "暂不可用";
+      use.dataset.available = String(available && !active);
+      use.setAttribute("aria-label", use.textContent + " · " + profile.model);
+      use.addEventListener("click", () => saveSelection(profile, true));
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "编辑";
+      edit.setAttribute("aria-label", "编辑 · " + profile.model);
+      edit.addEventListener("click", () => editProfile(profile));
+      row.append(name, use, edit);
+      group.append(row);
+    }
+    if (!groups.size) {
+      const empty = document.createElement("p");
+      empty.className = "setting-note";
+      empty.textContent = "尚未保存模型配置。";
+      list.append(empty);
+    }
+  }
+  get("settings-new-profile").addEventListener("click", () => editProfile(null));
+  get("settings-cancel-edit").addEventListener("click", () => editProfile(null));
+
   async function loadProviders(preserveInput = false, refresh = false) {
     const request = ++catalogRequest;
     const previous = providerSelect.value;
@@ -169,9 +255,11 @@
       if (request !== catalogRequest) return;
       if (!result.providers?.length) throw Error("服务商列表为空。");
       catalog = result;
+      renderProfiles();
       providerSelect.replaceChildren(...catalog.providers.map(entry => new Option(entry.label, entry.id)));
       const preferred = [previous, catalog.selected?.provider, "openai"].find(id => catalog.providers.some(p => p.id === id));
       if (preferred) providerSelect.value = preferred;
+      if (!preserveInput && editingProfile) editProfile(null, false);
       showProvider(preserveInput && previous === providerSelect.value);
       if (refresh) {
         const count = catalog.options.filter(option => option.model).length;
@@ -182,6 +270,7 @@
       if (request !== catalogRequest) return;
       if (!preserveInput) {
         catalog = null;
+        renderProfiles();
         providerSelect.replaceChildren();
         get("settings-provider-details").hidden = true;
       }
@@ -240,11 +329,18 @@
     if (busy || loadingProviders || !entry || window.KagentModels.saving) return;
     const selection = {provider:entry.id, model:modelInput.value.trim()};
     if (entry.custom_endpoint) selection.base_url = endpointInput.value.trim();
+    await saveSelection(selection, false);
+  });
+  async function saveSelection(selection, existing) {
+    if (busy || loadingProviders || window.KagentModels.saving) return;
     busy = true;
     updateControls();
     try {
-      const active = await window.KagentModels.configure(selection);
+      const active = existing
+        ? await window.KagentModels.select(selection)
+        : await window.KagentModels.configure(selection, editingProfile);
       if (dialog.open && currentTab === "models") {
+        if (!existing && editingProfile) editProfile(null, false);
         await loadProviders(true);
         feedback(`新提交的任务将使用 ${active.model}。`);
       }
@@ -254,7 +350,7 @@
       busy = false;
       updateControls();
     }
-  });
+  }
 
   function displayTab(tab) {
     for (const item of tabButtons) {

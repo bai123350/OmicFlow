@@ -97,6 +97,17 @@
 #workspace-settings .settings-primary:hover:enabled { background: #d6c5f2; }
 #workspace-settings .settings-primary:disabled { opacity: .55; }
 #settings-url-field { display: grid; gap: 8px; margin-top: 18px; }
+.profile-toolbar, .profile-model { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.profile-toolbar { margin: 24px 0 10px; }
+.settings-content .profile-toolbar h3 { margin: 0; }
+#settings-profiles { display: grid; gap: 8px; }
+.profile-connection { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.profile-connection h4 { margin: 0; font-weight: 600; }
+.profile-connection .settings-path, #settings-active-profile { overflow-wrap: anywhere; }
+.profile-connection .settings-path { margin: 3px 0 8px; color: var(--dim); font-size: 12px; }
+.profile-model { border-top: 1px solid var(--line); padding-top: 8px; }
+.profile-model + .profile-model { margin-top: 8px; }
+.profile-model > span { flex: 1 1 12em; overflow-wrap: anywhere; }
 #settings-model-feedback, #settings-catalog-error, #settings-preference-error { margin-block: 12px; overflow-wrap: anywhere; }
 .settings-content [role="alert"], #settings-model-feedback[data-error="true"] { color: var(--amber); }
 #settings-model-feedback { color: var(--cyan); }

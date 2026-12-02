@@ -721,7 +721,7 @@
     window.KagentSettings.open("models");
   });
   modelRefresh.addEventListener("click", () => loadModelCatalog(true));
-  async function persistModel(command, selection) {
+  async function persistModel(command, selection, previous) {
     if (savingModel) throw Error("模型选择正在保存。");
     savingModel = true;
     selectionVersion++;
@@ -731,7 +731,7 @@
     controls();
     renderModelSelection();
     try {
-      selectedModel = await invoke(command, {selection});
+      selectedModel = await invoke(command, previous ? {selection, previous} : {selection});
       selectionVersion++;
       return selectedModel;
     } finally {
@@ -761,9 +761,10 @@
   window.KagentModels = {
     get saving() { return savingModel; },
     get options() { return modelOptions; },
-    async configure(selection) {
+    select(selection) { return persistModel("chat_set_model", selection); },
+    async configure(selection, original) {
       const previous = selectedModel;
-      const saved = await persistModel("chat_add_model", selection);
+      const saved = await persistModel("chat_add_model", selection, original);
       if (["custom", "ollama"].includes(saved.provider) &&
         (saved.provider !== previous?.provider || saved.base_url !== previous?.base_url)) discoveredModels = false;
       loadModelCatalog(false);

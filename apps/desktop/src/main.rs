@@ -163,10 +163,14 @@ async fn chat_set_model(
 #[tauri::command]
 async fn chat_add_model(
     selection: ModelSelection,
+    previous: Option<ModelSelection>,
     picker: State<'_, ModelPicker>,
     store: State<'_, ChatStore>,
 ) -> Result<ModelSelection, String> {
-    picker.add(&store, selection).await
+    match previous {
+        Some(original) => picker.configure(&store, selection, Some(original)).await,
+        None => picker.add(&store, selection).await,
+    }
 }
 
 #[tauri::command]

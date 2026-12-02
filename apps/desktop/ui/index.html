@@ -303,13 +303,16 @@
         <button type="button" id="report-retry" hidden>重新读取</button>
         <button type="button" id="report-reset">恢复默认导出设置</button>
       </section>
-      <section data-settings-section="models" data-search-terms="OpenAI Anthropic Claude Gemini DeepSeek 通义千问 Qwen Kimi 智谱 GLM OpenRouter Ollama 自定义兼容接口" aria-labelledby="models-title" hidden>
+      <section data-settings-section="models" data-search-terms="模型配置 API 接入 已保存 模型目录 当前模型 OpenAI Anthropic Claude Gemini DeepSeek 通义千问 Qwen Kimi 智谱 GLM OpenRouter Ollama 自定义兼容接口" aria-labelledby="models-title" hidden>
         <h2 id="models-title">模型与服务</h2>
         <p class="section-intro">保存的模型从下一次提交起生效。进行中的调研继续使用提交时选定的模型。</p>
-        <div class="setting-row"><div><strong>模型目录</strong><p>查询已配置服务的模型，并同步到对话框。</p></div>
+        <div class="setting-row"><div><strong>当前模型</strong><p id="settings-active-profile" role="status">正在读取…</p></div>
           <button id="settings-refresh-models" type="button">刷新模型目录</button></div>
         <p id="settings-discovery-status" role="status" hidden></p>
-        <h3>服务配置</h3>
+        <div class="profile-toolbar"><h3>已保存的模型配置</h3><button id="settings-new-profile" type="button" disabled>添加模型</button></div>
+        <div id="settings-profiles" aria-label="已保存的模型配置"></div>
+        <div class="profile-toolbar"><h3 id="settings-profile-editor-title">添加 API 接入</h3>
+          <button id="settings-cancel-edit" type="button" hidden>取消编辑</button></div>
         <label class="setting-row" for="settings-provider"><strong>服务商</strong><select id="settings-provider" disabled></select></label>
         <p id="settings-catalog-error" role="alert" hidden></p>
         <button id="settings-retry" type="button" hidden>重新读取</button>

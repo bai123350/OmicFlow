@@ -15,6 +15,7 @@ pub struct ModelPicker {
 #[derive(Serialize)]
 pub struct ModelMenu {
     pub selected: Option<ModelSelection>,
+    pub saved_profiles: Vec<ModelSelection>,
     pub providers: Vec<ProviderView>,
     #[serde(flatten)]
     pub catalog: ModelCatalog,
@@ -73,12 +74,26 @@ impl ChatStore {
         &self,
         selection: ModelSelection,
         add_to_catalog: bool,
+        previous: Option<ModelSelection>,
     ) -> Result<ModelSelection, String> {
         self.run(move |mut conn| {
             let value = serde_json::to_string(&selection).map_err(|e| e.to_string())?;
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             if add_to_catalog {
                 tx.execute_batch(ADDED_MODELS).map_err(|e| e.to_string())?;
+                if let Some(previous) = previous {
+                    let original = serde_json::to_string(&previous).map_err(|e| e.to_string())?;
+                    if tx
+                        .execute(
+                            "DELETE FROM desktop_model_catalog WHERE selection=?1",
+                            [&original],
+                        )
+                        .map_err(|e| e.to_string())?
+                        == 0
+                    {
+                        return Err("原模型配置已变化，请重新打开模型设置。".into());
+                    }
+                }
                 tx.execute(
                     "INSERT OR IGNORE INTO desktop_model_catalog(selection) VALUES(?1)",
                     [&value],
@@ -149,9 +164,10 @@ impl ModelPicker {
         catalog
             .options
             .retain(|item| keys.for_selection(&item.selection).is_ok());
-        for saved in store.added_models().await? {
-            if keys.for_selection(&saved).is_ok() {
-                include_model(&mut catalog, &saved);
+        let saved_profiles = store.added_models().await?;
+        for saved in &saved_profiles {
+            if keys.for_selection(saved).is_ok() {
+                include_model(&mut catalog, saved);
             }
         }
         let current = store.model_for_turn(None).await.and_then(|selection| {
@@ -173,6 +189,7 @@ impl ModelPicker {
         Ok(ModelMenu {
             providers: keys.providers(selected.as_ref()),
             selected,
+            saved_profiles,
             catalog,
         })
     }
@@ -183,7 +200,7 @@ impl ModelPicker {
         selection: ModelSelection,
     ) -> Result<ModelSelection, String> {
         self.require_known(store, &selection).await?;
-        store.save_model(selection, false).await
+        store.save_model(selection, false, None).await
     }
 
     pub(crate) async fn require_known(
@@ -211,7 +228,16 @@ impl ModelPicker {
     pub async fn add(
         &self,
         store: &ChatStore,
+        selection: ModelSelection,
+    ) -> Result<ModelSelection, String> {
+        self.configure(store, selection, None).await
+    }
+
+    pub async fn configure(
+        &self,
+        store: &ChatStore,
         mut selection: ModelSelection,
+        previous: Option<ModelSelection>,
     ) -> Result<ModelSelection, String> {
         if selection.provider == ModelProvider::Local {
             return Err("请为模型选择一个服务商。".into());
@@ -226,7 +252,7 @@ impl ModelPicker {
                     .to_string(),
             );
         }
-        store.save_model(selection, true).await
+        store.save_model(selection, true, previous).await
     }
 }
 
@@ -269,7 +295,8 @@ mod tests {
         let reopened = ChatStore::new(dir.path().into());
         let picker = ModelPicker::default();
         let menu = picker.menu(&reopened, false).await.unwrap();
-        assert_eq!(menu.selected, Some(second));
+        assert_eq!(menu.selected, Some(second.clone()));
+        assert_eq!(menu.saved_profiles, [first.clone(), second.clone()]);
         assert_eq!(
             menu.catalog
                 .options
@@ -283,6 +310,21 @@ mod tests {
             picker.select(&reopened, first.clone()).await.unwrap(),
             first
         );
+        let updated = picker
+            .configure(
+                &reopened,
+                at("https://gamma.example/v1"),
+                Some(first.clone()),
+            )
+            .await
+            .unwrap();
+        assert!(picker
+            .configure(&reopened, first.clone(), Some(first))
+            .await
+            .is_err());
+        let menu = picker.menu(&reopened, false).await.unwrap();
+        assert_eq!(menu.selected, Some(updated.clone()));
+        assert_eq!(menu.saved_profiles, [second, updated]);
     }
 
     #[tokio::test]
@@ -354,7 +396,7 @@ mod tests {
     async fn stale_composer_never_sends_to_a_different_model_and_local_tools_still_work() {
         let dir = tempfile::tempdir().unwrap();
         let store = ChatStore::new(dir.path().into());
-        store.save_model(cloud(), false).await.unwrap();
+        store.save_model(cloud(), false, None).await.unwrap();
         let local = ModelSelection::local();
         let fleet = FleetMonitor::new();
         let routes = Dispatcher::default();
@@ -379,7 +421,7 @@ mod tests {
         assert!(store.load().await.unwrap().1.history().is_empty());
         let turn = respond(&agent, "有哪些服务器？", None).await.unwrap();
         assert_eq!(turn.mode, "local");
-        store.save_model(local.clone(), false).await.unwrap();
+        store.save_model(local.clone(), false, None).await.unwrap();
         assert_eq!(
             respond(&agent, "解释一下负载均值的原理", None)
                 .await
