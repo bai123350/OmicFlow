@@ -172,41 +172,43 @@
   </dialog>
   <dialog id="workspace-settings" aria-labelledby="settings-heading">
     <aside class="settings-rail">
-      <button id="settings-back" type="button"><span aria-hidden="true">←</span> 返回</button>
+      <button id="settings-back" type="button">‹　返回应用</button>
       <h2 id="settings-heading">设置</h2>
       <input type="search" id="settings-search" aria-label="搜索设置" placeholder="搜索设置…" autocomplete="off" spellcheck="false">
       <nav aria-label="设置分类">
         <div role="group" aria-labelledby="settings-app-group">
-          <h3 id="settings-app-group">应用偏好</h3>
-          <button type="button" data-settings-tab="general"><span aria-hidden="true">☷</span>常规</button>
-          <button type="button" data-settings-tab="appearance"><span aria-hidden="true">◐</span>外观</button>
-          <button type="button" data-settings-tab="updates"><span aria-hidden="true">↓</span>软件更新<small id="updates-indicator" hidden>有新版</small></button>
+          <h3 id="settings-app-group">基础偏好</h3>
+          <button type="button" data-settings-tab="general" data-aliases="General workspace">常规</button>
+          <button type="button" data-settings-tab="agent" data-aliases="Session Agent 运行">会话</button>
+          <button type="button" data-settings-tab="appearance" data-aliases="Appearance font theme">外观</button>
         </div>
         <div role="group" aria-labelledby="settings-research-group">
-          <h3 id="settings-research-group">科研任务</h3>
-          <button type="button" data-settings-tab="agent"><span aria-hidden="true">↻</span>Agent 运行</button>
-          <button type="button" data-settings-tab="literature"><span aria-hidden="true">⌕</span>文献检索</button>
-          <button type="button" data-settings-tab="memory"><span aria-hidden="true">▥</span>项目记忆</button>
-          <button type="button" data-settings-tab="reports"><span aria-hidden="true">▧</span>报告与导出</button>
+          <h3 id="settings-research-group">AI 配置</h3>
+          <button type="button" data-settings-tab="models" data-aliases="Models API Key 服务商">模型</button>
+          <button type="button" data-settings-tab="literature" data-aliases="Literature search">文献检索</button>
+          <button type="button" data-settings-tab="memory" data-aliases="Memory 项目">记忆</button>
         </div>
         <div role="group" aria-labelledby="settings-services-group">
-          <h3 id="settings-services-group">服务与扩展</h3>
-          <button type="button" data-settings-tab="models"><span aria-hidden="true">◇</span>模型与服务</button>
-          <button type="button" data-settings-tab="servers"><span aria-hidden="true">▤</span>服务器</button>
-          <button type="button" data-settings-tab="mcp"><span aria-hidden="true">⊞</span>MCP</button>
-          <button type="button" data-settings-tab="skills"><span aria-hidden="true">▤</span>Skills</button>
+          <h3 id="settings-services-group">工具与连接</h3>
+          <button type="button" data-settings-tab="skills" data-aliases="Skills">技能</button>
+          <button type="button" data-settings-tab="mcp" data-aliases="Connections MCP">连接</button>
+        </div>
+        <div role="group" aria-labelledby="settings-system-group">
+          <h3 id="settings-system-group">系统与资源</h3>
+          <button type="button" data-settings-tab="servers" data-aliases="Environments SSH 服务器">环境</button>
+          <button type="button" data-settings-tab="reports" data-aliases="Reports export">报告与导出</button>
+          <button type="button" data-settings-tab="updates" data-aliases="Updates">软件更新<small id="updates-indicator" hidden>有新版</small></button>
         </div>
       </nav>
-    </aside>
-    <div class="settings-content">
-      <section id="settings-search-page" aria-labelledby="settings-results-title" hidden>
-        <h2 id="settings-results-title">搜索设置</h2>
-        <p id="settings-search-count" class="section-intro" role="status"></p>
+      <section id="settings-search-page" aria-label="匹配的设置" hidden>
+        <p id="settings-search-count" role="status"></p>
         <div id="settings-search-results"></div>
       </section>
+    </aside>
+    <div class="settings-content">
       <section data-settings-section="general" aria-labelledby="general-title">
         <h2 id="general-title">常规</h2>
-        <h3>科研对话</h3>
+        <div class="settings-card-grid"><div class="settings-card"><h3>工作区与交互</h3>
         <div class="setting-row">
           <div><label for="settings-send-key">发送消息</label><p>选择对话框的发送快捷键。</p></div>
           <select id="settings-send-key"><option value="enter">Enter 发送</option><option value="ctrl-enter">Ctrl + Enter 发送</option></select>
@@ -215,12 +217,14 @@
           <div><strong>当前模型</strong><p id="settings-current-model"></p></div>
           <button type="button" id="library-model">选择模型</button>
         </div>
-        <h3>工作目录</h3>
+        </div><div class="settings-card"><h3>项目工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
+        </div></div>
       </section>
       <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
-        <h2 id="agent-title">Agent 运行</h2>
-        <p class="section-intro">新提交的文献调研和科研计划使用此处的预算。发送时可以单独调整本次轮数。</p>
+        <h2 id="agent-title">会话</h2>
+        <h3>Agent 运行预算</h3>
+        <p class="setting-note">新提交的文献调研和科研计划使用此处的预算。发送时可以单独调整本次轮数。</p>
         <div class="setting-row">
           <div><label for="agent-scope">设置范围</label><p id="agent-scope-status" class="settings-path" role="status"></p></div>
           <select id="agent-scope" aria-describedby="agent-scope-status">
@@ -345,19 +349,18 @@
       </section>
       <section data-settings-section="appearance" aria-labelledby="appearance-title" hidden>
         <h2 id="appearance-title">外观</h2>
-        <h3>界面</h3>
+        <div class="settings-card-grid"><div class="settings-card"><h3>主题与字号</h3>
         <div class="setting-row">
           <label for="settings-theme">颜色主题</label>
-          <select id="settings-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="system">跟随系统</option></select>
+          <select id="settings-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="system" selected>跟随系统</option></select>
         </div>
-        <h3>文字大小</h3>
         <div class="setting-row"><div><label for="settings-chat-size">对话字号</label><p>用于消息正文和输入框。</p></div>
           <select id="settings-chat-size"><option value="14">14 px</option><option value="15" selected>15 px</option><option value="17">17 px</option><option value="19">19 px</option></select>
         </div>
         <div class="setting-row"><div><label for="settings-terminal-size">终端字号</label><p>用于本机 PowerShell 和远端 tmux 输出。</p></div>
           <select id="settings-terminal-size"><option value="auto">自动</option><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option></select>
         </div>
-        <div class="settings-preview" aria-label="字号预览"><p>科研对话预览</p><code>$ tmux list-sessions</code></div>
+        </div><div class="settings-card settings-preview" aria-label="字号预览"><h3>实时预览</h3><p>本次检索已完成，文献来源随会话保存。</p><code>$ tmux list-sessions</code></div></div>
       </section>
       <section data-settings-section="servers" data-search-terms="服务器 SSH tmux 添加服务器 本机 Windows 计算节点 PowerShell OpenSSH 环境 工具路径" aria-labelledby="servers-title" hidden>
         <h2 id="servers-title">环境</h2>

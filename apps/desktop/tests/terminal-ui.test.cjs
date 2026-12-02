@@ -2958,18 +2958,21 @@ async function checkSettingsNavigation() {
     const rail = document.querySelector(".settings-rail");
     const groups = [...rail.querySelectorAll("nav > [role=group]")];
     const routes = [
-      ["应用偏好", "general", "appearance", "updates"],
-      ["科研任务", "agent", "literature", "memory", "reports"],
-      ["服务与扩展", "models", "servers", "mcp", "skills"],
+      ["基础偏好", "general", "agent", "appearance"],
+      ["AI 配置", "models", "literature", "memory"],
+      ["工具与连接", "skills", "mcp"],
+      ["系统与资源", "servers", "reports", "updates"],
     ];
-    check(groups.length === routes.length && rail.querySelectorAll("[data-settings-tab]").length === 11,
-      "the settings rail groups all eleven routes");
+    const pages = [...document.querySelectorAll("[data-settings-section]")].map(page => page.dataset.settingsSection);
+    const tabs = [...rail.querySelectorAll("[data-settings-tab]")].map(button => button.dataset.settingsTab);
+    check(groups.length === routes.length && new Set(tabs).size === tabs.length &&
+      tabs.sort().join() === pages.sort().join(), "every settings page has one navigation entry");
     for (const [i, group] of groups.entries()) {
       const [title, ...expected] = routes[i];
       const heading = document.getElementById(group.getAttribute("aria-labelledby"));
       const buttons = [...group.querySelectorAll("[data-settings-tab]")];
       check(group.contains(heading) && heading.textContent.trim() === title &&
-        buttons.map(b => b.dataset.settingsTab).join() === expected.join(), "settings group " + title);
+        expected.every(id => buttons.some(button => button.dataset.settingsTab === id)), "settings group " + title);
       for (const button of buttons) {
         button.focus();
         check(button.tagName === "BUTTON" && button.tabIndex === 0 && document.activeElement === button,
@@ -2986,6 +2989,10 @@ async function checkSettingsNavigation() {
     check(rail.scrollTop > 0, "the final group is reachable by scrolling the narrow settings rail");
     const search = document.getElementById("settings-search");
     search.focus();
+    search.value = "font";
+    search.dispatchEvent(new Event("input", {bubbles:true}));
+    check(rail.querySelector('[data-result-tab="appearance"]') && !document.querySelector('[data-settings-section="updates"]').hidden,
+      "sidebar search recognizes English aliases and keeps the current form on screen");
     search.value = "迭代";
     search.dispatchEvent(new Event("input", {bubbles:true}));
     search.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));

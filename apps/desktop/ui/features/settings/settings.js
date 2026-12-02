@@ -9,6 +9,7 @@
   const content = dialog.querySelector(".settings-content");
   const search = get("settings-search");
   const resultsPage = get("settings-search-page");
+  const categories = dialog.querySelector(".settings-rail nav");
   const sections = [...dialog.querySelectorAll("[data-settings-section]")];
   const root = document.documentElement;
   const providerSelect = get("settings-provider");
@@ -368,6 +369,7 @@
     currentTab = tab;
     search.value = "";
     resultsPage.hidden = true;
+    categories.hidden = false;
     displayTab(tab);
     document.dispatchEvent(new CustomEvent("kagent:settings-tab", {detail:tab}));
     if (tab === "models") loadProviders();
@@ -412,7 +414,10 @@
     const tab = section.dataset.settingsSection;
     const heading = section.querySelector("h2");
     const category = heading.textContent;
-    searchIndex.push({tab, category, title:category, target:heading, text:section.dataset.searchTerms || ""});
+    const route = tabButtons.find(button => button.dataset.settingsTab === tab);
+    const group = route?.closest('[role="group"]')?.querySelector("h3")?.textContent || "";
+    searchIndex.push({tab, category, title:category, target:heading,
+      text:[section.dataset.searchTerms, route?.textContent, route?.dataset.aliases, group].join(" ")});
     for (const label of section.querySelectorAll("label[for]")) {
       const control = get(label.htmlFor);
       if (!control) continue;
@@ -427,12 +432,11 @@
   }
   function renderSearch() {
     const query = search.value.trim().toLocaleLowerCase();
+    categories.hidden = Boolean(query);
     if (!query) {
       resultsPage.hidden = true;
-      displayTab(currentTab);
       return;
     }
-    displayTab(null);
     resultsPage.hidden = false;
     const results = get("settings-search-results");
     results.replaceChildren();
