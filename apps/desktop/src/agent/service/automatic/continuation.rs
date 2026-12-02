@@ -93,6 +93,30 @@ pub(super) fn request_binding(
 }
 
 impl Origin {
+    fn matches_topic(&self, topic: &str) -> bool {
+        if self.query.eq_ignore_ascii_case(topic) {
+            return true;
+        }
+        if !self.publication_years.is_restricted() || self.query.is_empty() {
+            return false;
+        }
+        let topic = topic.to_ascii_lowercase();
+        let query = self.query.to_ascii_lowercase();
+        let Some((before, after)) = topic.split_once(query.as_str()) else {
+            return false;
+        };
+        let before = before.trim_end();
+        let before = before.strip_suffix("关于").unwrap_or(before);
+        let after = after.trim_start();
+        let after = LITERATURE_SUFFIXES
+            .iter()
+            .find_map(|suffix| after.strip_prefix(suffix))
+            .unwrap_or(after);
+        let requested_on = self.resolved_on.unwrap_or_else(local_today);
+        PublicationYears::from_date_clauses_on([before, after], requested_on)
+            .is_some_and(|years| years.date_bounds() == self.publication_years.date_bounds())
+    }
+
     pub(super) fn from_call(
         call: &Call<'_>,
         question: &str,
@@ -212,6 +236,17 @@ pub(super) enum Followup<'a> {
     Additional(usize),
 }
 
+const LITERATURE_SUFFIXES: &[&str] = &[
+    "相关的文献",
+    "相关的论文",
+    "相关文献",
+    "相关论文",
+    "的文献",
+    "的论文",
+    "文献",
+    "论文",
+];
+
 fn request_text(input: &str) -> &str {
     let s = input
         .trim()
@@ -273,20 +308,11 @@ pub(super) fn command(input: &str) -> Option<Followup<'_>> {
         .find_map(|verb| s.strip_prefix(verb))?
         .trim();
     let topic = topic.strip_prefix("关于").unwrap_or(topic).trim();
-    let topic = [
-        "相关的文献",
-        "相关的论文",
-        "相关文献",
-        "相关论文",
-        "的文献",
-        "的论文",
-        "文献",
-        "论文",
-    ]
-    .iter()
-    .find_map(|suffix| topic.strip_suffix(suffix))
-    .unwrap_or(topic)
-    .trim();
+    let topic = LITERATURE_SUFFIXES
+        .iter()
+        .find_map(|suffix| topic.strip_suffix(suffix))
+        .unwrap_or(topic)
+        .trim();
     (!topic.is_empty()).then_some(Followup::Topic(topic))
 }
 
@@ -364,8 +390,8 @@ pub(in crate::agent::service) async fn try_continue(
     if let Followup::Topic(topic) = followup {
         if !duplicate
             && !payload
-                .and_then(|p| p.pointer("/origin/query")?.as_str())
-                .is_some_and(|query| query.eq_ignore_ascii_case(topic))
+                .and_then(|p| Origin::deserialize(p.get("origin")?).ok())
+                .is_some_and(|origin| origin.matches_topic(topic))
         {
             return Ok(None);
         }
@@ -488,6 +514,40 @@ pub(in crate::agent::service) async fn try_continue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dated_named_continuations_match_only_the_original_subject_and_scope() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let question = "查找2024年至2025年发表的黑色素瘤文献";
+        let origin = Origin {
+            question: question.into(),
+            source: "pubmed".into(),
+            query: "黑色素瘤".into(),
+            publication_years: PublicationYears::from_question_on(question, today).unwrap(),
+            resolved_on: None,
+            skill: None,
+            survey: false,
+        };
+        for topic in [
+            "黑色素瘤",
+            "2024年至2025年的黑色素瘤",
+            "黑色素瘤的文献，2024 至 2025 年",
+            "2024年起的黑色素瘤，截至2025年",
+        ] {
+            assert!(origin.matches_topic(topic), "{topic}");
+        }
+        for topic in [
+            "2023年至2025年的黑色素瘤",
+            "2024年至2025年的黑色素瘤免疫治疗",
+            "黑色素瘤的文献，2024年至2025年，仅查综述",
+            "2024年至2025年之前的黑色素瘤",
+            "对比2024年至2025年的黑色素瘤",
+            "2024年至2025年发表的5篇黑色素瘤",
+        ] {
+            assert!(!origin.matches_topic(topic), "{topic}");
+        }
+    }
+
     #[test]
     fn continuation_quantities_only_apply_when_the_topic_is_implicit() {
         let origin = Origin {

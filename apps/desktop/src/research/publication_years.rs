@@ -107,11 +107,7 @@ impl PublicationYears {
             let token = &text[start..end];
             let before = &text[..start];
             let after = &text[end..];
-            (1000..=9999).contains(&value)
-                && token.chars().count() == 4
-                && token
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
+            is_year(token, value)
                 && !before.ends_with(|c: char| c.is_ascii_alphanumeric())
                 && !after.starts_with(|c: char| c.is_ascii_alphabetic())
                 && !inside_quote(before)
@@ -121,7 +117,7 @@ impl PublicationYears {
             if inside_quote(&text[..start]) {
                 continue;
             }
-            if let Some(period) = relative_period(&text[..start], &text[end..]) {
+            if let Some((period, _)) = relative_period(&text[..start], &text[end..]) {
                 let first = period.starting_on(today, count)?;
                 scope.from_date = scope.from_date.max(Some(first));
                 scope.to_date = Some(today);
@@ -131,15 +127,8 @@ impl PublicationYears {
         while let Some((start, end, year)) = tokens.next() {
             let before = text[..start].trim_end();
             if let Some(&(next_start, next_end, last)) = tokens.peek() {
-                let between = without_year_unit(&text[end..next_start]).trim_end();
                 let after = text[next_end..].trim_start();
-                let english_frame = ends_with_word(before, &["from", "between", "published", "in"]);
-                let range = matches!(between, "-" | "–" | "—" | "至" | "到")
-                    || (between == "to" && english_frame)
-                    || (between == "and" && ends_with_word(before, &["between"]))
-                    || (between == ":"
-                        && (after.starts_with("[dp]") || after.starts_with("[pdat]")));
-                if range {
+                if year_range(before, &text[end..next_start], after) {
                     scope.intersect(Some(year as u16), Some(last as u16));
                     tokens.next();
                     continue;
@@ -191,6 +180,24 @@ impl PublicationYears {
         scope.validate()
     }
 
+    /// A named continuation can remove date clauses only if all remaining
+    /// text is consumed by the date grammar.
+    pub(crate) fn from_date_clauses_on(affixes: [&str; 2], today: NaiveDate) -> Option<Self> {
+        let mut scope = Self::default();
+        for clause in affixes
+            .into_iter()
+            .flat_map(|text| text.split([',', '，', ';', '；']))
+            .map(str::trim)
+            .filter(|clause| !clause.is_empty())
+        {
+            let parsed = date_clause_on(clause, today)?;
+            scope.intersect(parsed.from, parsed.to);
+            scope.from_date = scope.from_date.max(parsed.from_date);
+            scope.to_date = scope.to_date.into_iter().chain(parsed.to_date).min();
+        }
+        scope.validate().ok().filter(Self::is_restricted)
+    }
+
     fn intersect(&mut self, from: Option<u16>, to: Option<u16>) {
         self.from = self.from.max(from);
         if let Some(to) = to {
@@ -222,7 +229,7 @@ impl RelativePeriod {
     }
 }
 
-fn relative_period(before: &str, after: &str) -> Option<RelativePeriod> {
+fn relative_period<'a>(before: &str, after: &'a str) -> Option<(RelativePeriod, &'a str)> {
     let before = before.trim_end();
     let after = after.trim_start();
     if let Some(prefix) = ["最近", "过去", "近"]
@@ -248,22 +255,152 @@ fn relative_period(before: &str, after: &str) -> Option<RelativePeriod> {
         .into_iter()
         .find_map(|(unit, period)| after.strip_prefix(unit).map(|rest| (period, rest)))?;
         let rest = rest.trim_start();
-        let rest = rest.strip_prefix('的').unwrap_or(rest).trim_start();
+        let qualifier = rest.strip_prefix('的').unwrap_or(rest).trim_start();
         return (!["随访", "观察", "疗程"]
             .iter()
-            .any(|word| rest.starts_with(word)))
-        .then_some(period);
+            .any(|word| qualifier.starts_with(word)))
+        .then_some((period, rest));
     }
     if ends_with_word(before, &["last", "past"]) {
-        return match after.split(|c: char| !c.is_ascii_alphabetic()).next()? {
-            "year" | "years" => Some(RelativePeriod::Years),
-            "month" | "months" => Some(RelativePeriod::Months),
-            "week" | "weeks" => Some(RelativePeriod::Days(7)),
-            "day" | "days" => Some(RelativePeriod::Days(1)),
-            _ => None,
+        let unit = after.split(|c: char| !c.is_ascii_alphabetic()).next()?;
+        let period = match unit {
+            "year" | "years" => RelativePeriod::Years,
+            "month" | "months" => RelativePeriod::Months,
+            "week" | "weeks" => RelativePeriod::Days(7),
+            "day" | "days" => RelativePeriod::Days(1),
+            _ => return None,
         };
+        return Some((period, after[unit.len()..].trim_start()));
     }
     None
+}
+
+fn is_year(token: &str, value: usize) -> bool {
+    (1000..=9999).contains(&value)
+        && token.chars().count() == 4
+        && token
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
+}
+
+fn year_range(before: &str, between: &str, after: &str) -> bool {
+    let between = without_year_unit(between).trim_end();
+    matches!(between, "-" | "–" | "—" | "至" | "到")
+        || (between == "to" && ends_with_word(before, &["from", "between", "published", "in"]))
+        || (between == "and" && ends_with_word(before, &["between"]))
+        || (between == ":" && (after.starts_with("[dp]") || after.starts_with("[pdat]")))
+}
+
+fn date_clause_on(clause: &str, today: NaiveDate) -> Option<PublicationYears> {
+    let clause = [('（', '）'), ('(', ')')]
+        .iter()
+        .find_map(|&(open, close)| clause.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(clause)
+        .trim();
+    let clause = ["发表的", "发布的", "出版的", "发表", "发布", "出版", "的"]
+        .iter()
+        .find_map(|ending| clause.strip_suffix(ending))
+        .unwrap_or(clause)
+        .trim_end()
+        .to_ascii_lowercase();
+    let numbers = super::numbers::counts(&clause);
+    match numbers.as_slice() {
+        [(start, end, count)] => {
+            let before = clause[..*start].trim_end();
+            let after = clause[*end..].trim_start();
+            let year = is_year(&clause[*start..*end], *count);
+            if year && before.is_empty() && after == "年" {
+                // A standalone year needs no additional publication cue here.
+                return Some(PublicationYears {
+                    from: Some(*count as u16),
+                    to: Some(*count as u16),
+                    ..Default::default()
+                });
+            }
+            let relative = [
+                "近",
+                "最近",
+                "过去",
+                "last",
+                "past",
+                "the last",
+                "the past",
+                "in the last",
+                "in the past",
+                "published in the last",
+                "published in the past",
+            ]
+            .contains(&before)
+                && relative_period(before, after).is_some_and(|(_, rest)| rest.is_empty());
+            let absolute = year
+                && ((before.is_empty()
+                    && [
+                        "之前",
+                        "之后",
+                        "以来",
+                        "起",
+                        "及以后",
+                        "及之后",
+                        "以后",
+                        "及以前",
+                        "及之前",
+                        "以前",
+                        "[dp]",
+                        "[pdat]",
+                    ]
+                    .contains(&without_year_unit(after)))
+                    || (matches!(after, "" | "年")
+                        && [
+                            "since",
+                            "after",
+                            "before",
+                            "on or after",
+                            "on or before",
+                            "through",
+                            "until",
+                            "up to",
+                            "published in",
+                            "published during",
+                            "自",
+                            "自从",
+                            "始于",
+                            "截至",
+                            "最迟到",
+                        ]
+                        .contains(&before)));
+            if !relative && !absolute {
+                return None;
+            }
+        }
+        [(start, end, first), (next, last_end, last)] => {
+            let before = clause[..*start].trim_end();
+            let after = clause[*last_end..].trim_start();
+            if !is_year(&clause[*start..*end], *first)
+                || !is_year(&clause[*next..*last_end], *last)
+                || ![
+                    "",
+                    "从",
+                    "自",
+                    "from",
+                    "between",
+                    "in",
+                    "published",
+                    "published from",
+                    "published between",
+                    "published in",
+                ]
+                .contains(&before)
+                || !matches!(after, "" | "年" | "[dp]" | "[pdat]")
+                || !year_range(before, &clause[*end..*next], after)
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    PublicationYears::from_question_on(&clause, today)
+        .ok()
+        .filter(PublicationYears::is_restricted)
 }
 
 fn without_year_unit(text: &str) -> &str {

@@ -81,7 +81,10 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     let model = review.model(vec![r#"{"answer":"续查题录见 [1] 和 [10]。"}"#]);
     let mcp = pubmed_page(&review, 5, 10, first_query);
     let resumed = TODAY_FIXTURE
-        .scope(later, review.send("下一页", NEXT_TURN, None))
+        .scope(
+            later,
+            review.send("继续调研近三年发表的黑色素瘤文献", NEXT_TURN, None),
+        )
         .await
         .unwrap();
     mcp.join().unwrap();
@@ -159,7 +162,7 @@ async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_change
     let model = review.model(vec![r#"{"answer":"继续检索 [1] 和 [10]。"}"#]);
     let next_page = pubmed_page(&review, 5, 15, "(melanoma) AND 2024:2025[dp]");
     let resumed = review
-        .send("继续调研黑色素瘤的文献", NEXT_TURN, None)
+        .send("继续调研2024年至2025年的黑色素瘤文献", NEXT_TURN, None)
         .await
         .unwrap();
     next_page.join().unwrap();
