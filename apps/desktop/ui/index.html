@@ -389,7 +389,8 @@
         <p id="runtime-detect-error" role="alert"></p>
       </section>
       <section data-settings-section="mcp" data-search-terms="PubMed WispStudy Crossref Open Library arXiv OpenAlex DataCite Zenodo Figshare Dryad DOAJ NASA Library of Congress 文献 图书 摘要 数据集 检索 服务 挂载 项目扩展 全局开关 配置 清单 自动刷新" aria-labelledby="extensions-mcp-title" hidden>
-        <h2 id="extensions-mcp-title">MCP</h2>
+        <h2 id="extensions-mcp-title">MCP 连接</h2>
+        <p class="section-intro">管理 Agent 可调用的内置科研数据源，检查当前项目声明的连接。</p>
         <div class="extension-filters">
           <input type="search" id="extensions-mcp-query" aria-label="搜索 MCP 服务" placeholder="搜索服务名称或描述">
           <select id="extensions-mcp-scope" aria-label="筛选 MCP 服务">
@@ -399,13 +400,17 @@
         </div>
         <p class="extension-matches" id="extensions-mcp-matches" role="status"></p>
         <div id="extensions-mcp-global">
-          <h3>全局服务</h3>
-          <div id="extensions-mcp-builtins"></div>
+          <div class="extension-catalog-header">
+            <h3>内置连接器</h3><span id="extensions-mcp-totals" class="extension-count"></span>
+            <div><button type="button" data-enable-visible="mcp" disabled>启用可见项</button>
+              <button type="button" data-disable-visible="mcp" disabled>停用可见项</button></div>
+          </div>
+          <div id="extensions-mcp-builtins" class="extension-card-grid"></div>
           <p id="extensions-mcp-preference-error" role="alert" hidden></p>
           <button type="button" data-retry-extension-preferences hidden>重试读取开关</button>
         </div>
         <div id="extensions-mcp-project">
-          <h3>项目 MCP 清单</h3><p class="settings-path">.mcp.json</p>
+          <h3>项目连接</h3><p class="settings-path">配置文件 · .mcp.json</p>
           <p class="settings-path" id="extensions-project" data-extension-project></p>
           <p id="extensions-mcp-error" role="alert" hidden></p><ul id="extensions-mcp-list" class="extension-items"></ul>
         </div>
@@ -415,7 +420,8 @@
         <div class="setting-row"><span id="extensions-checked" data-extension-checked></span><button type="button" id="extensions-refresh" data-extension-refresh>重新加载清单</button></div>
       </section>
       <section data-settings-section="skills" data-search-terms="技能包 论文精读 方法审读 论文对读 论文筛选 阅读 项目扩展 全局开关 清单 自动刷新" aria-labelledby="extensions-skills-title" hidden>
-        <h2 id="extensions-skills-title">Skills</h2>
+        <h2 id="extensions-skills-title">Skills 技能库</h2>
+        <p class="section-intro">查看科研技能的用途、调用方式和来源，选择在各项目中启用的内置技能。</p>
         <div class="extension-filters">
           <input type="search" id="extensions-skills-query" aria-label="搜索科研技能" placeholder="搜索技能名称或描述">
           <select id="extensions-skills-scope" aria-label="筛选科研技能">
@@ -425,13 +431,17 @@
         </div>
         <p class="extension-matches" id="extensions-skills-matches" role="status"></p>
         <div id="extensions-skills-global">
-          <h3>全局科研技能</h3>
-          <div id="extensions-skills-builtins"></div>
+          <div class="extension-catalog-header">
+            <h3>内置技能</h3><span id="extensions-skills-totals" class="extension-count"></span>
+            <div><button type="button" data-enable-visible="skills" disabled>启用可见项</button>
+              <button type="button" data-disable-visible="skills" disabled>停用可见项</button></div>
+          </div>
+          <div id="extensions-skills-builtins" class="extension-card-grid"></div>
           <p id="extensions-skills-preference-error" role="alert" hidden></p>
           <button type="button" data-retry-extension-preferences hidden>重试读取开关</button>
         </div>
         <div id="extensions-skills-project">
-          <h3>项目 Skills 清单</h3><p class="settings-path">.agents/skills/</p>
+          <h3>项目技能</h3><p class="settings-path">发现目录 · .agents/skills/</p>
           <p class="settings-path" data-extension-project></p>
           <p id="extensions-skills-error" role="alert" hidden></p><ul id="extensions-skills-list" class="extension-items"></ul>
         </div>

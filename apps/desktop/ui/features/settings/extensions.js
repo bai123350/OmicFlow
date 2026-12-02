@@ -48,6 +48,11 @@
     const source = document.createElement("code");
     source.textContent = ".agents/skills/" + name + "/SKILL.md";
     row.append(source);
+    if (typeof detail?.research === "boolean" && !detail.issue) {
+      const usage = document.createElement("small");
+      usage.textContent = detail.research ? "已声明科研用途，可参与 Agent 技能选择" : "项目清单条目";
+      row.append(usage);
+    }
     if (detail?.issue) {
       const issue = document.createElement("p");
       issue.className = "project-skill-issue";
@@ -66,6 +71,10 @@
         ? "WispStudy 本地文献库可按需调用"
         : group.wispError || "WispStudy 已声明，挂载尚未就绪";
       row.append(" · ", status);
+    } else {
+      const source = document.createElement("small");
+      source.textContent = "项目清单声明 · .mcp.json";
+      row.append(" · ", source);
     }
     return row;
   }
@@ -100,13 +109,19 @@
     const showProject = scope === "all" || scope === "project";
     const group = current?.[kind];
     let globalMatches = 0;
+    let visibleEnabled = 0;
+    let enabled = 0;
     let projectMatches = 0;
     for (const row of get(prefix + "builtins").children) {
       const id = row.querySelector("input").dataset.extensionId;
       const stateMatches = scope === "all" || (scope === "enabled" && prefs?.enabled[id]) ||
         (scope === "disabled" && prefs?.enabled[id] === false);
       row.hidden = !stateMatches || !(id + " " + row.textContent).toLocaleLowerCase().includes(query);
-      if (!row.hidden) globalMatches++;
+      if (prefs?.enabled[id]) enabled++;
+      if (!row.hidden) {
+        globalMatches++;
+        if (prefs?.enabled[id]) visibleEnabled++;
+      }
     }
     for (const row of get(prefix + "list").children) {
       const isEntry = row.hasAttribute("data-extension-name");
@@ -129,25 +144,38 @@
     }
     const message = get(prefix + "matches");
     if (message.textContent !== status) message.textContent = status;
+    const size = get(prefix + "builtins").childElementCount;
+    get(prefix + "totals").textContent = prefs ? `显示 ${globalMatches} 项 · 已启用 ${enabled}/${size}` : "";
+    const busy = !prefs || loadingPreferences || Boolean(saving) || Boolean(readError);
+    document.querySelector(`[data-enable-visible="${kind}"]`).disabled = busy || globalMatches === visibleEnabled;
+    document.querySelector(`[data-disable-visible="${kind}"]`).disabled = busy || !visibleEnabled;
   }
 
-  function switchRow(kind, id, title, description) {
-    const row = document.createElement("label");
-    row.className = "setting-row";
-    const text = document.createElement("div");
-    const label = document.createElement("strong");
+  function switchRow(kind, id, title, description, source, usage) {
+    const row = document.createElement("article");
+    row.className = "extension-card";
+    const header = document.createElement("header");
+    const label = document.createElement("label");
     label.textContent = title;
     const hint = document.createElement("p");
     hint.textContent = description;
-    text.append(label, hint);
+    const detail = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "调用方式与来源";
+    const how = document.createElement("p");
+    how.textContent = usage;
+    const origin = document.createElement("code");
+    origin.textContent = source;
+    detail.append(summary, how, origin);
     const input = document.createElement("input");
     input.type = "checkbox";
     input.id = "extension-" + id;
     input.dataset.extensionId = id;
-    row.htmlFor = input.id;
+    label.htmlFor = input.id;
     input.setAttribute("aria-label", title);
-    input.addEventListener("change", () => savePreference(kind, id, input.checked));
-    row.append(text, input);
+    input.addEventListener("change", () => savePreference(kind, [id], input.checked, input));
+    header.append(label, input);
+    row.append(header, hint, detail);
     return row;
   }
 
@@ -155,16 +183,17 @@
     const key = prefs && JSON.stringify([prefs.builtin_skills, prefs.pubmed_url, prefs.builtin_sources]);
     if (key && key !== catalogKey) {
       get("extensions-mcp-builtins").replaceChildren(
-        switchRow("mcp", "pubmed", "PubMed", "检索医学与生命科学文献、读取摘要 · " + prefs.pubmed_url),
+        switchRow("mcp", "pubmed", "PubMed", "检索医学与生命科学文献、读取摘要", prefs.pubmed_url, "按公开主题检索题录，也可按 PMID 读取摘要。"),
         ...(prefs.builtin_sources || []).map(source =>
-          switchRow("mcp", source.id, source.title, source.description)));
+          switchRow("mcp", source.id, source.title, source.description, "内置连接器 · " + source.id, "Agent 可按公开关键词检索此数据源。")));
       get("extensions-skills-builtins").replaceChildren(...prefs.builtin_skills.map(skill =>
-        switchRow("skills", skill.name, skill.title, skill.description)));
+        switchRow("skills", skill.name, skill.title, skill.description, "skills/" + skill.name + "/SKILL.md",
+          skill.command ? "对话指令 · " + skill.command + "：" : "自动科研时由 Agent 按任务选择。")));
       catalogKey = key;
     }
     for (const input of all("[data-extension-id]")) {
       const id = input.dataset.extensionId;
-      input.checked = saving?.id === id ? saving.enabled : prefs?.enabled[id] === true;
+      input.checked = saving?.ids.includes(id) ? saving.enabled : prefs?.enabled[id] === true;
       input.disabled = loadingPreferences || Boolean(saving) || Boolean(readError);
     }
     for (const kind of kinds) {
@@ -199,15 +228,15 @@
     }
   }
 
-  async function savePreference(kind, id, enabled) {
-    if (loadingPreferences || saving || !prefs) return;
-    const control = get("extension-" + id);
+  async function savePreference(kind, ids, enabled, control, bulk = false) {
+    if (loadingPreferences || saving || !prefs || !ids.length) return;
     const hadFocus = document.activeElement === control;
-    saving = {id, enabled};
+    saving = {ids, enabled};
     saveErrors[kind] = "";
     renderPreferences();
     try {
-      prefs = await invoke("set_extension_enabled", {id, enabled});
+      prefs = bulk ? await invoke("set_extensions_enabled", {ids, enabled}) :
+        await invoke("set_extension_enabled", {id:ids[0], enabled});
       publish();
     } catch (error) {
       saveErrors[kind] = "保存开关失败 · " + error;
@@ -217,7 +246,7 @@
       const scope = get("extensions-" + kind + "-scope");
       if (hadFocus && scope.getClientRects().length &&
           (document.activeElement === document.body || document.activeElement === control)) {
-        (control.getClientRects().length ? control : scope).focus({preventScroll:true});
+        (control.getClientRects().length && !control.disabled ? control : scope).focus({preventScroll:true});
       }
     }
   }
@@ -234,7 +263,7 @@
   }
 
   function sameSkillDetail(first, second) {
-    return (first?.description ?? null) === (second?.description ?? null) &&
+    return first?.research === second?.research && (first?.description ?? null) === (second?.description ?? null) &&
       (first?.issue ?? null) === (second?.issue ?? null);
   }
 
@@ -302,6 +331,14 @@
 
   const automaticInputs = all("[data-extension-auto]");
   for (const kind of kinds) {
+    for (const [attribute, enabled] of [["data-enable-visible", true], ["data-disable-visible", false]]) {
+      const button = document.querySelector(`[${attribute}="${kind}"]`);
+      button.addEventListener("click", () => {
+        const visible = get("extensions-" + kind + "-builtins").querySelectorAll(".extension-card:not([hidden]) input");
+        const ids = [...visible].filter(input => input.checked !== enabled).map(input => input.dataset.extensionId);
+        savePreference(kind, ids, enabled, button, true);
+      });
+    }
     const query = get("extensions-" + kind + "-query");
     query.addEventListener("input", () => filterCatalog(kind));
     query.addEventListener("keydown", event => {

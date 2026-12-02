@@ -45,12 +45,26 @@ impl ExtensionPreferences {
     }
 
     pub(crate) async fn set(store: &ChatStore, id: &str, enabled: bool) -> Result<Self, String> {
-        let id = builtin_ids()
-            .find(|&known| known == id)
-            .ok_or("未知的内置扩展。")?;
+        Self::set_many(store, &[id.to_owned()], enabled).await
+    }
+
+    async fn set_many(store: &ChatStore, ids: &[String], enabled: bool) -> Result<Self, String> {
+        if ids.is_empty() || ids.len() > builtin_ids().count() {
+            return Err("请选择要修改的内置扩展。".into());
+        }
+        let ids: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                builtin_ids()
+                    .find(|&known| known == id)
+                    .ok_or("未知的内置扩展。")
+            })
+            .collect::<Result<_, _>>()?;
         let saved = store
             .update_research_setting(SECTION, move |saved: &mut BTreeMap<String, bool>| {
-                saved.insert(id.to_owned(), enabled);
+                for id in ids {
+                    saved.insert(id.to_owned(), enabled);
+                }
             })
             .await?;
         Ok(Self::from_saved(saved))
@@ -73,9 +87,36 @@ pub(crate) async fn set_extension_enabled(
     ExtensionPreferences::set(&store, &id, enabled).await
 }
 
+#[tauri::command]
+pub(crate) async fn set_extensions_enabled(
+    ids: Vec<String>,
+    enabled: bool,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<ExtensionPreferences, String> {
+    ExtensionPreferences::set_many(&store, &ids, enabled).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batch_update_validates_all_ids_before_updating_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        let valid = ["pubmed".into(), "crossref".into()];
+        ExtensionPreferences::set_many(&store, &valid, false)
+            .await
+            .unwrap();
+        let invalid = ["crossref".into(), "project-connector".into()];
+        assert!(ExtensionPreferences::set_many(&store, &invalid, true)
+            .await
+            .is_err());
+        let prefs = ExtensionPreferences::load(&store).await.unwrap();
+        assert!(
+            !prefs.enabled("pubmed") && !prefs.enabled("crossref") && prefs.enabled("openalex")
+        );
+    }
 
     #[tokio::test]
     async fn older_databases_default_to_the_complete_builtin_catalog() {

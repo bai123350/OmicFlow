@@ -17,7 +17,6 @@ pub(super) struct SkillDetails {
     pub(super) name: String,
     pub(super) description: Option<String>,
     pub(super) issue: Option<&'static str>,
-    #[serde(skip)]
     pub(super) research: bool,
 }
 

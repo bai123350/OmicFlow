@@ -159,9 +159,9 @@ function mockTransport(deferExtensionPreferences) {
         resolve: () => resolve(snapshot()), reject,
       }));
     }
-    if (name === "set_extension_enabled") {
+    if (name === "set_extension_enabled" || name === "set_extensions_enabled") {
       return Promise.resolve().then(() => window.extensionWrite?.()).then(() => {
-        extensionPreferences.enabled[args.id] = args.enabled;
+        for (const id of args.ids ?? [args.id]) extensionPreferences.enabled[id] = args.enabled;
         sessionStorage.setItem("fixture.extensionPreferences", JSON.stringify(extensionPreferences.enabled));
         return structuredClone(extensionPreferences);
       });
@@ -2997,6 +2997,43 @@ async function checkSettingsNavigation() {
   }
 }
 
+async function checkCatalogActions() {
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  try {
+    await projectDocument();
+    const project = {path:"C:\\research\\catalog",name:"catalog"};
+    window.extensions.skill_details[0].research = true;
+    window.KagentNavigation.openWorkspace(project);
+    window.KagentSettings.open("skills"); await tick();
+    check(get("extensions-skills-totals").textContent.includes("6/6") &&
+      get("extensions-skills-list").textContent.includes("已声明科研用途"), "show confirmed built-in and project capabilities");
+    const search = get("extensions-skills-query");
+    search.value = "对话指令";
+    search.dispatchEvent(new Event("input"));
+    check(get("extensions-skills-matches").textContent === "匹配 4 项", "search by the supported invocation method");
+    const row = get("extension-paper-close-reading").closest("article");
+    row.querySelector("summary").click();
+    check(row.querySelector("details").open && row.querySelector("code").textContent.includes("paper-close-reading/SKILL.md") &&
+      row.textContent.includes("论文精读："), "inspect the embedded source and exact command");
+    document.querySelector('[data-disable-visible="skills"]').click(); await tick();
+    check(!get("extension-paper-close-reading").checked && get("extension-search-strategy").checked &&
+      get("extensions-skills-totals").textContent.includes("2/6"), "bulk changes apply to matching built-in skills only");
+    document.querySelector('[data-settings-tab="mcp"]').click(); await tick();
+    check(get("extensions-mcp-totals").textContent.includes("12/12") &&
+      get("extensions-mcp-list").textContent.includes("项目清单声明") && get("extensions-project").textContent === project.path,
+      "show the selected project manifest and its independent connector catalog");
+    window.extensionWrite = () => Promise.reject("磁盘不可用");
+    document.querySelector('[data-disable-visible="mcp"]').click(); await tick();
+    check(get("extensions-mcp-totals").textContent.includes("12/12") && get("extension-pubmed").checked &&
+      get("extensions-mcp-preference-error").textContent.includes("磁盘不可用"), "restore confirmed catalog state on a failed batch");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkExtensionStartup() {
   const kinds = ["mcp", "skills"];
   const count = kind => document.getElementById("sidebar-" + kind + "-count");
@@ -3145,6 +3182,10 @@ test("narrow console keeps equal terminal columns and the Agent composer accessi
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
+test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
+  runConsoleRegression("720,800", checkProjectBudgets));
+test("settings catalog shows capability sources and updates matching built-ins in a batch", () =>
+  runConsoleRegression("580,720", checkCatalogActions));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
   runConsoleRegression("720,800", checkProjectBudgets));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
