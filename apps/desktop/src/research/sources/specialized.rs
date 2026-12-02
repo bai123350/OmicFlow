@@ -76,6 +76,7 @@ pub(super) async fn search(
             records,
             has_more: false,
             total: None,
+            excluded_retracted: 0,
         });
     }
     let total = if source == "doaj" {

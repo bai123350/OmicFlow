@@ -1,5 +1,5 @@
 use super::*;
-use crate::research::sources::CITATION_FIXTURE_ENDPOINT;
+use crate::research::sources::{CITATION_FIXTURE_ENDPOINT, SEARCH_PAGE_FIXTURE};
 use kagent_core::agent::research_loop::{RelationDirection, SourceRelation};
 
 const REFERENCES: &str = r#"{"action":"follow_citations","source_id":4,"direction":"references"}"#;
@@ -212,6 +212,81 @@ async fn chronologically_conflicting_references_are_traceable_but_never_citable(
         .any(|step| step.output.contains("2024")
             && step.output.contains("2026")
             && step.output.contains("https://openalex.org/W211")));
+}
+
+#[tokio::test]
+async fn openalex_keyword_search_pages_past_a_batch_of_retracted_works() {
+    let select_openalex = r#"{"action":"research","tool":{"name":"source_search","source":"openalex","query":"graph neural networks"}}"#;
+    let (turn, contexts) = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "openalex");
+                assert_eq!(args["query"], "graph neural networks");
+                match args["page_index"].as_u64().unwrap_or(0) {
+                    0 => json!({"records":[],"total":6,"has_more":true,"excluded_retracted":5}),
+                    1 => json!({"records":[{
+                        "id":"W212","title":"Remaining work","url":"https://openalex.org/W212","detail":null
+                    }],"total":6,"has_more":false}),
+                    page => panic!("Unexpected OpenAlex page {page}"),
+                }
+            },
+            run_fixture(
+                "只用 OpenAlex 查找1篇 graph neural networks 论文。",
+                vec![select_openalex, r#"{"answer":"可用题录见 [1]。"}"#],
+                None,
+                2,
+                1,
+                |_| {},
+            ),
+        )
+        .await;
+    assert_eq!(contexts[1]["observations"][0]["title"], "Remaining work");
+    assert_eq!(turn.source_urls, ["https://openalex.org/W212"]);
+    let trace = turn.execution_trace.unwrap();
+    assert!(trace
+        .steps
+        .iter()
+        .any(|step| step.output.contains("排除了 5 条")));
+}
+
+#[tokio::test]
+async fn retracted_openalex_neighbors_are_excluded_from_the_model_and_bibliography() {
+    let mut retracted = work(211);
+    retracted["is_retracted"] = true.into();
+    let (endpoint, server) = citation_server(vec![(
+        "cited_by:W104",
+        "200 OK",
+        json!({"results":[retracted, work(208)]}),
+    )]);
+    let (turn, contexts) = CITATION_FIXTURE_ENDPOINT
+        .scope(
+            endpoint,
+            run_fixture(
+                "请查6篇肝癌论文并核对参考文献",
+                vec![SELECT, REFERENCES, r#"{"answer":"取得的参考文献见 [6]。"}"#],
+                None,
+                2,
+                6,
+                |mcp| serve_pages(mcp, vec![(0, 5, false)], None, 50),
+            ),
+        )
+        .await;
+    server.join().unwrap();
+    assert!(turn.answer.contains("[6] Linked work 208"));
+    assert!(turn
+        .answer
+        .contains("排除了 1 条 OpenAlex 标记为已撤稿的记录"));
+    assert!(!turn.answer.contains("Linked work 211"));
+    assert!(!turn.source_urls.iter().any(|url| url.ends_with("/W211")));
+    assert!(!contexts[2].to_string().contains("Linked work 211"));
+    assert_eq!(
+        turn.research_tool.unwrap().source_relations,
+        [SourceRelation {
+            seed: 4,
+            related: 6,
+            direction: RelationDirection::References,
+        }]
+    );
 }
 
 #[tokio::test]

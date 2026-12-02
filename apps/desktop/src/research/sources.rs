@@ -49,6 +49,12 @@ pub(crate) struct SearchPage {
     pub records: Vec<Record>,
     pub has_more: bool,
     pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "no_retractions")]
+    pub excluded_retracted: usize,
+}
+
+fn no_retractions(count: &usize) -> bool {
+    *count == 0
 }
 
 impl SearchPage {
@@ -64,6 +70,7 @@ impl SearchPage {
             records,
             has_more,
             total,
+            excluded_retracted: 0,
         }
     }
 }
@@ -115,6 +122,7 @@ async fn lookup(
             records: datasets::search(source.id, query).await?,
             has_more: false,
             total: None,
+            excluded_retracted: 0,
         }
     } else {
         specialized::search(source.id, query, page_index).await?

@@ -239,7 +239,8 @@ async fn search_process(
     let result = call_process(source, TOOL, arguments, CLIENT_TIMEOUT).await?;
     let page = serde_json::from_value::<SearchPage>(result)
         .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
-    if page.records.len() > LIMIT
+    if page.records.len().saturating_add(page.excluded_retracted) > LIMIT
+        || (source.id != "openalex" && page.excluded_retracted != 0)
         || page.records.iter().any(|row| {
             super::citation_url(&row.url).is_none()
                 || (!row.identity_urls.is_empty()
@@ -279,6 +280,7 @@ pub(crate) async fn expand_mounted_citations(
                     .records
                     .len()
                     .saturating_add(batch.pending_checks.len())
+                    .saturating_add(batch.excluded_retracted)
                     > LIMIT
                     || batch
                         .pending_checks

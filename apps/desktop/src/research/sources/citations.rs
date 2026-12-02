@@ -35,6 +35,8 @@ pub(crate) struct CitationBatch {
     pub records: Vec<CitationRecord>,
     #[serde(default)]
     pub pending_checks: Vec<CitationCheck>,
+    #[serde(default, skip_serializing_if = "super::no_retractions")]
+    pub excluded_retracted: usize,
     pub error: Option<String>,
 }
 
@@ -60,6 +62,7 @@ impl CitationBatch {
         result.unwrap_or_else(|error| Self {
             records: vec![],
             pending_checks: vec![],
+            excluded_retracted: 0,
             error: Some(error),
         })
     }
@@ -75,6 +78,13 @@ pub(crate) struct CitationNeighbors {
 
 pub(super) fn work_id(url: &str) -> Option<&str> {
     openalex_id(url, 'W')
+}
+
+pub(super) fn retracted_work_ids(rows: &[Value]) -> HashSet<&str> {
+    rows.iter()
+        .filter(|row| row["is_retracted"].as_bool() == Some(true))
+        .filter_map(|row| work_id(row["id"].as_str()?))
+        .collect()
 }
 
 fn openalex_id(url: &str, prefix: char) -> Option<&str> {
@@ -249,10 +259,12 @@ fn rows(
     let mut records = Vec::new();
     let mut pending_checks = Vec::new();
     let mut seen = HashSet::new();
+    let mut retracted = retracted_work_ids(items);
+    retracted.remove(seed_id);
     for item in items {
         let url = item["id"].as_str().ok_or("OpenAlex 引文缺少作品标识。")?;
         let id = work_id(url).ok_or("OpenAlex 引文作品标识无效。")?;
-        if id == seed_id || !seen.insert(id) {
+        if id == seed_id || retracted.contains(id) || !seen.insert(id) {
             continue;
         }
         let title = item["title"].as_str().ok_or("OpenAlex 引文缺少题名。")?;
@@ -299,6 +311,7 @@ fn rows(
     Ok(CitationBatch {
         records,
         pending_checks,
+        excluded_retracted: retracted.len(),
         error: None,
     })
 }
@@ -317,7 +330,10 @@ async fn listing(
     let value = json(client.get(endpoint.clone()).query(&[
         ("filter", format!("{filter}:{id}").as_str()),
         ("per_page", &LIMIT.to_string()),
-        ("select", "id,doi,ids,title,publication_year,locations"),
+        (
+            "select",
+            "id,doi,ids,title,publication_year,locations,is_retracted",
+        ),
         ("sort", "cited_by_count:desc"),
     ]))
     .await?;

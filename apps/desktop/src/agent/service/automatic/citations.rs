@@ -288,6 +288,7 @@ impl LiteratureSearch {
         let mut confirmed = Vec::new();
         let mut pending = Vec::new();
         let mut pending_count = 0;
+        let mut retracted_count = 0;
         match result {
             Ok(neighbors) => {
                 // OpenAlex returned a work whose identifier the adapter checked
@@ -309,10 +310,17 @@ impl LiteratureSearch {
                         records,
                         error,
                         pending_checks,
+                        excluded_retracted,
                     }) = batch
                     else {
                         continue;
                     };
+                    if excluded_retracted > 0 {
+                        retracted_count += excluded_retracted;
+                        op.append(&format!(
+                            "{name} · 排除 {excluded_retracted} 条 OpenAlex 标记为已撤稿的记录。"
+                        ));
+                    }
                     if !pending_checks.is_empty() {
                         pending_count += pending_checks.len();
                         pending.push(json!({"direction":relation, "count":pending_checks.len()}));
@@ -378,6 +386,11 @@ impl LiteratureSearch {
         let mut notes = Vec::new();
         if !pending.is_empty() {
             notes.push(format!("沿来源 [{seed}] 追引时，有 {pending_count} 条记录的出版年份或版本标识待核，已从本次追引结果中排除。可在执行记录中查看题名与链接。"));
+        }
+        if retracted_count > 0 {
+            notes.push(format!(
+                "沿来源 [{seed}] 追引时，排除了 {retracted_count} 条 OpenAlex 标记为已撤稿的记录。"
+            ));
         }
         self.last_expansion = Some(
             json!({"source_id":seed, "direction":direction, "source_relations":confirmed, "new_sources":added, "pending_checks":pending, "errors":errors}),

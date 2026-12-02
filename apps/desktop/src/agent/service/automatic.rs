@@ -240,11 +240,11 @@ impl Call<'_> {
         &mut self,
         page_index: u32,
         count: usize,
-        report_retry: impl FnOnce(&str),
+        report: impl FnOnce(&str),
     ) -> Result<Page, String> {
         match self {
             Self::PubmedSearch(pages, _) => {
-                let result = pages.next_with_retry(count, report_retry).await?;
+                let result = pages.next_with_retry(count, report).await?;
                 Ok(Page {
                     records: result.articles.into_iter().map(Evidence::from).collect(),
                     total: Some(result.total),
@@ -280,23 +280,31 @@ impl Call<'_> {
             }),
             Self::Source(source, query) => sources::search_mounted_page(source, query, page_index)
                 .await
-                .map(|page| Page {
-                    total: page.total,
-                    has_more: page.has_more,
-                    records: page
-                        .records
-                        .into_iter()
-                        .map(|row| Evidence {
-                            providers: vec![source.id.into()],
-                            identity_urls: row.identity_urls,
-                            pmid: None,
-                            locator: format!("{} · {}", source.title, row.id),
-                            level: "目录元数据".into(),
-                            title: row.title,
-                            text: row.detail,
-                            urls: vec![row.url],
-                        })
-                        .collect(),
+                .map(|page| {
+                    if page.excluded_retracted > 0 {
+                        report(&format!(
+                            "本批排除了 {} 条 OpenAlex 标记为已撤稿的记录。",
+                            page.excluded_retracted
+                        ));
+                    }
+                    Page {
+                        total: page.total,
+                        has_more: page.has_more,
+                        records: page
+                            .records
+                            .into_iter()
+                            .map(|row| Evidence {
+                                providers: vec![source.id.into()],
+                                identity_urls: row.identity_urls,
+                                pmid: None,
+                                locator: format!("{} · {}", source.title, row.id),
+                                level: "目录元数据".into(),
+                                title: row.title,
+                                text: row.detail,
+                                urls: vec![row.url],
+                            })
+                            .collect(),
+                    }
                 }),
         }
     }

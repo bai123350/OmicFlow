@@ -77,7 +77,10 @@ pub(super) async fn search(
                 ("search", query),
                 ("per_page", limit.as_str()),
                 ("page", page.as_str()),
-                ("select", "id,title,publication_year,type,doi,ids,locations"),
+                (
+                    "select",
+                    "id,title,publication_year,type,doi,ids,locations,is_retracted",
+                ),
             ]))
             .await?;
             parse_openalex(&response, page_index)
@@ -126,6 +129,7 @@ async fn crossref_search(
         records,
         has_more: page.has_more,
         total: None,
+        excluded_retracted: 0,
     })
 }
 
@@ -251,9 +255,13 @@ fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> 
     let rows = value["results"]
         .as_array()
         .ok_or("OpenAlex 未返回学术作品列表。")?;
+    let retracted = super::citations::retracted_work_ids(rows);
     let records = rows.iter().filter_map(|row| {
         let url = row["id"].as_str()?;
         let id = super::citations::work_id(url)?;
+        if retracted.contains(id) {
+            return None;
+        }
         let detail = [
             row["publication_year"]
                 .as_u64()
@@ -268,12 +276,14 @@ fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> 
         result.identity_urls = super::citations::identity_urls(row);
         Some(result)
     });
-    Ok(SearchPage::from_batch(
+    let mut page = SearchPage::from_batch(
         unique(records),
         page_index,
         rows.len(),
         value["meta"]["count"].as_u64(),
-    ))
+    );
+    page.excluded_retracted = retracted.len();
+    Ok(page)
 }
 
 fn unique(records: impl Iterator<Item = Record>) -> Vec<Record> {
@@ -324,6 +334,32 @@ mod tests {
         )
         .is_err());
         assert!(parse_arxiv("<html><body>unavailable</body></html>", 0).is_err());
+    }
+
+    #[test]
+    fn openalex_keyword_search_keeps_the_upstream_page_when_retracted_hits_are_excluded() {
+        let payload = json!({"results":[
+            {"id":"https://openalex.org/W12","title":"Duplicate without a flag"},
+            {"id":"https://openalex.org/W12","title":"Flagged work","is_retracted":true},
+            {"id":"https://openalex.org/W13","title":"Older record without status"},
+            {"id":"https://openalex.org/W14","title":"Unflagged work","is_retracted":false},
+            {"id":"https://openalex.org/W15","title":"Another flagged work","is_retracted":true}
+        ],"meta":{"count":9}});
+        let page = parse_openalex(&payload, 0).unwrap();
+        let ids: Vec<_> = page.records.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["W13", "W14"]);
+        assert_eq!(page.total, Some(9));
+        assert_eq!(page.excluded_retracted, 2);
+        assert!(page.has_more);
+
+        let sparse = json!({"results":[
+            {"id":"https://openalex.org/W18","title":"Flagged work","is_retracted":true}
+        ],"meta":{"count":16}});
+        let middle = parse_openalex(&sparse, 1).unwrap();
+        assert!(middle.records.is_empty() && middle.has_more);
+        assert_eq!(middle.excluded_retracted, 1);
+        let last = parse_openalex(&sparse, 3).unwrap();
+        assert!(last.records.is_empty() && !last.has_more);
     }
 
     #[test]

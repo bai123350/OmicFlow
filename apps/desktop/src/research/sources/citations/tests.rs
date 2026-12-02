@@ -104,6 +104,9 @@ async fn both_directions_keep_success_when_the_other_direction_is_rate_limited()
             } else {
                 assert_eq!(url.path(), "/works");
                 assert_eq!(params["per_page"], "5");
+                assert!(params["select"]
+                    .split(',')
+                    .any(|field| field == "is_retracted"));
                 let filter = params["filter"].as_ref();
                 filters.push(filter.to_owned());
                 match filter {
@@ -132,6 +135,27 @@ async fn both_directions_keep_success_when_the_other_direction_is_rate_limited()
     assert!(cited_by.records.is_empty() && cited_by.error.is_none());
     assert!(graph.references.unwrap().error.unwrap().contains("429"));
     server.join().unwrap();
+}
+
+#[test]
+fn openalex_citation_neighbors_exclude_confirmed_retractions() {
+    let data = json!({"results":[
+        {"id":"https://openalex.org/W10","title":"Seed"},
+        {"id":"https://openalex.org/W12","title":"Duplicate without a flag"},
+        {"id":"https://openalex.org/W13","title":"No retraction information"},
+        {"id":"https://openalex.org/W12","title":"Retracted work","is_retracted":true},
+        {"id":"https://openalex.org/W14","title":"Unflagged work","is_retracted":false}
+    ]});
+    let batch = rows(&data, "W10", None, RelationDirection::References).unwrap();
+    let ids: Vec<_> = batch
+        .records
+        .iter()
+        .map(|row| row.record.id.as_str())
+        .collect();
+    assert_eq!(ids, ["W13", "W14"]);
+    assert_eq!(batch.excluded_retracted, 1);
+    assert!(batch.pending_checks.is_empty());
+    assert!(batch.error.is_none());
 }
 
 #[test]
