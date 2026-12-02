@@ -29,6 +29,8 @@ PaperQA 分开设置一次搜索返回的候选数与交给模型的证据数。
 
 ### 怎样读运行回执
 
+因轮数或页数达到上限时，对话的「执行记录」会显示本次采用的上限。点击「调整运行预算」可打开 Agent 设置，为之后的任务修改预算。历史回执使用任务当时保存的数值，缺少上限的旧记录只显示停止原因。此交互借鉴了 Wisp Science 在迭代用尽时提供设置入口的做法。[Wisp Science 基础配置](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md#1-配置模型)
+
 | 停止原因 | 触发条件 |
 |---|---|
 | `completed` | 模型基于已取得的书目提交小结，引用编号通过检查。 |

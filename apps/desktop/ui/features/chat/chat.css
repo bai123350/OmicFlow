@@ -140,6 +140,7 @@ details[open] > .agent-trace-summary::before,details[open] > .agent-trace-action
   margin: 4px 0 2px 4px; padding-inline-start: 14px; border-inline-start: 1px solid var(--line);
 }
 .agent-trace-step + .agent-trace-step { margin-top: 4px; }
+.agent-budget-settings { margin-inline-start: .6em; padding: 2px 6px; font-size: inherit; }
 .agent-trace-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-trace-state { flex-shrink: 0; }
 .agent-trace-output {

@@ -261,6 +261,18 @@
       const duplicateError = turn.agent_run?.stop_reason === "tool_error" && steps.some(step => step.state === "failed");
       const notes = [trace?.omitted_steps && "较早的步骤已省略", !duplicateError && reason].filter(Boolean);
       note(view, notes.join(" · "));
+      const run = turn.agent_run;
+      if (run?.stop_reason === "iteration_limit" || run?.stop_reason === "search_page_limit") {
+        const isPageLimit = run.stop_reason === "search_page_limit";
+        const limit = isPageLimit ? run.max_search_pages : run.max_iterations;
+        if (Number.isInteger(limit) && limit > 0) {
+          view.message.append(`（本次 ${limit} ${isPageLimit ? "页" : "轮"}）`);
+        }
+        const settings = element("button", "agent-budget-settings", "调整运行预算");
+        settings.type = "button";
+        settings.addEventListener("click", () => window.KagentSettings.open("agent"));
+        view.message.append(settings);
+      }
       showTime(view, trace?.elapsed_ms ?? (live ? performance.now() - live.started : undefined));
       return view.panel;
     },

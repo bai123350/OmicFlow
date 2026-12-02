@@ -1022,6 +1022,8 @@ async function checkFirstRun() {
       ]}},
     {user:"旧版调研", mode:"model", action:"literature_search", answer:"服务暂时不可用。",
       agent_run:{iterations:2,max_iterations:8,tool_calls:1,stop_reason:"model_error"}},
+    {user:"上次的轮数上限", mode:"model", action:"research", answer:"已交付本次书目。",
+      agent_run:{iterations:3,max_iterations:3,tool_calls:1,stop_reason:"iteration_limit"}},
     {user:"旧版普通对话", mode:"model", action:"discuss", answer:"可以继续。",
       agent_run:{iterations:1,max_iterations:10,tool_calls:0,stop_reason:"completed"}});
   review.complete({request_id:review.requestId, user:review.question, mode:"model", action:"literature_search",
@@ -1043,6 +1045,14 @@ async function checkFirstRun() {
     receipt.querySelector('details[data-step-id="3"] pre')?.textContent === secondPage.output,
     "the saved transcript keeps actual command output, elapsed time and the stop reason");
   const reviewAnswer = savedReview.querySelector(".chat-body:not(.chat-user)");
+  check(receipt.textContent.includes("本次 2 页") &&
+    findTurn("上次的轮数上限")?.textContent.includes("本次 3 轮") &&
+    !findTurn("旧版调研")?.querySelector(".agent-budget-settings"),
+    "only budget stops show the limit captured in that run");
+  receipt.querySelector(".agent-budget-settings").click();
+  check(sel("#workspace-settings").open && !sel('[data-settings-section="agent"]').hidden,
+    "a budget stop opens the Agent settings from the receipt");
+  sel("#settings-back").click();
   check(receipt.compareDocumentPosition(reviewAnswer) & Node.DOCUMENT_POSITION_FOLLOWING,
     "the activity receipt appears before the assistant's answer");
   check(reviewAnswer.querySelectorAll(".doi-source").length === 1 && reviewAnswer.querySelector(".doi-source").textContent.endsWith("/verified"),
