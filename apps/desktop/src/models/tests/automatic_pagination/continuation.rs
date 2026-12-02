@@ -221,7 +221,7 @@ async fn findings_without_readable_abstracts_return_evidence_limits_without_mode
         let reason = if lookup_failed {
             StopReason::ToolError
         } else {
-            StopReason::EvidenceExhausted
+            StopReason::InsufficientEvidence
         };
         assert_eq!(
             (run.iterations, run.tool_calls, run.stop_reason),

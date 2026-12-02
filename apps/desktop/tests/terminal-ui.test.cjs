@@ -1495,7 +1495,8 @@ async function checkSynthesisMaterials() {
     window.turns.push(turn(selected), turn(levels.map((level, i) => material(i + 1, level))), turn([]),
       turn(undefined), turn(selected, {action:"job_report"}), turn([material(8, "摘要")]),
       turn([selected[0], selected[0]]), turn([material(1, "invalid level")]), turn([material(1, "摘要", "true")]),
-      turn(selected, {answer:base.answer + "\n[1] 重复编号\n题录数据"}));
+      turn(selected, {answer:base.answer + "\n[1] 重复编号\n题录数据"}),
+      turn(undefined, {agent_run:{iterations:1,max_iterations:10,tool_calls:1,stop_reason:"insufficient_evidence"}}));
     await window.KagentChat.selectSession(1, 1);
     const initial = rows();
     verify(initial[0]);
@@ -1507,6 +1508,8 @@ async function checkSynthesisMaterials() {
       "a recorded empty window preserves all bibliography entries as collected only");
     check(initial.slice(3).every(row => row.querySelector(".answer-sources") && !row.querySelector(".synthesis-summary, .synthesis-material")),
       "missing, non-research and malformed windows add no claims about synthesis");
+    check(initial.at(-1).querySelector(".agent-trace-message")?.textContent === "可用于综述的证据不足",
+      "the saved run explains why its collected records could not support a findings summary");
     await window.KagentChat.selectSession(null, 1);
     await window.KagentChat.selectSession(1, 2);
     check(rows()[0] !== initial[0], "restore the stored answer into a new DOM");

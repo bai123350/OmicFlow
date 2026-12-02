@@ -300,7 +300,7 @@ async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis(
         let run = turn.agent_run.unwrap();
         assert_eq!(run.iterations, 1);
         assert_eq!(run.tool_calls, if context_limit.is_none() { 2 } else { 1 });
-        assert_eq!(run.stop_reason, StopReason::EvidenceExhausted);
+        assert_eq!(serde_json::json!(run.stop_reason), "insufficient_evidence");
         if context_limit.is_none() {
             assert!(!turn.research_tool.as_ref().unwrap().can_continue);
             let exhausted = review.send("继续检索", NEXT_TURN, None).await.unwrap();
@@ -310,6 +310,37 @@ async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis(
                 (run.iterations, run.tool_calls, run.stop_reason),
                 (0, 0, StopReason::EvidenceExhausted)
             );
+        }
+        assert_no_calls(&review.provider);
+        assert_no_calls(&review.connector);
+    }
+}
+
+#[tokio::test]
+async fn exhausted_lookup_distinguishes_empty_results_from_insufficient_reading_material() {
+    for total in [0, 1] {
+        let review = Review::configured().await;
+        let model = review.model(vec![SELECT]);
+        let mcp = review.page(0, 3, total);
+        let turn = review
+            .send(
+                "请调研三篇肝癌论文，先读至少两篇相关摘要，再总结主要发现。",
+                FIRST,
+                None,
+            )
+            .await
+            .unwrap();
+        mcp.join().unwrap();
+        assert_eq!(model.join().unwrap().len(), 1);
+        assert_eq!(turn.source_urls.len(), total);
+        let reason = serde_json::json!(turn.agent_run.unwrap().stop_reason);
+        if total == 0 {
+            assert_eq!(reason, "evidence_exhausted");
+            assert!(turn.answer.contains("未找到"));
+        } else {
+            assert_eq!(reason, "insufficient_evidence");
+            assert!(turn.answer.contains("未达到至少 2 篇"));
+            assert!(turn.answer.contains("实际收录 1 篇"));
         }
         assert_no_calls(&review.provider);
         assert_no_calls(&review.connector);

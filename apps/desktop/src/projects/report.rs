@@ -108,7 +108,8 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
                 StopReason::UserStopped => "用户已停止",
                 StopReason::IterationLimit => "达到迭代上限",
                 StopReason::SearchPageLimit => "达到书目检索页数上限",
-                StopReason::EvidenceExhausted => "没有更多可用书目",
+                StopReason::EvidenceExhausted => "本轮取证已结束",
+                StopReason::InsufficientEvidence => "可用于综述的证据不足",
                 StopReason::ToolError => "工具调用失败",
                 StopReason::ModelError => "模型决策失败",
                 StopReason::LocalOnly => "本地模式",
@@ -287,6 +288,9 @@ pub(crate) async fn export_session_report(
         .run(move |p| p.write_report(&project_path, session_id, transcript.history(), settings))
         .await
 }
+
+#[cfg(test)]
+mod status_tests;
 
 #[cfg(test)]
 mod tests {

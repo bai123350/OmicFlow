@@ -4,6 +4,7 @@
   const interruptions = {
     iteration_limit:"已达到运行上限",
     search_page_limit:"已达到检索范围上限",
+    insufficient_evidence:"可用于综述的证据不足",
     tool_error:"检索失败",
     model_error:"整理结果失败",
     user_stopped:"调研已按要求停止",

@@ -51,6 +51,7 @@ pub enum StopReason {
     IterationLimit,
     SearchPageLimit,
     EvidenceExhausted,
+    InsufficientEvidence,
     ToolError,
     ModelError,
     LocalOnly,

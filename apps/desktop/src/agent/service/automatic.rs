@@ -1052,8 +1052,15 @@ pub(super) async fn execute(
                 };
                 fetched.append_note(&continuation_note);
             }
-            if run.stop_reason == StopReason::Completed {
-                run.stop_reason = StopReason::EvidenceExhausted;
+            if matches!(
+                run.stop_reason,
+                StopReason::Completed | StopReason::EvidenceExhausted
+            ) {
+                run.stop_reason = if fetched.evidence.is_empty() {
+                    StopReason::EvidenceExhausted
+                } else {
+                    StopReason::InsufficientEvidence
+                };
             }
             return Err(message);
         }
