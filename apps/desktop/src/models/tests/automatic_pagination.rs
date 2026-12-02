@@ -481,6 +481,25 @@ async fn citation_repair_uses_the_same_evidence_and_omits_the_rejected_draft() {
 }
 
 #[tokio::test]
+async fn citation_repair_replaces_a_non_navigable_model_reference() {
+    let invalid = r#"{"answer":"无法校验的论断见【999】。已收录题录 [1]。"}"#;
+    let corrected = r#"{"answer":"题录来源见 [1]，代码示例 `rows[99]` 是说明。"}"#;
+    let (turn, contexts) = run(
+        "请查两篇肝癌论文",
+        vec![SELECT, invalid, corrected],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    assert_eq!(contexts[2]["observations"], contexts[1]["observations"]);
+    assert!(contexts[2]["citation_feedback"].is_string());
+    assert!(!turn.answer.contains("无法校验的论断"));
+    assert!(turn.answer.contains("题录来源见 [1]"));
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert_synthesis_sources(&turn, &contexts);
+}
+
+#[tokio::test]
 async fn citation_repair_failure_does_not_label_retrieved_sources_as_used() {
     let invalid = r#"{"answer":"推断依据见 [999]。"}"#;
     let (turn, contexts) = run(

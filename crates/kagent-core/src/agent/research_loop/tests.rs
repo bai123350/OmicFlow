@@ -308,6 +308,46 @@ async fn final_summary_requires_at_least_one_citation_and_rejects_any_unobserved
     }
 }
 
+#[test]
+fn a_summary_needs_at_least_one_visible_inline_citation() {
+    for text in [
+        "没有正文引文。\n\n~~~text\n[1]\n~~~",
+        "没有正文引文。\n\n    [1]",
+        "代码 `[1]`",
+        "跨行代码 `文本\n[1]`",
+        "字面标识 `\n---\n正文中的代码 `[1]`",
+        "**1. 字面标识 `** 正文中的代码 `[1]`",
+        r"转义 \[1]",
+        r"转义 \[1\]",
+        "失效链接 [1](relative)",
+        "证据见 [1]。另有报告【999】。",
+        "证据见 [1]。另有报告［９９９］。",
+        "证据见 [1]。另有报告〔1、999〕。",
+        "证据见 [1]。\n\n~~~\n未闭合代码块",
+    ] {
+        assert!(!cites_sources_in(text, 1..=2), "{text}");
+    }
+}
+
+#[test]
+fn normal_citations_coexist_with_literal_code_and_prose_markup() {
+    for text in [
+        "## 分析\n\n主要结论 **[1]**。",
+        "- 证据\n    - 二级证据 [2]。",
+        "- 证据\n\n    - 二级证据 [2]。",
+        "> 说明 [1]。",
+        "| 观察 | 题录 |\n|----|----|\n| 结果 | [2] |",
+        "【限制】仅核对题录 [2]。",
+        "证据见 [1]。\n\n~~~text\nvalues[99]\n~~~",
+        "证据见 [2]。\n\n    values[99]",
+        "字段 `values[99]` 的说明见 [2]。",
+        r"转义文本 \[文字\] 与证据 [1]。",
+        r"两个反斜线 \\[1]",
+    ] {
+        assert!(cites_sources_in(text, 1..=2), "{text}");
+    }
+}
+
 #[tokio::test]
 async fn budget_one_never_requests_a_second_decision_and_returns_observed_doi() {
     let script = script(vec![Ok(Decision::ReadNext {})], vec![page(&[3], true)]);

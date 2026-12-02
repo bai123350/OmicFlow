@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, future::Future, ops::RangeInclusive};
 
+mod citation_markup;
 pub mod coverage;
 #[cfg(test)]
 mod tests;
@@ -288,23 +289,7 @@ pub fn cites_sources_in(summary: &str, ids: RangeInclusive<usize>) -> bool {
 }
 
 pub fn cites_known_sources(summary: &str, visible: impl Fn(usize) -> bool) -> bool {
-    let mut remaining = summary;
-    let mut cited = false;
-    while let Some((before, reference)) = remaining.split_once('[') {
-        let Some((id, rest)) = reference.split_once(']') else {
-            return false;
-        };
-        if before.contains(']')
-            || id.starts_with('0')
-            || !id.bytes().all(|b| b.is_ascii_digit())
-            || !id.parse::<usize>().is_ok_and(&visible)
-        {
-            return false;
-        }
-        cited = true;
-        remaining = rest;
-    }
-    cited && !remaining.contains(']')
+    citation_markup::cites_known_sources(summary, visible)
 }
 
 pub async fn run_research(
