@@ -28,9 +28,11 @@ mod continuation;
 use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
 mod retrieval;
+mod retrieval_progress;
 mod synthesis_evidence;
 use continuation::{Checkpoint, Origin, SearchState};
 use retrieval::{Page, Retrieved};
+use retrieval_progress::RetrievalProgress;
 
 const MAX_SOURCE_TEXT: usize = 1400;
 
@@ -569,12 +571,22 @@ fn mentions_source_identifier(answer: &str) -> bool {
 enum SynthesisFailure {
     InvalidCitation,
     MissingReadableCitation,
+    InconsistentRetrieval,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SynthesisChecks {
+    require_readable_citation: bool,
+    progress: Option<RetrievalProgress>,
 }
 
 impl SynthesisFailure {
     fn message(self) -> &'static str {
         match self {
             Self::InvalidCitation => "模型回答未通过来源编号校验，以下为实际取得的资料。",
+            Self::InconsistentRetrieval => {
+                "模型对检索进度的说明与书目记录不一致，以下为已核对的来源。"
+            }
             Self::MissingReadableCitation => {
                 "模型回答未引用已读取的摘要或全文节选，以下为实际取得的资料。"
             }
@@ -584,6 +596,7 @@ impl SynthesisFailure {
     fn feedback(self) -> &'static str {
         match self {
             Self::InvalidCitation => "上一次引用校验失败。请依据 observations 重新回答，仅使用其中的编号，每条引文写为独立的 [数字]。省略原始 DOI、PMID 和网址。",
+            Self::InconsistentRetrieval => "请按 retrieval_progress 的实际新增数量和编号，结合 observations 中本轮新增的可见材料重新作答。可以说明摘要、全文或数据库覆盖范围的限制。",
             Self::MissingReadableCitation => "上一次回答缺少摘要或全文节选的引文。请依据 observations 重新回答，为研究发现引用标为摘要或全文节选的资料，每条引文写为独立的 [数字]。题录只支持书目信息。",
         }
     }
@@ -592,8 +605,14 @@ impl SynthesisFailure {
 fn validate_synthesis(
     answer: &str,
     visible: &[SynthesisSource],
-    require_readable_citation: bool,
+    checks: SynthesisChecks,
 ) -> Result<(), SynthesisFailure> {
+    if checks
+        .progress
+        .is_some_and(|progress| progress.conflicts_with(answer))
+    {
+        return Err(SynthesisFailure::InconsistentRetrieval);
+    }
     let cited_readable_source = std::cell::Cell::new(false);
     let known_sources = cites_known_sources(answer, |id| {
         let Some(source) = visible.iter().find(|source| source.id == id) else {
@@ -607,7 +626,7 @@ fn validate_synthesis(
     if !known_sources || mentions_source_identifier(answer) {
         return Err(SynthesisFailure::InvalidCitation);
     }
-    if require_readable_citation && !cited_readable_source.get() {
+    if checks.require_readable_citation && !cited_readable_source.get() {
         return Err(SynthesisFailure::MissingReadableCitation);
     }
     Ok(())
@@ -620,7 +639,7 @@ async fn synthesize(
     model: &ModelSelection,
     run: &mut AgentRun,
     visible: &[SynthesisSource],
-    require_readable_citation: bool,
+    checks: SynthesisChecks,
 ) -> Result<String, String> {
     let mut correcting = false;
     let mut retried_server_error = false;
@@ -647,7 +666,7 @@ async fn synthesize(
         if visible.is_empty() || correcting || run.iterations >= run.max_iterations {
             return Ok(answer);
         }
-        let Err(failure) = validate_synthesis(&answer, visible, require_readable_citation) else {
+        let Err(failure) = validate_synthesis(&answer, visible, checks) else {
             return Ok(answer);
         };
         // Regenerate from the identical evidence window. The rejected draft
@@ -668,7 +687,7 @@ fn outcome(
     fetched: Retrieved,
     skill: Option<&str>,
     visible: Vec<SynthesisSource>,
-    require_readable_citation: bool,
+    checks: SynthesisChecks,
 ) -> ResearchOutcome {
     let Retrieved {
         evidence,
@@ -683,27 +702,29 @@ fn outcome(
         text.push_str(label);
     }
     text.push_str("\n\n");
+    if let Some(progress) = checks.progress.filter(|progress| progress.previous > 0) {
+        text.push_str(&progress.summary());
+        text.push_str("\n\n");
+    }
     let mut excerpt_slots = 0;
     match answer {
         Ok(Delivery::Bibliography) => {
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
         }
         Ok(Delivery::Model(answer)) if evidence.is_empty() => text.push_str(&answer),
-        Ok(Delivery::Model(answer)) => {
-            match validate_synthesis(&answer, &visible, require_readable_citation) {
-                Ok(()) => {
-                    if let Some(activity) = &mut research_tool {
-                        activity.synthesis_sources = Some(visible);
-                    }
-                    text.push_str(&answer);
+        Ok(Delivery::Model(answer)) => match validate_synthesis(&answer, &visible, checks) {
+            Ok(()) => {
+                if let Some(activity) = &mut research_tool {
+                    activity.synthesis_sources = Some(visible);
                 }
-                Err(failure) => {
-                    run.stop_reason = StopReason::ModelError;
-                    text.push_str(failure.message());
-                    excerpt_slots = 3;
-                }
+                text.push_str(&answer);
             }
-        }
+            Err(failure) => {
+                run.stop_reason = StopReason::ModelError;
+                text.push_str(failure.message());
+                excerpt_slots = 3;
+            }
+        },
         Err(error) => {
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::ModelError;
@@ -914,10 +935,10 @@ pub(super) async fn execute(
         let instruction = if resume_abstracts_only {
             "请用已收录文献的核对结果整理答复。"
         } else {
-            "请沿原检索式补充相关文献，并结合本次可见的资料整理答复。"
+            "请结合本次新增和此前收录的可见资料整理答复。"
         };
         format!(
-            "原调研问题：{}\n已收录 {} 条来源。用户本次要求：{}。{instruction}",
+            "原调研问题：{}\n本轮开始前已收录 {} 条来源。用户本次要求：{}。{instruction}",
             prior.question,
             state.collected.evidence.len(),
             question
@@ -960,7 +981,7 @@ pub(super) async fn execute(
             .map(|origin| (origin.question.as_str(), origin.survey)),
         requested,
     );
-    let mut require_readable_citation = false;
+    let mut checks = SynthesisChecks::default();
     if !resuming
         && run.iterations >= run.max_iterations
         && evidence_depth != synthesis_evidence::Depth::Bibliography
@@ -1036,6 +1057,14 @@ pub(super) async fn execute(
                     &mut state.search,
                 )
                 .await?;
+        }
+        if matches!(call, Some(Call::PubmedSearch(..) | Call::Source(..)))
+            && !fetched.evidence.is_empty()
+        {
+            checks.progress = Some(RetrievalProgress {
+                previous: prior_source_count.unwrap_or(0),
+                total: fetched.evidence.len(),
+            });
         }
         if let Some(skipped) = skipped_secondary {
             fetched.append_note(&skipped);
@@ -1163,13 +1192,16 @@ pub(super) async fn execute(
             .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
-        require_readable_citation =
+        if let Some(progress) = checks.progress {
+            context["retrieval_progress"] = progress.fields();
+        }
+        checks.require_readable_citation =
             matches!(evidence_depth, synthesis_evidence::Depth::Findings(_))
                 || (evidence_depth == synthesis_evidence::Depth::Cached
                     && visible
                         .iter()
                         .any(|source| matches!(source.level.as_str(), "摘要" | "全文节选")));
-        if require_readable_citation {
+        if checks.require_readable_citation {
             context["require_readable_citation"] = true.into();
         }
         if let Some(minimum) = evidence_depth.minimum_abstracts() {
@@ -1194,7 +1226,7 @@ pub(super) async fn execute(
             model,
             &mut run,
             &visible,
-            require_readable_citation,
+            checks,
         )
         .await
         .map(Delivery::Model)
@@ -1288,14 +1320,7 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(
-            run,
-            answer,
-            state.collected,
-            skill_label,
-            visible,
-            require_readable_citation,
-        ),
+        outcome(run, answer, state.collected, skill_label, visible, checks),
     );
     if let Some(checkpoint) = checkpoint {
         chat.remember_literature_cursor(agent.console.project, id, checkpoint);
@@ -1380,7 +1405,7 @@ mod tests {
             },
             Some("文献证据综述"),
             visible.clone(),
-            false,
+            SynthesisChecks::default(),
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -1399,7 +1424,7 @@ mod tests {
                 },
                 None,
                 visible.clone(),
-                false,
+                SynthesisChecks::default(),
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));

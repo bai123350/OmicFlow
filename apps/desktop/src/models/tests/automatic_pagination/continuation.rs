@@ -9,6 +9,7 @@ mod live_melanoma;
 mod local_medical_route;
 mod numbered_abstracts;
 mod publication_years;
+mod retrieval_progress;
 mod survey_abstracts;
 mod synthesis_transport;
 mod transport_retry;
