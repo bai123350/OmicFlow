@@ -154,6 +154,45 @@ fn providers(turn: &ChatTurn, id: usize) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn secondary_pubmed_uses_english_terms_for_the_same_public_topic() {
+    let review = configured(2).await;
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"黑色素瘤"},"secondary_index":"pubmed"}"#,
+        r#"{"query":"melanoma"}"#,
+        r#"{"answer":"补充检索得到两篇题录 [1] [2]。"}"#,
+    ]);
+    let listener = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages_for_query(listener, vec![(0, 2, false)], None, 2, "melanoma");
+    });
+    let turn = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "crossref");
+                assert_eq!(args["query"], "黑色素瘤");
+                json!({"records":[],"total":0,"has_more":false})
+            },
+            review.send(
+                "用 Crossref 和 PubMed 调研黑色素瘤，总共只要2篇。",
+                FIRST,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    let requests = model.join().unwrap();
+    mcp.join().unwrap();
+    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[2]["context"]["source_count"], 2);
+    assert_eq!(turn.source_urls.len(), 2);
+    assert!(turn.answer.contains("补充检索得到两篇题录 [1] [2]"));
+    assert_eq!(providers(&turn, 1), ["pubmed"]);
+    assert_eq!(turn.agent_run.unwrap().tool_calls, 2);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn two_keyword_indices_merge_a_shared_doi_and_resume_only_the_primary_after_reopen() {
     let review = configured(3).await;
     CROSSREF_CALLS

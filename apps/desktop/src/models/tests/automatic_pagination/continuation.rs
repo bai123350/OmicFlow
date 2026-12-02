@@ -206,6 +206,108 @@ async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_syn
 }
 
 #[tokio::test]
+async fn chinese_pubmed_topic_uses_the_last_round_for_verified_retrieval() {
+    let review = Review::configured().await;
+    ChatStore::new(review.directory.path().into())
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_iterations: 2,
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
+        r#"{"query":"melanoma"}"#,
+    ]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages_for_query(connector, vec![(0, 5, false)], None, 5, "melanoma");
+    });
+    let turn = review
+        .send("请调研5篇黑色素瘤的文献", FIRST, None)
+        .await
+        .unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["context"], json!({"previous_query":null}));
+    assert_eq!(turn.source_urls.len(), 5);
+    assert!(turn.answer.contains("[1] Article 101"));
+    assert!(turn.answer.contains("已用完本次模型轮数"));
+    let run = turn.agent_run.unwrap();
+    assert_eq!(
+        (run.iterations, run.max_iterations, run.tool_calls),
+        (2, 2, 1)
+    );
+    assert!(turn.research_tool.unwrap().synthesis_sources.is_none());
+    mcp.join().unwrap();
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query() {
+    let review = Review::configured().await;
+    ChatStore::new(review.directory.path().into())
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_search_pages: Some(2),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let question = "继续调研黑色素瘤的文献";
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
+        r#"{"query":"malignant melanoma"}"#,
+        r#"{"query":"melanoma"}"#,
+        r#"{"answer":"第一批题录见 [1] 和 [5]。"}"#,
+    ]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages_for_query(
+            connector.try_clone().unwrap(),
+            vec![(0, 5, false)],
+            None,
+            0,
+            "malignant melanoma",
+        );
+        serve_pages_for_query(connector, vec![(0, 5, false)], None, 10, "melanoma");
+    });
+    let first = review.send(question, FIRST, None).await.unwrap();
+    let requests = model.join().unwrap();
+    mcp.join().unwrap();
+    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["context"], json!({"previous_query":null}));
+    assert_eq!(
+        requests[2]["context"],
+        json!({"previous_query":"malignant melanoma"})
+    );
+    assert_eq!(requests[3]["context"]["source_count"], 5);
+    assert_eq!(first.source_urls.len(), 5);
+    assert!(first.research_tool.as_ref().unwrap().can_continue);
+    assert!(first.answer.contains("第一批题录见 [1] 和 [5]"));
+    assert_eq!(first.agent_run.unwrap().tool_calls, 2);
+
+    let model = review.model(vec![r#"{"answer":"补充题录见 [6] 和 [10]。"}"#]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages_for_query(connector, vec![(5, 5, false)], None, 10, "melanoma");
+    });
+    let resumed = review.send(question, NEXT_TURN, None).await.unwrap();
+    let requests = model.join().unwrap();
+    mcp.join().unwrap();
+    assert_eq!(requests[0]["context"]["source_count"], 10);
+    assert_eq!(resumed.source_urls.len(), 10);
+    assert!(resumed.answer.contains("补充题录见 [6] 和 [10]"));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn naming_the_same_topic_continues_the_saved_search_after_reopen() {
     let review = Review::first_page(10).await;
     let model = review.model(vec![r#"{"answer":"两次收录的题录见 [1] 和 [10]。"}"#]);

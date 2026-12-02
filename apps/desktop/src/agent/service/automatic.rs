@@ -837,6 +837,12 @@ pub(super) async fn execute(
                 return Err(error);
             }
         }
+        if run.iterations >= run.max_iterations {
+            if run.stop_reason == StopReason::Completed {
+                run.stop_reason = StopReason::IterationLimit;
+            }
+            return Err("已用完本次模型轮数，以下保留实际取得的资料。".into());
+        }
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
         if state.progress.comparison.is_some() {

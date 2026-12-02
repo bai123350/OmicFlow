@@ -36,6 +36,16 @@ fn serve_pages(
     supplement: Option<(&str, Value)>,
     total: usize,
 ) {
+    serve_pages_for_query(listener, pages, supplement, total, "liver cancer");
+}
+
+fn serve_pages_for_query(
+    listener: TcpListener,
+    pages: Vec<(usize, usize, bool)>,
+    supplement: Option<(&str, Value)>,
+    total: usize,
+    query: &str,
+) {
     let rpc = |method: &str, result: Value, expected: Option<Value>| {
         mock_exchange(&listener, "200 OK", |_, packet| {
             assert_eq!(packet["method"], method);
@@ -60,11 +70,12 @@ fn serve_pages(
     };
     for (offset, size, fail) in pages {
         initialize();
-        let mut arguments = json!({"query":"liver cancer","max_results":size});
+        let mut arguments = json!({"query":query,"max_results":size});
         if offset > 0 {
             arguments["retstart"] = offset.into();
         }
-        let ids = (101 + offset..101 + offset + size)
+        let returned = size.min(total.saturating_sub(offset));
+        let ids = (101 + offset..101 + offset + returned)
             .map(|n| n.to_string())
             .collect::<Vec<_>>();
         let found = if fail {
@@ -77,7 +88,7 @@ fn serve_pages(
             found,
             Some(json!({"name":"search_articles","arguments":arguments})),
         );
-        if !fail {
+        if !fail && !ids.is_empty() {
             let articles = ids
                 .iter()
                 .map(|id| {

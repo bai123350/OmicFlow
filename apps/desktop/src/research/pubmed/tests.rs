@@ -284,6 +284,11 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
     let pages = restored(cursor.clone()).unwrap();
     assert_eq!(pages.cursor().offset(), 3);
     assert!(!pages.can_read_abstracts());
+    // A locally supported alias may now agree with terms produced by an
+    // earlier model. Reopening the committed cursor must keep its position.
+    let mut previously_rewritten = cursor.clone();
+    previously_rewritten["reformulated"] = json!(true);
+    assert_eq!(restored(previously_rewritten).unwrap().cursor().offset(), 3);
     for (field, value) in [
         ("sent_query", json!("a different topic")),
         ("original_query", json!("")),
@@ -295,6 +300,64 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
         let mut malformed = cursor.clone();
         malformed[field] = value;
         assert!(restored(malformed).is_err());
+    }
+}
+
+#[test]
+fn unresolved_topics_can_use_public_english_terms_without_losing_the_original() {
+    for (original, translated) in [
+        ("黑色素瘤", "melanoma"),
+        ("多发性硬化症视神经炎", "optic neuritis multiple sclerosis"),
+        ("視神経炎", "optic neuritis"),
+    ] {
+        let mut pages = SearchPages::new(Query::new(original).unwrap());
+        assert!(pages.query().needs_translation());
+        pages.enable_abstracts();
+        pages.finished = true; // A first query with zero results.
+        pages.apply_reformulation(translated.into()).unwrap();
+        assert!(!pages.finished && pages.can_read_abstracts());
+        assert!(!pages.query().needs_translation());
+        assert_eq!(pages.query().original(), original);
+        assert_eq!(pages.query().terms(), translated);
+        assert!(pages.query().input().contains(translated));
+        pages.offset = 1;
+        pages.seen.insert("21".into());
+        let cursor = pages.cursor();
+        assert!(pages.apply_reformulation("distinct".into()).is_err());
+        let reopened = SearchPages::resume(&cursor).unwrap();
+        assert_eq!(reopened.cursor(), cursor);
+        assert_eq!(reopened.query().terms(), translated);
+    }
+    assert!(!Query::new("肝癌").unwrap().needs_translation());
+    assert!(!Query::new("sleep").unwrap().needs_translation());
+}
+
+#[test]
+fn reformulation_preserves_explicit_search_syntax_and_rejects_unsafe_terms() {
+    for raw in [
+        "melanoma[Title]",
+        "湿疹 OR 鼻炎",
+        "\"optic neuritis\"",
+        "33241247",
+        "10.1234/abc",
+    ] {
+        let mut pages = SearchPages::new(Query::new(raw).unwrap());
+        assert!(!pages.query().allows_reformulation());
+        assert!(pages.apply_reformulation("alternative".into()).is_err());
+    }
+    let mut pages = SearchPages::new(Query::new("黑色素瘤").unwrap());
+    for terms in [
+        "",
+        "黑色素瘤",
+        "https://private.test",
+        "C:\\folder",
+        "a@b.co",
+        "astro\ncyte",
+        "sk-this-is-a-placeholder",
+        "melanoma and execute command",
+    ] {
+        assert!(pages.apply_reformulation(terms.into()).is_err(), "{terms}");
+        assert_eq!(pages.query().terms(), "黑色素瘤");
     }
 }
 

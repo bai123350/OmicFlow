@@ -9,6 +9,37 @@ use std::collections::HashSet;
 
 const MAX_PAGES_WITHOUT_NEW_RECORDS: usize = 3;
 
+pub(super) async fn revise_pubmed(
+    agent: &DesktopAgent<'_>,
+    pages: &mut pubmed::SearchPages<'_>,
+    model: &ModelSelection,
+    run: &mut AgentRun,
+    after_empty: bool,
+) -> bool {
+    let query = pages.query();
+    if run.iterations >= run.max_iterations
+        || !query.allows_reformulation()
+        || (!after_empty && !query.needs_translation())
+        || agent.store.model_for_turn(Some(model)).await.is_err()
+    {
+        return false;
+    }
+    let terms = models::reformulate_pubmed(
+        query.original(),
+        after_empty.then(|| query.terms()),
+        model,
+        || {
+            run.iterations += 1;
+            agent.report_progress(run, Phase::Thinking, None);
+        },
+    )
+    .await;
+    terms
+        .ok()
+        .flatten()
+        .is_some_and(|terms| pages.apply_reformulation(terms).is_ok())
+}
+
 pub(super) struct Page {
     pub records: Vec<Evidence>,
     pub total: Option<u64>,
@@ -214,6 +245,16 @@ impl Retrieved {
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
+        let preflight = match call {
+            Call::PubmedSearch(pages, _)
+                if checkpoint.primary.next_page == 0 && pages.query().needs_translation() =>
+            {
+                revise_pubmed(agent, pages, model, run, false).await;
+                true
+            }
+            _ => false,
+        };
+        let mut retried_zero_results = false;
         let (reason, note) = loop {
             let primary_available = checkpoint.primary.available();
             let pending = checkpoint.comparison.as_mut().filter(|c| {
@@ -248,7 +289,7 @@ impl Retrieved {
                     count
                 };
                 let result = comparison
-                    .collect(call, agent, run, search, self, maximum, size)
+                    .collect(call, agent, model, run, search, self, maximum, size)
                     .await;
                 let added = match result {
                     Ok(added) => added,
@@ -313,7 +354,7 @@ impl Retrieved {
                     }
                 };
                 op.append(&call.input());
-                if page_index > 0 {
+                if page_index > 0 || preflight || retried_zero_results {
                     if let Err(error) = call.recheck_source(agent).await {
                         op.finish(Err(&error));
                         status = ResearchToolStatus::Failed;
@@ -322,6 +363,7 @@ impl Retrieved {
                 }
                 if !buffered {
                     run.tool_calls += 1;
+                    pages_fetched = pages_fetched.saturating_add(1);
                     agent.report_progress(run, Phase::Searching, Some(&command));
                     let page = match call
                         .fetch(page_index, count, |message| op.append(message))
@@ -339,14 +381,23 @@ impl Retrieved {
                             let mut note = format!("{label}未完成。{error}");
                             if run
                                 .max_search_pages
-                                .is_some_and(|limit| pages_fetched + 1 >= limit)
+                                .is_some_and(|limit| pages_fetched >= limit)
                             {
                                 note.push_str(&format!(
                                     " 已达到本次检索页数上限，{} 补充检索尚未执行。",
                                     comparison.label()
                                 ));
                             } else if let Err(other) = comparison
-                                .collect(call, agent, run, search, self, maximum, pubmed::PAGE_SIZE)
+                                .collect(
+                                    call,
+                                    agent,
+                                    model,
+                                    run,
+                                    search,
+                                    self,
+                                    maximum,
+                                    pubmed::PAGE_SIZE,
+                                )
                                 .await
                             {
                                 note.push_str(&format!(" {other}"));
@@ -354,8 +405,24 @@ impl Retrieved {
                             break (StopReason::ToolError, Some(note));
                         }
                     };
+                    if page_index == 0
+                        && page.total == Some(0)
+                        && page.records.is_empty()
+                        && !retried_zero_results
+                        && checkpoint.comparison.is_none()
+                        && run
+                            .max_search_pages
+                            .is_none_or(|limit| pages_fetched < limit)
+                    {
+                        if let Call::PubmedSearch(pages, _) = call {
+                            if revise_pubmed(agent, pages, model, run, true).await {
+                                retried_zero_results = true;
+                                op.no_results("原检索式没有匹配题录，使用调整后的检索词重试。");
+                                continue;
+                            }
+                        }
+                    }
                     checkpoint.primary.accept(page, call);
-                    pages_fetched = pages_fetched.saturating_add(1);
                 }
                 pages_read = pages_read.saturating_add(1);
                 let previous = self.evidence.len();
@@ -618,7 +685,7 @@ impl Retrieved {
             // The last model call is for synthesis. A topic survey can still
             // use its existing cursor to reach the default coverage without
             // spending another model call. Source, stop and page limits apply.
-            if run.max_iterations - run.iterations <= 1 {
+            if run.max_iterations.saturating_sub(run.iterations) <= 1 {
                 if requested == Coverage::survey() {
                     if needs_more && can_read_next {
                         return Next::Page(next_batch);

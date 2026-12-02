@@ -6,7 +6,7 @@ mod tests;
 mod transport;
 
 pub(crate) use cursor::SearchCursor;
-pub(crate) use query::Query;
+pub(crate) use query::{valid_search_terms, Query};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -169,6 +169,19 @@ impl<'a> SearchPages<'a> {
 
     pub(crate) fn query(&self) -> &Query<'a> {
         &self.query
+    }
+
+    pub(crate) fn apply_reformulation(&mut self, terms: String) -> Result<(), String> {
+        if self.offset != 0 || !self.seen.is_empty() {
+            return Err("已取回题录后不能更换 PubMed 检索式。".into());
+        }
+        if terms.eq_ignore_ascii_case(self.query.terms()) {
+            return Err("改写后的 PubMed 检索式与原检索式相同。".into());
+        }
+        self.query.replace_terms(terms)?;
+        // A zero-hit response closed the previous query at offset zero.
+        self.finished = false;
+        Ok(())
     }
 
     pub(crate) fn enable_abstracts(&mut self) {

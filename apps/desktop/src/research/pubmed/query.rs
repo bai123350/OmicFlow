@@ -4,6 +4,7 @@ use std::borrow::Cow;
 pub(crate) struct Query<'a> {
     original: Cow<'a, str>,
     pub(super) terms: Cow<'a, str>,
+    pub(super) reformulated: bool,
 }
 
 impl<'a> Query<'a> {
@@ -24,6 +25,7 @@ impl<'a> Query<'a> {
         Ok(Self {
             original: Cow::Borrowed(original),
             terms,
+            reformulated: false,
         })
     }
 
@@ -31,10 +33,47 @@ impl<'a> Query<'a> {
         &self.original
     }
 
+    pub(crate) fn terms(&self) -> &str {
+        &self.terms
+    }
+
+    pub(crate) fn was_reformulated(&self) -> bool {
+        self.reformulated
+    }
+
+    pub(crate) fn allows_reformulation(&self) -> bool {
+        let topic = self.original();
+        !topic.contains(['[', ']', '"', '“', '”', '*', ':', '/', '(', ')'])
+            && !topic.split_whitespace().any(|word| {
+                ["and", "or", "not"]
+                    .iter()
+                    .any(|op| word.eq_ignore_ascii_case(op))
+            })
+            && topic.chars().any(char::is_alphabetic)
+            && crate::research::sources::public_query(topic)
+    }
+
+    pub(crate) fn needs_translation(&self) -> bool {
+        self.terms
+            .chars()
+            .any(|c| !c.is_ascii() && c.is_alphabetic())
+            && self.allows_reformulation()
+    }
+
+    pub(super) fn replace_terms(&mut self, terms: String) -> Result<(), String> {
+        if !self.allows_reformulation() || !valid_search_terms(&terms) {
+            return Err("不能将该检索式用于 PubMed 自动改写。".into());
+        }
+        self.terms = Cow::Owned(terms);
+        self.reformulated = true;
+        Ok(())
+    }
+
     pub(super) fn into_owned(self) -> Query<'static> {
         Query {
             original: Cow::Owned(self.original.into_owned()),
             terms: Cow::Owned(self.terms.into_owned()),
+            reformulated: self.reformulated,
         }
     }
 
@@ -58,6 +97,20 @@ impl<'a> Query<'a> {
         };
         format!("PubMed 未找到与「{}」匹配的题录。{suggestion}", self.terms)
     }
+}
+
+/// Generated terms are sent to a public index. Accept short English keyword
+/// phrases (including gene/protein names), never URLs, file paths or commands.
+pub(crate) fn valid_search_terms(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 256
+        && raw.trim() == raw
+        && raw.bytes().any(|c| c.is_ascii_alphabetic())
+        && !raw.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word, "OR" | "NOT"))
+        && raw
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'\'' | b','))
+        && crate::research::sources::public_query(raw)
 }
 
 // Local aliases for common PubMed topics. English entry terms retain PubMed's

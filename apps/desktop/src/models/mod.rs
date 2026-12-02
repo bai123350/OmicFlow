@@ -4,6 +4,8 @@ pub(crate) mod decision;
 pub(crate) mod literature_paging;
 pub(crate) mod picker;
 mod provider;
+mod pubmed_query;
+pub(crate) use pubmed_query::reformulate_pubmed;
 mod source_window;
 pub(crate) use catalog::Keys as CredentialSnapshot;
 pub use catalog::{

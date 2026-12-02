@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct SearchCursor {
     original_query: String,
     sent_query: String,
+    #[serde(default)]
+    reformulated: bool,
     offset: u64,
     seen_pmids: Vec<String>,
     finished: bool,
@@ -35,6 +37,7 @@ impl SearchPages<'_> {
         SearchCursor {
             original_query: self.query.original().into(),
             sent_query: self.query.terms.to_string(),
+            reformulated: self.query.reformulated,
             offset: self.offset,
             seen_pmids,
             finished: self.finished,
@@ -45,8 +48,10 @@ impl SearchPages<'_> {
 
 impl SearchPages<'static> {
     pub(crate) fn resume(cursor: &SearchCursor) -> Result<Self, String> {
-        let query = Query::new(cursor.query())?;
-        if query.terms != cursor.sent_query {
+        let mut query = Query::new(cursor.query())?;
+        if cursor.reformulated {
+            query.replace_terms(cursor.sent_query.clone())?;
+        } else if query.terms != cursor.sent_query {
             return Err("PubMed 检索式已变更，请重新发起检索。".into());
         }
         let seen: HashSet<String> = cursor.seen_pmids.iter().cloned().collect();

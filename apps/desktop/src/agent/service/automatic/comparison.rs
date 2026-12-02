@@ -1,4 +1,8 @@
-use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
+use super::{
+    citations::LiteratureSearch,
+    retrieval::{revise_pubmed, IndexCursor},
+    *,
+};
 use serde::{Deserialize, Serialize};
 
 /// Public paper indexes that can search the same topic. Project libraries
@@ -215,6 +219,7 @@ impl IndexComparison {
         &mut self,
         primary: &Call<'_>,
         agent: &DesktopAgent<'_>,
+        model: &ModelSelection,
         run: &mut AgentRun,
         search: &mut LiteratureSearch,
         collected: &mut Retrieved,
@@ -225,6 +230,12 @@ impl IndexComparison {
         if !is_paper_index(&self.index) || first == self.index {
             return Err("保存的补充检索来源与主库不匹配。".into());
         }
+        let query = match primary {
+            Call::PubmedSearch(pages, _) if pages.query().was_reformulated() => {
+                pages.query().terms()
+            }
+            _ => query,
+        };
         let first_page = self.pending();
         if !first_page && !self.can_continue() {
             return Err("没有已确认的补充检索分页位置。".into());
@@ -243,14 +254,13 @@ impl IndexComparison {
             )
         };
         let op = agent.console.start(Source::Research, &label)?;
-        op.append(&format!("检索词 · {query}"));
         let before = collected.evidence.len();
         let count = maximum
             .saturating_sub(before)
             .clamp(1, pubmed::PAGE_SIZE)
             .min(page_size.max(1));
         let mut call = if self.is_pubmed() {
-            let pages = if first_page {
+            let mut pages = if first_page {
                 pubmed::SearchPages::new(pubmed::Query::new(query)?)
             } else {
                 let saved = self
@@ -261,6 +271,11 @@ impl IndexComparison {
                     .ok_or("保存的 PubMed 补充检索位置与原主题不符。")?;
                 pubmed::SearchPages::resume(saved)?
             };
+            // Preserve synthesis if the primary already produced evidence.
+            if first_page && (before == 0 || run.max_iterations.saturating_sub(run.iterations) > 1)
+            {
+                revise_pubmed(agent, &mut pages, model, run, false).await;
+            }
             Call::PubmedSearch(pages, count)
         } else {
             Call::Source(
@@ -268,6 +283,7 @@ impl IndexComparison {
                 query,
             )
         };
+        op.append(&call.input());
         if let Err(message) = call.recheck_source(agent).await {
             op.finish(Err(&message));
             return Err(format!("{label}未完成。{message}"));
