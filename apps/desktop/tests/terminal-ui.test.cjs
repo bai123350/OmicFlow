@@ -110,6 +110,9 @@ function mockTransport(deferExtensionPreferences) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
   }}, core: {invoke(name, args) {
+    if (name === "detect_local_environment") return Promise.resolve({
+      powershell:"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ssh:null,
+    });
     if (["get_project_agent_settings", "save_project_agent_settings", "reset_project_agent_settings"].includes(name)) {
       if (!args?.projectPath) return Promise.reject("需要项目目录");
       if (name !== "get_project_agent_settings") {
@@ -682,10 +685,13 @@ async function checkProjectHome() {
   sel("home-settings").click();
   document.querySelector('[data-settings-tab="servers"]').click();
   workspace("library-servers").click();
-  check(document.body.dataset.view === "workspace" && !workspace("connection").hidden,
-    "the home settings server shortcut opens the workspace connection form");
-  workspace("cancel").click();
-  await backToHome();
+  await settle();
+  check(document.body.dataset.view === "home" && !workspace("runtime-connect").hidden &&
+    workspace("runtime-local").textContent.includes("Windows 本机") &&
+    workspace("runtime-powershell").textContent.endsWith("powershell.exe") && workspace("runtime-ssh").textContent === "未检测到",
+    "home environment settings report real tool paths and open the inline SSH form");
+  workspace("runtime-cancel").click();
+  workspace("settings-back").click();
   sel("project-open").click();
   await settle();
   check(!window.projectCalls.length && document.body.dataset.view === "home", "cancelling folder selection leaves home intact");
@@ -2014,8 +2020,18 @@ async function checkSidebar() {
   await openSettings();
   select('[data-settings-tab="servers"]').click();
   select("#library-servers").click();
-  check(!select("#workspace-settings").open && !select("#connection").hidden, "settings opens the SSH connection form");
-  select("#cancel").click();
+  check(select("#workspace-settings").open && !select("#runtime-connect").hidden, "add a server inside environment settings");
+  select("#runtime-host").value = "runtime-fixture";
+  select("#runtime-helper").value = "/opt/env/helper.py";
+  select("#runtime-connect").requestSubmit();
+  const runtime = [...select("#runtime-remotes").children].find(row => row.querySelector("h4").textContent === "runtime-fixture");
+  check(runtime?.textContent.includes("/opt/env/helper.py") && select("#runtime-connect").hidden &&
+    JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(host => host.host === "runtime-fixture"),
+    "a settings host uses the same SSH helper and saved fleet registration");
+  runtime.querySelectorAll("button")[1].click();
+  check(!runtime.isConnected && !JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(host => host.host === "runtime-fixture"),
+    "removing a remote unregisters the same fleet entry");
+  select("#settings-back").click();
   await openSettings();
   select('[data-settings-tab="general"]').click();
   select("#library-model").click();

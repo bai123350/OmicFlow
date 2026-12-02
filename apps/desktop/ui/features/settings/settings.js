@@ -378,14 +378,6 @@
       get("settings-project-path").textContent = project?.path || "尚未选择项目目录";
       updateControls();
     }
-    if (tab === "servers") {
-      const names = [...document.querySelectorAll(".host-panel .host-name")].map(el => el.textContent);
-      get("settings-hosts").replaceChildren(...(names.length ? names : ["尚未配置远端服务器"]).map(name => {
-        const item = document.createElement("li");
-        item.textContent = name;
-        return item;
-      }));
-    }
   }
   function open(tab = "general") {
     showTab(tab);
@@ -514,9 +506,5 @@
     const toggle = get("chat-model-toggle");
     toggle.focus();
     if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-  });
-  get("library-servers").addEventListener("click", () => {
-    returnToWorkspace();
-    get("add").click();
   });
 })();

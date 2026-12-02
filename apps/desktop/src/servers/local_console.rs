@@ -235,11 +235,8 @@ async fn run_shell(
     action: ShellAction,
     activity: &Activity,
 ) -> Result<(), String> {
-    use std::{
-        ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, process::Stdio, time::Duration,
-    };
+    use std::{path::PathBuf, process::Stdio, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
     let directory = match project {
         Some(path) => PathBuf::from(path),
@@ -257,14 +254,8 @@ async fn run_shell(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let mut sysdir = [0u16; 260];
-    // Resolve the built-in executable independently of the project directory and PATH.
-    let len = unsafe { GetSystemDirectoryW(sysdir.as_mut_ptr(), sysdir.len() as u32) } as usize;
-    if len == 0 || len >= sysdir.len() {
-        return Err("无法定位 Windows 系统目录。".into());
-    }
-    let system_directory = PathBuf::from(OsString::from_wide(&sysdir[..len]));
-    let shell = system_directory.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let system_directory = super::environment::windows_system_directory()?;
+    let shell = system_directory.join(super::environment::POWERSHELL);
     // PowerShell can interpret brackets in an inherited working directory as wildcards.
     // Transfer the path as data and explicitly select it in the filesystem provider.
     let script = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Set-Location -LiteralPath $env:KAGENT_CONSOLE_DIRECTORY; {}", action.command());

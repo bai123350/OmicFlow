@@ -31,6 +31,7 @@ function updateLayout() {
   const attention = document.querySelector("#attention");
   text(attention, String(count));
   attention.toggleAttribute("data-active", count > 0);
+  document.dispatchEvent(new Event("kagent:fleet-updated"));
 }
 
 function saveHosts() {
@@ -283,20 +284,54 @@ function addHost(host, helper) {
     const job = panel.jobs.find(item => item.operation_id === panel.select.value);
     if (job) renderScreen(panel, job);
   };
-  find(".remove").onclick = () => {
-    clearTimeout(panel.timer);
-    clearTimeout(panel.resourceTimer);
-    panels.delete(host);
-    try { localStorage.removeItem(sampleKey(host)); } catch { /* Storage may be disabled. */ }
-    release(panel.watchId);
-    root.remove();
-    saveHosts();
-    updateLayout();
-  };
+  find(".remove").onclick = () => removeHost(host);
   grid.append(root);
   updateLayout();
   refresh(panel);
 }
+
+function removeHost(host) {
+  const panel = panels.get(host);
+  if (!panel || panel.local) return;
+  clearTimeout(panel.timer);
+  clearTimeout(panel.resourceTimer);
+  panels.delete(host);
+  try { localStorage.removeItem(sampleKey(host)); } catch { /* Storage may be disabled. */ }
+  release(panel.watchId);
+  panel.root.remove();
+  saveHosts();
+  updateLayout();
+}
+
+function connectHost(host, helper) {
+  if (host === localHost) return "本机已自动接入，请填写远端服务器的 SSH 主机名。";
+  if (panels.has(host)) return "这台服务器已经在窗口中。";
+  if (!host || !helper) return "请填写 SSH 主机和远端路径。";
+  if (!/^[a-z\d._@:\[\]-]{1,255}$/i.test(host) || host.startsWith("-")) return "请输入 SSH 别名、主机名或 user@host。";
+  if (helper.length > 4096 || /[\u0000-\u001f\u007f]/.test(helper)) return "远端程序路径无效。";
+  addHost(host, helper);
+  saveHosts();
+  return "";
+}
+
+window.KagentFleet = {
+  connectHost, removeHost,
+  nodes() {
+    return Array.from(panels.values(), panel => ({
+      host:panel.host, local:panel.local, helper:panel.helper, health:panel.root.dataset.health,
+      status:panel.resourceState.textContent, error:panel.resourceError.hidden ? "" : panel.resourceError.textContent,
+      cpu:panel.cpu.textContent, memory:panel.mem.textContent, load:panel.load.textContent,
+      sampled:panel.samples.last === null ? "" : panel.lastSuccess.title,
+    }));
+  },
+  showTerminal(host) {
+    const panel = panels.get(host);
+    const screen = panel?.local ? document.getElementById("local-output") : panel?.screen;
+    if (!screen) return;
+    screen.scrollIntoView({block:"nearest", inline:"nearest"});
+    screen.focus({preventScroll:true});
+  },
+};
 
 function showConnection(open) {
   if (open && connection.hidden) {
@@ -326,16 +361,11 @@ form.onsubmit = event => {
   event.preventDefault();
   const host = form.elements.host.value.trim();
   const helper = form.elements.helper.value.trim();
-  if (host === localHost) {
-    text(document.querySelector("#form-error"), "本机已自动接入，请填写远端服务器的 SSH 主机名。");
+  const error = connectHost(host, helper);
+  if (error) {
+    text(document.querySelector("#form-error"), error);
     return;
   }
-  if (!host || !helper || panels.has(host)) {
-    text(document.querySelector("#form-error"), panels.has(host) ? "这台服务器已经在窗口中。" : "请填写 SSH 主机和远端路径。");
-    return;
-  }
-  addHost(host, helper);
-  saveHosts();
   showConnection(false);
 };
 

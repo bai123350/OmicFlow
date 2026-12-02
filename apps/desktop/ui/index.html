@@ -17,6 +17,7 @@
   <script src="features/execution-output.js" defer></script>
   <script src="features/fleet/fleet.js" defer></script>
   <script src="features/fleet/local-terminal.js" defer></script>
+  <script src="features/fleet/environments.js" defer></script>
   <script src="features/chat/agent-run.js" defer></script>
   <script src="features/tasks/decision.js" defer></script>
   <script src="features/tasks/intervention.js" defer></script>
@@ -358,13 +359,34 @@
         </div>
         <div class="settings-preview" aria-label="字号预览"><p>科研对话预览</p><code>$ tmux list-sessions</code></div>
       </section>
-      <section data-settings-section="servers" data-search-terms="SSH tmux 添加服务器 本机 Windows 计算节点" aria-labelledby="servers-title" hidden>
-        <h2 id="servers-title">服务器</h2>
-        <h3>计算节点</h3>
-        <div class="setting-row"><div><strong>远端服务器</strong><p>通过 SSH 接入，作业在各服务器的 tmux 中运行。</p></div><button type="button" id="library-servers">添加服务器</button></div>
-        <ul id="settings-hosts" aria-label="已配置远端服务器"></ul>
-        <h3>本机</h3>
-        <div class="setting-row"><div><strong>Windows 本机</strong><p>负责文献调研与目录整理，桌面运行期间保持监测。</p></div></div>
+      <section data-settings-section="servers" data-search-terms="服务器 SSH tmux 添加服务器 本机 Windows 计算节点 PowerShell OpenSSH 环境 工具路径" aria-labelledby="servers-title" hidden>
+        <h2 id="servers-title">环境</h2>
+        <h3>本机环境</h3>
+        <div id="runtime-local"></div>
+        <div class="runtime-section-heading">
+          <h3>SSH 主机</h3>
+          <button type="button" id="library-servers" aria-expanded="false" aria-controls="runtime-connect">添加 SSH 主机</button>
+        </div>
+        <form id="runtime-connect" hidden>
+          <label for="runtime-host">SSH 主机</label>
+          <input id="runtime-host" name="host" required maxlength="255" placeholder="SSH 别名或 user@host" spellcheck="false" autocomplete="off">
+          <label for="runtime-helper">远端辅助程序路径</label>
+          <input id="runtime-helper" name="helper" required value="remote/kagent_tmux.py" spellcheck="false" aria-describedby="runtime-helper-hint">
+          <p class="setting-note" id="runtime-helper-hint">填写绝对路径或相对于 SSH 登录目录的路径。连接沿用本机 OpenSSH 配置。</p>
+          <p id="runtime-connect-error" role="alert"></p>
+          <div class="runtime-actions"><button type="submit" class="settings-primary">添加</button><button type="button" id="runtime-cancel">取消</button></div>
+        </form>
+        <div id="runtime-remotes" aria-label="已配置 SSH 主机"></div>
+        <p id="runtime-empty" class="setting-note">尚未添加 SSH 主机。</p>
+        <div class="runtime-section-heading">
+          <h3>本机工具路径</h3>
+          <button type="button" id="runtime-detect">重新检测</button>
+        </div>
+        <dl class="runtime-paths">
+          <dt>Windows PowerShell</dt><dd id="runtime-powershell">检测中…</dd>
+          <dt>OpenSSH <small>（PATH）</small></dt><dd id="runtime-ssh">检测中…</dd>
+        </dl>
+        <p id="runtime-detect-error" role="alert"></p>
       </section>
       <section data-settings-section="mcp" data-search-terms="PubMed WispStudy Crossref Open Library arXiv OpenAlex DataCite Zenodo Figshare Dryad DOAJ NASA Library of Congress 文献 图书 摘要 数据集 检索 服务 挂载 项目扩展 全局开关 配置 清单 自动刷新" aria-labelledby="extensions-mcp-title" hidden>
         <h2 id="extensions-mcp-title">MCP</h2>

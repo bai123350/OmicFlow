@@ -341,6 +341,7 @@ fn main() {
             local_console::local_console_run,
             watch_resources,
             watch_local_resources,
+            servers::environment::detect_local_environment,
             resource_snapshot,
             unwatch_resources,
             chat_history,
