@@ -27,6 +27,28 @@ const MAX_EVIDENCE_ABSTRACT: usize = 2_000;
 // Normalization removes all source line breaks before we insert this marker.
 pub(crate) const ABSTRACT_GAP: &str = "\n…（摘要中段已省略）…\n";
 
+pub(crate) fn abstract_within_bytes(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= max || max <= ABSTRACT_GAP.len() {
+        return super::byte_prefix(text, max).into();
+    }
+    // An earlier character limit may already have omitted the middle.
+    let (opening, closing) = text.split_once(ABSTRACT_GAP).unwrap_or((text, text));
+    let budget = max - ABSTRACT_GAP.len();
+    let opening = super::byte_prefix(opening, budget - closing.len().min(budget / 2));
+    let mut start = closing.len().saturating_sub(budget - opening.len());
+    while !closing.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{opening}{ABSTRACT_GAP}{}", &closing[start..]).into()
+}
+
+pub(crate) fn followup_abstract(header: &str, text: &str) -> String {
+    // A PubMed citation is bounded during ingestion. Its PMID and URLs stay intact.
+    let available =
+        kagent_core::agent::research::MAX_PAPER_MATERIAL_BYTES.saturating_sub(header.len());
+    format!("{header}{}", abstract_within_bytes(text, available))
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Evidence {
     pub id: String,
@@ -71,16 +93,23 @@ impl Evidence {
         line
     }
 
-    pub(crate) fn display_abstract(&self, source: Option<usize>) -> String {
+    fn abstract_header(&self, source: Option<usize>) -> String {
         let origin = source.map(|n| format!(" · 来源 [{n}]")).unwrap_or_default();
+        format!("PubMed 文献摘要{origin}\n{}\n\n", self.display_citation())
+    }
+
+    pub(crate) fn display_abstract(&self, source: Option<usize>) -> String {
         let text = self
             .text
             .as_deref()
             .unwrap_or("PubMed 未收录该文献的摘要。");
-        format!(
-            "PubMed 文献摘要{origin}\n{}\n\n{text}",
-            self.display_citation()
-        )
+        format!("{}{text}", self.abstract_header(source))
+    }
+
+    pub(crate) fn followup_material(&self, source: Option<usize>) -> Option<String> {
+        self.text
+            .as_deref()
+            .map(|text| followup_abstract(&self.abstract_header(source), text))
     }
 
     pub(crate) fn source_urls(&self) -> impl Iterator<Item = String> + '_ {

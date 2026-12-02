@@ -122,6 +122,7 @@ pub(super) async fn handle(
                         .collect();
                     Ok(PubmedResult {
                         text,
+                        followup_material: None,
                         no_matches,
                         sources,
                         source_urls,
@@ -141,6 +142,7 @@ pub(super) async fn handle(
                     let article = pubmed::abstract_by_pmid(pmid).await?;
                     Ok(PubmedResult {
                         text: article.display_abstract(None),
+                        followup_material: article.followup_material(None),
                         no_matches: article.text.is_none(),
                         sources: Vec::new(),
                         source_urls: article.source_urls().collect(),
@@ -286,6 +288,7 @@ pub(super) async fn read(
 
 struct PubmedResult {
     text: String,
+    followup_material: Option<String>,
     no_matches: bool,
     sources: Vec<PubmedSource>,
     source_urls: Vec<String>,
@@ -358,10 +361,8 @@ async fn fetch_pubmed(
     });
     let turn =
         chat.record_pubmed_result(receipt, question, result.text, result.source_urls, activity);
-    if turn.answer.starts_with("PubMed 文献摘要\n")
-        && !turn.answer.ends_with("PubMed 未收录该文献的摘要。")
-    {
-        chat.remember_paper_source(agent.console.project, turn.answer.clone());
+    if let Some(material) = result.followup_material {
+        chat.remember_paper_source(agent.console.project, material);
     }
     agent.store.save(revision, chat).await?;
     Ok(turn)

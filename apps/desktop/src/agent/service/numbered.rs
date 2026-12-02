@@ -147,8 +147,8 @@ pub(super) async fn try_read(
             synthesis_sources: None,
         }),
     );
-    if status == ResearchToolStatus::Succeeded {
-        chat.remember_paper_source(project, turn.answer.clone());
+    if let Some(material) = article.followup_material(Some(number)) {
+        chat.remember_paper_source(project, material);
     }
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))

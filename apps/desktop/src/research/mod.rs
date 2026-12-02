@@ -17,6 +17,14 @@ pub(crate) mod review;
 pub(crate) mod sources;
 pub(crate) mod wisp_study;
 
+pub(crate) fn byte_prefix(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// A mixed research plan requires a verifiable bibliography for its join step.
 pub(crate) async fn plan_bibliography(
     query: &str,

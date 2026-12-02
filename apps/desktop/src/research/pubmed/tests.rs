@@ -14,6 +14,31 @@ fn project_connector_matches_the_compiled_endpoint() {
     );
 }
 
+#[test]
+fn explicit_abstract_memory_preserves_verified_citation_and_both_ends_with_large_metadata() {
+    let name = "𠮷".repeat(140);
+    let metadata = json!({
+        "title": "𠮷".repeat(500),
+        "authors": vec![json!({"collective_name": name}); 8],
+        "journal": {"title": "𠮷".repeat(200)},
+        "identifiers": {"doi": format!("10.1234/{}", "界".repeat(670))}
+    });
+    let mut article = Evidence::from_article("1234", Some(&metadata));
+    assert!(article.followup_material(None).is_none());
+    article.text = Some("Short conclusion.".into());
+    assert_eq!(
+        article.followup_material(None).unwrap(),
+        article.display_abstract(None)
+    );
+    article.text = Some(format!("Opening. {} Conclusion.", "界".repeat(11_000)));
+    let material = article.followup_material(None).unwrap();
+    assert!(material.len() <= kagent_core::agent::research::MAX_PAPER_MATERIAL_BYTES);
+    assert!(material.starts_with(&article.abstract_header(None)));
+    assert!(material.contains("PMID 1234 · https://pubmed.ncbi.nlm.nih.gov/1234/"));
+    assert!(material.contains("Opening.") && material.ends_with("Conclusion."));
+    assert_eq!(material.matches(ABSTRACT_GAP).count(), 1);
+}
+
 #[tokio::test]
 async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() {
     check_search_session("liver cancer", None).await;

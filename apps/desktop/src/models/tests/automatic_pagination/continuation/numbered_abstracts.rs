@@ -38,6 +38,46 @@ fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchTo
 }
 
 #[tokio::test]
+async fn long_numbered_abstract_survives_reopen_for_close_reading() {
+    use kagent_core::agent::research::MAX_PAPER_MATERIAL_BYTES;
+
+    let review = Review::first_page(10).await;
+    let opening = "目的：比较两组的主要终点。";
+    let conclusion = "结论：两组间未观察到主要终点的改善。";
+    let original = format!(
+        "{opening}{}{conclusion}",
+        "随访期间按统一方法采集数据。".repeat(1100)
+    );
+    let mut record = article("104", &original);
+    record["journal"] = json!({"title":"随访研究期刊"});
+    let metadata = review.metadata("104", record);
+    let read = review.send(FOURTH, NEXT_TURN, None).await.unwrap();
+    metadata.join().unwrap();
+    assert_read(&read, 4, "104", ResearchToolStatus::Succeeded);
+    assert!(read.answer.len() > MAX_PAPER_MATERIAL_BYTES);
+    assert!(read.answer.ends_with(conclusion));
+    assert_no_calls(&review.provider);
+
+    let model = review.model(vec![r#"{"answer":"该文报告两组主要终点没有改善。"}"#]);
+    let followup = review.send("请解读这篇论文", LAST, None).await.unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    let material = requests[0]["context"]["material"].as_str().unwrap();
+    assert!(material.len() <= MAX_PAPER_MATERIAL_BYTES);
+    assert!(material.contains("Article 104") && material.contains("PMID 104"));
+    assert!(material.contains(opening) && material.ends_with(conclusion));
+    assert_eq!(
+        material
+            .matches(crate::research::pubmed::ABSTRACT_GAP)
+            .count(),
+        1
+    );
+    assert_eq!(followup.answer, "该文报告两组主要终点没有改善。");
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
 async fn ordinal_reads_after_reopen_use_persisted_pmids_and_preserve_the_next_search_page() {
     let review = Review::first_page(10).await;
     let mut fourth_record = article("104", "Fetched abstract of the fourth paper.");

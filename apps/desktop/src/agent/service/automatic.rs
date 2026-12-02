@@ -3,6 +3,7 @@ use crate::{
     models::{self, ModelSelection, ResearchTool},
     projects::extensions::{self, ResearchSkill},
     research::{
+        byte_prefix as bounded,
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
         publication_years::{local_today, PublicationYears},
@@ -426,29 +427,12 @@ impl From<pubmed::Evidence> for Evidence {
     }
 }
 
-fn bounded(text: &str, max: usize) -> &str {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn source_excerpt<'a>(text: &'a str, level: &str, max: usize) -> std::borrow::Cow<'a, str> {
-    let gap = pubmed::ABSTRACT_GAP;
-    if text.len() <= max || level != "摘要" || max <= gap.len() {
-        return bounded(text, max).into();
+    if level == "摘要" {
+        pubmed::abstract_within_bytes(text, max)
+    } else {
+        bounded(text, max).into()
     }
-    // PubMed may already have omitted the middle to fit its character limit.
-    // Fit the same two source spans into the byte budget of this view.
-    let (opening, closing) = text.split_once(gap).unwrap_or((text, text));
-    let budget = max - gap.len();
-    let opening = bounded(opening, budget - closing.len().min(budget / 2));
-    let mut start = closing.len().saturating_sub(budget - opening.len());
-    while !closing.is_char_boundary(start) {
-        start += 1;
-    }
-    format!("{opening}{gap}{}", &closing[start..]).into()
 }
 
 enum ObservationWindow<'a> {
