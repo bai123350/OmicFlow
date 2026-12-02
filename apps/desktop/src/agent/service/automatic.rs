@@ -5,6 +5,7 @@ use crate::{
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
+        publication_years::PublicationYears,
         pubmed, sources, wisp_study,
     },
     servers::local_console::Source,
@@ -63,18 +64,22 @@ impl Catalog {
         }
     }
 
-    pub(super) fn publish(&self, entries: &mut Vec<Value>) {
+    pub(super) fn publish(&self, entries: &mut Vec<Value>, years: PublicationYears) {
         if self.pubmed {
-            entries.extend([
-                json!({"type":"mcp","name":"pubmed_search","supports_paging":true,"comparison_index":"pubmed","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}),
-                json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}),
-            ]);
+            entries.push(json!({"type":"mcp","name":"pubmed_search","supports_paging":true,"comparison_index":"pubmed","description":"按公开主题查生命科学与医学论文题录，可继续取下一批。参数 query，可选 count 指定首批 1–5 篇，include_abstracts 允许从检索结果选读摘要。"}));
+            if !years.is_restricted() {
+                entries.push(json!({"type":"mcp","name":"pubmed_abstract","description":"按用户提供的 PMID 查该论文摘要。参数 pmid。"}));
+            }
         }
-        if self.wisp_study.is_some() {
+        if !years.is_restricted() && self.wisp_study.is_some() {
             entries.push(json!({"type":"mcp","name":"wisp_study_search","supports_paging":false,
                 "description":"在本项目绑定的 WispStudy 文献库查全文命中及页码。无全文命中时查题录。参数 query。"}));
         }
-        for source in &self.sources {
+        for source in self
+            .sources
+            .iter()
+            .filter(|source| !years.is_restricted() || sources::supports_publication_years(source))
+        {
             let mut entry = json!({"type":"mcp_source","name":source.id,
                 "title":source.title,"description":source.description,"supports_paging":sources::supports_paging(source)});
             if comparison::is_paper_index(source.id) {
@@ -126,6 +131,7 @@ impl Catalog {
         question: &str,
         preferences: &ExtensionPreferences,
     ) -> Result<Call<'a>, String> {
+        let years = PublicationYears::from_question(question)?;
         match proposal {
             ResearchTool::PubmedSearch {
                 query,
@@ -137,7 +143,8 @@ impl Catalog {
                 if !(1..=pubmed::PAGE_SIZE).contains(&count) {
                     return Err("PubMed 每批可读取 1 至 5 篇。".into());
                 }
-                let mut pages = pubmed::SearchPages::new(pubmed::Query::new(query)?);
+                let mut pages = pubmed::SearchPages::new(pubmed::Query::new(query)?)
+                    .with_publication_years(years);
                 if *include_abstracts {
                     pages.enable_abstracts();
                 }
@@ -146,12 +153,18 @@ impl Catalog {
             ResearchTool::PubmedAbstract { pmid }
                 if self.pubmed && preferences.enabled("pubmed") =>
             {
+                if years.is_restricted() {
+                    return Err("按 PMID 读取摘要无法限定发表年份。".into());
+                }
                 if !valid_pmid(pmid, question) {
                     return Err("自动读取 PubMed 摘要需要本轮请求给出有效的 PMID。".into());
                 }
                 Ok(Call::PubmedAbstract(pmid))
             }
             ResearchTool::WispStudySearch { query } => {
+                if years.is_restricted() {
+                    return Err("WispStudy 文献库无法限定发表年份。".into());
+                }
                 let mount = self
                     .wisp_study
                     .as_ref()
@@ -167,7 +180,10 @@ impl Catalog {
                     .find(|known| known.id == source && preferences.enabled(known.id))
                     .ok_or("模型选择的科研 MCP 未挂载或已关闭。")?;
                 validate_query(query, question)?;
-                Ok(Call::Source(selected, query.trim()))
+                if years.is_restricted() && !sources::supports_publication_years(selected) {
+                    return Err(format!("{} 无法限定发表年份。", selected.title));
+                }
+                Ok(Call::Source(selected, query.trim(), years))
             }
             _ => Err("模型选择的 PubMed MCP 未开启。".into()),
         }
@@ -198,33 +214,45 @@ enum Call<'a> {
     PubmedSearch(pubmed::SearchPages<'a>, usize),
     PubmedAbstract(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
-    Source(&'static sources::Source, &'a str),
+    Source(&'static sources::Source, &'a str, PublicationYears),
 }
 
 impl Call<'_> {
+    fn publication_years(&self) -> PublicationYears {
+        match self {
+            Self::PubmedSearch(pages, _) => pages.publication_years(),
+            Self::Source(_, _, years) => *years,
+            _ => PublicationYears::default(),
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::PubmedSearch(..) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
             Self::WispStudy(..) => "WispStudy MCP · 查文献库",
-            Self::Source(source, _) => source.title,
+            Self::Source(source, ..) => source.title,
         }
     }
 
     fn input(&self) -> String {
-        match self {
+        let mut input = match self {
             Self::PubmedAbstract(pmid) => format!("PMID · {pmid}"),
             Self::PubmedSearch(pages, _) => pages.query().input(),
-            Self::WispStudy(_, query) | Self::Source(_, query) => {
+            Self::WispStudy(_, query) | Self::Source(_, query, _) => {
                 format!("检索词 · {query}")
             }
+        };
+        if let Some(description) = self.publication_years().description() {
+            input.push_str(&format!("\n发表年份 · {description}"));
         }
+        input
     }
 
     async fn recheck_source(&self, agent: &DesktopAgent<'_>) -> Result<(), String> {
         let source_id = match self {
             Self::PubmedSearch(..) => "pubmed",
-            Self::Source(source, _) => source.id,
+            Self::Source(source, ..) => source.id,
             _ => return Err("该工具没有下一批文献。".into()),
         };
         if !ExtensionPreferences::load(agent.store)
@@ -278,34 +306,36 @@ impl Call<'_> {
                         .collect(),
                 )
             }),
-            Self::Source(source, query) => sources::search_mounted_page(source, query, page_index)
-                .await
-                .map(|page| {
-                    if page.excluded_retracted > 0 {
-                        report(&format!(
-                            "本批排除了 {} 条 OpenAlex 标记为已撤稿的记录。",
-                            page.excluded_retracted
-                        ));
-                    }
-                    Page {
-                        total: page.total,
-                        has_more: page.has_more,
-                        records: page
-                            .records
-                            .into_iter()
-                            .map(|row| Evidence {
-                                providers: vec![source.id.into()],
-                                identity_urls: row.identity_urls,
-                                pmid: None,
-                                locator: format!("{} · {}", source.title, row.id),
-                                level: "目录元数据".into(),
-                                title: row.title,
-                                text: row.detail,
-                                urls: vec![row.url],
-                            })
-                            .collect(),
-                    }
-                }),
+            Self::Source(source, query, years) => {
+                sources::search_mounted_page_in_years(source, query, page_index, *years)
+                    .await
+                    .map(|page| {
+                        if page.excluded_retracted > 0 {
+                            report(&format!(
+                                "本批排除了 {} 条 OpenAlex 标记为已撤稿的记录。",
+                                page.excluded_retracted
+                            ));
+                        }
+                        Page {
+                            total: page.total,
+                            has_more: page.has_more,
+                            records: page
+                                .records
+                                .into_iter()
+                                .map(|row| Evidence {
+                                    providers: vec![source.id.into()],
+                                    identity_urls: row.identity_urls,
+                                    pmid: None,
+                                    locator: format!("{} · {}", source.title, row.id),
+                                    level: "目录元数据".into(),
+                                    title: row.title,
+                                    text: row.detail,
+                                    urls: vec![row.url],
+                                })
+                                .collect(),
+                        }
+                    })
+            }
         }
     }
 }
@@ -713,12 +743,25 @@ pub(super) async fn execute(
             .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
             .transpose()?,
     };
+    let mut skipped_secondary = None;
     if let Some(index) = secondary_index.filter(|_| required.is_none()) {
-        state.progress.comparison = Some(comparison::IndexComparison::new(
-            index,
-            call.as_ref(),
-            &preferences,
-        )?);
+        let unsupported = call
+            .as_ref()
+            .filter(|call| call.publication_years().is_restricted())
+            .and_then(|_| sources::find(&index))
+            .filter(|source| !sources::supports_publication_years(source));
+        if let Some(source) = unsupported {
+            skipped_secondary = Some(format!(
+                "{} 无法限定发表年份，已跳过该补充来源。",
+                source.title
+            ));
+        } else {
+            state.progress.comparison = Some(comparison::IndexComparison::new(
+                index,
+                call.as_ref(),
+                &preferences,
+            )?);
+        }
     }
     let skill = saved_origin.as_ref().map_or(skill, |origin| {
         origin.skill.clone().filter(|name| {
@@ -759,7 +802,7 @@ pub(super) async fn execute(
         }
         let pageable = match &call {
             Some(Call::PubmedSearch(..)) => true,
-            Some(Call::Source(source, _)) => sources::supports_paging(source),
+            Some(Call::Source(source, ..)) => sources::supports_paging(source),
             _ => false,
         };
         if !pageable && requested == coverage::Coverage::survey() {
@@ -827,6 +870,14 @@ pub(super) async fn execute(
                 )
                 .await?;
         }
+        if let Some(skipped) = skipped_secondary {
+            if let Some(note) = &mut fetched.note {
+                note.push('\n');
+                note.push_str(&skipped);
+            } else {
+                fetched.note = Some(skipped);
+            }
+        }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
         let comparison_picks = state.progress.comparison.as_ref().map(|comparison| {
             comparison.synthesis_priority(
@@ -887,6 +938,12 @@ pub(super) async fn execute(
             .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
+        if let Some(call) = call.as_ref() {
+            let years = call.publication_years();
+            if years.is_restricted() {
+                context["publication_years"] = json!(years);
+            }
+        }
         if let Some(note) = &fetched.note {
             context["retrieval_note"] = json!(note);
         }
@@ -1109,7 +1166,7 @@ mod tests {
         let prefs = ExtensionPreferences::load(&store).await.unwrap();
         let catalog = Catalog::load(None, &prefs).await;
         let mut entries = Vec::new();
-        catalog.publish(&mut entries);
+        catalog.publish(&mut entries, PublicationYears::default());
         assert_eq!(
             entries
                 .iter()
@@ -1123,7 +1180,7 @@ mod tests {
             query: query.into(),
         };
         assert!(
-            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, _)) if source.id == "datacite")
+            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, ..)) if source.id == "datacite")
         );
         let prefs = ExtensionPreferences::set(&store, "datacite", false)
             .await

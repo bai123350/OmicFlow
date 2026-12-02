@@ -11,6 +11,7 @@ mod mcp_stdio;
 pub(crate) mod numbers;
 pub(crate) mod paper_skills;
 pub(crate) mod preferences;
+pub(crate) mod publication_years;
 pub(crate) mod pubmed;
 pub(crate) mod review;
 pub(crate) mod sources;

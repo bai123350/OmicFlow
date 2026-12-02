@@ -5,6 +5,7 @@ mod literature;
 mod specialized;
 mod stdio;
 
+use super::publication_years::PublicationYears;
 use kagent_core::agent::research::{self, LocalResearch};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ pub(crate) use citations::{
     citation_seed_supported, CitationBatch, CitationCheckReason, CitationDirection,
     CitationNeighbors,
 };
-pub(crate) use stdio::{expand_mounted_citations, search_mounted_page, serve};
+pub(crate) use stdio::{expand_mounted_citations_in_years, search_mounted_page_in_years, serve};
 
 const LIMIT: usize = 5;
 const MAX_REPLY: usize = 1024 * 1024;
@@ -100,12 +101,36 @@ pub(crate) fn supports_paging(source: &Source) -> bool {
         || matches!(source.id, "doaj" | "nasa-ntrs")
 }
 
+pub(crate) fn supports_publication_years(source: &Source) -> bool {
+    matches!(source.id, "crossref" | "openalex")
+}
+
+fn validate_publication_years(source: &Source, years: PublicationYears) -> Result<(), String> {
+    years.validate()?;
+    if years.is_restricted() && !supports_publication_years(source) {
+        return Err(format!("{} 未提供按发表年份筛选的检索。", source.title));
+    }
+    Ok(())
+}
+
+fn within_publication_years(years: PublicationYears, year: Option<u64>) -> bool {
+    !years.is_restricted()
+        || year
+            .filter(|year| (1000..=9999).contains(year))
+            .is_some_and(|year| {
+                years.from.is_none_or(|lower| year >= u64::from(lower))
+                    && years.to.is_none_or(|upper| year <= u64::from(upper))
+            })
+}
+
 async fn lookup(
     source: &Source,
     query: &str,
     page_index: u32,
     papers_only: bool,
+    years: PublicationYears,
 ) -> Result<SearchPage, String> {
+    validate_publication_years(source, years)?;
     if !public_query(query) {
         return Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into());
     }
@@ -116,7 +141,7 @@ async fn lookup(
         .iter()
         .any(|entry| entry.id == source.id)
     {
-        literature::search(source.id, query, page_index, papers_only).await?
+        literature::search(source.id, query, page_index, papers_only, years).await?
     } else if datasets::SOURCES.iter().any(|entry| entry.id == source.id) {
         SearchPage {
             records: datasets::search(source.id, query).await?,

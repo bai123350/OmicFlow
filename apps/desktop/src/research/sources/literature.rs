@@ -1,5 +1,9 @@
-use super::{client, json, record, text, Record, SearchPage, Source, LIMIT};
+use super::{
+    client, json, record, text, within_publication_years, PublicationYears, Record, SearchPage,
+    Source, LIMIT,
+};
 use crate::research::{crossref, preferences::LiteratureSettings};
+use reqwest::RequestBuilder;
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 use tokio::{
@@ -43,12 +47,12 @@ pub(super) async fn search(
     query: &str,
     page_index: u32,
     papers_only: bool,
+    years: PublicationYears,
 ) -> Result<SearchPage, String> {
     let limit = LIMIT.to_string();
     let offset = (u64::from(page_index) * LIMIT as u64).to_string();
-    let page = (u64::from(page_index) + 1).to_string();
     match source {
-        "crossref" => crossref_search(query, page_index, papers_only).await,
+        "crossref" => crossref_search(query, page_index, papers_only, years).await,
         "open-library" => {
             let _permit = wait_for_slot(&OPEN_LIBRARY_REQUEST, Duration::from_secs(1)).await;
             let response = json(client()?.get(OPEN_LIBRARY).query(&[
@@ -73,20 +77,42 @@ pub(super) async fn search(
             parse_arxiv(&body, page_index)
         }
         "openalex" => {
-            let response = json(client()?.get(OPENALEX).query(&[
-                ("search", query),
-                ("per_page", limit.as_str()),
-                ("page", page.as_str()),
-                (
-                    "select",
-                    "id,title,publication_year,type,doi,ids,locations,is_retracted",
-                ),
-            ]))
-            .await?;
-            parse_openalex(&response, page_index)
+            let response = json(openalex_request(query, page_index, years)?).await?;
+            parse_openalex(&response, page_index, years)
         }
         _ => Err("未知的文献来源。".into()),
     }
+}
+
+pub(super) fn openalex_year_filters(years: PublicationYears) -> Vec<String> {
+    let mut filters = Vec::new();
+    if let Some(year) = years.from {
+        filters.push(format!("from_publication_date:{year}-01-01"));
+    }
+    if let Some(year) = years.to {
+        filters.push(format!("to_publication_date:{year}-12-31"));
+    }
+    filters
+}
+
+fn openalex_request(
+    query: &str,
+    page_index: u32,
+    years: PublicationYears,
+) -> Result<RequestBuilder, String> {
+    let mut request = client()?.get(OPENALEX).query(&[
+        ("search", query),
+        ("per_page", &LIMIT.to_string()),
+        ("page", &(u64::from(page_index) + 1).to_string()),
+        (
+            "select",
+            "id,title,publication_year,type,doi,ids,locations,is_retracted",
+        ),
+    ]);
+    if years.is_restricted() {
+        request = request.query(&[("filter", openalex_year_filters(years).join(","))]);
+    }
+    Ok(request)
 }
 
 async fn wait_for_slot(
@@ -105,9 +131,12 @@ async fn crossref_search(
     query: &str,
     page_index: u32,
     papers_only: bool,
+    years: PublicationYears,
 ) -> Result<SearchPage, String> {
     let settings = LiteratureSettings {
         rows: LIMIT as u8,
+        from_year: years.from,
+        to_year: years.to,
         ..LiteratureSettings::default()
     };
     let scope = if papers_only {
@@ -251,7 +280,11 @@ fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
     ))
 }
 
-fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> {
+fn parse_openalex(
+    value: &Value,
+    page_index: u32,
+    years: PublicationYears,
+) -> Result<SearchPage, String> {
     let rows = value["results"]
         .as_array()
         .ok_or("OpenAlex 未返回学术作品列表。")?;
@@ -259,13 +292,12 @@ fn parse_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> 
     let records = rows.iter().filter_map(|row| {
         let url = row["id"].as_str()?;
         let id = super::citations::work_id(url)?;
-        if retracted.contains(id) {
+        let year = row["publication_year"].as_u64();
+        if retracted.contains(id) || !within_publication_years(years, year) {
             return None;
         }
         let detail = [
-            row["publication_year"]
-                .as_u64()
-                .map(|year| year.to_string()),
+            year.map(|year| year.to_string()),
             row["type"].as_str().map(str::to_owned),
         ]
         .into_iter()
@@ -298,6 +330,113 @@ fn unique(records: impl Iterator<Item = Record>) -> Vec<Record> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn unscoped_openalex(value: &Value, page_index: u32) -> Result<SearchPage, String> {
+        parse_openalex(value, page_index, PublicationYears::default())
+    }
+
+    #[test]
+    fn openalex_keeps_inclusive_explicit_years_and_pagination() {
+        let years = PublicationYears {
+            from: Some(2021),
+            to: Some(2024),
+        };
+        for page_index in [0, 1, u32::MAX] {
+            let request = openalex_request("melanoma", page_index, years)
+                .unwrap()
+                .build()
+                .unwrap();
+            let params: std::collections::HashMap<_, _> =
+                request.url().query_pairs().into_owned().collect();
+            assert_eq!(params["search"], "melanoma");
+            assert_eq!(params["page"], (u64::from(page_index) + 1).to_string());
+            assert_eq!(params["per_page"], "5");
+            assert_eq!(
+                params["filter"],
+                "from_publication_date:2021-01-01,to_publication_date:2024-12-31"
+            );
+        }
+        assert_eq!(
+            openalex_year_filters(PublicationYears {
+                from: None,
+                to: Some(2024)
+            }),
+            ["to_publication_date:2024-12-31"],
+        );
+        let page = parse_openalex(
+            &json!({"results":[
+            {"id":"https://openalex.org/W1","title":"Before the period","publication_year":2020},
+            {"id":"https://openalex.org/W2","title":"First year","publication_year":2021},
+            {"id":"https://openalex.org/W3","title":"Unverified year"},
+            {"id":"https://openalex.org/W4","title":"Last year","publication_year":2024},
+            {"id":"https://openalex.org/W5","title":"After the period","publication_year":2025}
+        ],"meta":{"count":9}}),
+            0,
+            years,
+        )
+        .unwrap();
+        let ids: Vec<_> = page.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["W2", "W4"]);
+        assert!(page.has_more);
+        assert_eq!(page.total, Some(9));
+    }
+
+    #[tokio::test]
+    async fn mounted_crossref_keeps_year_and_paper_type_filters_at_the_next_offset() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}/works", listener.local_addr().unwrap());
+        let wire = thread::spawn(move || {
+            for offset in [0, 5] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let url = reqwest::Url::parse(&format!(
+                    "http://localhost{}",
+                    line.split_whitespace().nth(1).unwrap()
+                ))
+                .unwrap();
+                let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(params["query.bibliographic"], "melanoma");
+                assert_eq!(params["filter"], "from-pub-date:2021-01-01,until-pub-date:2024-12-31,type:journal-article,type:proceedings-article,type:posted-content");
+                assert_eq!(
+                    params
+                        .get("offset")
+                        .map(|n| n.parse::<u32>().unwrap())
+                        .unwrap_or(0),
+                    offset
+                );
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = r#"{"status":"ok","message-type":"work-list","message":{"total-results":5,"items":[]}}"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let years = PublicationYears {
+            from: Some(2021),
+            to: Some(2024),
+        };
+        crate::research::CROSSREF_ENDPOINT
+            .scope(endpoint, async {
+                for page_index in [0, 1] {
+                    crossref_search("melanoma", page_index, true, years)
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
+        wire.join().unwrap();
+    }
 
     #[test]
     fn parses_arxiv_atom_metadata_for_current_and_legacy_ids() {
@@ -345,7 +484,7 @@ mod tests {
             {"id":"https://openalex.org/W14","title":"Unflagged work","is_retracted":false},
             {"id":"https://openalex.org/W15","title":"Another flagged work","is_retracted":true}
         ],"meta":{"count":9}});
-        let page = parse_openalex(&payload, 0).unwrap();
+        let page = unscoped_openalex(&payload, 0).unwrap();
         let ids: Vec<_> = page.records.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["W13", "W14"]);
         assert_eq!(page.total, Some(9));
@@ -355,10 +494,10 @@ mod tests {
         let sparse = json!({"results":[
             {"id":"https://openalex.org/W18","title":"Flagged work","is_retracted":true}
         ],"meta":{"count":16}});
-        let middle = parse_openalex(&sparse, 1).unwrap();
+        let middle = unscoped_openalex(&sparse, 1).unwrap();
         assert!(middle.records.is_empty() && middle.has_more);
         assert_eq!(middle.excluded_retracted, 1);
-        let last = parse_openalex(&sparse, 3).unwrap();
+        let last = unscoped_openalex(&sparse, 3).unwrap();
         assert!(last.records.is_empty() && !last.has_more);
     }
 
@@ -366,17 +505,21 @@ mod tests {
     fn uses_upstream_counts_to_advance_past_duplicates_and_stop_at_the_last_page() {
         let item = json!({"id":"https://openalex.org/W12","title":"Repeated hit"});
         let payload = json!({"results":vec![item; LIMIT], "meta":{"count":10}});
-        let first = parse_openalex(&payload, 0).unwrap();
+        let first = unscoped_openalex(&payload, 0).unwrap();
         assert_eq!(first.records.len(), 1);
         assert!(first.has_more);
         assert_eq!(first.total, Some(10));
-        assert!(!parse_openalex(&payload, 1).unwrap().has_more);
+        assert!(!unscoped_openalex(&payload, 1).unwrap().has_more);
         let filtered =
             json!({"results":[{"id":"invalid","title":"discarded"}],"meta":{"count":12}});
-        let middle = parse_openalex(&filtered, 1).unwrap();
+        let middle = unscoped_openalex(&filtered, 1).unwrap();
         assert!(middle.records.is_empty() && middle.has_more);
-        assert!(!parse_openalex(&filtered, 2).unwrap().has_more);
-        assert!(!parse_openalex(&json!({"results":[]}), 1).unwrap().has_more);
+        assert!(!unscoped_openalex(&filtered, 2).unwrap().has_more);
+        assert!(
+            !unscoped_openalex(&json!({"results":[]}), 1)
+                .unwrap()
+                .has_more
+        );
 
         let book = json!({"key":"/works/OL12W","title":"A book"});
         let payload = json!({"docs":vec![book; LIMIT], "numFound":7});
@@ -423,7 +566,7 @@ mod tests {
             .unwrap()
             .records
             .is_empty());
-        let openalex = parse_openalex(&json!({"results":[
+        let openalex = unscoped_openalex(&json!({"results":[
             {"id":"https://openalex.org/W12","title":"Trusted identity","publication_year":2025,"type":"article",
              "ids":{"doi":"https://doi.org/10.1234/fixture","pmid":"https://pubmed.ncbi.nlm.nih.gov/104"}},
             {"id":"https://openalex.org/W12","title":"Duplicate"},
@@ -443,10 +586,10 @@ mod tests {
             "id":"https://openalex.org/W12", "title":"Conflicting identity", "doi":"https://doi.org/10.1234/another",
             "ids":{"doi":"https://doi.org/10.1234/fixture","pmid":"https://pubmed.ncbi.nlm.nih.gov/104"}
         }]});
-        assert!(parse_openalex(&conflict, 0).unwrap().records[0]
+        assert!(unscoped_openalex(&conflict, 0).unwrap().records[0]
             .identity_urls
             .is_empty());
         assert!(parse_open_library(&json!({"error":"offline"}), 0).is_err());
-        assert!(parse_openalex(&json!({"error":"offline"}), 0).is_err());
+        assert!(unscoped_openalex(&json!({"error":"offline"}), 0).is_err());
     }
 }

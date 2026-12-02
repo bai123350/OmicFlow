@@ -253,6 +253,7 @@ impl LiteratureSearch {
         seed: usize,
         direction: CitationDirection,
         maximum: usize,
+        years: super::PublicationYears,
     ) -> Result<(), String> {
         if !ExtensionPreferences::load(agent.store)
             .await?
@@ -273,9 +274,12 @@ impl LiteratureSearch {
         };
         let op = agent.console.start(Source::Research, label)?;
         op.append(&format!("来源 [{seed}] · {direction_label}\n{url}"));
+        if let Some(description) = years.description() {
+            op.append(&format!("发表年份 · {description}"));
+        }
         run.tool_calls += 1;
         agent.report_progress(run, Phase::Searching, Some(label));
-        let result = sources::expand_mounted_citations(url, direction).await;
+        let result = sources::expand_mounted_citations_in_years(url, direction, years).await;
         // A cancelled request has not delivered this direction to the bibliography.
         if direction != CitationDirection::CitedBy {
             self.references.insert(seed);

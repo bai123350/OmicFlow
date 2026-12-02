@@ -55,6 +55,57 @@ fn work(number: usize) -> Value {
 }
 
 #[tokio::test]
+async fn dated_references_keep_the_original_scope_and_exclude_unverified_years() {
+    let mut too_early = work(209);
+    too_early["publication_year"] = json!(2023);
+    let mut undated = work(210);
+    undated.as_object_mut().unwrap().remove("publication_year");
+    let (endpoint, server) = citation_server(vec![(
+        "cited_by:W104,from_publication_date:2024-01-01,to_publication_date:2025-12-31",
+        "200 OK",
+        json!({"results":[work(208), too_early, undated]}),
+    )]);
+    let (turn, contexts) = CITATION_FIXTURE_ENDPOINT
+        .scope(
+            endpoint,
+            run_fixture(
+                "请调研 2024 年至 2025 年发表的 6 篇肝癌论文，包括有价值的参考文献",
+                vec![SELECT, REFERENCES, r#"{"answer":"该时段的引文见 [6]。"}"#],
+                None,
+                2,
+                6,
+                |mcp| {
+                    serve_pages_for_query(
+                        mcp,
+                        vec![(0, 5, false)],
+                        None,
+                        50,
+                        "(liver cancer) AND 2024:2025[dp]",
+                    );
+                },
+            ),
+        )
+        .await;
+    server.join().unwrap();
+    assert_eq!(
+        contexts[2]["publication_years"],
+        json!({"from":2024,"to":2025})
+    );
+    assert_eq!(turn.source_urls.len(), 6);
+    assert!(turn.answer.contains("[6] Linked work 208"));
+    assert!(!turn.answer.contains("Linked work 209"));
+    assert!(!turn.answer.contains("Linked work 210"));
+    assert_eq!(
+        turn.research_tool.unwrap().source_relations,
+        [SourceRelation {
+            seed: 4,
+            related: 6,
+            direction: RelationDirection::References,
+        }],
+    );
+}
+
+#[tokio::test]
 async fn verified_reference_edges_keep_numbering_and_the_original_pubmed_cursor() {
     let mut existing = work(105);
     existing["ids"] = json!({"pmid":"https://pubmed.ncbi.nlm.nih.gov/105"});

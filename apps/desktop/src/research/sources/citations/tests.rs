@@ -1,6 +1,21 @@
 use super::*;
 use serde_json::json;
 
+fn unscoped_rows(
+    value: &Value,
+    seed_id: &str,
+    seed_year: Option<u64>,
+    direction: RelationDirection,
+) -> Result<CitationBatch, String> {
+    rows(
+        value,
+        seed_id,
+        seed_year,
+        direction,
+        super::super::PublicationYears::default(),
+    )
+}
+
 #[test]
 fn canonical_seed_must_match_the_resolved_external_identifier() {
     for invalid in [
@@ -47,7 +62,7 @@ fn filters_self_links_duplicates_and_binds_neighbor_metadata_to_real_ids() {
     let data = json!({"results":[{"id":"https://openalex.org/W10"}, hit, hit,
         {"id":"https://openalex.org/W30", "title":"Second", "doi":"https://othersite.test/path",
          "ids":{"pmid":"https://othersite.test/123"}}]});
-    let parse = |data: &Value| rows(data, "W10", None, RelationDirection::References);
+    let parse = |data: &Value| unscoped_rows(data, "W10", None, RelationDirection::References);
     let found = parse(&data).unwrap().records;
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].record.title, "Sample");
@@ -124,9 +139,10 @@ async fn both_directions_keep_success_when_the_other_direction_is_rate_limited()
     let graph = CITATION_FIXTURE_ENDPOINT
         .scope(
             endpoint,
-            crate::research::sources::expand_mounted_citations(
+            crate::research::sources::expand_mounted_citations_in_years(
                 "https://pubmed.ncbi.nlm.nih.gov/15/",
                 CitationDirection::Both,
+                super::super::PublicationYears::default(),
             ),
         )
         .await
@@ -146,7 +162,7 @@ fn openalex_citation_neighbors_exclude_confirmed_retractions() {
         {"id":"https://openalex.org/W12","title":"Retracted work","is_retracted":true},
         {"id":"https://openalex.org/W14","title":"Unflagged work","is_retracted":false}
     ]});
-    let batch = rows(&data, "W10", None, RelationDirection::References).unwrap();
+    let batch = unscoped_rows(&data, "W10", None, RelationDirection::References).unwrap();
     let ids: Vec<_> = batch
         .records
         .iter()
@@ -177,7 +193,7 @@ fn checks_reversed_years_but_keeps_same_year_and_unknown_year() {
         (RelationDirection::References, "W3", 2023),
         (RelationDirection::CitedBy, "W1", 2021),
     ] {
-        let batch = rows(&page, "W10", Some(2022), dir).unwrap();
+        let batch = unscoped_rows(&page, "W10", Some(2022), dir).unwrap();
         assert_eq!(batch.records.len(), 4);
         assert!(batch.error.is_none());
         assert!(batch.records.iter().all(|r| r.record.id != withheld));
@@ -187,7 +203,7 @@ fn checks_reversed_years_but_keeps_same_year_and_unknown_year() {
         assert_eq!(check.title, withheld);
         assert_eq!(check.seed_year, Some(2022));
         assert_eq!(check.related_year, Some(year));
-        let missing = rows(&page, "W10", None, dir).unwrap();
+        let missing = unscoped_rows(&page, "W10", None, dir).unwrap();
         assert!(missing.pending_checks.is_empty());
         assert_eq!(missing.records.len(), 5);
     }
@@ -212,7 +228,7 @@ fn treats_a_multiple_publication_identity_as_pending_even_when_its_work_year_loo
         .verified_work(&merged)
         .unwrap_err()
         .contains("种子文献身份待核"));
-    let page = rows(
+    let page = unscoped_rows(
         &json!({"results":[merged]}),
         "W4323665841",
         Some(2023),
@@ -246,6 +262,7 @@ async fn live_openalex_merged_globocan_record_is_excluded_from_the_2023_bibliogr
     let graph = expand(
         "https://pubmed.ncbi.nlm.nih.gov/36968098/",
         CitationDirection::References,
+        super::super::PublicationYears::default(),
     )
     .await
     .unwrap();
@@ -277,6 +294,7 @@ async fn live_openalex_both_directions() {
     let graph = expand(
         "https://doi.org/10.7717/peerj.4375",
         CitationDirection::Both,
+        super::super::PublicationYears::default(),
     )
     .await
     .unwrap();

@@ -7,8 +7,14 @@ pub(super) struct Origin {
     pub question: String,
     source: String,
     query: String,
+    #[serde(default, skip_serializing_if = "years_unrestricted")]
+    publication_years: PublicationYears,
     pub skill: Option<String>,
     pub survey: bool,
+}
+
+fn years_unrestricted(years: &PublicationYears) -> bool {
+    !years.is_restricted()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -93,13 +99,16 @@ impl Origin {
     ) -> Option<Self> {
         let (source, query) = match call {
             Call::PubmedSearch(pages, _) => ("pubmed", pages.query().original()),
-            Call::Source(source, query) if sources::supports_paging(source) => (source.id, *query),
+            Call::Source(source, query, _) if sources::supports_paging(source) => {
+                (source.id, *query)
+            }
             _ => return None,
         };
         Some(Self {
             question: question.into(),
             source: source.into(),
             query: query.into(),
+            publication_years: call.publication_years(),
             skill,
             survey,
         })
@@ -111,6 +120,10 @@ impl Origin {
         catalog: &Catalog,
     ) -> Result<Call<'a>, String> {
         validate_query(&self.query, &self.question)?;
+        let years = self.publication_years.validate()?;
+        if years != PublicationYears::from_question(&self.question)? {
+            return Err("保存的检索回执未应用当前发表年份条件，请按原条件重新检索。".into());
+        }
         let count = state.collected.evidence.len();
         let primary = &state.progress.primary;
         let primary_failed = state.progress.primary_page_error.is_some();
@@ -148,6 +161,9 @@ impl Origin {
                 })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
             let mut pages = pubmed::SearchPages::resume(cursor)?;
+            if pages.publication_years() != years {
+                return Err("保存的 PubMed 检索位置与发表年份条件不符。".into());
+            }
             if !catalog.pubmed {
                 pages.bibliography_only();
             }
@@ -167,7 +183,10 @@ impl Origin {
             })
             .filter(|s| sources::supports_paging(s))
             .ok_or("原文献 MCP 已关闭或不再支持翻页。")?;
-        Ok(Call::Source(source, &self.query))
+        if years.is_restricted() && !sources::supports_publication_years(source) {
+            return Err(format!("{} 无法限定发表年份。", source.title));
+        }
+        Ok(Call::Source(source, &self.query, years))
     }
 }
 
@@ -460,6 +479,7 @@ mod tests {
             question: "找12篇肝癌文献".into(),
             source: "pubmed".into(),
             query: "肝癌".into(),
+            publication_years: PublicationYears::default(),
             skill: None,
             survey: false,
         };

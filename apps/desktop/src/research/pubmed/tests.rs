@@ -16,6 +16,20 @@ fn project_connector_matches_the_compiled_endpoint() {
 
 #[tokio::test]
 async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() {
+    check_search_session(false).await;
+}
+
+#[tokio::test]
+async fn pubmed_publication_years_survive_translation_pagination_retry_and_resume() {
+    check_search_session(true).await;
+}
+
+async fn check_search_session(restricted: bool) {
+    let expected_query = if restricted {
+        "(melanoma) AND 2024:2025[dp]"
+    } else {
+        "liver cancer"
+    };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -84,7 +98,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                 3 => {
                     assert_eq!(
                         request["params"],
-                        json!({"name":"search_articles","arguments":{"query":"liver cancer","max_results":5}})
+                        json!({"name":"search_articles","arguments":{"query":expected_query,"max_results":5}})
                     );
                     json!({"structuredContent":{"pmids":["21","23","21"],"total_count":6}})
                 }
@@ -104,7 +118,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                     assert_eq!(
                         request["params"],
                         json!({"name":"search_articles",
-                        "arguments":{"query":"liver cancer","max_results":2,"retstart":3}})
+                        "arguments":{"query":expected_query,"max_results":2,"retstart":3}})
                     );
                     json!({"structuredContent":{"pmids":["23","25"],"total_count":6}})
                 }
@@ -124,7 +138,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
                     assert_eq!(
                         request["params"],
                         json!({"name":"search_articles",
-                        "arguments":{"query":"liver cancer","max_results":1,"retstart":5}})
+                        "arguments":{"query":expected_query,"max_results":1,"retstart":5}})
                     );
                     json!({"structuredContent":{"pmids":["21"],"total_count":6}})
                 }
@@ -165,10 +179,24 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     });
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
-    let query = Query::new("调研12篇肝癌相关文献").unwrap();
-    let mut pages = SearchPages::new(query.clone());
+    let mut pages = if restricted {
+        let cursor = serde_json::from_value(json!({
+            "original_query": "黑色素瘤", "sent_query": "melanoma",
+            "reformulated": true, "publication_years": {"from": 2024, "to": 2025},
+            "offset": 0, "seen_pmids": [], "finished": false, "include_abstracts": false
+        }))
+        .unwrap();
+        SearchPages::resume(&cursor).unwrap()
+    } else {
+        SearchPages::new(Query::new("调研12篇肝癌相关文献").unwrap())
+    };
+    let original_input = pages.query().input();
     pages.enable_abstracts();
-    let records = pages.search_in(&mut session, PAGE_SIZE).await.unwrap();
+    let request = pages.request_query().unwrap();
+    let records = pages
+        .search_in(&mut session, &request, PAGE_SIZE)
+        .await
+        .unwrap();
     assert!(records.has_more);
     let articles = &records.articles;
     assert_eq!(
@@ -182,7 +210,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
         Some("https://doi.org/10.1234/example")
     );
     assert!(articles.iter().all(|e| e.text.is_none()));
-    let result = records.display(&query);
+    let result = records.display(pages.query());
     assert!(
         result.contains("共 6 条匹配，本次显示 2 条")
             && result.contains("1. First title")
@@ -194,6 +222,7 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     );
     let persisted = serde_json::to_string(&pages.cursor()).unwrap();
     assert!(!persisted.contains("not part of a search observation"));
+    assert!(!persisted.contains("[dp]"));
     let checkpoint: SearchCursor = serde_json::from_str(&persisted).unwrap();
     assert_eq!(checkpoint.offset(), 3); // The first page contained one repeated PMID.
     assert!(checkpoint.has_more());
@@ -202,15 +231,16 @@ async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() 
     assert!(pages.can_read_abstracts());
     assert!(pages.can_read_abstract("21"));
     assert!(!pages.can_read_abstract("25"));
-    assert_eq!(pages.query().input(), query.input());
+    assert_eq!(pages.query().input(), original_input);
     assert!(pages.abstracts.as_ref().unwrap().is_empty());
-    assert!(pages.search_in(&mut session, 2).await.is_err());
+    let request = pages.request_query().unwrap();
+    assert!(pages.search_in(&mut session, &request, 2).await.is_err());
     assert_eq!(pages.cursor(), checkpoint); // Failed metadata can be retried at the same offset.
-    let next = pages.search_in(&mut session, 2).await.unwrap();
+    let next = pages.search_in(&mut session, &request, 2).await.unwrap();
     assert!(next.has_more);
     assert_eq!(next.articles.len(), 1);
     assert_eq!(next.articles[0].id, "25");
-    let end = pages.search_in(&mut session, 1).await.unwrap();
+    let end = pages.search_in(&mut session, &request, 1).await.unwrap();
     assert!(!end.has_more && end.articles.is_empty());
     let end = pages.cursor();
     assert_eq!(end.offset(), 6);
@@ -283,6 +313,7 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
     };
     let pages = restored(cursor.clone()).unwrap();
     assert_eq!(pages.cursor().offset(), 3);
+    assert_eq!(pages.publication_years(), PublicationYears::default());
     assert!(!pages.can_read_abstracts());
     // A locally supported alias may now agree with terms produced by an
     // earlier model. Reopening the committed cursor must keep its position.
@@ -296,10 +327,53 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
         ("seen_pmids", json!(["21", "21"])),
         ("seen_pmids", json!(["21", "001"])),
         ("seen_pmids", json!([])),
+        ("publication_years", json!({"from":2025,"to":2024})),
     ] {
         let mut malformed = cursor.clone();
         malformed[field] = value;
         assert!(restored(malformed).is_err());
+    }
+}
+
+#[test]
+fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
+    let topic = r#""melanoma (review)"[Title] OR melanoma[MeSH Terms]"#;
+    for (from, to, suffix) in [
+        (Some(2024), Some(2024), "2024"),
+        (Some(2024), None, "2024:9999"),
+        (None, Some(2024), "1000:2024"),
+    ] {
+        let years = PublicationYears { from, to };
+        let pages = SearchPages::new(Query::new(topic).unwrap()).with_publication_years(years);
+        assert_eq!(pages.publication_years(), years);
+        assert_eq!(pages.query().original(), topic);
+        assert_eq!(
+            pages.request_query().unwrap(),
+            format!("({topic}) AND {suffix}[dp]")
+        );
+    }
+
+    let years = PublicationYears {
+        from: Some(2024),
+        to: Some(2025),
+    };
+    let mut pages = SearchPages::new(Query::new("黑色素瘤").unwrap()).with_publication_years(years);
+    pages.apply_reformulation("melanoma".into()).unwrap();
+    assert_eq!(pages.query().original(), "黑色素瘤");
+    assert_eq!(pages.query().terms(), "melanoma");
+    assert_eq!(
+        pages.request_query().unwrap(),
+        "(melanoma) AND 2024:2025[dp]"
+    );
+
+    for malformed in [
+        "melanoma) OR (neoplasm",
+        "(melanoma",
+        "\"melanoma",
+        "melanoma[Title",
+    ] {
+        let pages = SearchPages::new(Query::new(malformed).unwrap()).with_publication_years(years);
+        assert!(pages.request_query().unwrap_err().contains("配对"));
     }
 }
 
@@ -431,11 +505,17 @@ async fn live_pubmed_search_and_abstract() {
 
 #[tokio::test]
 #[ignore = "requires the public PubMed MCP service"]
-async fn live_pubmed_chinese_liver_cancer_returns_verifiable_citations() {
+async fn live_pubmed_open_ended_publication_years_return_verifiable_citations() {
     let query = Query::new("肝癌").unwrap();
-    let mut pages = SearchPages::new(query);
+    let years = PublicationYears {
+        from: Some(2024),
+        to: None,
+    };
+    let mut pages = SearchPages::new(query).with_publication_years(years);
     let first = pages.next(PAGE_SIZE).await.unwrap();
     assert!(first.has_more && first.articles.len() == PAGE_SIZE);
+    let mut pages = SearchPages::resume(&pages.cursor()).unwrap();
+    assert_eq!(pages.publication_years(), years);
     let next = pages.next(PAGE_SIZE).await.unwrap();
     assert_eq!(next.articles.len(), PAGE_SIZE);
     assert!(!first

@@ -249,6 +249,7 @@ fn rows(
     seed_id: &str,
     seed_year: Option<u64>,
     direction: RelationDirection,
+    years: super::PublicationYears,
 ) -> Result<CitationBatch, String> {
     let items = value["results"]
         .as_array()
@@ -264,7 +265,12 @@ fn rows(
     for item in items {
         let url = item["id"].as_str().ok_or("OpenAlex 引文缺少作品标识。")?;
         let id = work_id(url).ok_or("OpenAlex 引文作品标识无效。")?;
-        if id == seed_id || retracted.contains(id) || !seen.insert(id) {
+        let related_year = publication_year(item);
+        if id == seed_id
+            || retracted.contains(id)
+            || !super::within_publication_years(years, related_year)
+            || !seen.insert(id)
+        {
             continue;
         }
         let title = item["title"].as_str().ok_or("OpenAlex 引文缺少题名。")?;
@@ -272,7 +278,6 @@ fn rows(
             .as_str()
             .filter(|url| doi_path(url).is_some())
             .unwrap_or(url);
-        let related_year = publication_year(item);
         let detail = related_year.map(|n| n.to_string());
         let mut record =
             record(id, title, source_url, detail.as_deref()).ok_or("OpenAlex 引文题录无效。")?;
@@ -322,13 +327,16 @@ async fn listing(
     id: &str,
     year: Option<u64>,
     direction: RelationDirection,
+    years: super::PublicationYears,
 ) -> Result<CitationBatch, String> {
     let filter = match direction {
         RelationDirection::References => "cited_by",
         RelationDirection::CitedBy => "cites",
     };
+    let mut filters = vec![format!("{filter}:{id}")];
+    filters.extend(super::literature::openalex_year_filters(years));
     let value = json(client.get(endpoint.clone()).query(&[
-        ("filter", format!("{filter}:{id}").as_str()),
+        ("filter", filters.join(",").as_str()),
         ("per_page", &LIMIT.to_string()),
         (
             "select",
@@ -337,13 +345,15 @@ async fn listing(
         ("sort", "cited_by_count:desc"),
     ]))
     .await?;
-    rows(&value, id, year, direction)
+    rows(&value, id, year, direction, years)
 }
 
 pub(super) async fn expand(
     seed_url: &str,
     direction: CitationDirection,
+    years: super::PublicationYears,
 ) -> Result<CitationNeighbors, String> {
+    let years = years.validate()?;
     let seed = Seed::parse(seed_url)
         .ok_or("引文检索需要已取得论文的 PubMed、DOI 或 OpenAlex 规范链接。")?;
     #[cfg(test)]
@@ -373,17 +383,51 @@ pub(super) async fn expand(
     let year = publication_year(&identity);
     let (references, cited_by) = match direction {
         CitationDirection::References => (
-            Some(listing(&client, &endpoint, id, year, RelationDirection::References).await),
+            Some(
+                listing(
+                    &client,
+                    &endpoint,
+                    id,
+                    year,
+                    RelationDirection::References,
+                    years,
+                )
+                .await,
+            ),
             None,
         ),
         CitationDirection::CitedBy => (
             None,
-            Some(listing(&client, &endpoint, id, year, RelationDirection::CitedBy).await),
+            Some(
+                listing(
+                    &client,
+                    &endpoint,
+                    id,
+                    year,
+                    RelationDirection::CitedBy,
+                    years,
+                )
+                .await,
+            ),
         ),
         CitationDirection::Both => {
             let (a, b) = tokio::join!(
-                listing(&client, &endpoint, id, year, RelationDirection::References),
-                listing(&client, &endpoint, id, year, RelationDirection::CitedBy)
+                listing(
+                    &client,
+                    &endpoint,
+                    id,
+                    year,
+                    RelationDirection::References,
+                    years
+                ),
+                listing(
+                    &client,
+                    &endpoint,
+                    id,
+                    year,
+                    RelationDirection::CitedBy,
+                    years
+                )
             );
             (Some(a), Some(b))
         }

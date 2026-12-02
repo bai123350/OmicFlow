@@ -1,4 +1,4 @@
-use super::{valid_pmid, Query, SearchPages};
+use super::{valid_pmid, PublicationYears, Query, SearchPages};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +10,8 @@ pub(crate) struct SearchCursor {
     sent_query: String,
     #[serde(default)]
     reformulated: bool,
+    #[serde(default)]
+    publication_years: PublicationYears,
     offset: u64,
     seen_pmids: Vec<String>,
     finished: bool,
@@ -38,6 +40,7 @@ impl SearchPages<'_> {
             original_query: self.query.original().into(),
             sent_query: self.query.terms.to_string(),
             reformulated: self.query.reformulated,
+            publication_years: self.publication_years,
             offset: self.offset,
             seen_pmids,
             finished: self.finished,
@@ -64,6 +67,7 @@ impl SearchPages<'static> {
         }
         Ok(Self {
             query: query.into_owned(),
+            publication_years: cursor.publication_years.validate()?,
             offset: cursor.offset,
             seen,
             finished: cursor.finished,

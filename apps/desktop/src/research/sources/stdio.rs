@@ -1,5 +1,6 @@
 use super::{
-    citations, find, lookup, supports_paging, CitationDirection, CitationNeighbors, SearchPage,
+    citations, find, lookup, supports_paging, supports_publication_years,
+    validate_publication_years, CitationDirection, CitationNeighbors, PublicationYears, SearchPage,
     Source, LIMIT,
 };
 use crate::research::mcp_stdio::{Session, MAX_FRAME, VERSION};
@@ -73,6 +74,8 @@ struct Query {
     #[serde(default)]
     page_index: u32,
     papers_only: Option<bool>,
+    #[serde(default)]
+    publication_years: PublicationYears,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +83,8 @@ struct Query {
 struct CitationQuery {
     seed_url: String,
     direction: CitationDirection,
+    #[serde(default)]
+    publication_years: PublicationYears,
 }
 
 struct Server {
@@ -90,6 +95,13 @@ struct Server {
 
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn publication_years_schema() -> Value {
+    json!({"type":"object","properties":{
+        "from":{"type":"integer","minimum":1000,"maximum":9999,"description":"起始发表年份（含）"},
+        "to":{"type":"integer","minimum":1000,"maximum":9999,"description":"截止发表年份（含）"}
+    },"additionalProperties":false})
 }
 
 impl Server {
@@ -132,6 +144,9 @@ impl Server {
                     properties["papers_only"] = json!({"type":"boolean","default":false,
                         "description":"仅检索期刊文章、会议论文、预印本与工作论文。"});
                 }
+                if supports_publication_years(self.source) {
+                    properties["publication_years"] = publication_years_schema();
+                }
                 let mut tools = vec![json!({
                     "name":TOOL,"title":self.source.title,"description":self.source.description,
                     "inputSchema":{"type":"object","properties":properties,
@@ -144,7 +159,8 @@ impl Server {
                         "description":"查询已取得论文的参考文献、引用本文的研究或两个方向。每个方向最多返回五条题录。",
                         "inputSchema":{"type":"object","properties":{
                             "seed_url":{"type":"string","maxLength":2048,"description":"已取得论文的 PubMed、DOI 或 OpenAlex 规范链接"},
-                            "direction":{"type":"string","enum":["references","cited_by","both"]}},
+                            "direction":{"type":"string","enum":["references","cited_by","both"]},
+                            "publication_years":publication_years_schema()},
                             "required":["seed_url","direction"],"additionalProperties":false},
                         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}
                     }));
@@ -168,6 +184,7 @@ impl Server {
                             query.query.trim(),
                             query.page_index,
                             query.papers_only.unwrap_or(false),
+                            query.publication_years,
                         )
                         .await
                         .map(|page| json!(page))
@@ -177,7 +194,7 @@ impl Server {
                         else {
                             return Some(error(id, -32602, "Invalid citation parameters"));
                         };
-                        citations::expand(&query.seed_url, query.direction)
+                        citations::expand(&query.seed_url, query.direction, query.publication_years)
                             .await
                             .map(|graph| json!(graph))
                     }
@@ -198,11 +215,13 @@ impl Server {
     }
 }
 
-pub(crate) async fn search_mounted_page(
+pub(crate) async fn search_mounted_page_in_years(
     source: &Source,
     query: &str,
     page_index: u32,
+    years: PublicationYears,
 ) -> Result<SearchPage, String> {
+    validate_publication_years(source, years)?;
     // These public servers require pacing across desktop conversations, even
     // though each selected MCP call runs in its own child process.
     type Slot = tokio::sync::Mutex<Option<tokio::time::Instant>>;
@@ -213,13 +232,13 @@ pub(crate) async fn search_mounted_page(
         "arxiv" => (&ARXIV, 3),
         "open-library" => (&OPEN_LIBRARY, 1),
         "loc-archives" => (&LOC, 3),
-        _ => return search_process(source, query, page_index).await,
+        _ => return search_process(source, query, page_index, years).await,
     };
     let mut last = slot.lock().await;
     if let Some(previous) = *last {
         tokio::time::sleep_until(previous + Duration::from_secs(seconds)).await;
     }
-    let result = search_process(source, query, page_index).await;
+    let result = search_process(source, query, page_index, years).await;
     *last = Some(tokio::time::Instant::now());
     result
 }
@@ -228,6 +247,7 @@ async fn search_process(
     source: &Source,
     query: &str,
     page_index: u32,
+    years: PublicationYears,
 ) -> Result<SearchPage, String> {
     let mut arguments = json!({"query": query});
     if source.id == "crossref" {
@@ -235,6 +255,9 @@ async fn search_process(
     }
     if page_index > 0 {
         arguments["page_index"] = json!(page_index);
+    }
+    if years.is_restricted() {
+        arguments["publication_years"] = json!(years);
     }
     let result = call_process(source, TOOL, arguments, CLIENT_TIMEOUT).await?;
     let page = serde_json::from_value::<SearchPage>(result)
@@ -257,15 +280,20 @@ async fn search_process(
     Ok(page)
 }
 
-pub(crate) async fn expand_mounted_citations(
+pub(crate) async fn expand_mounted_citations_in_years(
     seed_url: &str,
     direction: CitationDirection,
+    years: PublicationYears,
 ) -> Result<CitationNeighbors, String> {
+    let years = years.validate()?;
     if !citations::citation_seed_supported(seed_url) {
         return Err("引文检索需要已取得论文的 PubMed、DOI 或 OpenAlex 规范链接。".into());
     }
     let source = find("openalex").ok_or("OpenAlex MCP 未挂载。")?;
-    let arguments = json!({"seed_url":seed_url, "direction":direction});
+    let mut arguments = json!({"seed_url":seed_url, "direction":direction});
+    if years.is_restricted() {
+        arguments["publication_years"] = json!(years);
+    }
     let value = call_process(source, CITATIONS, arguments, Duration::from_secs(45)).await?;
     let graph = serde_json::from_value::<CitationNeighbors>(value)
         .map_err(|_| "OpenAlex MCP 返回无效的引文记录。")?;
@@ -373,6 +401,84 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn mounted_search_sends_typed_years_without_changing_query_or_page() {
+        let from_only = PublicationYears {
+            from: Some(2021),
+            to: None,
+        };
+        let bounded = PublicationYears {
+            from: Some(2021),
+            to: Some(2024),
+        };
+        super::super::SEARCH_PAGE_FIXTURE
+            .scope(
+                |source, args| {
+                    assert_eq!(args["query"], "melanoma");
+                    match source {
+                        "crossref" => {
+                            assert_eq!(args["papers_only"], true);
+                            assert_eq!(args["page_index"], 2);
+                            assert_eq!(args["publication_years"], json!({"from":2021,"to":2024}));
+                        }
+                        "openalex" => {
+                            assert!(args.get("papers_only").is_none());
+                            assert!(args.get("page_index").is_none());
+                            assert_eq!(args["publication_years"], json!({"from":2021}));
+                        }
+                        _ => panic!("Unsupported source started a scoped lookup"),
+                    }
+                    json!({"records":[],"total":0,"has_more":false})
+                },
+                async {
+                    search_mounted_page_in_years(find("crossref").unwrap(), "melanoma", 2, bounded)
+                        .await
+                        .unwrap();
+                    search_mounted_page_in_years(
+                        find("openalex").unwrap(),
+                        "melanoma",
+                        0,
+                        from_only,
+                    )
+                    .await
+                    .unwrap();
+                    let message = search_mounted_page_in_years(
+                        find("arxiv").unwrap(),
+                        "melanoma",
+                        0,
+                        bounded,
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(message.contains("未提供按发表年份筛选"));
+                },
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn stdio_rejects_invalid_or_unsupported_publication_years_before_lookup() {
+        for (source, years, text) in [
+            ("crossref", json!({"from":2025,"to":2024}), "起始年"),
+            ("openalex", json!({"from":21}), "四位年份"),
+            ("arxiv", json!({"to":2024}), "未提供按发表年份筛选"),
+        ] {
+            let mut server = Server {
+                source: find(source).unwrap(),
+                initialized: true,
+                ready: true,
+            };
+            let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":TOOL,"arguments":{"query":"melanoma","publication_years":years}}
+            })).await.unwrap();
+            assert_eq!(reply["result"]["isError"], true);
+            assert!(reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(text));
+        }
+    }
+
+    #[tokio::test]
     async fn every_registered_profile_exposes_one_read_only_search_and_rejects_private_input() {
         for source in super::super::all() {
             let mut server = Server {
@@ -409,6 +515,7 @@ mod tests {
                     tools[1]["inputSchema"]["required"],
                     json!(["seed_url", "direction"])
                 );
+                assert!(tools[1]["inputSchema"]["properties"]["publication_years"].is_object());
             }
             assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
             let schema = &tools[0]["inputSchema"];
@@ -420,6 +527,10 @@ mod tests {
             assert_eq!(
                 schema["properties"]["page_index"].is_object(),
                 supports_paging(source)
+            );
+            assert_eq!(
+                schema["properties"]["publication_years"].is_object(),
+                matches!(source.id, "crossref" | "openalex")
             );
             let blocked = server
                 .handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call",

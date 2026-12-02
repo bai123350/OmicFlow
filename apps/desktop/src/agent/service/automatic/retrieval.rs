@@ -743,6 +743,10 @@ impl Retrieved {
             if let Some(comparison) = comparison {
                 context["index_comparison"] = comparison.model_context(&window);
             }
+            let years = call.publication_years();
+            if years.is_restricted() {
+                context["publication_years"] = json!(years);
+            }
             let decision = match agent.store.model_for_turn(Some(model)).await {
                 Ok(_) => {
                     decide(question, context, model, || {
@@ -804,6 +808,7 @@ impl Retrieved {
                             source_id,
                             direction,
                             requested.max_sources.unwrap_or(usize::MAX),
+                            call.publication_years(),
                         )
                         .await
                     {

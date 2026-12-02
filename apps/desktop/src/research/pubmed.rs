@@ -5,6 +5,7 @@ mod query;
 mod tests;
 mod transport;
 
+use super::publication_years::PublicationYears;
 pub(crate) use cursor::SearchCursor;
 pub(crate) use query::{valid_search_terms, Query};
 use reqwest::Client;
@@ -148,6 +149,7 @@ async fn abstract_article(pmid: &str, limit: usize) -> Result<Evidence, String> 
 
 pub(crate) struct SearchPages<'a> {
     query: Query<'a>,
+    publication_years: PublicationYears,
     offset: u64,
     seen: HashSet<String>,
     finished: bool,
@@ -161,6 +163,7 @@ impl<'a> SearchPages<'a> {
     pub(crate) fn new(query: Query<'a>) -> Self {
         Self {
             query,
+            publication_years: PublicationYears::default(),
             offset: 0,
             seen: HashSet::new(),
             finished: false,
@@ -171,6 +174,15 @@ impl<'a> SearchPages<'a> {
 
     pub(crate) fn query(&self) -> &Query<'a> {
         &self.query
+    }
+
+    pub(crate) fn with_publication_years(mut self, years: PublicationYears) -> Self {
+        self.publication_years = years;
+        self
+    }
+
+    pub(crate) fn publication_years(&self) -> PublicationYears {
+        self.publication_years
     }
 
     pub(crate) fn apply_reformulation(&mut self, terms: String) -> Result<(), String> {
@@ -260,12 +272,13 @@ impl<'a> SearchPages<'a> {
         if self.finished || limit == 0 {
             return Err("PubMed 当前检索已结束或本批额度为空。".into());
         }
+        let query = self.request_query()?;
         let (client, endpoint) = connection()?;
-        match self.fetch_page(&client, &endpoint, limit).await {
+        match self.fetch_page(&client, &endpoint, &query, limit).await {
             Err(error) if self.offset > 0 && error.transient() => {
                 report(&format!("{error} 正在重试同一页（偏移 {}）。", self.offset));
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                self.fetch_page(&client, &endpoint, limit)
+                self.fetch_page(&client, &endpoint, &query, limit)
                     .await
                     .map_err(String::from)
             }
@@ -273,14 +286,35 @@ impl<'a> SearchPages<'a> {
         }
     }
 
+    fn request_query(&self) -> Result<String, String> {
+        let years = self.publication_years.validate()?;
+        let topic = self.query.terms();
+        if !years.is_restricted() {
+            return Ok(topic.to_owned());
+        }
+        if !groupable_topic(topic) {
+            return Err("PubMed 发文年份筛选需要配对的括号和引号。".into());
+        }
+        // PubMed accepts four-digit years and an inclusive publication-date range.
+        let first = years.from.unwrap_or(1000);
+        let last = years.to.unwrap_or(9999);
+        let dates = if first == last {
+            first.to_string()
+        } else {
+            format!("{first}:{last}")
+        };
+        Ok(format!("({topic}) AND {dates}[dp]"))
+    }
+
     async fn fetch_page(
         &mut self,
         client: &Client,
         endpoint: &str,
+        query: &str,
         limit: usize,
     ) -> Result<SearchResult, RequestError> {
         let mut session = Session::open(client.clone(), endpoint).await?;
-        let result = self.search_in(&mut session, limit).await;
+        let result = self.search_in(&mut session, query, limit).await;
         session.close().await;
         result
     }
@@ -288,9 +322,10 @@ impl<'a> SearchPages<'a> {
     async fn search_in(
         &mut self,
         session: &mut Session<'_>,
+        query: &str,
         limit: usize,
     ) -> Result<SearchResult, RequestError> {
-        let mut arguments = json!({"query":self.query.terms,"max_results":limit});
+        let mut arguments = json!({"query":query,"max_results":limit});
         if self.offset > 0 {
             arguments["retstart"] = self.offset.into();
         }
@@ -353,6 +388,28 @@ impl<'a> SearchPages<'a> {
             has_more: !self.finished,
         })
     }
+}
+
+// A user-supplied Boolean expression must stay inside the group we add
+// around it. An unfinished tag or quote could absorb the date filter.
+fn groupable_topic(topic: &str) -> bool {
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut in_tag = false;
+    for ch in topic.chars() {
+        match ch {
+            '"' | '(' | ')' if in_tag => return false,
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            '[' if !in_tag => in_tag = true,
+            ']' if in_tag => in_tag = false,
+            ')' | '[' | ']' => return false,
+            _ => {}
+        }
+    }
+    depth == 0 && !quoted && !in_tag
 }
 
 pub(crate) struct AbstractBatch {

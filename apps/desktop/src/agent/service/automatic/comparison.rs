@@ -17,7 +17,7 @@ pub(super) fn is_paper_index(id: &str) -> bool {
 fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
     match call {
         Call::PubmedSearch(pages, _) => Some(("pubmed", pages.query().original())),
-        Call::Source(source, query) if is_paper_index(source.id) => Some((source.id, query)),
+        Call::Source(source, query, _) if is_paper_index(source.id) => Some((source.id, query)),
         _ => None,
     }
 }
@@ -227,6 +227,7 @@ impl IndexComparison {
         page_size: usize,
     ) -> Result<usize, String> {
         let (first, query) = primary_topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
+        let years = primary.publication_years();
         if !is_paper_index(&self.index) || first == self.index {
             return Err("保存的补充检索来源与主库不匹配。".into());
         }
@@ -261,7 +262,7 @@ impl IndexComparison {
             .min(page_size.max(1));
         let mut call = if self.is_pubmed() {
             let mut pages = if first_page {
-                pubmed::SearchPages::new(pubmed::Query::new(query)?)
+                pubmed::SearchPages::new(pubmed::Query::new(query)?).with_publication_years(years)
             } else {
                 let saved = self
                     .cursor
@@ -269,7 +270,11 @@ impl IndexComparison {
                     .and_then(|c| c.pubmed_cursor.as_ref())
                     .filter(|c| c.query() == query && (c.has_more() || buffered))
                     .ok_or("保存的 PubMed 补充检索位置与原主题不符。")?;
-                pubmed::SearchPages::resume(saved)?
+                let pages = pubmed::SearchPages::resume(saved)?;
+                if pages.publication_years() != years {
+                    return Err("保存的 PubMed 补充检索位置与发表年份条件不符。".into());
+                }
+                pages
             };
             // Preserve synthesis if the primary already produced evidence.
             if first_page && (before == 0 || run.max_iterations.saturating_sub(run.iterations) > 1)
@@ -281,6 +286,7 @@ impl IndexComparison {
             Call::Source(
                 sources::find(&self.index).ok_or("补充检索来源已不可用。")?,
                 query,
+                years,
             )
         };
         op.append(&call.input());
