@@ -184,12 +184,21 @@ pub(crate) fn only_source(question: &str) -> Option<&'static str> {
 pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
     let text = question.to_lowercase();
     let mut coverage = Coverage::default();
-    let mut amounts = counts(&text).into_iter().peekable();
+    let amounts = counts(&text);
+    let has_paper_amount = amounts.iter().any(|&(start, end, _)| {
+        !text[..start].trim_end().ends_with('第')
+            && paper_unit(&text[end..]).is_some()
+            && !abstract_unit(&text[end..])
+    });
+    let mut amounts = amounts.into_iter().peekable();
     let mut specified = false;
     let mut rejected_limit = false;
     let mut ordinal_paper = false;
     while let Some((start, end, value)) = amounts.next() {
         let before = text[..start].trim_end();
+        if has_paper_amount && abstract_unit(&text[end..]) {
+            continue;
+        }
         let year = (1900..=2100).contains(&value);
         if before.ends_with('第') && paper_unit(&text[end..]).is_some() {
             ordinal_paper = true;
@@ -366,9 +375,64 @@ pub(crate) fn from_question(question: &str, survey: bool) -> Coverage {
         && (survey || rejected_limit || broad.iter().any(|s| text.contains(s)) || related_papers)
         && !focused.iter().any(|s| text.contains(s))
     {
-        return Coverage::survey();
+        let mut survey = Coverage::survey();
+        if let Some(abstracts) = abstract_minimum(&text) {
+            survey.min_sources = survey.min_sources.max(abstracts);
+        }
+        return survey;
+    }
+    if !specified {
+        if let Some(abstracts) = abstract_minimum(&text) {
+            coverage.min_sources = abstracts;
+        }
     }
     coverage
+}
+
+pub(crate) fn abstract_minimum(question: &str) -> Option<usize> {
+    let text = question.to_ascii_lowercase();
+    const MINIMUM: &[&str] = &[
+        "至少",
+        "不低于",
+        "不少于",
+        "at least",
+        "no fewer than",
+        "a minimum of",
+    ];
+    counts(&text)
+        .into_iter()
+        .filter(|&(start, end, count)| {
+            let before = text[..start].trim_end();
+            let before = ["阅读", "选读", "核对", "读", "read", "inspect"]
+                .iter()
+                .find_map(|verb| before.strip_suffix(verb))
+                .unwrap_or(before)
+                .trim_end();
+            count > 0 && ends_with(before, MINIMUM) && abstract_unit(&text[end..])
+        })
+        .map(|(_, _, count)| count)
+        .max()
+}
+
+fn abstract_unit(text: &str) -> bool {
+    let text = text.trim_start();
+    if let Some(rest) = text.strip_prefix(['篇', '份', '条']) {
+        let rest = rest.trim_start();
+        let rest = ["相关", "可读", "完整", "论文的", "研究的", "文献的"]
+            .iter()
+            .find_map(|prefix| rest.strip_prefix(prefix))
+            .unwrap_or(rest)
+            .trim_start();
+        return rest.starts_with("摘要");
+    }
+    let mut words = text.split(|c: char| !c.is_ascii_alphabetic());
+    let kind = words.find(|word| {
+        !matches!(
+            *word,
+            "" | "relevant" | "readable" | "study" | "paper" | "related"
+        )
+    });
+    matches!(kind, Some("abstract" | "abstracts"))
 }
 
 // Match the negation attached to this quantity. A later affirmative count
@@ -508,6 +572,39 @@ pub(super) fn paper_unit(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_abstract_minimum_is_independent_of_the_requested_bibliography_size() {
+        for (text, papers) in [
+            (
+                "请用 PubMed 检索8篇作物授粉文献。先读至少两篇相关摘要，再总结主要发现。",
+                8,
+            ),
+            ("查 6 篇论文，至少阅读三篇论文的摘要。", 6),
+            (
+                "Find 7 papers and read at least three relevant abstracts.",
+                7,
+            ),
+        ] {
+            assert_eq!(
+                from_question(text, true).max_sources,
+                Some(papers),
+                "{text}"
+            );
+        }
+        assert_eq!(abstract_minimum("先读至少两篇相关摘要"), Some(2));
+        assert_eq!(abstract_minimum("至少阅读三篇论文的摘要"), Some(3));
+        assert_eq!(
+            abstract_minimum("read at least three relevant abstracts"),
+            Some(3)
+        );
+        assert_eq!(abstract_minimum("最多两篇摘要"), None);
+        assert_eq!(from_question("请找5篇相关摘要", false).max_sources, Some(5));
+        assert_eq!(
+            from_question("read at least three relevant abstracts", false).min_sources,
+            3
+        );
+    }
 
     #[test]
     fn exclusive_source_respects_negation_lists_and_whole_index_names() {

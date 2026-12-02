@@ -279,7 +279,7 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
         .unwrap();
     assert_eq!(abstracts.fetched, 1);
     assert_eq!(
-        abstracts.texts[0].as_deref(),
+        abstracts.texts[0].as_ref().unwrap().as_deref(),
         Some("Freshly fetched after reopening")
     );
     server.join().unwrap();

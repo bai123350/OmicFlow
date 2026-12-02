@@ -1,0 +1,238 @@
+use super::*;
+
+const QUESTION: &str = "请调研两篇肝癌论文，先读至少两篇相关摘要，再总结主要发现。";
+const SECOND_ABSTRACT: &str = "Verified second abstract.";
+
+fn two_pubmed_papers(review: &Review, supplement: Option<Value>) -> thread::JoinHandle<()> {
+    let connector = review.connector.try_clone().unwrap();
+    thread::spawn(move || {
+        serve_pages(
+            connector,
+            vec![(0, 2, false)],
+            supplement.map(|abstract_text| {
+                (
+                    &["102"][..],
+                    json!({"structuredContent":{"articles":[
+                        {"identifiers":{"pmid":"102"},"abstract":abstract_text}
+                    ]}}),
+                )
+            }),
+            2,
+        );
+    })
+}
+
+#[tokio::test]
+async fn an_explicit_abstract_minimum_reads_a_second_verified_source() {
+    let review = Review::configured().await;
+    let model = review.model(vec![
+        SELECT,
+        r#"{"answer":"对照两篇摘要，证据见 [1] 和 [2]。"}"#,
+    ]);
+    let mcp = two_pubmed_papers(&review, Some(json!(SECOND_ABSTRACT)));
+
+    let turn = review.send(QUESTION, FIRST, None).await.unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    let context = &requests[1]["context"];
+    let observations = context["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0]["id"], 1);
+    assert_eq!(observations[0]["level"], "摘要");
+    assert!(observations[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Verified abstract."));
+    assert_eq!(observations[1]["id"], 2);
+    assert_eq!(observations[1]["level"], "摘要");
+    assert_eq!(observations[1]["text"], SECOND_ABSTRACT);
+    let run = turn.agent_run.unwrap();
+    assert_eq!(
+        (run.iterations, run.tool_calls, run.stop_reason),
+        (2, 2, StopReason::Completed)
+    );
+    assert!(turn.answer.contains("证据见 [1] 和 [2]"));
+    assert_bibliography(&turn);
+    assert_synthesis_sources(&turn, std::slice::from_ref(context));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn a_partial_abstract_response_keeps_the_verifiable_abstracts() {
+    for invalid_record in [
+        None,
+        Some(json!({"identifiers":{"pmid":"103"},"abstract":42})),
+    ] {
+        let review = Review::configured().await;
+        let model = review.model(vec![
+            SELECT,
+            r#"{"answer":"对照两篇摘要，证据见 [1] 和 [2]。"}"#,
+        ]);
+        let connector = review.connector.try_clone().unwrap();
+        let mcp = thread::spawn(move || {
+            let mut articles =
+                vec![json!({"identifiers":{"pmid":"102"},"abstract":SECOND_ABSTRACT})];
+            articles.extend(invalid_record);
+            serve_pages(
+                connector,
+                vec![(0, 3, false)],
+                Some((
+                    &["102", "103"],
+                    json!({"structuredContent":{"articles":articles}}),
+                )),
+                3,
+            );
+        });
+
+        let turn = review
+            .send(
+                "请调研三篇肝癌论文，先读至少两篇相关摘要，再总结主要发现。",
+                FIRST,
+                None,
+            )
+            .await
+            .unwrap();
+        mcp.join().unwrap();
+        let requests = model.join().unwrap();
+        let context = &requests[1]["context"];
+        let observations = context["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 3);
+        assert_eq!(observations[0]["level"], "摘要");
+        assert_eq!(observations[1]["level"], "摘要");
+        assert_eq!(observations[1]["text"], SECOND_ABSTRACT);
+        assert_eq!(observations[2]["level"], "题录");
+        assert!(context["retrieval_note"]
+            .as_str()
+            .unwrap()
+            .contains("PMID 103"));
+        assert!(turn.answer.contains("证据见 [1] 和 [2]"));
+        assert!(turn
+            .source_urls
+            .iter()
+            .any(|url| url == "https://pubmed.ncbi.nlm.nih.gov/103/"));
+        assert_synthesis_sources(&turn, std::slice::from_ref(context));
+        assert_no_calls(&review.provider);
+        assert_no_calls(&review.connector);
+    }
+}
+
+#[tokio::test]
+async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
+    let review = Review::configured().await;
+    ChatStore::new(review.directory.path().into())
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_search_pages: Some(2),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let model = review.model(vec![
+        SELECT,
+        r#"{"action":"read_next","count":3}"#,
+        r#"{"answer":"八篇摘要已核对，最新一篇见 [8]。"}"#,
+    ]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        let metadata = |pmids: &[&str]| {
+            let articles = pmids
+                .iter()
+                .map(|pmid| {
+                    json!({"identifiers":{"pmid":pmid},"abstract":format!("Verified abstract for PMID {pmid}.")})
+                })
+                .collect::<Vec<_>>();
+            json!({"structuredContent":{"articles":articles}})
+        };
+        let first = ["102", "103", "105", "106", "107"];
+        serve_pages(
+            connector.try_clone().unwrap(),
+            vec![(0, 5, false), (5, 3, false)],
+            Some((&first, metadata(&first))),
+            8,
+        );
+        serve_pages(connector, vec![], Some((&["108"], metadata(&["108"]))), 8);
+    });
+
+    let turn = review
+        .send(
+            "请调研八篇肝癌论文，先读至少八篇相关摘要，再总结主要发现。",
+            FIRST,
+            None,
+        )
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    let context = &requests[2]["context"];
+    assert_eq!(context["minimum_abstracts"], 8);
+    let observations = context["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 8);
+    assert!(observations.iter().all(|row| row["level"] == "摘要"));
+    assert_eq!(observations[7]["id"], 8);
+    assert_eq!(observations[7]["text"], "Verified abstract for PMID 108.");
+    let run = turn.agent_run.unwrap();
+    assert_eq!(
+        (run.iterations, run.tool_calls, run.stop_reason),
+        (3, 4, StopReason::Completed)
+    );
+    assert!(turn.answer.contains("最新一篇见 [8]"));
+    assert_eq!(turn.source_urls.len(), 8);
+    assert_synthesis_sources(&turn, std::slice::from_ref(context));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis() {
+    for context_limit in [None, Some(1)] {
+        let review = Review::configured().await;
+        ChatStore::new(review.directory.path().into())
+            .write_research_setting(
+                "agent",
+                AgentSettings {
+                    max_search_pages: Some(1),
+                    max_context_sources: context_limit,
+                    ..AgentSettings::default()
+                },
+            )
+            .await
+            .unwrap();
+        let model = review.model(vec![SELECT]);
+        let mcp = two_pubmed_papers(&review, context_limit.is_none().then_some(Value::Null));
+
+        let turn = review.send(QUESTION, FIRST, None).await.unwrap();
+        mcp.join().unwrap();
+        assert_eq!(model.join().unwrap().len(), 1);
+        assert_bibliography(&turn);
+        assert!(turn
+            .answer
+            .contains("本次可供综述核对的摘要有 1 篇，未达到至少 2 篇的要求。"));
+        assert!(turn
+            .research_tool
+            .as_ref()
+            .unwrap()
+            .synthesis_sources
+            .is_none());
+        let run = turn.agent_run.unwrap();
+        assert_eq!(run.iterations, 1);
+        assert_eq!(run.tool_calls, if context_limit.is_none() { 2 } else { 1 });
+        assert_eq!(run.stop_reason, StopReason::EvidenceExhausted);
+        assert_no_calls(&review.provider);
+        assert_no_calls(&review.connector);
+    }
+}
+
+fn assert_bibliography(turn: &ChatTurn) {
+    assert_eq!(
+        turn.source_urls,
+        [
+            "https://pubmed.ncbi.nlm.nih.gov/101/",
+            "https://pubmed.ncbi.nlm.nih.gov/102/"
+        ]
+    );
+    assert!(turn.answer.contains("[1] Article 101"));
+    assert!(turn.answer.contains("[2] Article 102"));
+}

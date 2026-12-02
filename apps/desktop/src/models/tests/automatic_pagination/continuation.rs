@@ -1,4 +1,5 @@
 use super::*;
+mod abstract_minimum;
 mod crossref_quantity;
 mod fixed_page;
 mod index_comparison;

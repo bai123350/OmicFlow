@@ -228,6 +228,12 @@ impl<'a> SearchPages<'a> {
         self.abstracts.as_ref()?.get(pmid)?.as_deref()
     }
 
+    pub(crate) fn needs_abstract_lookup(&self, pmid: &str) -> bool {
+        self.abstracts
+            .as_ref()
+            .is_some_and(|cache| !cache.contains_key(pmid))
+    }
+
     pub(crate) async fn read_abstracts(&mut self, ids: &[&str]) -> Result<AbstractBatch, String> {
         let cache = self.abstracts.as_mut().ok_or("此检索未启用摘要阅读。")?;
         if ids.is_empty() || ids.len() > PAGE_SIZE || ids.iter().any(|id| !self.seen.contains(*id))
@@ -240,24 +246,39 @@ impl<'a> SearchPages<'a> {
             .filter(|id| !cache.contains_key(*id))
             .collect();
         let fetched = missing.len();
-        if !missing.is_empty() {
+        let metadata = if missing.is_empty() {
+            Vec::new()
+        } else {
             let (client, endpoint) = connection()?;
             let mut session = Session::open(client, &endpoint).await?;
             let result = articles(&mut session, &missing).await;
             session.close().await;
-            let metadata = result?;
-            for id in missing {
+            result?
+        };
+        let texts = ids
+            .iter()
+            .map(|&id| {
+                if let Some(text) = cache.get(id) {
+                    return Ok(text.clone());
+                }
                 let row = metadata
                     .iter()
                     .find(|row| row["identifiers"]["pmid"] == id)
                     .ok_or_else(|| format!("PubMed 未返回 PMID {id} 的文献记录。"))?;
-                cache.insert(id.into(), abstract_text(row, MAX_EVIDENCE_ABSTRACT)?);
-            }
+                let text = abstract_text(row, MAX_EVIDENCE_ABSTRACT)
+                    .map_err(|error| format!("PMID {id} · {error}"))?;
+                cache.insert(id.into(), text.clone());
+                Ok(text)
+            })
+            .collect::<Vec<_>>();
+        if texts.iter().all(Result::is_err) {
+            let errors = texts
+                .into_iter()
+                .filter_map(Result::err)
+                .collect::<Vec<_>>();
+            return Err(errors.join("\n"));
         }
-        Ok(AbstractBatch {
-            texts: ids.iter().map(|id| cache[*id].clone()).collect(),
-            fetched,
-        })
+        Ok(AbstractBatch { texts, fetched })
     }
 
     pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
@@ -424,7 +445,7 @@ fn groupable_topic(topic: &str) -> bool {
 }
 
 pub(crate) struct AbstractBatch {
-    pub texts: Vec<Option<String>>,
+    pub texts: Vec<Result<Option<String>, String>>,
     pub fetched: usize,
 }
 

@@ -1,4 +1,4 @@
-use super::{citations::LiteratureSearch, Call, DesktopAgent, Retrieved, StopReason};
+use super::{citations::LiteratureSearch, Call, DesktopAgent, Evidence, Retrieved, StopReason};
 use crate::research::coverage::{self, Coverage};
 use kagent_core::agent::research_loop::AgentRun;
 use serde_json::Value;
@@ -10,7 +10,7 @@ pub(super) enum Depth {
     Bibliography,
     Planned,
     Cached,
-    Findings,
+    Findings(Option<usize>),
 }
 
 impl Depth {
@@ -42,6 +42,9 @@ impl Depth {
             if bibliography {
                 return Self::Bibliography;
             }
+            if let Some(minimum) = coverage::abstract_minimum(&text) {
+                return Self::Findings(Some(minimum));
+            }
             if [
                 "总结主要发现",
                 "总结研究发现",
@@ -57,7 +60,7 @@ impl Depth {
             .iter()
             .any(|phrase| text.contains(phrase))
             {
-                return Self::Findings;
+                return Self::Findings(None);
             }
         }
         if requested == Coverage::survey()
@@ -75,7 +78,7 @@ impl Depth {
         if let Call::PubmedSearch(pages, _) = call {
             match self {
                 Self::Bibliography => pages.bibliography_only(),
-                Self::Cached | Self::Findings => pages.capture_abstracts(),
+                Self::Cached | Self::Findings(_) => pages.capture_abstracts(),
                 Self::Planned => {}
             }
         }
@@ -90,73 +93,167 @@ impl Depth {
         search: &mut LiteratureSearch,
         window: &[Value],
     ) -> bool {
-        if !matches!(self, Self::Cached | Self::Findings) || has_content(window) {
+        if !matches!(self, Self::Cached | Self::Findings(_)) {
+            return false;
+        }
+        let minimum = self.minimum_abstracts();
+        let window_capacity = run.max_context_sources.map_or(usize::MAX, |n| n as usize);
+        let mut missing = minimum.map_or(usize::from(!has_content(window)), |needed| {
+            needed.saturating_sub(abstract_count(window))
+        });
+        if missing == 0 {
             return false;
         }
         let Call::PubmedSearch(pages, _) = call else {
             return false;
         };
-        let candidates = window
+        let visible_ids: Vec<_> = window
             .iter()
+            .filter_map(|row| row["id"].as_u64().map(|id| id as usize))
+            .collect();
+        let candidates = visible_ids
+            .iter()
+            .copied()
+            .chain(
+                (1..=fetched.evidence.len())
+                    .rev()
+                    .filter(|id| minimum.is_some() && !visible_ids.contains(id)),
+            )
             .filter_map(|row| {
-                let id = row["id"].as_u64()? as usize;
-                let pmid = fetched.evidence[id - 1].pmid.as_deref()?;
-                pages.has_seen(pmid).then_some(id)
+                let pmid = fetched.evidence[row - 1].pmid.as_deref()?;
+                pages.has_seen(pmid).then_some(row)
             })
             .collect::<Vec<_>>();
 
         let mut reused = 0;
+        let wanted = minimum.map_or(MAX_ABSTRACTS, |_| missing.min(window_capacity));
         for &id in &candidates {
             let row = &mut fetched.evidence[id - 1];
-            if let Some(text) = row
-                .pmid
-                .as_deref()
-                .and_then(|pmid| pages.cached_abstract(pmid))
-            {
-                row.text = Some(text.to_owned());
-                row.level = "摘要".into();
-                row.record_provider("pubmed");
+            if read_abstract(row) {
+                continue;
+            }
+            if promote_cached_abstract(pages, row) {
+                search.abstracts_attempted.insert(id);
                 reused += 1;
-                if reused == MAX_ABSTRACTS {
+                if reused == wanted {
                     break;
                 }
             }
         }
-        if reused > 0 {
-            return true;
+        if minimum.is_some() {
+            missing = missing.saturating_sub(reused);
+        } else if reused > 0 {
+            missing = 0;
         }
-        if self != Self::Findings
+        if missing == 0
+            || !matches!(self, Self::Findings(_))
+            || minimum.is_some_and(|needed| needed > window_capacity)
             || run.iterations >= run.max_iterations
             || run.stop_reason == StopReason::ToolError
         {
-            return false;
+            return reused > 0;
         }
         let selected: Vec<_> = candidates
             .into_iter()
             .filter(|id| !search.abstracts_attempted.contains(id))
-            .take(MAX_ABSTRACTS)
+            .filter(|id| {
+                let row = &fetched.evidence[id - 1];
+                !read_abstract(row)
+                    && row
+                        .pmid
+                        .as_deref()
+                        .is_some_and(|pmid| pages.needs_abstract_lookup(pmid))
+            })
+            .take(minimum.map_or(MAX_ABSTRACTS, |_| usize::MAX))
             .collect();
-        if selected.is_empty() {
-            return false;
-        }
-        match fetched.read_abstracts(agent, call, run, &selected).await {
-            Ok(()) => {
-                search.abstracts_attempted.extend(selected);
-                true
-            }
-            Err(error) => {
+        let mut changed = reused > 0;
+        for batch in selected.chunks(crate::research::pubmed::PAGE_SIZE) {
+            if let Err(error) = fetched
+                .read_abstracts(agent, call, run, search, batch)
+                .await
+            {
                 if run.stop_reason == StopReason::Completed {
                     run.stop_reason = StopReason::ToolError;
                 }
-                add_note(fetched, &format!("补充摘要读取未完成。{error}"));
-                false
+                fetched.append_note(&format!("补充摘要读取未完成。{error}"));
+                break;
             }
+            changed = true;
+            let read = batch
+                .iter()
+                .filter(|&&id| read_abstract(&fetched.evidence[id - 1]))
+                .count();
+            missing = missing.saturating_sub(read);
+            if missing == 0 {
+                break;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn minimum_abstracts(self) -> Option<usize> {
+        match self {
+            Self::Findings(minimum) => minimum,
+            _ => None,
         }
     }
 
-    pub(super) fn findings_limit(self, window: &[Value]) -> bool {
-        self == Self::Findings && !has_content(window)
+    pub(super) fn synthesis_priorities(
+        self,
+        evidence: &[Evidence],
+        preferred: &[usize],
+    ) -> Vec<usize> {
+        let Some(minimum) = self.minimum_abstracts() else {
+            return preferred.to_vec();
+        };
+        let mut selected = preferred
+            .iter()
+            .copied()
+            .filter(|id| read_abstract(&evidence[id - 1]))
+            .chain(
+                (1..=evidence.len())
+                    .rev()
+                    .filter(|id| !preferred.contains(id) && read_abstract(&evidence[id - 1])),
+            )
+            .take(minimum)
+            .collect::<Vec<_>>();
+        for &id in preferred {
+            if !selected.contains(&id) {
+                selected.push(id);
+            }
+        }
+        selected
     }
+
+    pub(super) fn findings_limit(self, window: &[Value], has_bibliography: bool) -> Option<String> {
+        match self {
+            Self::Findings(Some(needed)) => {
+                let actual = abstract_count(window);
+                (actual < needed).then(|| {
+                    format!("本次可供综述核对的摘要有 {actual} 篇，未达到至少 {needed} 篇的要求。")
+                })
+            }
+            Self::Findings(None) if !has_content(window) => Some(if has_bibliography {
+                "已取得可核对的书目。当前证据只有题录或目录信息，研究结果尚无法核对。".into()
+            } else {
+                "本次未取得可用于核对研究结果的资料。".into()
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn read_abstract(evidence: &Evidence) -> bool {
+    evidence.level == "摘要" && evidence.text.as_ref().is_some_and(|text| !text.is_empty())
+}
+
+fn abstract_count(window: &[Value]) -> usize {
+    window
+        .iter()
+        .filter(|row| {
+            row["level"] == "摘要" && row["text"].as_str().is_some_and(|text| !text.is_empty())
+        })
+        .count()
 }
 
 fn has_content(window: &[Value]) -> bool {
@@ -166,11 +263,19 @@ fn has_content(window: &[Value]) -> bool {
     })
 }
 
-fn add_note(fetched: &mut Retrieved, note: &str) {
-    if let Some(previous) = &mut fetched.note {
-        previous.push('\n');
-        previous.push_str(note);
-    } else {
-        fetched.note = Some(note.to_owned());
-    }
+pub(super) fn promote_cached_abstract(
+    pages: &crate::research::pubmed::SearchPages<'_>,
+    row: &mut Evidence,
+) -> bool {
+    let Some(text) = row
+        .pmid
+        .as_deref()
+        .and_then(|pmid| pages.cached_abstract(pmid))
+    else {
+        return false;
+    };
+    row.text = Some(text.to_owned());
+    row.level = "摘要".into();
+    row.record_provider("pubmed");
+    true
 }

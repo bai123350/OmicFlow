@@ -193,6 +193,15 @@ pub(super) struct Retrieved {
 }
 
 impl Retrieved {
+    pub(super) fn append_note(&mut self, note: &str) {
+        if let Some(previous) = &mut self.note {
+            previous.push('\n');
+            previous.push_str(note);
+        } else {
+            self.note = Some(note.to_owned());
+        }
+    }
+
     fn update_kept_sources(&mut self, selected: Vec<usize>, visible: &[usize], limit: Option<u32>) {
         let eligible: HashSet<_> = visible.iter().chain(&self.kept_sources).copied().collect();
         let mut seen = HashSet::new();
@@ -220,6 +229,7 @@ impl Retrieved {
         model: &ModelSelection,
         run: &mut AgentRun,
         requested: Coverage,
+        capture_comparison_abstracts: bool,
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
     ) -> Result<(), String> {
@@ -331,7 +341,17 @@ impl Retrieved {
                     count
                 };
                 let result = comparison
-                    .collect(call, agent, model, run, search, self, maximum, size)
+                    .collect(
+                        call,
+                        agent,
+                        model,
+                        run,
+                        search,
+                        self,
+                        maximum,
+                        size,
+                        capture_comparison_abstracts,
+                    )
                     .await;
                 let added = match result {
                     Ok(added) => added,
@@ -598,13 +618,7 @@ impl Retrieved {
             note
         };
         if let Some(note) = note {
-            match &mut self.note {
-                Some(previous) => {
-                    previous.push('\n');
-                    previous.push_str(&note);
-                }
-                None => self.note = Some(note),
-            }
+            self.append_note(&note);
         }
         if let Some(tool) = &mut self.research_tool {
             tool.status = status;
@@ -781,10 +795,12 @@ impl Retrieved {
                             Some("模型选择的摘要编号无效、不可见或已读取。".into()),
                         );
                     }
-                    if let Err(error) = self.read_abstracts(agent, call, run, &source_ids).await {
+                    if let Err(error) = self
+                        .read_abstracts(agent, call, run, search, &source_ids)
+                        .await
+                    {
                         return Next::Finish(StopReason::ToolError, Some(error));
                     }
-                    search.abstracts_attempted.extend(ids);
                     progress.new_sources = 0;
                 }
                 Ok(PageAction::FollowCitations {
@@ -836,6 +852,7 @@ impl Retrieved {
         agent: &DesktopAgent<'_>,
         call: &mut Call<'_>,
         run: &mut AgentRun,
+        search: &mut LiteratureSearch,
         source_ids: &[usize],
     ) -> Result<(), String> {
         call.recheck_source(agent).await?;
@@ -869,6 +886,14 @@ impl Retrieved {
             batch.fetched
         ));
         for (id, text) in source_ids.iter().zip(batch.texts) {
+            let text = match text {
+                Ok(text) => text,
+                Err(error) => {
+                    op.append(&error);
+                    self.append_note(&error);
+                    continue;
+                }
+            };
             let row = &mut self.evidence[id - 1];
             row.record_provider("pubmed");
             row.level = if text.is_some() {
@@ -878,6 +903,7 @@ impl Retrieved {
             }
             .into();
             row.text = text;
+            search.abstracts_attempted.insert(*id);
             op.append(&row.console_output(*id));
         }
         op.finish(Ok(""));

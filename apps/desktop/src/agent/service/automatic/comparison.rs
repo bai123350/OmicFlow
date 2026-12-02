@@ -98,6 +98,22 @@ impl IndexComparison {
         self.index == "pubmed"
     }
 
+    pub(super) fn pubmed_abstract_call(&self) -> Result<Option<Call<'static>>, String> {
+        if !self.is_pubmed() || !matches!(self.result, IndexResult::Searched { .. }) {
+            return Ok(None);
+        }
+        let Some(cursor) = self
+            .cursor
+            .as_ref()
+            .and_then(|cursor| cursor.pubmed_cursor.as_ref())
+        else {
+            return Ok(None);
+        };
+        let mut pages = pubmed::SearchPages::resume(cursor)?;
+        pages.capture_abstracts();
+        Ok(Some(Call::PubmedSearch(pages, pubmed::PAGE_SIZE)))
+    }
+
     pub(super) fn label(&self) -> &str {
         if self.index == "pubmed" {
             "PubMed"
@@ -225,6 +241,7 @@ impl IndexComparison {
         collected: &mut Retrieved,
         maximum: usize,
         page_size: usize,
+        capture_abstracts: bool,
     ) -> Result<usize, String> {
         let (first, query) = primary_topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
         let years = primary.publication_years();
@@ -281,6 +298,9 @@ impl IndexComparison {
             {
                 revise_pubmed(agent, &mut pages, model, run, false).await;
             }
+            if capture_abstracts {
+                pages.capture_abstracts();
+            }
             Call::PubmedSearch(pages, count)
         } else {
             Call::Source(
@@ -323,6 +343,16 @@ impl IndexComparison {
             cursor.accept(page, &call);
         }
         let ids = cursor.take_records(&mut collected.evidence, search, maximum);
+        if capture_abstracts {
+            if let Call::PubmedSearch(pages, _) = &call {
+                for &id in &ids {
+                    super::synthesis_evidence::promote_cached_abstract(
+                        pages,
+                        &mut collected.evidence[id - 1],
+                    );
+                }
+            }
+        }
         let added = collected.evidence.len() - before;
         let mut summary = if buffered {
             format!(

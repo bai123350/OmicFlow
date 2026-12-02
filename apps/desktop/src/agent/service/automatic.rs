@@ -874,18 +874,14 @@ pub(super) async fn execute(
                     model,
                     &mut run,
                     requested,
+                    evidence_depth.minimum_abstracts().is_some(),
                     &mut state.progress,
                     &mut state.search,
                 )
                 .await?;
         }
         if let Some(skipped) = skipped_secondary {
-            if let Some(note) = &mut fetched.note {
-                note.push('\n');
-                note.push_str(&skipped);
-            } else {
-                fetched.note = Some(skipped);
-            }
+            fetched.append_note(&skipped);
         }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
         let comparison_picks = state.progress.comparison.as_ref().map(|comparison| {
@@ -898,19 +894,32 @@ pub(super) async fn execute(
         });
         let limit = run.max_context_sources;
         let make_window = |records: &Retrieved| {
+            let priorities = evidence_depth.synthesis_priorities(
+                &records.evidence,
+                comparison_picks.as_deref().unwrap_or(&records.kept_sources),
+            );
             observations(
                 &records.evidence,
                 limit,
                 &research_question,
                 instructions,
-                ObservationWindow::Synthesis(
-                    comparison_picks.as_deref().unwrap_or(&records.kept_sources),
-                ),
+                ObservationWindow::Synthesis(&priorities),
                 records.relations(),
             )
         };
         let mut window = make_window(fetched);
-        if let Some(call) = call.as_mut() {
+        let mut secondary_pubmed = None;
+        if evidence_depth.minimum_abstracts().is_some()
+            && !matches!(call, Some(Call::PubmedSearch(..)))
+        {
+            if let Some(comparison) = state.progress.comparison.as_ref() {
+                match comparison.pubmed_abstract_call() {
+                    Ok(secondary) => secondary_pubmed = secondary,
+                    Err(error) => fetched.append_note(&error),
+                }
+            }
+        }
+        if let Some(call) = secondary_pubmed.as_mut().or(call.as_mut()) {
             if evidence_depth
                 .enrich(agent, call, &mut run, fetched, &mut state.search, &window)
                 .await
@@ -923,16 +932,12 @@ pub(super) async fn execute(
                 return Err(error);
             }
         }
-        if evidence_depth.findings_limit(&window) {
+        if let Some(message) = evidence_depth.findings_limit(&window, !fetched.evidence.is_empty())
+        {
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::EvidenceExhausted;
             }
-            let message = if fetched.evidence.is_empty() {
-                "本次未取得可用于核对研究结果的资料。"
-            } else {
-                "已取得可核对的书目。当前证据只有题录或目录信息，研究结果尚无法核对。"
-            };
-            return Err(message.into());
+            return Err(message);
         }
         if run.iterations >= run.max_iterations {
             if run.stop_reason == StopReason::Completed {
@@ -947,6 +952,9 @@ pub(super) async fn execute(
             .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
+        if let Some(minimum) = evidence_depth.minimum_abstracts() {
+            context["minimum_abstracts"] = json!(minimum);
+        }
         if let Some(call) = call.as_ref() {
             let years = call.publication_years();
             if years.is_restricted() {
