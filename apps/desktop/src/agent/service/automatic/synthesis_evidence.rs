@@ -204,6 +204,46 @@ impl Depth {
         }
     }
 
+    pub(super) fn can_retry_abstract_review(
+        self,
+        call: Option<&Call<'_>>,
+        fetched: &Retrieved,
+        search: &LiteratureSearch,
+        context_limit: Option<u32>,
+    ) -> bool {
+        let Some(minimum) = self.minimum_abstracts() else {
+            return false;
+        };
+        let already_read = fetched
+            .evidence
+            .iter()
+            .filter(|row| read_abstract(row))
+            .count();
+        if already_read >= minimum {
+            return context_limit.is_some_and(|limit| (limit as usize) < minimum);
+        }
+        let pages = match call {
+            Some(Call::PubmedSearch(pages, _)) => Some(pages),
+            _ => None,
+        };
+        fetched
+            .evidence
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                read_abstract(row)
+                    || (!search.abstracts_attempted.contains(&(index + 1))
+                        && pages.zip(row.pmid.as_deref()).is_some_and(|(pages, pmid)| {
+                            pages.has_seen(pmid)
+                                && (pages.cached_abstract(pmid).is_some()
+                                    || pages.needs_abstract_lookup(pmid))
+                        }))
+            })
+            .take(minimum)
+            .count()
+            == minimum
+    }
+
     pub(super) fn synthesis_priorities(
         self,
         evidence: &[Evidence],

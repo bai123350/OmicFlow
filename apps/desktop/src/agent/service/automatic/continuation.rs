@@ -25,6 +25,14 @@ pub(super) struct SearchState {
     pub progress: SearchProgress,
     pub search: LiteratureSearch,
     pub outstanding: Option<Coverage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_abstract_review: bool,
+}
+
+impl SearchState {
+    pub(super) fn resume_abstracts_only(&self) -> bool {
+        self.pending_abstract_review && !self.progress.can_continue()
+    }
 }
 
 #[derive(Deserialize)]
@@ -167,7 +175,12 @@ impl Origin {
         let primary_failed = state.progress.primary_page_error.is_some();
         let first_page_failed = primary_failed && primary.next_page == 0;
         let using_secondary = primary_failed && state.progress.secondary_available();
-        if !state.progress.can_continue()
+        let ready = state.progress.can_continue()
+            || (state.resume_abstracts_only()
+                && state.progress.has_started()
+                && coverage::abstract_minimum(&self.question)
+                    .is_some_and(|minimum| count >= minimum));
+        if !ready
             || !state.search.valid_for(count)
             || (primary_failed && (!primary.has_more || !primary.pending.is_empty()))
             || (first_page_failed && primary.last_total.is_some())
@@ -449,6 +462,13 @@ pub(in crate::agent::service) async fn try_continue(
         .map_err(|_| "无法读取保存的续检位置，请重新发送原文献主题。")?;
     let message = match saved {
         Some(Saved::Ready(checkpoint)) => {
+            if checkpoint.state.resume_abstracts_only()
+                && matches!(followup, Followup::OnePage | Followup::Additional(_))
+            {
+                return Err(
+                    "已读完本次检索的题录。发送「继续检索」可用已收录的文献继续核对摘要。".into(),
+                );
+            }
             if model.provider == models::catalog::ModelProvider::Local {
                 return Err("请先选择对话模型，再继续这次文献检索。".into());
             }

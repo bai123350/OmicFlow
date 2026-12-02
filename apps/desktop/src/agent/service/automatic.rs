@@ -795,6 +795,7 @@ pub(super) async fn execute(
         None => (None, SearchState::default()),
     };
     let resuming = saved_origin.is_some();
+    let resume_abstracts_only = state.resume_abstracts_only();
     let required = coverage::only_source(question);
     let tool = match (required, tool) {
         (Some(source), Some(proposal)) => Some(single_source_tool(source, proposal, survey)?),
@@ -807,6 +808,7 @@ pub(super) async fn execute(
             .map(|proposal| catalog.prepare_tool(proposal, question, &preferences, requested_on))
             .transpose()?,
     };
+    state.pending_abstract_review = false;
     let mut skipped_secondary = None;
     if let Some(index) = secondary_index.filter(|_| required.is_none()) {
         let years = call
@@ -849,19 +851,33 @@ pub(super) async fn execute(
     };
     let origin = saved_origin.as_ref().or(new_origin.as_ref());
     let research_question = if let Some(prior) = &saved_origin {
-        format!("原调研问题：{}\n已收录 {} 条来源。用户本次要求：{}。请沿原检索式补充相关文献，并结合本次可见的资料整理答复。", prior.question, state.collected.evidence.len(), question)
+        let instruction = if resume_abstracts_only {
+            "请用已收录文献的核对结果整理答复。"
+        } else {
+            "请沿原检索式补充相关文献，并结合本次可见的资料整理答复。"
+        };
+        format!(
+            "原调研问题：{}\n已收录 {} 条来源。用户本次要求：{}。{instruction}",
+            prior.question,
+            state.collected.evidence.len(),
+            question
+        )
     } else {
         question.to_owned()
     };
     let mut requested = saved_origin.as_ref().map_or_else(
         || coverage::from_question(question, survey),
         |origin| {
-            continuation::coverage(
-                origin,
-                state.collected.evidence.len(),
-                state.outstanding,
-                question,
-            )
+            if resume_abstracts_only {
+                coverage::from_question(&origin.question, origin.survey)
+            } else {
+                continuation::coverage(
+                    origin,
+                    state.collected.evidence.len(),
+                    state.outstanding,
+                    question,
+                )
+            }
         },
     );
     if !resuming {
@@ -925,13 +941,27 @@ pub(super) async fn execute(
     agent.store.model_for_turn(Some(model)).await?;
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let fetched = &mut state.collected;
+    if resume_abstracts_only {
+        let collected = fetched.evidence.len();
+        fetched.note = (collected < requested.min_sources).then(|| {
+            format!(
+                "原请求至少需要 {} 篇，已收录 {collected} 篇。",
+                requested.min_sources
+            )
+        });
+        if let Some(activity) = &mut fetched.research_tool {
+            activity.synthesis_sources = None;
+            activity.can_continue = false;
+            activity.continuation_project = None;
+        }
+    }
     if let Some(limit) = run.max_context_sources {
         fetched.kept_sources.truncate(limit as usize);
     }
     let mut visible = Vec::new();
     let flag = running.allow_stop();
     let work = async {
-        if let Some(call) = call.as_mut() {
+        if let Some(call) = call.as_mut().filter(|_| !resume_abstracts_only) {
             fetched
                 .collect(
                     agent,
@@ -994,7 +1024,8 @@ pub(super) async fn execute(
                 }
             }
         }
-        if let Some(call) = secondary_pubmed.as_mut().or(call.as_mut()) {
+        let mut abstract_call = secondary_pubmed.as_mut().or(call.as_mut());
+        if let Some(call) = abstract_call.as_deref_mut() {
             if evidence_depth
                 .enrich(agent, call, &mut run, fetched, &mut state.search, &window)
                 .await
@@ -1004,6 +1035,23 @@ pub(super) async fn execute(
         }
         if let Some(message) = evidence_depth.findings_limit(&window, !fetched.evidence.is_empty())
         {
+            if !state.progress.can_continue()
+                && evidence_depth.can_retry_abstract_review(
+                    abstract_call.as_deref(),
+                    fetched,
+                    &state.search,
+                    limit,
+                )
+            {
+                state.pending_abstract_review = true;
+                let continuation_note = match (limit, evidence_depth.minimum_abstracts()) {
+                    (Some(limit), Some(minimum)) if (limit as usize) < minimum => {
+                        format!("将模型每轮可见来源数的上限提高到至少 {minimum} 条后，可以继续核对已收录文献的摘要。")
+                    }
+                    _ => "可以继续核对已收录文献的摘要。".into(),
+                };
+                fetched.append_note(&continuation_note);
+            }
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::EvidenceExhausted;
             }
@@ -1097,7 +1145,7 @@ pub(super) async fn execute(
     let checkpoint = origin
         .filter(|_| state.progress.has_started())
         .map(|origin| {
-            if state.progress.can_continue() {
+            if state.progress.can_continue() || state.pending_abstract_review {
                 if let Some(tool) = state.collected.research_tool.as_mut() {
                     tool.can_continue = true;
                     tool.continuation_project = agent.console.project.map(str::to_owned);

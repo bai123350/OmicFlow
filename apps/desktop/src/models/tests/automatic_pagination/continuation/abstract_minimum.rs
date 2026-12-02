@@ -186,6 +186,87 @@ async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
 }
 
 #[tokio::test]
+async fn an_unfinished_abstract_review_resumes_after_the_last_bibliography_page() {
+    let review = Review::configured().await;
+    let store = ChatStore::new(review.directory.path().into());
+    let mut settings = AgentSettings {
+        max_search_pages: Some(1),
+        max_context_sources: Some(1),
+        ..AgentSettings::default()
+    };
+    store
+        .write_research_setting("agent", settings)
+        .await
+        .unwrap();
+    let model = review.model(vec![SELECT]);
+    let mcp = two_pubmed_papers(&review, None);
+
+    let first = review.send(QUESTION, FIRST, None).await.unwrap();
+    mcp.join().unwrap();
+    assert_eq!(model.join().unwrap().len(), 1);
+    assert_bibliography(&first);
+    assert!(first.answer.contains("未达到至少 2 篇"));
+    assert!(first.research_tool.as_ref().unwrap().can_continue);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+
+    let error = review.send("下一页", NEXT_TURN, None).await.unwrap_err();
+    assert!(error.contains("已读完本次检索的题录"));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+
+    settings.max_context_sources = Some(2);
+    store
+        .write_research_setting("agent", settings)
+        .await
+        .unwrap();
+    let model = review.model(vec![r#"{"answer":"续用已核对的两篇摘要 [1] 和 [2]。"}"#]);
+    let connector = review.connector.try_clone().unwrap();
+    let mcp = thread::spawn(move || {
+        serve_pages(
+            connector,
+            vec![],
+            Some((
+                &["102"],
+                json!({"structuredContent":{"articles":[
+                    {"identifiers":{"pmid":"102"},"abstract":SECOND_ABSTRACT}
+                ]}}),
+            )),
+            2,
+        );
+    });
+
+    let resumed = review
+        .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    let context = &requests[0]["context"];
+    let observations = context["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0]["id"], 1);
+    assert_eq!(observations[0]["level"], "摘要");
+    assert_eq!(observations[1]["id"], 2);
+    assert_eq!(observations[1]["level"], "摘要");
+    assert_eq!(observations[1]["text"], SECOND_ABSTRACT);
+    assert_eq!(context["source_count"], 2);
+    assert_eq!(context["minimum_abstracts"], 2);
+    assert_bibliography(&resumed);
+    assert!(resumed.answer.contains("续用已核对的两篇摘要"));
+    assert!(!resumed.research_tool.as_ref().unwrap().can_continue);
+    assert_synthesis_sources(&resumed, std::slice::from_ref(context));
+    let run = resumed.agent_run.unwrap();
+    assert_eq!(
+        (run.iterations, run.tool_calls, run.stop_reason),
+        (1, 1, StopReason::Completed)
+    );
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis() {
     for context_limit in [None, Some(1)] {
         let review = Review::configured().await;
@@ -220,6 +301,16 @@ async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis(
         assert_eq!(run.iterations, 1);
         assert_eq!(run.tool_calls, if context_limit.is_none() { 2 } else { 1 });
         assert_eq!(run.stop_reason, StopReason::EvidenceExhausted);
+        if context_limit.is_none() {
+            assert!(!turn.research_tool.as_ref().unwrap().can_continue);
+            let exhausted = review.send("继续检索", NEXT_TURN, None).await.unwrap();
+            assert!(exhausted.answer.contains("已读完原检索式"));
+            let run = exhausted.agent_run.unwrap();
+            assert_eq!(
+                (run.iterations, run.tool_calls, run.stop_reason),
+                (0, 0, StopReason::EvidenceExhausted)
+            );
+        }
         assert_no_calls(&review.provider);
         assert_no_calls(&review.connector);
     }
