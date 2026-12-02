@@ -9,7 +9,7 @@ impl Review {
     fn metadata(&self, expected_pmid: &'static str, row: Value) -> thread::JoinHandle<()> {
         let connector = self.connector.try_clone().unwrap();
         let result = json!({"structuredContent":{"articles":[row]}});
-        thread::spawn(move || serve_pages(connector, vec![], Some((expected_pmid, result)), 0))
+        thread::spawn(move || serve_pages(connector, vec![], Some((&[expected_pmid], result)), 0))
     }
 
     async fn read_from(

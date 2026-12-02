@@ -151,9 +151,10 @@ pub(crate) struct SearchPages<'a> {
     offset: u64,
     seen: HashSet<String>,
     finished: bool,
-    // Metadata tools can return abstracts with the initial title lookup.
-    // Keep these out of model observations until it selects the source.
+    // Keep abstracts returned with metadata separate from the bibliography.
+    // The review step or synthesis window can select them as evidence.
     abstracts: Option<HashMap<String, Option<String>>>,
+    selectable_abstracts: bool,
 }
 
 impl<'a> SearchPages<'a> {
@@ -164,6 +165,7 @@ impl<'a> SearchPages<'a> {
             seen: HashSet::new(),
             finished: false,
             abstracts: None,
+            selectable_abstracts: false,
         }
     }
 
@@ -185,15 +187,33 @@ impl<'a> SearchPages<'a> {
     }
 
     pub(crate) fn enable_abstracts(&mut self) {
-        self.abstracts = Some(HashMap::new());
+        self.capture_abstracts();
+        self.selectable_abstracts = true;
+    }
+
+    pub(crate) fn capture_abstracts(&mut self) {
+        self.abstracts.get_or_insert_with(HashMap::new);
+    }
+
+    pub(crate) fn bibliography_only(&mut self) {
+        self.abstracts = None;
+        self.selectable_abstracts = false;
     }
 
     pub(crate) fn can_read_abstracts(&self) -> bool {
-        self.abstracts.is_some()
+        self.selectable_abstracts
     }
 
     pub(crate) fn can_read_abstract(&self, pmid: &str) -> bool {
-        self.can_read_abstracts() && self.seen.contains(pmid)
+        self.can_read_abstracts() && self.has_seen(pmid)
+    }
+
+    pub(crate) fn has_seen(&self, pmid: &str) -> bool {
+        self.seen.contains(pmid)
+    }
+
+    pub(crate) fn cached_abstract(&self, pmid: &str) -> Option<&str> {
+        self.abstracts.as_ref()?.get(pmid)?.as_deref()
     }
 
     pub(crate) async fn read_abstracts(&mut self, ids: &[&str]) -> Result<AbstractBatch, String> {

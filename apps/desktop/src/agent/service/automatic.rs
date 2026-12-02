@@ -25,6 +25,7 @@ mod continuation;
 use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
 mod retrieval;
+mod synthesis_evidence;
 use continuation::{Checkpoint, Origin, SearchState};
 use retrieval::{Page, Retrieved};
 
@@ -757,6 +758,16 @@ pub(super) async fn execute(
             requested = coverage::Coverage::default();
         }
     }
+    let evidence_depth = synthesis_evidence::Depth::for_request(
+        question,
+        saved_origin
+            .as_ref()
+            .map(|origin| (origin.question.as_str(), origin.survey)),
+        requested,
+    );
+    if let Some(call) = call.as_mut() {
+        evidence_depth.prepare(call);
+    }
     if let Some(Call::WispStudy(mount, _)) = &call {
         let project = agent.console.project.map(str::to_owned);
         let current = tauri::async_runtime::spawn_blocking(move || {
@@ -817,16 +828,29 @@ pub(super) async fn execute(
                 run.max_context_sources,
             )
         });
-        let window = observations(
-            &fetched.evidence,
-            run.max_context_sources,
-            &research_question,
-            instructions,
-            ObservationWindow::Synthesis(
-                comparison_picks.as_deref().unwrap_or(&fetched.kept_sources),
-            ),
-            fetched.relations(),
-        );
+        let limit = run.max_context_sources;
+        let make_window = |records: &Retrieved| {
+            observations(
+                &records.evidence,
+                limit,
+                &research_question,
+                instructions,
+                ObservationWindow::Synthesis(
+                    comparison_picks.as_deref().unwrap_or(&records.kept_sources),
+                ),
+                records.relations(),
+            )
+        };
+        let mut window = make_window(fetched);
+        if let Some(call) = call.as_mut() {
+            if evidence_depth
+                .enrich(agent, call, &mut run, fetched, &mut state.search, &window)
+                .await
+            {
+                window = make_window(fetched);
+            }
+        }
+        evidence_depth.describe_limit(fetched, &window);
         visible = window
             .iter()
             .map(SynthesisSource::deserialize)
@@ -845,10 +869,8 @@ pub(super) async fn execute(
         }
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
-        if state.progress.comparison.is_some() {
-            if let Some(note) = &fetched.note {
-                context["retrieval_note"] = json!(note);
-            }
+        if let Some(note) = &fetched.note {
+            context["retrieval_note"] = json!(note);
         }
         if let Some(comparison) = &state.progress.comparison {
             context["index_comparison"] = comparison.model_context(&window);

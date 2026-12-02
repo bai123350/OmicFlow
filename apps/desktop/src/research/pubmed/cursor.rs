@@ -68,6 +68,7 @@ impl SearchPages<'static> {
             seen,
             finished: cursor.finished,
             abstracts: cursor.include_abstracts.then(HashMap::new),
+            selectable_abstracts: cursor.include_abstracts,
         })
     }
 }

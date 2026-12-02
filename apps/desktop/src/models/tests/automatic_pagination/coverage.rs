@@ -167,6 +167,97 @@ async fn explicit_zero_keeps_the_model_reply_without_starting_pubmed() {
 }
 
 #[tokio::test]
+async fn findings_summary_reuses_verified_abstracts_when_the_plan_omits_abstract_selection() {
+    let (turn, contexts) = run(
+        "请调研两篇肝癌论文并总结主要发现",
+        vec![SELECT, r#"{"answer":"摘要依据见 [1]。"}"#],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    let observations = contexts.last().unwrap()["observations"].as_array().unwrap();
+    assert_eq!(observations[0]["id"], 1);
+    assert_eq!(observations[0]["level"], "摘要");
+    assert!(observations[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Verified abstract."));
+    assert_eq!(observations[1]["level"], "题录");
+    assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
+    assert!(turn.answer.contains("摘要依据见 [1]"));
+    assert_synthesis_sources(&turn, &contexts);
+}
+
+#[tokio::test]
+async fn a_bibliography_request_keeps_cached_abstracts_out_of_synthesis() {
+    let (turn, contexts) = run(
+        "请调研两篇肝癌论文，只列题录",
+        vec![SELECT, r#"{"answer":"题录见 [1] 和 [2]。"}"#],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    let observations = contexts.last().unwrap()["observations"].as_array().unwrap();
+    assert!(observations
+        .iter()
+        .all(|r| r["level"] == "题录" && r["text"].is_null()));
+    assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
+}
+
+#[tokio::test]
+async fn findings_summary_reads_only_visible_abstracts_and_reports_lookup_failure() {
+    for succeeded in [true, false] {
+        let result = if succeeded {
+            json!({"structuredContent":{"articles":[
+                {"identifiers":{"pmid":"106"},"abstract":"Evidence for the outcome."},
+                {"identifiers":{"pmid":"107"},"abstract":null}
+            ]}})
+        } else {
+            json!({"isError":true})
+        };
+        let (turn, contexts) = run_fixture(
+            "请调研7篇肝癌论文并总结主要发现",
+            vec![
+                SELECT,
+                r#"{"action":"read_next","count":2}"#,
+                r#"{"answer":"可核对的资料见 [6]。"}"#,
+            ],
+            None,
+            3,
+            7,
+            move |listener| {
+                serve_pages(
+                    listener,
+                    vec![(0, 5, false), (5, 2, false)],
+                    Some((&["106", "107"], result)),
+                    7,
+                );
+            },
+        )
+        .await;
+        let context = contexts.last().unwrap();
+        assert_eq!(context["observations"][0]["id"], 6);
+        assert_eq!(turn.source_urls.len(), 7);
+        if succeeded {
+            assert_eq!(
+                context["observations"][0]["text"],
+                "Evidence for the outcome."
+            );
+            assert_eq!(context["observations"][1]["level"], "题录（未收录摘要）");
+            assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+        } else {
+            assert_eq!(context["observations"][0]["level"], "题录");
+            assert!(context["retrieval_note"]
+                .as_str()
+                .unwrap()
+                .contains("研究结果尚无法核对"));
+            assert!(turn.answer.contains("补充摘要读取未完成"));
+            assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+        }
+    }
+}
+
+#[tokio::test]
 async fn fulfilling_the_requested_total_still_allows_selective_abstract_reading() {
     let read_one = r#"{"action":"read_abstracts","source_ids":[1]}"#;
     let answer = r#"{"answer":"本次选读的摘要见 [1]。"}"#;

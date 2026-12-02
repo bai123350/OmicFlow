@@ -797,7 +797,7 @@ impl Retrieved {
         }
     }
 
-    async fn read_abstracts(
+    pub(super) async fn read_abstracts(
         &mut self,
         agent: &DesktopAgent<'_>,
         call: &mut Call<'_>,
