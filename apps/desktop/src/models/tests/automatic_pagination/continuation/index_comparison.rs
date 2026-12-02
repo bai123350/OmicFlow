@@ -194,6 +194,59 @@ async fn secondary_pubmed_uses_english_terms_for_the_same_public_topic() {
 }
 
 #[tokio::test]
+async fn a_shared_crossref_record_keeps_the_verified_pubmed_navigation() {
+    let review = configured(2).await;
+    let model = comparison_model_with_route(
+        &review,
+        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"secondary_index":"pubmed"}"#,
+    );
+    let mcp = pubmed(&review, 0, 1, 1, 1);
+    let turn = CROSSREF_CALLS
+        .scope(
+            RefCell::new(0),
+            SEARCH_PAGE_FIXTURE.scope(
+                crossref,
+                review.send(
+                    "请从 PubMed 和 Crossref 检索 liver cancer 相关文献，总共只要3篇。",
+                    FIRST,
+                    None,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests.last().unwrap()["context"]["source_count"], 3);
+    assert_eq!(providers(&turn, 1), ["crossref", "pubmed"]);
+    let doi = "https://doi.org/10.1234/shared";
+    let pmid = "https://pubmed.ncbi.nlm.nih.gov/101/";
+    let shared = turn
+        .answer
+        .split_once("\n\n[1] Crossref title for the shared work")
+        .unwrap()
+        .1
+        .split_once("\n\n[2] ")
+        .unwrap()
+        .0;
+    assert!(shared.lines().any(|line| line == format!("DOI：{doi}")));
+    assert!(shared
+        .lines()
+        .any(|line| line == format!("PMID 101 · {pmid}")));
+    for url in [doi, pmid] {
+        assert_eq!(
+            turn.source_urls
+                .iter()
+                .filter(|known| *known == url)
+                .count(),
+            1
+        );
+    }
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn two_keyword_indices_merge_a_shared_doi_and_resume_only_the_primary_after_reopen() {
     let review = configured(3).await;
     CROSSREF_CALLS

@@ -169,13 +169,22 @@ impl LiteratureSearch {
             }
         }
         let id = if let Some(existing) = existing {
+            let stored = &mut evidence[existing - 1];
             // A work first found via OpenAlex can later enter the PubMed
             // cursor's metadata cache and become eligible for abstract reading.
             if let Some(pmid) = row.pmid {
-                evidence[existing - 1].pmid = Some(pmid);
+                stored.pmid = Some(pmid);
             }
             for provider in &row.providers {
-                evidence[existing - 1].record_provider(provider);
+                stored.record_provider(provider);
+            }
+            for url in row.urls {
+                if !stored.urls.iter().any(|known| {
+                    known == &url
+                        || (url.starts_with("https://doi.org/") && known.eq_ignore_ascii_case(&url))
+                }) {
+                    stored.urls.push(url);
+                }
             }
             existing
         } else {
@@ -486,6 +495,14 @@ mod tests {
             assert_eq!(ids, (Some(1), Some(1)));
             assert_eq!(evidence.len(), 1);
             assert_eq!(evidence[0].providers, ["openalex"]);
+            assert!(evidence[0]
+                .urls
+                .iter()
+                .any(|url| url == "https://openalex.org/W104"));
+            assert!(evidence[0]
+                .urls
+                .iter()
+                .any(|url| url == "https://doi.org/10.1234/foo"));
             let bibliography = search
                 .pubmed_bibliography(Some("project-a"), &evidence)
                 .unwrap();
@@ -532,6 +549,8 @@ mod tests {
         }
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|r| r.providers == ["pubmed"]));
+        assert_eq!(items[0].urls, ["https://doi.org/10.1234/a"]);
+        assert_eq!(items[1].urls, ["https://doi.org/10.1234/b"]);
         assert_eq!(
             search.add(&mut items, record("101", "a", "openalex"), [], 8),
             Some(1)
@@ -545,9 +564,10 @@ mod tests {
         let mut reopened: Vec<Evidence> = serde_json::from_value(json!(&items)).unwrap();
         let mut restored: LiteratureSearch = serde_json::from_value(json!(&search)).unwrap();
         assert_eq!(
-            restored.add(&mut reopened, record("101", "a", "crossref"), [], 8),
+            restored.add(&mut reopened, record("101", "A", "crossref"), [], 8),
             Some(1)
         );
+        assert_eq!(reopened[0].urls, ["https://doi.org/10.1234/a"]);
         let window = super::super::observations(
             &reopened,
             None,

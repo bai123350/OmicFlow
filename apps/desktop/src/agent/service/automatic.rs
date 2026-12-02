@@ -625,8 +625,13 @@ fn outcome(
                 row.level,
                 row.locator
             ));
-            for url in row.urls {
-                if url.starts_with("https://pubmed.ncbi.nlm.nih.gov/") {
+            for (url_index, url) in row.urls.into_iter().enumerate() {
+                if let Some(pmid) = pubmed::id_from_url(&url) {
+                    let label = format!("PMID {pmid}");
+                    if url_index != 0 || row.locator != label {
+                        text.push('\n');
+                        text.push_str(&label);
+                    }
                     text.push_str(" · ");
                 } else if url.starts_with("https://doi.org/") {
                     text.push_str("\nDOI：");
