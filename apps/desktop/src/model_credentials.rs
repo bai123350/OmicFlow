@@ -4,6 +4,18 @@ use std::collections::HashMap;
 
 const ENDPOINT_PREFIX: &str = "Kagent/model-endpoint/";
 
+/// Desktop helpers do not call the model. Keep their own configuration and
+/// remove the provider key variables before the OS creates the child.
+pub(crate) fn command_without_model_keys(
+    program: impl AsRef<std::ffi::OsStr>,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    for provider in crate::models::catalog::ModelProvider::ALL {
+        command.env_remove(provider.key_env());
+    }
+    command
+}
+
 #[derive(Serialize)]
 pub(crate) struct KeyStatus {
     supported: bool,

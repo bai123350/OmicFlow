@@ -10,7 +10,6 @@ use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 
 #[derive(Deserialize, Serialize)]
 pub struct Terminal {
@@ -96,7 +95,7 @@ async fn collect(stream: impl AsyncRead + Unpin, limit: usize) -> io::Result<Vec
 }
 
 async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("ssh");
+    let mut cmd = crate::model_credentials::command_without_model_keys("ssh");
     cmd.args(ssh_args(host, command)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

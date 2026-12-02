@@ -268,7 +268,7 @@ async fn run_shell(
     // PowerShell can interpret brackets in an inherited working directory as wildcards.
     // Transfer the path as data and explicitly select it in the filesystem provider.
     let script = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Set-Location -LiteralPath $env:KAGENT_CONSOLE_DIRECTORY; {}", action.command());
-    let mut child = tokio::process::Command::new(shell)
+    let mut child = crate::model_credentials::command_without_model_keys(shell)
         .current_dir(system_directory)
         .env("KAGENT_CONSOLE_DIRECTORY", directory)
         .args([

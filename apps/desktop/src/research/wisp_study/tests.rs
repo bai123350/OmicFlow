@@ -1,5 +1,7 @@
 use super::*;
+use crate::models::catalog::ModelProvider;
 use tokio::io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
 
 const LIBRARY: &str = "L-1200-0123456789abcdef";
 
@@ -27,7 +29,7 @@ async fn extension_process_keeps_configuration_while_isolating_model_credentials
             return;
         }
         Ok("configured") => {
-            let mut command = study_command(&executable);
+            let mut command = command_without_model_keys(&executable);
             command.env(STAGE, "extension");
             command
         }

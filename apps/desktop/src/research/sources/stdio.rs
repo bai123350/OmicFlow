@@ -11,7 +11,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{io::BufReader, process::Command};
+use tokio::io::BufReader;
 
 const TOOL: &str = "search";
 const CITATIONS: &str = "expand_citations";
@@ -224,6 +224,8 @@ pub(crate) async fn search_mounted_page_in_years(
     years: PublicationYears,
 ) -> Result<SearchPage, String> {
     validate_publication_years(source, years)?;
+    // Check with the desktop's credentials before crossing the process boundary.
+    super::validate_public_query(query.trim())?;
     // These public servers require pacing across desktop conversations, even
     // though each selected MCP call runs in its own child process.
     type Slot = tokio::sync::Mutex<Option<tokio::time::Instant>>;
@@ -367,7 +369,7 @@ async fn call_process(
         return Ok(result["structuredContent"].clone());
     }
     let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
-    let mut command = Command::new(executable);
+    let mut command = crate::model_credentials::command_without_model_keys(executable);
     command
         .args(["--mcp-source", source.id])
         .stdin(Stdio::piped())
@@ -401,6 +403,25 @@ async fn call_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_validates_public_query_before_handing_it_to_a_source_process() {
+        super::super::SEARCH_PAGE_FIXTURE
+            .scope(
+                |_, _| panic!("a private query reached the connector"),
+                async {
+                    assert!(search_mounted_page_in_years(
+                        find("crossref").unwrap(),
+                        r"C:\private\experiment",
+                        0,
+                        PublicationYears::default(),
+                    )
+                    .await
+                    .is_err());
+                },
+            )
+            .await;
+    }
 
     #[tokio::test]
     async fn mounted_search_sends_typed_years_without_changing_query_or_page() {

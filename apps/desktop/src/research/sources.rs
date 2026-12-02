@@ -102,6 +102,14 @@ pub(crate) fn supports_paging(source: &Source) -> bool {
         || matches!(source.id, "doaj" | "nasa-ntrs")
 }
 
+fn validate_public_query(query: &str) -> Result<(), String> {
+    if public_query(query) {
+        Ok(())
+    } else {
+        Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into())
+    }
+}
+
 pub(crate) fn supports_publication_years(source: &Source) -> bool {
     matches!(source.id, "crossref" | "openalex")
 }
@@ -175,9 +183,7 @@ async fn lookup(
     years: PublicationYears,
 ) -> Result<SearchPage, String> {
     validate_publication_years(source, years)?;
-    if !public_query(query) {
-        return Err("科研 MCP 只接受最多 256 个字符的公开检索词。".into());
-    }
+    validate_public_query(query)?;
     if page_index > 0 && !supports_paging(source) {
         return Err("该科研来源未提供分页检索。".into());
     }

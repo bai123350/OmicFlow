@@ -79,7 +79,7 @@ async fn open_source(url: Url) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    let status = tokio::process::Command::new(opener)
+    let status = crate::model_credentials::command_without_model_keys(opener)
         .arg(url.as_str())
         .status()
         .await
