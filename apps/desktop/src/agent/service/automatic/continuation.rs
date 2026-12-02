@@ -126,15 +126,17 @@ impl Origin {
             if !catalog.pubmed {
                 return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
             }
-            let cursor = state
-                .progress
-                .primary
+            let primary = &state.progress.primary;
+            let cursor = primary
                 .pubmed_cursor
                 .as_ref()
                 .filter(|c| {
                     c.query() == self.query
-                        && ((c.offset() > 0 && c.has_more())
-                            || (!c.has_more() && state.progress.secondary_available()))
+                        && c.has_more() == primary.has_more
+                        // A finished page may still hold rows to display. Only
+                        // an empty primary followed by another index can resume
+                        // without any committed PubMed offset.
+                        && (c.offset() > 0 || (!c.has_more() && primary.pending.is_empty()))
                 })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
             return Ok(Call::PubmedSearch(

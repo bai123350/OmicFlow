@@ -106,7 +106,9 @@ pub(crate) fn valid_search_terms(raw: &str) -> bool {
         && raw.len() <= 256
         && raw.trim() == raw
         && raw.bytes().any(|c| c.is_ascii_alphabetic())
-        && !raw.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(word, "OR" | "NOT"))
+        && !raw
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "OR" | "NOT"))
         && raw
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'\'' | b','))

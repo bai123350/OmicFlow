@@ -1,6 +1,42 @@
 use super::*;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
 
+#[tokio::test]
+async fn reopened_pubmed_tail_consumes_the_finished_page_without_refetching() {
+    let review = Review::first_page(6).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    // Five numbered rows have been displayed. The adapter has fetched and
+    // committed the sixth PMID, but its display row is still buffered.
+    let mut saved = chat.literature_cursor(None).unwrap().clone();
+    let progress = &mut saved["state"]["progress"];
+    progress["pending"] = json!([{
+        "providers":["pubmed"], "pmid":"106", "locator":"PMID 106",
+        "title":"Buffered paper", "level":"题录", "text":null,
+        "urls":["https://pubmed.ncbi.nlm.nih.gov/106/"]
+    }]);
+    progress["next_page"] = json!(2);
+    progress["has_more"] = json!(false);
+    let cursor = &mut progress["pubmed_cursor"];
+    cursor["finished"] = json!(true);
+    cursor["offset"] = json!(6);
+    cursor["seen_pmids"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("106"));
+    chat.remember_literature_cursor(None, FIRST, saved);
+    store.save(revision, chat).await.unwrap();
+
+    let model = review.model(vec![r#"{"answer":"末页收录的题录见 [6]。"}"#]);
+    let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+    assert_eq!(resumed.agent_run.unwrap().tool_calls, 0);
+    assert_eq!(resumed.source_urls.len(), 6);
+    assert!(resumed.answer.contains("[6] Buffered paper"));
+    assert!(!resumed.research_tool.unwrap().can_continue);
+    assert_eq!(model.join().unwrap().len(), 1);
+    assert_no_calls(&review.connector);
+}
+
 fn fixed_crossref_page(source: &str, arguments: &Value) -> Value {
     assert_eq!(source, "crossref");
     assert_eq!(arguments["papers_only"], true);
