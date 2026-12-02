@@ -303,7 +303,7 @@ impl AgentServices for DesktopAgent<'_> {
             context["publication_years"] = serde_json::json!(years);
         }
         context["research_extensions"] = extensions.into();
-        let settings = super::settings::for_review(self.store, self.max_iterations).await?;
+        let settings = self.run_settings().await?;
         let mut run = AgentRun {
             iterations: 0,
             ..AgentRun::single_decision(settings)
@@ -368,7 +368,7 @@ impl AgentServices for DesktopAgent<'_> {
                     request_id,
                     skill,
                     material,
-                    Some((revision, &selected)),
+                    Some((revision, &selected, settings)),
                 )
                 .await?;
                 Some(ChatProposal::Research(turn))

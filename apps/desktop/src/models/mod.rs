@@ -1418,6 +1418,14 @@ mod tests {
             },
         };
         let id = "00000000-0000-4000-8000-000000000009";
+        let budget = kagent_core::agent::research_loop::AgentSettings {
+            max_iterations: 3,
+            ..Default::default()
+        };
+        store
+            .set_project_agent_settings("project-a".into(), Some(budget))
+            .await
+            .unwrap();
         let turn = respond(&agent, &question, Some(id)).await.unwrap();
         let (_, packet) = witness.join().unwrap();
         assert_eq!(packet["model"], "study-reader");
@@ -1431,14 +1439,21 @@ mod tests {
         assert_eq!(payload["question"], "方法审读");
         assert_eq!(turn.answer, "按给定材料核对方法。");
         assert_eq!(turn.mode, "model");
-        assert_eq!(turn.agent_run.unwrap().iterations, 1);
+        let run = turn.agent_run.unwrap();
+        assert_eq!(run.iterations, 1);
+        assert_eq!(run.max_iterations, 3);
         let reopened = ChatStore::new(dir.path().into());
+        reopened
+            .set_project_agent_settings("project-a".into(), None)
+            .await
+            .unwrap();
         let agent = DesktopAgent {
             store: &reopened,
             ..agent
         };
         let replay = respond(&agent, &question, Some(id)).await.unwrap();
         assert_eq!(replay.user, question);
+        assert_eq!(replay.agent_run.unwrap().max_iterations, 3);
         let chat = reopened.load().await.unwrap().1;
         assert_eq!(chat.history().len(), 1);
         assert_eq!(chat.latest_task().unwrap().answer, replay.answer);

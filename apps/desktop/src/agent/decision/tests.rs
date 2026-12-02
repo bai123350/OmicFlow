@@ -255,7 +255,7 @@ async fn clarification_switch_and_failed_artifact_preserve_evidence_and_rounds()
         .await
         .unwrap();
     reopened
-        .decision_select_model(ID.into(), answered.revision, model("planner-b"), 10)
+        .decision_select_model(ID.into(), answered.revision, model("planner-b"))
         .await
         .unwrap();
     reopened

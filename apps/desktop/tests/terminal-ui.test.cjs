@@ -99,6 +99,7 @@ function mockTransport(deferExtensionPreferences) {
   const preferences = structuredClone(defaultPreferences);
   // A setting saved before the factory default changed remains the active budget.
   if (firstRun) preferences.agent = {max_iterations:6};
+  const projectBudgets = new Map(JSON.parse(sessionStorage.getItem("fixture.projectBudgets") || "[]"));
   window.researchCalls = [];
   const eventHandlers = new Map();
   window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
@@ -109,6 +110,20 @@ function mockTransport(deferExtensionPreferences) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
   }}, core: {invoke(name, args) {
+    if (["get_project_agent_settings", "save_project_agent_settings", "reset_project_agent_settings"].includes(name)) {
+      if (!args?.projectPath) return Promise.reject("需要项目目录");
+      if (name !== "get_project_agent_settings") {
+        if (name === "save_project_agent_settings") projectBudgets.set(args.projectPath, {...args.settings});
+        else projectBudgets.delete(args.projectPath);
+        window.researchCalls.push({name, ...args});
+        sessionStorage.setItem("fixture.projectBudgets", JSON.stringify([...projectBudgets]));
+      }
+      return Promise.resolve({
+        ...(projectBudgets.get(args.projectPath) ?? preferences.agent),
+        default_max_iterations:defaultPreferences.agent.max_iterations,
+        project_override:projectBudgets.has(args.projectPath),
+      });
+    }
     if (name === "reset_research_settings") {
       preferences[args.section] = {...defaultPreferences[args.section]};
       return Promise.resolve();
@@ -2094,6 +2109,8 @@ async function checkResearchSettings() {
   document.querySelector('[data-library="settings"]').click();
   type("settings-search", "迭代");
   document.querySelector('#settings-search-results [data-result-tab="agent"]').click(); await settle();
+  el("agent-scope").value = "application";
+  el("agent-scope").dispatchEvent(new Event("change")); await settle();
   expect(el("agent-iterations").value === "6" && !el("agent-search-pages").value && !el("agent-context-sources").value,
     "preserve legacy iterations and leave optional budgets unset");
   for (const value of ["", "0", "-1", "4294967296", "1.5"]) {
@@ -2156,6 +2173,89 @@ async function checkResearchSettings() {
   type("memory-workdir", "/srv/another");
   expect(!el("memory-results").textContent.includes("使用基线 A"), "changing scope clears the previous project memory");
   el("settings-back").click();
+}
+
+async function checkProjectBudgets() {
+  const el = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const a = {name:"study", path:"C:\\lab-a\\study"};
+  const b = {name:"study", path:"C:\\lab-b\\study"};
+  const set = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event("input", {bubbles:true}));
+  };
+  const scope = async value => {
+    el("agent-scope").value = value;
+    el("agent-scope").dispatchEvent(new Event("change", {bubbles:true}));
+    await tick();
+  };
+  const open = async project => {
+    window.KagentNavigation.openWorkspace(project);
+    await tick();
+    window.KagentSettings.open("agent");
+    await tick();
+    await scope("project");
+  };
+  const effective = () => el("review-max-iterations").placeholder;
+  try {
+    await projectDocument();
+    await open(a);
+    if (!sessionStorage.getItem("fixture.budgetReopen")) {
+      check(el("agent-iterations").value === "6" && effective() === "6" &&
+        el("agent-scope-status").textContent.includes("沿用应用设置"), "a new project inherits the application budget");
+      set("agent-iterations", "14");
+      set("agent-search-pages", "3");
+      set("agent-context-sources", "8");
+      el("agent-save").click();
+      await tick();
+      const saved = window.researchCalls.at(-1);
+      check(saved?.name === "save_project_agent_settings" && saved.projectPath === a.path &&
+        saved.settings.max_search_pages === 3 && saved.settings.max_context_sources === 8 &&
+        effective() === "14", "save the full project budget and update its composer");
+      el("settings-back").click();
+      await open(b);
+      check(effective() === "6" && el("agent-iterations").value === "6" && !el("agent-search-pages").value,
+        "a project with the same name in another directory inherits its own effective budget");
+      sessionStorage.setItem("fixture.budgetReopen", "yes");
+      location.reload();
+      return;
+    }
+
+    check(effective() === "14" && el("agent-iterations").value === "14" &&
+      el("agent-search-pages").value === "3" && el("agent-context-sources").value === "8",
+      "reopening the app restores all project limits");
+    await scope("application");
+    set("agent-iterations", "9");
+    el("agent-save").click(); await tick();
+    check(effective() === "14", "changing the application budget preserves an active project override");
+    el("settings-back").click();
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    await tick();
+    set("chat-question", "调研文献：graph learning");
+    set("review-max-iterations", "4");
+    el("chat-send").click(); await tick();
+    const sent = window.chatRequests.shift();
+    check(sent?.maxIterations === 4 && sent.projectPath === a.path,
+      "a single-turn limit reaches chat_send with the selected project");
+    sent.complete({user:sent.question, answer:"本轮结束", action:"research", mode:"model", evidence:[],
+      agent_run:{iterations:4, max_iterations:4, tool_calls:0, stop_reason:"iteration_limit"}});
+    await tick();
+    const adjust = document.querySelector("#chat-log .agent-budget-settings");
+    check(adjust?.closest(".agent-run-receipt").textContent.includes("本次 4 轮"),
+      "a budget stop reports the actual turn limit");
+    adjust.click(); await tick();
+    check(el("agent-title").closest("dialog").open && !el("agent-title").closest("section").hidden &&
+      el("agent-scope").value === "project", "a budget receipt opens the current project's Agent settings");
+    check(el("agent-iterations").value === "14", "a single turn leaves the saved project limits intact");
+    el("agent-reset").click(); await tick();
+    check(window.researchCalls.at(-1)?.name === "reset_project_agent_settings" && effective() === "9" &&
+      el("agent-iterations").value === "9" && !el("agent-search-pages").value &&
+      el("agent-scope-status").textContent.includes("沿用应用设置"), "reset restores live application inheritance");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
 }
 
 async function checkModelSettings() {
@@ -2929,6 +3029,8 @@ test("narrow console keeps equal terminal columns and the Agent composer accessi
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
+test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
+  runConsoleRegression("720,800", checkProjectBudgets));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
 test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>

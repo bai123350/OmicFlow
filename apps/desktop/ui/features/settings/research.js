@@ -111,34 +111,6 @@
       ? "截止年份应大于或等于起始年份。" : "");
   }
   for (const input of [fromYear, toYear]) input.addEventListener("input", checkYears);
-  const iterations = get("agent-iterations");
-  const searchPages = get("agent-search-pages");
-  const contextSources = get("agent-context-sources");
-  const standard = get("agent-standard");
-  const presets = [...get("agent-form").querySelectorAll("[data-agent-budget]")];
-  function showBudget() {
-    for (const preset of presets) {
-      preset.setAttribute("aria-pressed", String(iterations.value === preset.dataset.agentBudget));
-    }
-  }
-  const agent = setupForm("agent", () => ({
-    max_iterations:iterations.valueAsNumber,
-    max_search_pages:searchPages.value === "" ? null : searchPages.valueAsNumber,
-    max_context_sources:contextSources.value === "" ? null : contextSources.valueAsNumber,
-  }), settings => {
-    iterations.value = settings.max_iterations;
-    searchPages.value = settings.max_search_pages ?? "";
-    contextSources.value = settings.max_context_sources ?? "";
-    standard.dataset.agentBudget = String(settings.default_max_iterations);
-    standard.querySelector("small").textContent = settings.default_max_iterations + " 轮";
-    showBudget();
-    document.dispatchEvent(new CustomEvent("kagent:agent-settings", {detail:settings}));
-  });
-  iterations.addEventListener("input", showBudget);
-  for (const preset of presets) preset.addEventListener("click", () => {
-    iterations.value = preset.dataset.agentBudget;
-    iterations.dispatchEvent(new Event("input", {bubbles:true}));
-  });
   const literature = setupForm("literature", () => ({
     rows:get("literature-rows").valueAsNumber,
     sort:get("literature-sort").value,
@@ -164,7 +136,6 @@
   });
   get("report-export").addEventListener("click", () => reports.submit(true));
   document.addEventListener("kagent:settings-tab", event => {
-    if (event.detail === "agent") agent.load();
     if (event.detail === "literature") literature.load();
     if (event.detail === "reports") {
       reportDestination();

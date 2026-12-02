@@ -297,7 +297,16 @@
     opener.setAttribute("aria-expanded", "true");
     tabButtons.find(button => button.dataset.settingsTab === tab).focus({preventScroll:true});
   }
-  window.KagentSettings = {open};
+  function openRunBudget() {
+    open("agent");
+    const scope = get("agent-scope");
+    const target = history.state?.project?.path ? "project" : "application";
+    if (scope.value !== target) {
+      scope.value = target;
+      scope.dispatchEvent(new Event("change"));
+    }
+  }
+  window.KagentSettings = {open, openRunBudget};
   new MutationObserver(() => {
     if (dialog.open) {
       updateControls();

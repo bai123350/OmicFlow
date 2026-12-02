@@ -478,7 +478,7 @@ async fn accepted_local_run_is_sealed_and_stale_logs_cannot_enter_another_steps_
             .is_err());
     }
     assert!(store
-        .decision_select_model(ID.into(), 1, model(), 4)
+        .decision_select_model(ID.into(), 1, model())
         .await
         .is_err());
     let op = snapshot.0.steps[1].operation.clone().unwrap();

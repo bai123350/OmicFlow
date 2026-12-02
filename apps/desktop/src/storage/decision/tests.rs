@@ -62,7 +62,7 @@ async fn only_committed_proposals_release_work_and_model_switch_revokes_the_old_
         ("research goal", "public topic")
     );
     let view = b
-        .decision_select_model(ID.into(), claim.revision, model("second"), 99)
+        .decision_select_model(ID.into(), claim.revision, model("second"))
         .await
         .unwrap();
     assert_eq!((view.checkpoint.rounds, view.checkpoint.limit), (1, 4));
@@ -142,7 +142,7 @@ async fn local_model_runs_without_charging_and_switching_waits_for_the_already_a
     assert!(store.decision_claim().await.unwrap().is_none());
     assert_eq!(store.mixed_pending().await.unwrap().len(), 2);
     let view = store
-        .decision_select_model(ID.into(), 1, model("external"), 24)
+        .decision_select_model(ID.into(), 1, model("external"))
         .await
         .unwrap();
     assert_eq!(view.checkpoint.status, DecisionStatus::WaitingEvidence);
@@ -222,7 +222,7 @@ async fn stale_evidence_consumes_only_the_claimed_turn_and_expired_calls_require
     assert_eq!(failed.checkpoint.status, DecisionStatus::ModelError);
     assert_eq!(failed.checkpoint.rounds, 3);
     reopened
-        .decision_select_model(ID.into(), failed.revision, failed.model, 100)
+        .decision_select_model(ID.into(), failed.revision, failed.model)
         .await
         .unwrap();
     let retried = reopened.decision_claim().await.unwrap().unwrap();
@@ -266,10 +266,21 @@ async fn explicit_adoption_of_legacy_work_preserves_its_original_operation_and_g
     assert_eq!(before.steps[1].operation.as_ref(), Some(&operation));
     assert_eq!(before.steps, b.unwrap().unwrap().0.steps);
     assert_eq!(before.goal, before.topic);
-    let view = store
-        .decision_select_model(ID.into(), 0, model("first"), 10)
+    store
+        .set_project_agent_settings(
+            before.project.clone(),
+            Some(kagent_core::agent::research_loop::AgentSettings {
+                max_iterations: 7,
+                ..Default::default()
+            }),
+        )
         .await
         .unwrap();
+    let view = store
+        .decision_select_model(ID.into(), 0, model("first"))
+        .await
+        .unwrap();
+    assert_eq!(view.checkpoint.limit, 7);
     let (after, saved) = store
         .mixed_plan_with_decision(ID.into())
         .await

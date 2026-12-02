@@ -160,7 +160,6 @@ impl ChatStore {
         id: String,
         expected: i64,
         model: ModelSelection,
-        limit: u32,
     ) -> Result<DecisionView, String> {
         self.run(move |mut conn| {
             let tx = conn
@@ -201,7 +200,9 @@ impl ChatStore {
                 }
                 None => {
                     check_revision(0, expected)?;
-                    let checkpoint = Checkpoint::adopt(limit, &plan.steps)?;
+                    let (settings, _) =
+                        super::research_settings::agent_settings(&tx, Some(&plan.project))?;
+                    let checkpoint = Checkpoint::adopt(settings.max_iterations, &plan.steps)?;
                     create(&tx, &id, &model, &checkpoint)?;
                     DecisionView {
                         revision: 1,

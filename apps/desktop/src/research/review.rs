@@ -1,6 +1,6 @@
 use super::{crossref, preferences::LiteratureSettings};
 use crate::{
-    agent::{service::DesktopAgent, settings},
+    agent::service::DesktopAgent,
     models::{self, catalog::ModelProvider, ModelSelection},
     servers::local_console::Source,
 };
@@ -173,7 +173,7 @@ pub(crate) async fn handle(
     if let Some(turn) = conversation.cached_review(request_id, &binding, question)? {
         return Ok(turn);
     }
-    let mut settings = settings::for_review(agent.store, agent.max_iterations).await?;
+    let mut settings = agent.run_settings().await?;
     if super::coverage::first_page_only(query) {
         settings.max_search_pages = Some(1);
     }

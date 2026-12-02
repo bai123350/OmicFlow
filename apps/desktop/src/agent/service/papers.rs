@@ -1,6 +1,5 @@
 use super::DesktopAgent;
 use crate::{
-    agent::settings,
     models::{self, catalog::ModelProvider, ModelSelection, PaperMaterial},
     research::{
         extensions::ExtensionPreferences,
@@ -13,7 +12,7 @@ use kagent_core::{
     agent::{
         research::{self, PaperCommand},
         research_loop::{
-            AgentRun, Phase, PubmedBibliography, PubmedSource, ResearchOutcome,
+            AgentRun, AgentSettings, Phase, PubmedBibliography, PubmedSource, ResearchOutcome,
             ResearchToolActivity, ResearchToolStatus,
         },
     },
@@ -202,7 +201,7 @@ pub(super) async fn read(
     request_id: Option<&str>,
     skill: &BuiltinSkill,
     supplied: PaperMaterial<'_>,
-    planned: Option<(i64, &ModelSelection)>,
+    planned: Option<(i64, &ModelSelection, AgentSettings)>,
 ) -> Result<ChatTurn, String> {
     if models::contains_provider_key(question) {
         return Err("输入包含模型凭据，请移除后再发送。".into());
@@ -211,7 +210,7 @@ pub(super) async fn read(
         .map(|id| agent.store.start_review(id))
         .transpose()?;
     let (revision, mut chat) = agent.store.load().await?;
-    if planned.is_some_and(|(initial, _)| initial != revision) {
+    if planned.is_some_and(|(initial, _, _)| initial != revision) {
         return Err("对话已更新，请确认论文材料后重新发送。".into());
     }
     if !ExtensionPreferences::load(agent.store)
@@ -224,7 +223,7 @@ pub(super) async fn read(
         ));
     }
     let expected = planned
-        .map(|(_, selected)| selected)
+        .map(|(_, selected, _)| selected)
         .or(agent.model_selection);
     let selected = agent.store.model_for_turn(expected).await?;
     let binding = binding(agent, skill, &selected);
@@ -264,8 +263,11 @@ pub(super) async fn read(
     if selected.provider == ModelProvider::Local {
         return Err("请在对话框选择已配置的模型，再发送论文材料进行解读。".into());
     }
-    let mut run =
-        AgentRun::single_decision(settings::for_review(agent.store, agent.max_iterations).await?);
+    let settings = match planned {
+        Some((_, _, settings)) => settings,
+        None => agent.run_settings().await?,
+    };
+    let mut run = AgentRun::single_decision(settings);
     if planned.is_some() {
         if run.max_iterations < 2 {
             return Err("当前轮数预算只够选择技能，执行阅读需要至少两轮。".into());

@@ -266,18 +266,30 @@
     question.readOnly = sending || switching;
     status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
   }
-  let observedSettings = false;
-  function showDefault(settings) {
-    reviewDefault.textContent = `默认 ${settings.max_iterations} 轮`;
-    reviewLimit.placeholder = String(settings.max_iterations);
+  let budgetRequest = 0;
+  async function refreshDefault(projectPath) {
+    const request = ++budgetRequest;
+    reviewDefault.textContent = "";
+    reviewLimit.placeholder = "默认轮数";
+    try {
+      const settings = projectPath
+        ? await invoke("get_project_agent_settings", {projectPath})
+        : await invoke("get_agent_settings");
+      if (request !== budgetRequest) return;
+      reviewDefault.textContent = `${settings.project_override ? "项目" : "应用"}默认 ${settings.max_iterations} 轮`;
+      reviewLimit.placeholder = String(settings.max_iterations);
+    } catch {
+      if (request === budgetRequest) reviewDefault.textContent = "默认轮数读取失败";
+    }
   }
-  document.addEventListener("kagent:agent-settings", event => {
-    observedSettings = true;
-    showDefault(event.detail);
+  document.addEventListener("kagent:project-opened", event => refreshDefault(event.detail?.path));
+  document.addEventListener("kagent:workspace-left", () => { budgetRequest++; });
+  document.addEventListener("kagent:agent-settings-changed", event => {
+    const projectPath = history.state?.project?.path;
+    if (document.body.dataset.view === "workspace" && (!event.detail.projectPath || event.detail.projectPath === projectPath)) {
+      refreshDefault(projectPath);
+    }
   });
-  invoke("get_agent_settings").then(settings => {
-    if (!observedSettings) showDefault(settings);
-  }).catch(() => { if (!observedSettings) reviewDefault.textContent = "留空沿用应用设置"; });
   reviewLimit.addEventListener("input", controls);
 
   function showError(message = "") {

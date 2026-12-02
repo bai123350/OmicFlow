@@ -4,6 +4,8 @@ OmicFlow 有三条决策路径。共享 `respond` 处理日常对话和显式指
 
 ## 从请求到交付
 
+桌面 Agent 根据请求绑定的项目目录从 SQLite 解析有效预算。项目三项预算作为整体生效，单次发送可单独覆盖决策轮数。在第一次模型决策前取得的配置会传给本轮的工具选择、分页和论文阅读阶段。跨节点科研计划把有效轮数写入检查点，恢复时读取原检查点。Wisp Science 按回合固定模型配置，OmicFlow 将同一生效边界用于科研预算。[运行设置解析](../../../apps/desktop/src/agent/settings.rs) · [Wisp Science 回合配置](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md#1-配置模型)
+
 | 阶段 | 跨节点「科研计划」 | 独立「调研文献」 |
 |---|---|---|
 | 1. 接收与绑定 | `chat_send` 核对会话、项目和请求 UUID。共享入口解析目标、单列的公开检索词、所需指标、登记主机和 Linux 工作目录。桌面端保存计划步骤、所选模型、轮次上限和初始回执。[桌面入口](../../../apps/desktop/src/main.rs#L173) · [解析](../../../crates/kagent-core/src/agent/mixed.rs#L48) · [计划登记](../../../apps/desktop/src/storage/mixed.rs#L97) | 共享入口验证公开检索词及请求 UUID，复用匹配的已完成回执，否则读取模型、书目筛选和当次预算。无模型时只查一页。[文献指令](../../../crates/kagent-core/src/agent/research.rs#L39) · [文献入口](../../../apps/desktop/src/research/review.rs#L106) |

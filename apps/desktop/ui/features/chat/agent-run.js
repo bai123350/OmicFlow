@@ -270,7 +270,7 @@
         }
         const settings = element("button", "agent-budget-settings", "调整运行预算");
         settings.type = "button";
-        settings.addEventListener("click", () => window.KagentSettings.open("agent"));
+        settings.addEventListener("click", () => window.KagentSettings.openRunBudget());
         view.message.append(settings);
       }
       showTime(view, trace?.elapsed_ms ?? (live ? performance.now() - live.started : undefined));

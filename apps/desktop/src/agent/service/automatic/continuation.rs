@@ -446,7 +446,7 @@ pub(in crate::agent::service) async fn try_continue(
             return Err("这条文献回执已不是当前项目和会话的最新调研，请在最新答复下继续。".into());
         }
     }
-    let settings = crate::agent::settings::for_review(agent.store, agent.max_iterations).await?;
+    let settings = agent.run_settings().await?;
     let run = AgentRun {
         iterations: 0,
         max_context_sources: settings.max_context_sources,

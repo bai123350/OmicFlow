@@ -69,9 +69,7 @@ pub(super) async fn submit(
         targets.push((target.host, target.workdir, helper.clone()));
     }
     let model = agent.store.model_for_turn(agent.model_selection).await?;
-    let budget = super::settings::for_review(agent.store, agent.max_iterations)
-        .await?
-        .max_iterations;
+    let budget = agent.run_settings().await?.max_iterations;
     if model.provider == ModelProvider::Local {
         answer.push_str("\n本机按显式计划执行。打开「研究计划」可查看证据或选择任务模型。");
     } else {
@@ -300,9 +298,8 @@ pub(crate) async fn select_research_model(
     store: tauri::State<'_, ChatStore>,
 ) -> Result<DecisionView, String> {
     picker.require_known(&store, &selection).await?;
-    let initial_limit = super::settings::load(&store).await?.max_iterations;
     store
-        .decision_select_model(task_id, expected_revision, selection, initial_limit)
+        .decision_select_model(task_id, expected_revision, selection)
         .await
 }
 

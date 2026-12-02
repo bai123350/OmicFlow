@@ -30,6 +30,7 @@
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
+  <script src="features/settings/agent-budget.js" defer></script>
   <script src="features/settings/memory.js" defer></script>
   <script src="features/settings/updates.js" defer></script>
   <script src="features/settings/settings.js" defer></script>
@@ -209,7 +210,13 @@
       </section>
       <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
         <h2 id="agent-title">Agent 运行</h2>
-        <p class="section-intro">保存后从下一次文献调研或科研计划生效。进行中的任务沿用启动时的轮数上限。</p>
+        <p class="section-intro">新提交的文献调研和科研计划使用此处的预算。发送时可以单独调整本次轮数。</p>
+        <div class="setting-row">
+          <div><label for="agent-scope">设置范围</label><p id="agent-scope-status" class="settings-path" role="status"></p></div>
+          <select id="agent-scope" aria-describedby="agent-scope-status">
+            <option value="application">应用默认</option><option value="project" disabled>当前项目</option>
+          </select>
+        </div>
         <form id="agent-form" class="research-settings-form">
           <fieldset disabled>
             <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">文献调研和科研计划每次请求模型各计一轮。发送时可调整本次上限。</p></div>
@@ -500,7 +507,7 @@
             <p id="literature-hint" role="status" hidden>将检索关键词和筛选条件发送至 Crossref。</p>
             <div id="review-budget" hidden>
               <label for="review-max-iterations">本次轮数上限</label>
-              <input type="number" id="review-max-iterations" min="1" max="4294967295" step="1" placeholder="应用默认" aria-describedby="review-default review-budget-error">
+              <input type="number" id="review-max-iterations" min="1" max="4294967295" step="1" placeholder="默认轮数" aria-describedby="review-default review-budget-error">
               <span id="review-default"></span>
               <span id="review-budget-error" role="status" hidden></span>
             </div>

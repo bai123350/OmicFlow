@@ -11,7 +11,6 @@ use kagent_core::{
     agent::{
         decision::Checkpoint,
         intervention::{metric_additions, ControlAction},
-        research_loop::AgentSettings,
     },
     chat::{ChatTurn, Conversation},
 };
@@ -212,8 +211,9 @@ fn change(
         }
         let fields = metric_additions(detail)?;
         if view.is_none() {
-            let settings: AgentSettings = super::research_settings::read(conn, "agent")?;
-            let checkpoint = Checkpoint::adopt(settings.validate()?.max_iterations, &plan.steps)?;
+            let (settings, _) =
+                super::research_settings::agent_settings(conn, Some(&plan.project))?;
+            let checkpoint = Checkpoint::adopt(settings.max_iterations, &plan.steps)?;
             decision::create(conn, id, &ModelSelection::local(), &checkpoint)?;
             view = decision::read(conn, id)?;
         }
