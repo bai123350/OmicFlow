@@ -1,4 +1,4 @@
-//! Opt-in provider smoke test for a longer literature synthesis.
+//! Opt-in provider smoke tests for literature synthesis and continuation.
 //!
 //! Select a provider and model through the existing `KAGENT_CHAT_PROVIDER`
 //! and `KAGENT_CHAT_MODEL` startup settings, then explicitly set
@@ -6,14 +6,15 @@
 //!
 //! `cargo test --offline --locked -p kagent-desktop live_public_pubmed_review -- --ignored --nocapture`
 //!
-//! Normal provider credential lookup still applies. The test uses a fixed
-//! public question, a disposable store, and no project or remote hosts. It
-//! prints counts only. It checks structure and citation provenance. Assessing
-//! whether individual claims follow from the cited abstracts needs review.
+//! Use the filter `live_configured_melanoma_continuation` to exercise a second
+//! question after reopening the disposable store. Both tests use the normal
+//! provider credential lookup, fixed public questions and no attached project.
+//! They report counts and public PMIDs. Individual claims still need comparison
+//! against the cited abstracts.
 
 use crate::{
     agent::{dispatcher::Dispatcher, service::DesktopAgent},
-    models::catalog::{default_selection, ModelProvider},
+    models::catalog::{default_selection, ModelProvider, ModelSelection},
     projects::ProjectStore,
     research::{pubmed, sources},
     servers::local_console::{trace::Recorder, LocalConsole, Scope},
@@ -21,7 +22,10 @@ use crate::{
 };
 use kagent_core::{
     agent::{
-        research_loop::{cites_known_sources, AgentSettings, ResearchToolStatus, StopReason},
+        research_loop::{
+            cites_known_sources, AgentSettings, PubmedBibliography, ResearchToolStatus, StopReason,
+            SynthesisSource,
+        },
         respond,
     },
     chat::{Action, ChatTurn},
@@ -30,6 +34,7 @@ use kagent_core::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    path::Path,
     time::Duration,
 };
 
@@ -184,6 +189,23 @@ fn check_review(turn: &ChatTurn) -> Result<ReviewMetrics, &'static str> {
         .synthesis_sources
         .as_deref()
         .ok_or("no accepted synthesis with visible evidence")?;
+    let cited_abstracts = cited_abstract_ids(prose, visible, bib, &pmids)?.len();
+    if cited_abstracts < MIN_CITED_ABSTRACTS {
+        return Err("review did not cite enough distinct PubMed abstracts");
+    }
+    Ok(ReviewMetrics {
+        papers,
+        cited_abstracts,
+        prose_chars,
+    })
+}
+
+fn cited_abstract_ids(
+    prose: &str,
+    visible: &[SynthesisSource],
+    bib: &PubmedBibliography,
+    pmids: &BTreeSet<&str>,
+) -> Result<BTreeSet<usize>, &'static str> {
     let cited_abstracts = std::cell::RefCell::new(BTreeSet::new());
     if !cites_known_sources(prose, |id| {
         let Some(source) = visible.iter().find(|source| source.id == id) else {
@@ -199,15 +221,7 @@ fn check_review(turn: &ChatTurn) -> Result<ReviewMetrics, &'static str> {
     }) {
         return Err("review contains missing or unverified inline citations");
     }
-    let cited_abstracts = cited_abstracts.into_inner().len();
-    if cited_abstracts < MIN_CITED_ABSTRACTS {
-        return Err("review did not cite enough distinct PubMed abstracts");
-    }
-    Ok(ReviewMetrics {
-        papers,
-        cited_abstracts,
-        prose_chars,
-    })
+    Ok(cited_abstracts.into_inner())
 }
 
 async fn await_review(
@@ -220,9 +234,7 @@ async fn await_review(
         .map_err(|_| "public review request failed")
 }
 
-#[tokio::test]
-#[ignore = "requires explicit opt-in, a configured real model and the public PubMed MCP service"]
-async fn live_public_pubmed_review() {
+async fn configured_review() -> (tempfile::TempDir, ModelSelection) {
     assert!(
         std::env::var("KAGENT_RUN_LIVE_RESEARCH_EVAL").is_ok_and(|value| value == "1"),
         "set KAGENT_RUN_LIVE_RESEARCH_EVAL=1 to authorize the public live review"
@@ -258,7 +270,17 @@ async fn live_public_pubmed_review() {
         .write_research_setting("extensions", disabled)
         .await
         .expect("scope the review to PubMed");
-    let projects = ProjectStore::new(directory.path().into());
+    (directory, model)
+}
+
+async fn review_turn(
+    directory: &Path,
+    model: &ModelSelection,
+    question: &str,
+    id: &str,
+) -> ChatTurn {
+    let store = ChatStore::new(directory.into());
+    let projects = ProjectStore::new(directory.into());
     let fleet = FleetMonitor::new();
     let routes = Dispatcher::default();
     let console = LocalConsole::default();
@@ -270,27 +292,179 @@ async fn live_public_pubmed_review() {
         session_id: None,
         fleet: &fleet,
         routes: &routes,
-        model_selection: Some(&model),
+        model_selection: Some(model),
         console: Scope {
             console: &console,
             project: None,
         },
     };
     let recorder = Recorder::new(console.clone(), None, |_| {});
-    let turn = await_review(
-        DEADLINE,
-        recorder.run(respond(
-            &agent,
-            QUESTION,
-            Some("00000000-0000-4000-8000-000000000701"),
-        )),
+    await_review(DEADLINE, recorder.run(respond(&agent, question, Some(id))))
+        .await
+        .expect("run public live review")
+}
+
+#[tokio::test]
+#[ignore = "requires explicit opt-in, a configured real model and the public PubMed MCP service"]
+async fn live_public_pubmed_review() {
+    let (directory, model) = configured_review().await;
+    let turn = review_turn(
+        directory.path(),
+        &model,
+        QUESTION,
+        "00000000-0000-4000-8000-000000000701",
     )
-    .await
-    .expect("run public live review");
+    .await;
     let metrics = check_review(&turn).expect("validate public live review");
     let run = turn.agent_run.unwrap();
     eprintln!(
         "public review: {} papers, {} cited abstracts, {} prose characters, {} rounds, {} tool calls",
         metrics.papers, metrics.cited_abstracts, metrics.prose_chars, run.iterations, run.tool_calls
     );
+}
+
+fn synthetic_melanoma() -> ChatTurn {
+    let mut turn = synthetic_review();
+    turn.answer = "黑色素瘤进展 [1][2]。\n\n来源\n\n[1] Melanoma outcomes\nPMID 1\n\n[2] Melanoma treatment\nPMID 2".into();
+    turn
+}
+
+#[test]
+fn melanoma_check_accepts_doi_links_and_rejects_ambiguous_pmids() {
+    let mut turn = synthetic_melanoma();
+    turn.source_urls
+        .push("https://doi.org/10.1234/example".into());
+    assert!(melanoma_page(&turn, &[]).is_ok());
+    let mut repeated_url = turn.clone();
+    repeated_url
+        .source_urls
+        .push("https://pubmed.ncbi.nlm.nih.gov/1".into());
+    assert!(melanoma_page(&repeated_url, &[]).is_err());
+    let paper = &mut turn
+        .research_tool
+        .as_mut()
+        .unwrap()
+        .pubmed_bibliography
+        .as_mut()
+        .unwrap()
+        .sources[1];
+    paper.pmid = "1".into();
+    assert!(melanoma_page(&turn, &[]).is_err());
+}
+
+#[test]
+fn melanoma_check_requires_a_new_cited_on_topic_abstract() {
+    let mut turn = synthetic_melanoma();
+    assert_eq!(melanoma_page(&turn, &["1"]).unwrap().1, vec!["2"]);
+
+    turn.answer = turn
+        .answer
+        .replace("Melanoma treatment", "Colon cancer treatment");
+    assert!(melanoma_page(&turn, &["1"]).is_err());
+    turn.answer = turn
+        .answer
+        .replace("Colon cancer treatment", "Melanoma treatment");
+    turn.research_tool
+        .as_mut()
+        .unwrap()
+        .synthesis_sources
+        .as_mut()
+        .unwrap()[1]
+        .level = "题录".into();
+    assert!(melanoma_page(&turn, &["1"]).is_err());
+}
+
+fn melanoma_page<'a>(
+    turn: &'a ChatTurn,
+    previous: &[&str],
+) -> Result<(Vec<&'a str>, Vec<&'a str>), &'static str> {
+    let tool = turn
+        .research_tool
+        .as_ref()
+        .ok_or("missing research receipt")?;
+    if turn.action != Action::Research
+        || turn.mode != "model"
+        || tool.status != ResearchToolStatus::Succeeded
+    {
+        return Err("expected a successful model-backed research turn");
+    }
+    let bib = tool
+        .pubmed_bibliography
+        .as_ref()
+        .ok_or("missing PubMed bibliography")?;
+    let mut links = BTreeSet::new();
+    for pmid in turn
+        .source_urls
+        .iter()
+        .filter_map(|url| pubmed::id_from_url(url))
+    {
+        if !links.insert(pmid) {
+            return Err("source links repeat a PubMed paper");
+        }
+    }
+    let pmids: Vec<_> = (1..=bib.sources.len())
+        .map(|id| bib.pmid(id).filter(|pmid| links.contains(pmid)))
+        .collect::<Option<_>>()
+        .ok_or("PMIDs are ambiguous or missing from the source links")?;
+    if links.len() != pmids.len() || !pmids.starts_with(previous) || pmids.len() <= previous.len() {
+        return Err("expected stable source numbering and new distinct PubMed papers");
+    }
+    let (prose, references) = turn
+        .answer
+        .rsplit_once("\n\n来源\n\n")
+        .ok_or("missing host bibliography")?;
+    let visible = tool
+        .synthesis_sources
+        .as_deref()
+        .ok_or("missing accepted synthesis")?;
+    let cited = cited_abstract_ids(prose, visible, bib, &links)?;
+    let mut new_topic_abstracts = Vec::new();
+    for id in cited.into_iter().filter(|id| *id > previous.len()) {
+        let prefix = format!("[{id}] ");
+        if references
+            .split("\n\n")
+            .filter_map(|entry| entry.lines().next())
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .any(|title| {
+                title.to_ascii_lowercase().contains("melanoma") || title.contains("黑色素瘤")
+            })
+        {
+            new_topic_abstracts.push(pmids[id - 1]);
+        }
+    }
+    if new_topic_abstracts.is_empty() {
+        return Err("no newly retrieved melanoma paper with a model-observed abstract was cited");
+    }
+    Ok((pmids, new_topic_abstracts))
+}
+
+#[tokio::test]
+#[ignore = "requires explicit opt-in, a configured real model and the public PubMed MCP service"]
+async fn live_configured_melanoma_continuation() {
+    let (directory, model) = configured_review().await;
+    let first = review_turn(
+        directory.path(),
+        &model,
+        "继续调研黑色素瘤的文献",
+        "00000000-0000-4000-8000-000000000702",
+    )
+    .await;
+    assert!(
+        first
+            .research_tool
+            .as_ref()
+            .is_some_and(|tool| tool.can_continue),
+        "first search has no continuation"
+    );
+    let resumed = review_turn(
+        directory.path(),
+        &model,
+        "继续检索",
+        "00000000-0000-4000-8000-000000000703",
+    )
+    .await;
+    let (first_pmids, first_cited) = melanoma_page(&first, &[]).expect("first melanoma search");
+    let (pmids, next_cited) =
+        melanoma_page(&resumed, &first_pmids).expect("resumed melanoma search");
+    eprintln!("melanoma review: {} -> {} distinct papers, new cited on-topic abstracts in each turn: {first_cited:?} -> {next_cited:?}", first_pmids.len(), pmids.len());
 }
