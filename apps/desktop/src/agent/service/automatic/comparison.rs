@@ -25,6 +25,8 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
 #[derive(Serialize, Deserialize)]
 pub(super) struct IndexComparison {
     index: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    used_pubmed_terms: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<IndexCursor>,
     #[serde(flatten)]
@@ -63,6 +65,7 @@ impl IndexComparison {
         }
         Ok(Self {
             index,
+            used_pubmed_terms: false,
             result: IndexResult::Pending,
             cursor: None,
         })
@@ -70,6 +73,23 @@ impl IndexComparison {
 
     pub(super) fn pending(&self) -> bool {
         matches!(self.result, IndexResult::Pending)
+    }
+
+    fn topic<'a>(&mut self, primary: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
+        let (index, original) = primary_topic(primary)?;
+        if let Call::PubmedSearch(pages, _) = primary {
+            let query = pages.query();
+            if self.pending() {
+                self.used_pubmed_terms = query.terms() != original;
+            }
+            // Before local aliases were shared, only a model-rewritten query
+            // used its English terms in the secondary index. Its page cursor
+            // must continue the original choice even if a new alias now exists.
+            if self.used_pubmed_terms || query.was_reformulated() {
+                return Some((index, query.terms()));
+            }
+        }
+        Some((index, original))
     }
 
     // A legacy comparison may report more matches without having saved a
@@ -243,17 +263,11 @@ impl IndexComparison {
         page_size: usize,
         capture_abstracts: bool,
     ) -> Result<usize, String> {
-        let (first, query) = primary_topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
+        let (first, query) = self.topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
         let years = primary.publication_years();
         if !is_paper_index(&self.index) || first == self.index {
             return Err("保存的补充检索来源与主库不匹配。".into());
         }
-        let query = match primary {
-            Call::PubmedSearch(pages, _) if pages.query().was_reformulated() => {
-                pages.query().terms()
-            }
-            _ => query,
-        };
         let first_page = self.pending();
         if !first_page && !self.can_continue() {
             return Err("没有已确认的补充检索分页位置。".into());
@@ -420,6 +434,65 @@ impl IndexComparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_pages_keep_the_pubmed_terms_chosen_when_the_comparison_started() {
+        let pending = || {
+            serde_json::from_value::<IndexComparison>(
+                json!({"index":"crossref","status":"pending"}),
+            )
+            .unwrap()
+        };
+        let primary = |query| {
+            Call::PubmedSearch(
+                pubmed::SearchPages::new(pubmed::Query::new(query).unwrap()),
+                5,
+            )
+        };
+        let melanoma = primary("黑色素瘤");
+        let mut comparison = pending();
+        assert_eq!(comparison.topic(&melanoma), Some(("pubmed", "melanoma")));
+        comparison.cursor = Some(IndexCursor {
+            next_page: 1,
+            ..Default::default()
+        });
+        comparison.result = IndexResult::Searched {
+            returned: 1,
+            new_sources: 1,
+            source_ids: vec![1],
+            total_matches: Some(2),
+            has_more: Some(true),
+        };
+        let mut saved = json!(comparison);
+        let reopen = |saved: &Value| {
+            let comparison = IndexComparison::deserialize(saved).unwrap();
+            assert!(comparison.can_continue());
+            comparison
+        };
+        assert_eq!(
+            reopen(&saved).topic(&melanoma),
+            Some(("pubmed", "melanoma"))
+        );
+
+        saved.as_object_mut().unwrap().remove("used_pubmed_terms");
+        let mut legacy = reopen(&saved);
+        assert_eq!(legacy.topic(&melanoma), Some(("pubmed", "黑色素瘤")));
+        let mut rewritten = pubmed::SearchPages::new(pubmed::Query::new("黑色素瘤").unwrap());
+        rewritten
+            .apply_reformulation("malignant melanoma".into())
+            .unwrap();
+        let rewritten = Call::PubmedSearch(rewritten, 5);
+        assert_eq!(
+            legacy.topic(&rewritten),
+            Some(("pubmed", "malignant melanoma"))
+        );
+
+        let fielded = primary("melanoma[tiab]");
+        assert_eq!(
+            pending().topic(&fielded),
+            Some(("pubmed", "melanoma[tiab]"))
+        );
+    }
 
     #[test]
     fn continuing_an_exhausted_primary_requires_a_saved_secondary_position() {

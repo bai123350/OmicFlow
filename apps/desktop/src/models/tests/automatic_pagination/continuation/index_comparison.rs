@@ -589,3 +589,5 @@ async fn a_primary_outage_still_returns_evidence_from_the_independent_index() {
         )
         .await;
 }
+
+mod local_pubmed_alias;
