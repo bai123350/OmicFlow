@@ -205,6 +205,9 @@ fn delete(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
+    if super::quick_actions::uses_workflow(&tx, id)? {
+        return Err("有快捷动作绑定此工作流，请先解除绑定。".into());
+    }
     let mut all = custom(&tx)?;
     if all.get(id) != previous {
         return Err("工作流已被修改或删除，请重新读取后再删除。".into());

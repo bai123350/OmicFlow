@@ -19,7 +19,7 @@
 
 ## Kagent 中设置的作用范围
 
-设置侧栏按用途组织。「应用偏好」提供常规、外观和更新。「科研任务」集中管理 Agent 运行、文献检索、项目记忆和报告。「服务与扩展」管理模型、服务器、MCP 和 Skills。在搜索框中输入设置名称或选项，按 Enter 即可跳到首个结果。分组沿用 Wisp Science 的设计原则，具体设置的生效范围由各页面显示。[Wisp Science 设置布局](https://github.com/xuzhougeng/wisp-science/blob/c99d24a6de0d8b59cd7a1954b636ee07b5f41e01/docs/settings-layout.md#L7-L21)
+设置侧栏沿用 Wisp Science 的四个分组。「基础偏好」管理常规、会话预算和外观。「AI 配置」提供模型、快捷动作、专家、工作流、文献检索和记忆。「工具与连接」展示 Skills 和 MCP 目录。「系统与资源」提供运行环境、报告导出和软件更新。输入关键词或英文别名会在侧栏列出匹配项，右侧保留正在编辑的表单。按 Enter 可打开首个结果。[Wisp Science 设置布局](https://github.com/xuzhougeng/wisp-science/blob/c99d24a6de0d8b59cd7a1954b636ee07b5f41e01/docs/settings-layout.md#L7-L21)
 
 | 入口 | 保存或读取什么 | 怎样验证 |
 |---|---|---|

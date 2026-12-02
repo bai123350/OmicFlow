@@ -1,0 +1,9 @@
+#quick-actions-list { display: grid; gap: 10px; margin-top: 20px; }
+.quick-action-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.quick-action-card > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.quick-action-card > div + div { margin-top: 9px; }
+.quick-action-card input[type=text], .quick-action-card select { flex: 1 1 10rem; }
+.quick-action-card label, .quick-action-card small { color: var(--dim); font-size: 13px; }
+#quick-actions-status[data-error=true] { color: var(--amber); }
+#selection-actions { position: fixed; z-index: 15; max-width: min(24rem, calc(100vw - 16px)); max-height: min(40vh, 15rem); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 3px 14px #0004; }
+#selection-actions button { margin: 2px; max-width: 100%; overflow-wrap: anywhere; }

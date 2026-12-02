@@ -31,9 +31,11 @@
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
+  <script src="features/settings/agent-budget.js" defer></script>
+  <link rel="stylesheet" href="features/settings/quick-actions.css">
+  <script src="features/settings/quick-actions.js" defer></script>
   <link rel="stylesheet" href="features/settings/specialists.css">
   <script src="features/settings/specialists.js" defer></script>
-  <script src="features/settings/agent-budget.js" defer></script>
   <script src="features/settings/memory.js" defer></script>
   <script src="features/settings/updates.js" defer></script>
   <script src="features/settings/settings.js" defer></script>
@@ -189,6 +191,7 @@
         <div role="group" aria-labelledby="settings-research-group">
           <h3 id="settings-research-group">AI 配置</h3>
           <button type="button" data-settings-tab="models" data-aliases="Models API Key 服务商">模型</button>
+          <button type="button" data-settings-tab="quick-actions" data-aliases="Quick Actions selected text">快捷动作</button>
           <button type="button" data-settings-tab="specialists" data-aliases="Specialists persona">专家</button>
           <button type="button" data-settings-tab="workflows" data-aliases="Workflows DAG 流程模板">工作流</button>
           <button type="button" data-settings-tab="literature" data-aliases="Literature search">文献检索</button>
@@ -469,6 +472,35 @@
         <p data-extension-save-error role="alert" hidden></p>
         <div class="setting-row"><span id="extensions-checked" data-extension-checked></span><button type="button" id="extensions-refresh" data-extension-refresh>重新加载清单</button></div>
       </section>
+      <section data-settings-section="specialists" data-search-terms="专家 角色 指令 咨询 Specialists persona" aria-labelledby="specialists-title" hidden>
+        <h2 id="specialists-title">专家</h2>
+        <p class="section-intro">为反复使用的分析方法保存专家指令。咨询时由当前对话模型按指令回答。</p>
+        <div class="profile-toolbar"><h3>专家配置</h3><button type="button" id="specialists-new">新建专家</button></div>
+        <div id="specialists-list"></div>
+        <button type="button" id="specialists-retry" hidden>重新读取专家</button>
+        <form id="specialists-form" hidden>
+          <h3 id="specialists-editor-title">新建专家</h3>
+          <label for="specialists-name">名称</label><input id="specialists-name" required maxlength="80">
+          <label for="specialists-instructions">专家指令</label>
+          <textarea id="specialists-instructions" required rows="5" placeholder="描述专家应使用的方法、需要核对的证据或回答格式"></textarea>
+          <div class="specialists-actions">
+            <button type="submit" id="specialists-save" class="settings-primary">保存专家</button>
+            <button type="button" id="specialists-cancel">关闭编辑</button>
+          </div>
+        </form>
+        <p id="specialists-status" role="status"></p>
+      </section>
+      <section data-settings-section="quick-actions" data-search-terms="快捷动作 选中文字 上下文菜单 工作流 Quick Actions" aria-labelledby="quick-actions-title" hidden>
+        <h2 id="quick-actions-title">快捷动作</h2>
+        <p class="section-intro">在对话记录中选中文字，即可将它带入文献调研或指定工作流。这里的顺序也是选区菜单的顺序。</p>
+        <div id="quick-actions-list"></div>
+        <div class="research-setting-actions">
+          <button type="button" id="quick-actions-add">添加动作</button>
+          <button type="button" class="settings-primary" id="quick-actions-save">保存快捷动作</button>
+          <button type="button" id="quick-actions-reload">重新读取</button>
+        </div>
+        <p id="quick-actions-status" role="status"></p>
+      </section>
       <section data-settings-section="skills" data-search-terms="技能包 论文精读 方法审读 论文对读 论文筛选 阅读 项目扩展 全局开关 清单 自动刷新" aria-labelledby="extensions-skills-title" hidden>
         <h2 id="extensions-skills-title">Skills 技能库</h2>
         <p class="section-intro">查看科研技能的用途、调用方式和来源，选择在各项目中启用的内置技能。</p>
@@ -499,24 +531,6 @@
           <input type="checkbox" id="skills-auto" data-extension-auto checked></div>
         <p data-extension-save-error role="alert" hidden></p>
         <div class="setting-row"><span data-extension-checked></span><button type="button" data-extension-refresh>重新加载清单</button></div>
-      </section>
-      <section data-settings-section="specialists" data-search-terms="专家 角色 指令 咨询 Specialists persona" aria-labelledby="specialists-title" hidden>
-        <h2 id="specialists-title">专家</h2>
-        <p class="section-intro">为反复使用的分析方法保存专家指令。咨询时由当前对话模型按指令回答。</p>
-        <div class="profile-toolbar"><h3>专家配置</h3><button type="button" id="specialists-new">新建专家</button></div>
-        <div id="specialists-list"></div>
-        <button type="button" id="specialists-retry" hidden>重新读取专家</button>
-        <form id="specialists-form" hidden>
-          <h3 id="specialists-editor-title">新建专家</h3>
-          <label for="specialists-name">名称</label><input id="specialists-name" required maxlength="80">
-          <label for="specialists-instructions">专家指令</label>
-          <textarea id="specialists-instructions" required rows="5" placeholder="描述专家应使用的方法、需要核对的证据或回答格式"></textarea>
-          <div class="specialists-actions">
-            <button type="submit" id="specialists-save" class="settings-primary">保存专家</button>
-            <button type="button" id="specialists-cancel">关闭编辑</button>
-          </div>
-        </form>
-        <p id="specialists-status" role="status"></p>
       </section>
       <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
         <h2 id="updates-title">软件更新</h2>
@@ -596,6 +610,7 @@
         <span id="chat-status" role="status"></span>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
       </header>
+      <div id="selection-actions" role="group" aria-label="所选文字的快捷动作" hidden></div>
       <div id="chat-confirm" hidden>
         <span>清空对话和已结束的任务记录？进行中的任务会继续跟踪。</span>
         <button id="chat-cancel-clear" type="button">取消</button>

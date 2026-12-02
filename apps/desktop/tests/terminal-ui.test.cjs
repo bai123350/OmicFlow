@@ -110,6 +110,14 @@ function mockTransport(deferExtensionPreferences) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
   }}, core: {invoke(name, args) {
+    if (name === "quick_action_list" || name === "quick_action_save") {
+      const saved = JSON.parse(sessionStorage.getItem("fixture.quickActions") || "null") ??
+        [{id:"research-literature", label:"调研文献", enabled:true, workflow_id:null}];
+      if (name === "quick_action_list") return Promise.resolve(saved);
+      if (JSON.stringify(saved) !== JSON.stringify(args.previous)) return Promise.reject("快捷动作已变更");
+      sessionStorage.setItem("fixture.quickActions", JSON.stringify(args.actions));
+      return Promise.resolve(structuredClone(args.actions));
+    }
     if (name === "detect_local_environment") return Promise.resolve({
       powershell:"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ssh:null,
     });
@@ -3082,6 +3090,114 @@ async function exerciseChat() {
   checkWorkspace("empty conversation and no receipts");
 }
 
+async function checkQuickActions() {
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  try {
+    await projectDocument();
+    const bound = {id:"evidence-review", title:"证据复核", description:"检查来源", builtin:true,
+      steps:[{id:"read",title:"阅读",instructions:"核对所给材料",depends_on:[],specialist_id:null}]};
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (name,args) => {
+      if (name === "list_workflow_templates") return Promise.resolve([bound]);
+      if (name === "list_specialists") return Promise.resolve([]);
+      return invoke(name,args);
+    };
+    window.KagentNavigation.openWorkspace();
+    window.KagentSettings.open("quick-actions"); await tick();
+    const rows = get("quick-actions-list");
+    get("quick-actions-add").click();
+    const row = rows.lastElementChild;
+    const name = row.querySelector('input[type="text"]');
+    name.value = "复核这段"; name.dispatchEvent(new Event("input"));
+    [...row.querySelectorAll("button")].find(b => b.textContent === "打开工作流").click();
+    await tick();
+    check(get("wf-title").value === bound.title && !get("wf-title").closest("section[data-settings-section]").hidden,
+      "open the bound stable workflow ID in its editor");
+    window.KagentSettings.open("quick-actions"); await tick();
+    [...rows.lastElementChild.querySelectorAll("button")].find(b => b.textContent === "上移").click();
+    get("quick-actions-save").click(); await tick();
+    get("quick-actions-reload").click(); await tick();
+    check(rows.children.length === 2 && rows.firstElementChild.querySelector("input").value === "复核这段" &&
+      rows.firstElementChild.querySelector("select").value === bound.id, "save and reopen a named and ordered workflow binding");
+    get("settings-back").click();
+
+    const log = get("chat-log");
+    const paragraph = document.createElement("p");
+    paragraph.textContent = "graph methods";
+    log.append(paragraph);
+    function selectText() {
+      const range = document.createRange(); range.selectNodeContents(paragraph);
+      const selection = window.getSelection();
+      selection.removeAllRanges(); selection.addRange(range);
+      log.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true,clientX:100,clientY:120}));
+      return get("selection-actions");
+    }
+    let menu = selectText();
+    check(!menu.hidden && [...menu.children].map(b => b.textContent).join() === "复核这段,调研文献", "show enabled actions in saved order");
+    menu.firstElementChild.click(); await tick();
+    check(get("chat-assistant-chip").textContent.includes(bound.title) && !get("chat-assistant-chip").hidden &&
+      get("chat-question").value === "graph methods", "attach the bound workflow and selection to the current composer");
+    get("chat-question").value = "原有草稿";
+    selectText().lastElementChild.click(); await tick();
+    check(get("chat-assistant-chip").hidden && get("chat-question").value === "调研文献：graph methods\n原有草稿" &&
+      !window.chatRequests.length, "built-in research preserves the selection and draft for review without sending");
+    window.KagentSettings.open("quick-actions"); await tick();
+    rows.firstElementChild.querySelector('input[type="checkbox"]').click();
+    get("quick-actions-save").click(); await tick();
+    get("settings-back").click();
+    menu = selectText();
+    check(menu.childElementCount === 1 && menu.firstElementChild.textContent === "调研文献", "disabled actions leave the selection menu");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
+async function checkQuickWorkflowChat() {
+  const get = id => document.getElementById(id);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const template = {id:"user-review", title:"交叉审读", description:"", builtin:false, steps:[
+    {id:"review",title:"审读",instructions:"指出证据缺口",depends_on:[],specialist_id:null},
+  ]};
+  const invoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = (name,args) => {
+    if (name === "quick_action_list") return Promise.resolve([
+      {id:"research-literature",label:"调研文献",enabled:true,workflow_id:null},
+      {id:"saved-quick-action",label:"审读选段",enabled:true,workflow_id:template.id},
+    ]);
+    if (name === "list_workflow_templates") return Promise.resolve([structuredClone(template)]);
+    return invoke(name,args);
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    window.KagentSettings.open("quick-actions"); await tick();
+    get("settings-back").click();
+    const log = get("chat-log"), question = get("chat-question");
+    question.value = "保留原草稿"; question.dispatchEvent(new Event("input"));
+    const source = document.createElement("p");
+    source.textContent = "比较两组的观察值"; log.append(source);
+    const range = document.createRange(); range.selectNodeContents(source);
+    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    log.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true,clientX:100,clientY:120}));
+    [...get("selection-actions").children].find(button => button.textContent === "审读选段").click(); await tick();
+    check(get("chat-assistant-chip").textContent.includes(template.title) &&
+      question.value === "保留原草稿\n\n比较两组的观察值" && !window.chatRequests.length,
+      "custom action prepares an editable workflow attachment with the draft and selected text");
+    question.value += "\n说明限制"; question.dispatchEvent(new Event("input"));
+    get("chat-form").requestSubmit(); await tick();
+    const req = window.chatRequests.at(-1);
+    check(req?.workflowId === template.id && !req.specialistId && req.question === question.value,
+      "an explicit send uses the linked workflow ID and the user's edited material");
+    req.complete({user:req.question,answer:"完成",action:"research",mode:"model",evidence:[]}); await tick();
+    await fetch("/report", {method:"POST",body:"ok"});
+  } catch (error) { await fetch("/report", {method:"POST",body:String(error.stack || error)}); }
+}
+
 async function checkSettingsNavigation() {
   const check = (ok, why) => { if (!ok) throw Error(why); };
   try {
@@ -3092,7 +3208,7 @@ async function checkSettingsNavigation() {
     const groups = [...rail.querySelectorAll("nav > [role=group]")];
     const routes = [
       ["基础偏好", "general", "agent", "appearance"],
-      ["AI 配置", "models", "literature", "memory"],
+      ["AI 配置", "models", "quick-actions", "literature", "memory"],
       ["工具与连接", "skills", "mcp"],
       ["系统与资源", "servers", "reports", "updates"],
     ];
@@ -3319,11 +3435,11 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
 
 test("desktop console keeps simultaneous terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
 test("narrow console keeps equal terminal columns and the Agent composer accessible", () => runConsoleRegression("580,720"));
+test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
+  runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
-test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
-  runConsoleRegression("720,800", checkProjectBudgets));
 test("settings catalog shows capability sources and updates matching built-ins in a batch", () =>
   runConsoleRegression("580,720", checkCatalogActions));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
@@ -3344,6 +3460,8 @@ test("read a numbered abstract from its saved bibliography in the active project
   runConsoleRegression("580,720", checkAbstractReading));
 test("minimum window keeps all grouped settings routes and search accessible", () =>
   runConsoleRegression("560,440", checkSettingsNavigation));
+test("selected-text quick actions persist ordered workflow bindings and prepare editable research", () =>
+  runConsoleRegression("720,800", checkQuickActions));
 test("model settings group saved profiles by endpoint and edit the selected profile", () =>
   runConsoleRegression("580,720", checkSavedModelProfiles));
 test("specialist editor creates a reusable expert and attaches it to one chat turn", () =>

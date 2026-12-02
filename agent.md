@@ -44,7 +44,7 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 
 ## 多模型接入
 
-在「设置 → 模型与服务」选择供应商，保存密钥，填写账户可用的文本对话模型 ID，然后点击「保存并使用模型」。对话输入框右下角可按服务商、模型名称或地址搜索和切换。首次打开菜单或刷新时查询已配置的模型目录；服务未开放模型列表时，可在设置里手填 ID。Anthropic 使用 Messages，其他连接使用 OpenAI 兼容的 Chat Completions。模型须能按提示返回有效的 JSON 科研提案。图像、语音、向量及只提供 Responses API 的模型不在此协议范围内。[Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)
+在「设置 → 模型」选择供应商，保存密钥，填写账户可用的文本对话模型 ID，然后点击「保存并使用模型」。对话输入框右下角可按服务商、模型名称或地址搜索和切换。首次打开菜单或刷新时查询已配置的模型目录；服务未开放模型列表时，可在设置里手填 ID。Anthropic 使用 Messages，其他连接使用 OpenAI 兼容的 Chat Completions。模型须能按提示返回有效的 JSON 科研提案。图像、语音、向量及只提供 Responses API 的模型不在此协议范围内。[Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)
 
 | 连接 | 也可通过启动环境提供的凭据 |
 |---|---|

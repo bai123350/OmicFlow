@@ -255,13 +255,15 @@ async fn chat_send(
                 if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
                     return Err("请选择单一工作流、专家或文献回执操作。".into());
                 }
-                return agent::templates::execute(&agent, id, &question, request_id.as_deref()).await;
+                return agent::templates::execute(&agent, id, &question, request_id.as_deref())
+                    .await;
             }
             if let Some(id) = specialist_id.as_deref() {
                 if continue_from.is_some() || read_from.is_some() {
                     return Err("专家咨询与文献回执操作请分别发送。".into());
                 }
-                return agent::specialists::consult(&agent,id,&question,request_id.as_deref()).await;
+                return agent::specialists::consult(&agent, id, &question, request_id.as_deref())
+                    .await;
             }
             match (continue_from.as_deref(), read_from.as_deref()) {
                 (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
@@ -339,9 +341,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            agent::quick_actions::quick_action_list,
             agent::templates::list_workflow_templates,
             agent::templates::save_workflow_template,
             agent::templates::delete_workflow_template,
+            agent::quick_actions::quick_action_save,
             updates::get_app_update_status,
             updates::check_app_update,
             updates::download_app_update,
