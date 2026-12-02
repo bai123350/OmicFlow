@@ -1,6 +1,7 @@
 use super::*;
 mod abstract_minimum;
 mod crossref_quantity;
+mod findings_citations;
 mod fixed_page;
 mod index_comparison;
 mod numbered_abstracts;

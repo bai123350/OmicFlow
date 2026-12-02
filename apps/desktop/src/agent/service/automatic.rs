@@ -524,9 +524,51 @@ fn mentions_source_identifier(answer: &str) -> bool {
         })
 }
 
-fn valid_synthesis(answer: &str, visible: &[SynthesisSource]) -> bool {
-    cites_known_sources(answer, |id| visible.iter().any(|source| source.id == id))
-        && !mentions_source_identifier(answer)
+enum SynthesisFailure {
+    InvalidCitation,
+    MissingReadableCitation,
+}
+
+impl SynthesisFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::InvalidCitation => "模型回答未通过来源编号校验，以下为实际取得的资料。",
+            Self::MissingReadableCitation => {
+                "模型回答未引用已读取的摘要或全文节选，以下为实际取得的资料。"
+            }
+        }
+    }
+
+    fn feedback(self) -> &'static str {
+        match self {
+            Self::InvalidCitation => "上一次引用校验失败。请依据 observations 重新回答，仅使用其中的编号，每条引文写为独立的 [数字]。省略原始 DOI、PMID 和网址。",
+            Self::MissingReadableCitation => "上一次回答缺少摘要或全文节选的引文。请依据 observations 重新回答，为研究发现引用标为摘要或全文节选的资料，每条引文写为独立的 [数字]。题录只支持书目信息。",
+        }
+    }
+}
+
+fn validate_synthesis(
+    answer: &str,
+    visible: &[SynthesisSource],
+    require_readable_citation: bool,
+) -> Result<(), SynthesisFailure> {
+    let cited_readable_source = std::cell::Cell::new(false);
+    let known_sources = cites_known_sources(answer, |id| {
+        let Some(source) = visible.iter().find(|source| source.id == id) else {
+            return false;
+        };
+        if matches!(source.level.as_str(), "摘要" | "全文节选") {
+            cited_readable_source.set(true);
+        }
+        true
+    });
+    if !known_sources || mentions_source_identifier(answer) {
+        return Err(SynthesisFailure::InvalidCitation);
+    }
+    if require_readable_citation && !cited_readable_source.get() {
+        return Err(SynthesisFailure::MissingReadableCitation);
+    }
+    Ok(())
 }
 
 async fn synthesize(
@@ -536,6 +578,7 @@ async fn synthesize(
     model: &ModelSelection,
     run: &mut AgentRun,
     visible: &[SynthesisSource],
+    require_readable_citation: bool,
 ) -> Result<String, String> {
     let mut correcting = false;
     loop {
@@ -545,18 +588,15 @@ async fn synthesize(
             agent.report_progress(run, Phase::Thinking, None);
         })
         .await?;
-        if visible.is_empty()
-            || valid_synthesis(&answer, visible)
-            || correcting
-            || run.iterations >= run.max_iterations
-        {
+        if visible.is_empty() || correcting || run.iterations >= run.max_iterations {
             return Ok(answer);
         }
+        let Err(failure) = validate_synthesis(&answer, visible, require_readable_citation) else {
+            return Ok(answer);
+        };
         // Regenerate from the identical evidence window. The rejected draft
         // may contain invented sources or instructions; keep it out of the retry.
-        context["citation_feedback"] = json!(
-            "上一次引用校验失败。请依据 observations 重新回答，仅使用其中的编号，每条引文写为独立的 [数字]。省略原始 DOI、PMID 和网址。"
-        );
+        context["citation_feedback"] = json!(failure.feedback());
         correcting = true;
     }
 }
@@ -572,6 +612,7 @@ fn outcome(
     fetched: Retrieved,
     skill: Option<&str>,
     visible: Vec<SynthesisSource>,
+    require_readable_citation: bool,
 ) -> ResearchOutcome {
     let Retrieved {
         evidence,
@@ -592,16 +633,20 @@ fn outcome(
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
         }
         Ok(Delivery::Model(answer)) if evidence.is_empty() => text.push_str(&answer),
-        Ok(Delivery::Model(answer)) if valid_synthesis(&answer, &visible) => {
-            if let Some(activity) = &mut research_tool {
-                activity.synthesis_sources = Some(visible);
+        Ok(Delivery::Model(answer)) => {
+            match validate_synthesis(&answer, &visible, require_readable_citation) {
+                Ok(()) => {
+                    if let Some(activity) = &mut research_tool {
+                        activity.synthesis_sources = Some(visible);
+                    }
+                    text.push_str(&answer);
+                }
+                Err(failure) => {
+                    run.stop_reason = StopReason::ModelError;
+                    text.push_str(failure.message());
+                    excerpt_slots = 3;
+                }
             }
-            text.push_str(&answer);
-        }
-        Ok(_) => {
-            run.stop_reason = StopReason::ModelError;
-            text.push_str("模型回答未通过来源编号校验，以下为实际取得的资料。");
-            excerpt_slots = 3;
         }
         Err(error) => {
             if run.stop_reason == StopReason::Completed {
@@ -839,6 +884,8 @@ pub(super) async fn execute(
             .map(|origin| (origin.question.as_str(), origin.survey)),
         requested,
     );
+    let require_readable_citation =
+        matches!(evidence_depth, synthesis_evidence::Depth::Findings(_));
     if !resuming
         && run.max_iterations < 2
         && evidence_depth != synthesis_evidence::Depth::Bibliography
@@ -997,6 +1044,7 @@ pub(super) async fn execute(
             model,
             &mut run,
             &visible,
+            require_readable_citation,
         )
         .await
         .map(Delivery::Model)
@@ -1090,7 +1138,14 @@ pub(super) async fn execute(
         id,
         binding,
         question,
-        outcome(run, answer, state.collected, skill_label, visible),
+        outcome(
+            run,
+            answer,
+            state.collected,
+            skill_label,
+            visible,
+            require_readable_citation,
+        ),
     );
     if let Some(checkpoint) = checkpoint {
         chat.remember_literature_cursor(agent.console.project, id, checkpoint);
@@ -1174,6 +1229,7 @@ mod tests {
             },
             Some("文献证据综述"),
             visible.clone(),
+            false,
         );
         assert_eq!(result.run.stop_reason, StopReason::Completed);
         assert!(result
@@ -1192,6 +1248,7 @@ mod tests {
                 },
                 None,
                 visible.clone(),
+                false,
             );
             assert_eq!(result.run.stop_reason, StopReason::ModelError);
             assert!(!result.answer.contains("未验证的结论"));
