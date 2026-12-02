@@ -24,6 +24,8 @@ tokio::task_local! {
 pub(crate) const PAGE_SIZE: usize = 5;
 const MAX_EXPLICIT_ABSTRACT: usize = 12_000;
 const MAX_EVIDENCE_ABSTRACT: usize = 2_000;
+// Normalization removes all source line breaks before we insert this marker.
+pub(crate) const ABSTRACT_GAP: &str = "\n…（摘要中段已省略）…\n";
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Evidence {
@@ -506,7 +508,7 @@ fn abstract_text(row: &Value, limit: usize) -> Result<Option<String>, String> {
     Ok(match &row["abstract"] {
         Value::Null => None,
         Value::String(raw) => {
-            let text = plain_text(raw, limit);
+            let text = abstract_excerpt(raw, limit);
             // The hosted connector also uses a literal placeholder for some
             // PubMed records whose abstract is absent (e.g. PMID 25470192).
             let marker = text.trim_matches(['[', ']', '.']);
@@ -519,15 +521,34 @@ fn abstract_text(row: &Value, limit: usize) -> Result<Option<String>, String> {
     })
 }
 
-fn plain_text(raw: &str, limit: usize) -> String {
+fn normalized_text(raw: &str) -> String {
     let doc = dom_query::Document::fragment(raw);
     doc.select("script, style").remove();
     let text = doc.text();
     let mut content = text.split_whitespace().collect::<Vec<_>>().join(" ");
     content.retain(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    content
+}
+
+fn plain_text(raw: &str, limit: usize) -> String {
+    let mut content = normalized_text(raw);
     if let Some((offset, _)) = content.char_indices().nth(limit) {
         content.truncate(offset);
         content.push('…');
     }
     content
+}
+
+fn abstract_excerpt(raw: &str, limit: usize) -> String {
+    let mut text = normalized_text(raw);
+    if text.char_indices().nth(limit).is_some() {
+        // Both abstract limits leave room for the marker and both endpoints.
+        let keep = limit - ABSTRACT_GAP.chars().count();
+        let prefix = keep / 2;
+        let suffix = keep - prefix;
+        let start = text.char_indices().nth(prefix).unwrap().0;
+        let end = text.char_indices().nth_back(suffix - 1).unwrap().0;
+        text.replace_range(start..end, ABSTRACT_GAP);
+    }
+    text
 }

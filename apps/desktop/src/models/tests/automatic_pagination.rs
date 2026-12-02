@@ -1,4 +1,5 @@
 use super::*;
+mod abstract_excerpts;
 mod citations;
 mod continuation;
 mod coverage;

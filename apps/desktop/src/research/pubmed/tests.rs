@@ -167,7 +167,7 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
                 _ => {
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["23"]}));
                     let body = format!(
-                        "<script>ignored</script><p>Prefix <b>text</b> {}</p>",
+                        "<script>ignored</script><p>Prefix <b>text</b> {} Conclusion.</p>",
                         "证".repeat(2300)
                     );
                     json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"23"},"title":"Second","abstract":body}]}})
@@ -270,8 +270,8 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
         .unwrap();
     let text = abstract_record.text.unwrap();
     assert_eq!(abstract_record.id, "23");
-    assert!(text.starts_with("Prefix text ") && text.ends_with('…'));
-    assert_eq!(text.chars().count(), MAX_EVIDENCE_ABSTRACT + 1);
+    assert!(text.starts_with("Prefix text ") && text.ends_with("Conclusion."));
+    assert!(text.chars().count() <= MAX_EVIDENCE_ABSTRACT);
     assert!(!text.contains("ignored"));
     session.close().await;
     drop(session);
@@ -293,6 +293,31 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
     assert_eq!(cached.fetched, 0);
     assert_eq!(cached.records[0].as_ref().unwrap().text, read.text);
     server.join().unwrap();
+}
+
+#[test]
+fn long_pubmed_abstracts_keep_the_conclusion_and_mark_the_missing_middle() {
+    let omitted = "\n…（摘要中段已省略）…\n";
+    let body = format!(
+        "<p>Objective: compare groups. {} Middle-only marker. {} <b>Conclusion:</b> no improvement.</p>",
+        "研究".repeat(4000),
+        "证据".repeat(4000)
+    );
+    for limit in [MAX_EVIDENCE_ABSTRACT, MAX_EXPLICIT_ABSTRACT] {
+        let excerpt = abstract_text(&json!({"abstract":body}), limit)
+            .unwrap()
+            .unwrap();
+        assert!(excerpt.starts_with("Objective: compare groups."));
+        assert!(excerpt.ends_with("Conclusion: no improvement."));
+        assert_eq!(excerpt.matches(omitted).count(), 1);
+        assert!(!excerpt.contains("Middle-only marker."));
+        assert!(excerpt.chars().count() <= limit);
+    }
+    let short = "Objective.\n…（摘要中段已省略）…\nConclusion.";
+    let complete = abstract_text(&json!({"abstract":short}), MAX_EVIDENCE_ABSTRACT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(complete, "Objective. …（摘要中段已省略）… Conclusion.");
 }
 
 #[tokio::test]

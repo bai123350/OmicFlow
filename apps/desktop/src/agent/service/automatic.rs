@@ -434,6 +434,23 @@ fn bounded(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+fn source_excerpt<'a>(text: &'a str, level: &str, max: usize) -> std::borrow::Cow<'a, str> {
+    let gap = pubmed::ABSTRACT_GAP;
+    if text.len() <= max || level != "摘要" || max <= gap.len() {
+        return bounded(text, max).into();
+    }
+    // PubMed may already have omitted the middle to fit its character limit.
+    // Fit the same two source spans into the byte budget of this view.
+    let (opening, closing) = text.split_once(gap).unwrap_or((text, text));
+    let budget = max - gap.len();
+    let opening = bounded(opening, budget - closing.len().min(budget / 2));
+    let mut start = closing.len().saturating_sub(budget - opening.len());
+    while !closing.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{opening}{gap}{}", &closing[start..]).into()
+}
+
 enum ObservationWindow<'a> {
     Review(&'a [usize]),
     Synthesis(&'a [usize]),
@@ -476,7 +493,7 @@ fn observations(
         let excerpt = row
             .text
             .as_deref()
-            .map(|text| bounded(text, MAX_SOURCE_TEXT));
+            .map(|text| source_excerpt(text, &row.level, MAX_SOURCE_TEXT));
         let mut observation =
             json!({"id":id,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
         if !row.bibliography.is_empty() {
@@ -485,7 +502,12 @@ fn observations(
         if !row.providers.is_empty() {
             observation["providers"] = json!(row.providers);
         }
-        if excerpt != row.text.as_deref() {
+        if excerpt.as_deref() != row.text.as_deref()
+            || (row.level == "摘要"
+                && excerpt
+                    .as_deref()
+                    .is_some_and(|text| text.contains(pubmed::ABSTRACT_GAP)))
+        {
             observation["text_truncated"] = true.into();
         }
         let mut size = json!(observation.to_string()).to_string().len() + 1;
@@ -713,10 +735,10 @@ fn outcome(
             row.append_bibliography(&mut text);
             if excerpt_slots > 0 && matches!(row.level.as_str(), "摘要" | "全文节选") {
                 if let Some(raw) = row.text.as_deref().filter(|text| !text.trim().is_empty()) {
-                    let excerpt = bounded(raw, 500);
+                    let excerpt = source_excerpt(raw, &row.level, 500);
                     text.push_str("\n原文节选 · ");
                     text.push_str(&excerpt.split_whitespace().collect::<Vec<_>>().join(" "));
-                    if excerpt.len() < raw.len() {
+                    if row.level != "摘要" && excerpt.len() < raw.len() {
                         text.push('…');
                     }
                     excerpt_slots -= 1;

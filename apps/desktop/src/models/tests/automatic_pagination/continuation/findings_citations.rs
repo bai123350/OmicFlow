@@ -7,18 +7,43 @@ const TITLE_ONLY: &str = r#"{"answer":"未经核实的结果 [2]。另有字面�
 async fn failed_synthesis_delivers_a_bounded_excerpt_under_its_verified_source() {
     let review = Review::configured().await;
     let model = review.model(vec![SELECT, r#"{"unexpected":"unusable draft"}"#]);
-    let pubmed = review.page(0, 2, 2);
-    let turn = review.send(QUESTION, FIRST, None).await.unwrap();
+    let opening = "Objective: Assess a change in symptoms.";
+    let conclusion = "Conclusion: No improvement was observed.";
+    let abstract_text = format!("{opening} {}{conclusion}", "随访记录已核对。 ".repeat(350));
+    let supplement = json!({"structuredContent":{"articles":[
+        {"identifiers":{"pmid":"102"},"abstract":abstract_text},
+        {"identifiers":{"pmid":"103"},"abstract":null}
+    ]}});
+    let connector = review.connector.try_clone().unwrap();
+    let pubmed = thread::spawn(move || {
+        serve_pages(
+            connector,
+            vec![(0, 3, false)],
+            Some((&["102", "103"], supplement)),
+            3,
+        );
+    });
+    let turn = review
+        .send(
+            "请调研三篇肝癌论文，先读至少两篇相关摘要，再总结主要发现。",
+            FIRST,
+            None,
+        )
+        .await
+        .unwrap();
     pubmed.join().unwrap();
     assert_eq!(model.join().unwrap().len(), 2);
     assert!(turn.answer.contains("模型未按约定返回科研回答"));
-    let (_, first) = turn.answer.split_once("[1] Article 101").unwrap();
-    let (first, second) = first.split_once("[2] Article 102").unwrap();
-    let (_, excerpt) = first.split_once("原文节选 · ").unwrap();
-    let excerpt = excerpt.trim_end().strip_suffix('…').unwrap();
-    assert!(excerpt.starts_with("Verified abstract."));
-    assert!("Verified abstract. ".repeat(100).starts_with(excerpt));
-    assert!(!second.contains("原文节选") && !turn.answer.contains("unusable draft"));
+    let (first, rest) = turn.answer.split_once("[2] Article 102").unwrap();
+    let (second, third) = rest.split_once("[3] Article 103").unwrap();
+    let (_, excerpt) = second.split_once("原文节选 · ").unwrap();
+    let excerpt = excerpt.trim_end();
+    assert!(excerpt.len() <= 500 && !excerpt.contains('\n'));
+    assert!(excerpt.starts_with(opening) && excerpt.ends_with(conclusion));
+    let (head, tail) = excerpt.split_once(" …（摘要中段已省略）… ").unwrap();
+    assert!(abstract_text.starts_with(head) && abstract_text.ends_with(tail));
+    assert!(!first.contains(conclusion) && !third.contains("原文节选"));
+    assert!(!turn.answer.contains("unusable draft"));
     assert!(turn.research_tool.unwrap().synthesis_sources.is_none());
     assert_no_calls(&review.provider);
     assert_no_calls(&review.connector);
