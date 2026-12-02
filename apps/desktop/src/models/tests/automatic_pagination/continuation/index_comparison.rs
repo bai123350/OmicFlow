@@ -158,23 +158,20 @@ fn providers(turn: &ChatTurn, id: usize) -> Vec<&str> {
 async fn secondary_pubmed_uses_english_terms_for_the_same_public_topic() {
     let review = configured(2).await;
     let model = review.model(vec![
-        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"黑色素瘤"},"secondary_index":"pubmed"}"#,
-        r#"{"query":"melanoma"}"#,
+        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"葡萄膜炎"},"secondary_index":"pubmed"}"#,
+        r#"{"query":"uveitis"}"#,
         r#"{"answer":"补充检索得到两篇题录 [1] [2]。"}"#,
     ]);
-    let listener = review.connector.try_clone().unwrap();
-    let mcp = thread::spawn(move || {
-        serve_pages_for_query(listener, vec![(0, 2, false)], None, 2, "melanoma");
-    });
+    let mcp = review.page_for_query(0, 2, 2, "uveitis");
     let turn = SEARCH_PAGE_FIXTURE
         .scope(
             |source, args| {
                 assert_eq!(source, "crossref");
-                assert_eq!(args["query"], "黑色素瘤");
+                assert_eq!(args["query"], "葡萄膜炎");
                 json!({"records":[],"total":0,"has_more":false})
             },
             review.send(
-                "用 Crossref 和 PubMed 调研黑色素瘤，总共只要2篇。",
+                "用 Crossref 和 PubMed 调研葡萄膜炎，总共只要2篇。",
                 FIRST,
                 None,
             ),
@@ -183,7 +180,7 @@ async fn secondary_pubmed_uses_english_terms_for_the_same_public_topic() {
         .unwrap();
     let requests = model.join().unwrap();
     mcp.join().unwrap();
-    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["question"], "葡萄膜炎");
     assert_eq!(requests[2]["context"]["source_count"], 2);
     assert_eq!(turn.source_urls.len(), 2);
     assert!(turn.answer.contains("补充检索得到两篇题录 [1] [2]"));

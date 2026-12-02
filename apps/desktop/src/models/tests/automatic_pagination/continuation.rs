@@ -97,8 +97,20 @@ impl Review {
     }
 
     fn page(&self, offset: usize, size: usize, total: usize) -> thread::JoinHandle<()> {
+        self.page_for_query(offset, size, total, "liver cancer")
+    }
+
+    fn page_for_query(
+        &self,
+        offset: usize,
+        size: usize,
+        total: usize,
+        query: &'static str,
+    ) -> thread::JoinHandle<()> {
         let connector = self.connector.try_clone().unwrap();
-        thread::spawn(move || serve_pages(connector, vec![(offset, size, false)], None, total))
+        thread::spawn(move || {
+            serve_pages_for_query(connector, vec![(offset, size, false)], None, total, query)
+        })
     }
 
     async fn send(
@@ -299,19 +311,16 @@ async fn chinese_pubmed_topic_uses_the_last_round_for_verified_retrieval() {
         .await
         .unwrap();
     let model = review.model(vec![
-        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-        r#"{"query":"melanoma"}"#,
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"葡萄膜炎"}}"#,
+        r#"{"query":"uveitis"}"#,
     ]);
-    let connector = review.connector.try_clone().unwrap();
-    let mcp = thread::spawn(move || {
-        serve_pages_for_query(connector, vec![(0, 5, false)], None, 5, "melanoma");
-    });
+    let mcp = review.page_for_query(0, 5, 5, "uveitis");
     let turn = review
-        .send("请调研5篇黑色素瘤的文献", FIRST, None)
+        .send("请调研5篇葡萄膜炎的文献", FIRST, None)
         .await
         .unwrap();
     let requests = model.join().unwrap();
-    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["question"], "葡萄膜炎");
     assert_eq!(requests[1]["context"], json!({"previous_query":null}));
     assert_eq!(turn.source_urls.len(), 5);
     assert!(turn.answer.contains("[1] Article 101"));
@@ -339,11 +348,11 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
         )
         .await
         .unwrap();
-    let question = "继续调研黑色素瘤的文献";
+    let question = "继续调研葡萄膜炎的文献";
     let model = review.model(vec![
-        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-        r#"{"query":"malignant melanoma"}"#,
-        r#"{"query":"melanoma"}"#,
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"葡萄膜炎"}}"#,
+        r#"{"query":"uveal inflammation"}"#,
+        r#"{"query":"uveitis"}"#,
         r#"{"answer":"第一批题录见 [1] 和 [5]。"}"#,
     ]);
     let connector = review.connector.try_clone().unwrap();
@@ -353,18 +362,18 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
             vec![(0, 5, false)],
             None,
             0,
-            "malignant melanoma",
+            "uveal inflammation",
         );
-        serve_pages_for_query(connector, vec![(0, 5, false)], None, 10, "melanoma");
+        serve_pages_for_query(connector, vec![(0, 5, false)], None, 10, "uveitis");
     });
     let first = review.send(question, FIRST, None).await.unwrap();
     let requests = model.join().unwrap();
     mcp.join().unwrap();
-    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["question"], "葡萄膜炎");
     assert_eq!(requests[1]["context"], json!({"previous_query":null}));
     assert_eq!(
         requests[2]["context"],
-        json!({"previous_query":"malignant melanoma"})
+        json!({"previous_query":"uveal inflammation"})
     );
     assert_eq!(requests[3]["context"]["source_count"], 5);
     assert_eq!(first.source_urls.len(), 5);
@@ -373,10 +382,7 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
     assert_eq!(first.agent_run.unwrap().tool_calls, 2);
 
     let model = review.model(vec![r#"{"answer":"补充题录见 [6] 和 [10]。"}"#]);
-    let connector = review.connector.try_clone().unwrap();
-    let mcp = thread::spawn(move || {
-        serve_pages_for_query(connector, vec![(5, 5, false)], None, 10, "melanoma");
-    });
+    let mcp = review.page_for_query(5, 5, 10, "uveitis");
     let resumed = review.send(question, NEXT_TURN, None).await.unwrap();
     let requests = model.join().unwrap();
     mcp.join().unwrap();
@@ -389,10 +395,20 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
 
 #[tokio::test]
 async fn naming_the_same_topic_continues_the_saved_search_after_reopen() {
-    let review = Review::first_page(10).await;
+    let review = Review::configured().await;
+    let question = "继续调研黑色素瘤的文献";
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
+        r#"{"answer":"首批题录见 [5]。"}"#,
+    ]);
+    let page = review.page_for_query(0, 5, 10, "melanoma");
+    let first = review.send(question, FIRST, None).await.unwrap();
+    assert!(first.answer.contains("首批题录见 [5]"));
+    assert_eq!(model.join().unwrap()[1]["context"]["source_count"], 5);
+    page.join().unwrap();
+
     let model = review.model(vec![r#"{"answer":"两次收录的题录见 [1] 和 [10]。"}"#]);
-    let page = review.page(5, 5, 10);
-    let question = "继续调研肝癌的文献";
+    let page = review.page_for_query(5, 5, 10, "melanoma");
     let resumed = review.send(question, NEXT_TURN, None).await.unwrap();
     assert_eq!(resumed.source_urls.len(), 10);
     assert_eq!(model.join().unwrap()[0]["context"]["source_count"], 10);

@@ -58,7 +58,7 @@ async fn offset(review: &Review) -> u64 {
     let cursor = &state["state"]["progress"]["pubmed_cursor"];
     assert_eq!(cursor["original_query"], "黑色素瘤");
     assert_eq!(cursor["sent_query"], "melanoma");
-    assert_eq!(cursor["reformulated"], true);
+    assert_eq!(cursor["reformulated"], false);
     cursor["offset"].as_u64().expect("committed PubMed offset")
 }
 
@@ -68,7 +68,6 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
     let review = Review::configured().await;
     let model = review.model(vec![
         r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-        r#"{"query":"melanoma"}"#,
         r#"{"answer":"本次取得的题录见 [1]。"}"#,
     ]);
     let first = public_turn(&review, FIRST).await;
@@ -78,8 +77,8 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
     let first_offset = offset(&review).await;
     assert!(first_offset >= first_pmids.len() as u64);
     let requests = model.join().unwrap();
-    assert_eq!(requests[1]["question"], "黑色素瘤");
-    assert!(requests[2]["context"]["observations"]
+    assert_eq!(requests.len(), 2, "only routing and synthesis need a model");
+    assert!(requests[1]["context"]["observations"]
         .as_array()
         .unwrap()
         .iter()
@@ -108,10 +107,9 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
         .all(|pmid| !first_pmids.contains(pmid)));
     assert!(next_offset > first_offset);
     assert_eq!(resumed.agent_run.unwrap().iterations, 1);
-    assert_eq!(
-        model.join().unwrap()[0]["context"]["source_count"],
-        pmids.len()
-    );
+    let requests = model.join().unwrap();
+    assert_eq!(requests.len(), 1, "the saved search resumes at synthesis");
+    assert_eq!(requests[0]["context"]["source_count"], pmids.len());
     eprintln!(
         "verified PubMed papers {} -> {}, offsets {first_offset} -> {next_offset}",
         first_pmids.len(),

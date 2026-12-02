@@ -128,6 +128,8 @@ const TERMS: &[(&str, &str)] = &[
     ("结直肠癌", "colorectal cancer"),
     ("胃癌", "gastric cancer"),
     ("胰腺癌", "pancreatic cancer"),
+    ("恶性黑色素瘤", "malignant melanoma"),
+    ("黑色素瘤", "melanoma"),
     ("2型糖尿病", "type 2 diabetes"),
     ("1型糖尿病", "type 1 diabetes"),
     ("糖尿病", "diabetes"),
@@ -153,6 +155,7 @@ fn topic_in_request(query: &str) -> &str {
     let text = query.trim_end_matches(['。', '？', '?']).trim_end();
     let polite = text.strip_prefix("请").unwrap_or(text).trim_start();
     let request = polite.strip_prefix("帮我").unwrap_or(polite).trim_start();
+    let request = request.strip_prefix("继续").unwrap_or(request).trim_start();
     let rest = [
         "调研",
         "检索",

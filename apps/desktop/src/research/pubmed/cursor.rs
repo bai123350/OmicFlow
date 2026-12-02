@@ -55,7 +55,14 @@ impl SearchPages<'static> {
         if cursor.reformulated {
             query.replace_terms(cursor.sent_query.clone())?;
         } else if query.terms != cursor.sent_query {
-            return Err("PubMed 检索式已变更，请重新发起检索。".into());
+            // An older client may have sent the original topic verbatim before
+            // a local alias existed. The saved offset belongs to that query.
+            if cursor.sent_query != query.original() {
+                return Err("PubMed 检索式已变更，请重新发起检索。".into());
+            }
+            if cursor.offset > 0 || cursor.finished {
+                query.terms = cursor.sent_query.clone().into();
+            }
         }
         let seen: HashSet<String> = cursor.seen_pmids.iter().cloned().collect();
         if seen.len() != cursor.seen_pmids.len()

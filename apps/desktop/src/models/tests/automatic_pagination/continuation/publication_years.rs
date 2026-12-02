@@ -4,9 +4,8 @@ use crate::research::sources::SEARCH_PAGE_FIXTURE;
 use chrono::NaiveDate;
 use std::cell::RefCell;
 
-const SELECT_PUBMED: &str =
+const SELECT_MELANOMA: &str =
     r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#;
-const MELANOMA: &str = r#"{"query":"melanoma"}"#;
 const FIRST_SUMMARY: &str = r#"{"answer":"本次题录见 [1] 和 [5]。"}"#;
 
 fn pubmed_page(
@@ -15,10 +14,7 @@ fn pubmed_page(
     total: usize,
     query: &'static str,
 ) -> thread::JoinHandle<()> {
-    let listener = review.connector.try_clone().unwrap();
-    thread::spawn(move || {
-        serve_pages_for_query(listener, vec![(offset, 5, false)], None, total, query);
-    })
+    review.page_for_query(offset, 5, total, query)
 }
 
 fn assert_applied_years(turn: &ChatTurn, request: &Value, from: u16, to: u16, lookups: usize) {
@@ -59,7 +55,7 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     let first_query = "(melanoma) AND 2023/12/02:2026/12/02[dp]";
     let first_scope = json!({"from_date":"2023-12-02","to_date":"2026-12-02"});
 
-    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
+    let model = review.model(vec![SELECT_MELANOMA, FIRST_SUMMARY]);
     let mcp = pubmed_page(&review, 0, 10, first_query);
     let first = TODAY_FIXTURE
         .scope(started, review.send(question, FIRST, None))
@@ -68,7 +64,7 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     mcp.join().unwrap();
     let requests = model.join().unwrap();
     assert_eq!(requests[0]["context"]["publication_years"], first_scope);
-    assert_eq!(requests[2]["context"]["publication_years"], first_scope);
+    assert_eq!(requests[1]["context"]["publication_years"], first_scope);
     assert!(first
         .execution_trace
         .as_ref()
@@ -93,7 +89,7 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     assert_eq!(resumed.source_urls.len(), 10);
     assert_eq!(&resumed.source_urls[..5], &first.source_urls);
 
-    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
+    let model = review.model(vec![SELECT_MELANOMA, FIRST_SUMMARY]);
     let mcp = pubmed_page(&review, 0, 5, "(melanoma) AND 2023/12/03:2026/12/03[dp]");
     let fresh = TODAY_FIXTURE
         .scope(later, review.send(question, LAST, None))
@@ -102,7 +98,7 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     mcp.join().unwrap();
     let requests = model.join().unwrap();
     assert_eq!(
-        requests[2]["context"]["publication_years"],
+        requests[1]["context"]["publication_years"],
         json!({"from_date":"2023-12-03","to_date":"2026-12-03"})
     );
     assert_eq!(fresh.source_urls.len(), 5);
@@ -112,12 +108,15 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
 
 #[tokio::test]
 async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_changes_it() {
+    const SELECT_UVEITIS: &str =
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"葡萄膜炎"}}"#;
+    const UVEITIS: &str = r#"{"query":"uveitis"}"#;
     let review = Review::configured().await;
-    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
-    let first_page = pubmed_page(&review, 0, 15, "(melanoma) AND 2024:2025[dp]");
+    let model = review.model(vec![SELECT_UVEITIS, UVEITIS, FIRST_SUMMARY]);
+    let first_page = pubmed_page(&review, 0, 15, "(uveitis) AND 2024:2025[dp]");
     let first = review
         .send(
-            "请查 2024 年至 2025 年发表的 5 篇黑色素瘤文献。",
+            "请查 2024 年至 2025 年发表的 5 篇葡萄膜炎文献。",
             FIRST,
             None,
         )
@@ -125,7 +124,7 @@ async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_change
         .unwrap();
     first_page.join().unwrap();
     let requests = model.join().unwrap();
-    assert_eq!(requests[1]["question"], "黑色素瘤");
+    assert_eq!(requests[1]["question"], "葡萄膜炎");
     assert_eq!(requests[1]["context"], json!({"previous_query":null}));
     assert_applied_years(&first, &requests[2], 2024, 2025, 1);
     assert!(first.research_tool.as_ref().unwrap().can_continue);
@@ -160,9 +159,9 @@ async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_change
     store.save(revision, chat).await.unwrap();
 
     let model = review.model(vec![r#"{"answer":"继续检索 [1] 和 [10]。"}"#]);
-    let next_page = pubmed_page(&review, 5, 15, "(melanoma) AND 2024:2025[dp]");
+    let next_page = pubmed_page(&review, 5, 15, "(uveitis) AND 2024:2025[dp]");
     let resumed = review
-        .send("继续调研2024年至2025年的黑色素瘤文献", NEXT_TURN, None)
+        .send("继续调研2024年至2025年的葡萄膜炎文献", NEXT_TURN, None)
         .await
         .unwrap();
     next_page.join().unwrap();
@@ -176,11 +175,11 @@ async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_change
 
     // A new qualifier must start at offset zero even though the earlier
     // bibliography has an unread page for this same subject.
-    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
-    let new_page = pubmed_page(&review, 0, 5, "(melanoma) AND 2020:2021[dp]");
+    let model = review.model(vec![SELECT_UVEITIS, UVEITIS, FIRST_SUMMARY]);
+    let new_page = pubmed_page(&review, 0, 5, "(uveitis) AND 2020:2021[dp]");
     let narrowed = review
         .send(
-            "继续调研 2020 年至 2021 年发表的 5 篇黑色素瘤文献。",
+            "继续调研 2020 年至 2021 年发表的 5 篇葡萄膜炎文献。",
             LAST,
             None,
         )

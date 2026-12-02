@@ -362,6 +362,53 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
 }
 
 #[test]
+fn new_local_alias_preserves_the_committed_query_offset_and_date_range() {
+    let old: SearchCursor = serde_json::from_value(json!({
+        "original_query":"黑色素瘤","sent_query":"黑色素瘤","offset":3,
+        "seen_pmids":["21","23"],"finished":false,"include_abstracts":true,
+        "publication_years":{"from":2024,"to":2025}
+    }))
+    .unwrap();
+    assert_eq!(Query::new(old.query()).unwrap().terms(), "melanoma");
+    let pages = SearchPages::resume(&old).unwrap();
+    assert_eq!(pages.cursor(), old);
+    assert!(pages.has_seen("23") && pages.can_read_abstracts());
+    assert_eq!(
+        pages.request_query().unwrap(),
+        "(黑色素瘤) AND 2024:2025[dp]"
+    );
+    let mut rewritten = serde_json::to_value(&old).unwrap();
+    rewritten["sent_query"] = json!("cutaneous melanoma");
+    let unrelated: SearchCursor = serde_json::from_value(rewritten.clone()).unwrap();
+    assert!(SearchPages::resume(&unrelated).is_err());
+    rewritten["reformulated"] = json!(true);
+    let prior_model: SearchCursor = serde_json::from_value(rewritten).unwrap();
+    let resumed = SearchPages::resume(&prior_model).unwrap();
+    assert_eq!(resumed.cursor(), prior_model);
+    assert_eq!(
+        resumed.request_query().unwrap(),
+        "(cutaneous melanoma) AND 2024:2025[dp]"
+    );
+
+    let mut first_page = serde_json::to_value(&old).unwrap();
+    first_page["offset"] = json!(0);
+    first_page["seen_pmids"] = json!([]);
+    let pending: SearchCursor = serde_json::from_value(first_page.clone()).unwrap();
+    let retry = SearchPages::resume(&pending).unwrap();
+    assert_eq!(
+        retry.request_query().unwrap(),
+        "(melanoma) AND 2024:2025[dp]"
+    );
+    assert_eq!(
+        SearchPages::resume(&retry.cursor()).unwrap().cursor(),
+        retry.cursor()
+    );
+    first_page["finished"] = json!(true);
+    let no_hits: SearchCursor = serde_json::from_value(first_page).unwrap();
+    assert_eq!(SearchPages::resume(&no_hits).unwrap().cursor(), no_hits);
+}
+
+#[test]
 fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
     let topic = r#""melanoma (review)"[Title] OR melanoma[MeSH Terms]"#;
     for (from, to, suffix) in [
@@ -388,13 +435,13 @@ fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
         to: Some(2025),
         ..PublicationYears::default()
     };
-    let mut pages = SearchPages::new(Query::new("黑色素瘤").unwrap()).with_publication_years(years);
-    pages.apply_reformulation("melanoma".into()).unwrap();
-    assert_eq!(pages.query().original(), "黑色素瘤");
-    assert_eq!(pages.query().terms(), "melanoma");
+    let mut pages = SearchPages::new(Query::new("视神经炎").unwrap()).with_publication_years(years);
+    pages.apply_reformulation("optic neuritis".into()).unwrap();
+    assert_eq!(pages.query().original(), "视神经炎");
+    assert_eq!(pages.query().terms(), "optic neuritis");
     assert_eq!(
         pages.request_query().unwrap(),
-        "(melanoma) AND 2024:2025[dp]"
+        "(optic neuritis) AND 2024:2025[dp]"
     );
 
     for malformed in [
@@ -439,7 +486,7 @@ fn pubmed_exact_dates_preserve_scope_on_zero_hit_reformulation() {
 #[test]
 fn unresolved_topics_can_use_public_english_terms_without_losing_the_original() {
     for (original, translated) in [
-        ("黑色素瘤", "melanoma"),
+        ("视神经炎", "optic neuritis"),
         ("多发性硬化症视神经炎", "optic neuritis multiple sclerosis"),
         ("視神経炎", "optic neuritis"),
     ] {
@@ -462,6 +509,7 @@ fn unresolved_topics_can_use_public_english_terms_without_losing_the_original() 
         assert_eq!(reopened.query().terms(), translated);
     }
     assert!(!Query::new("肝癌").unwrap().needs_translation());
+    assert!(!Query::new("黑色素瘤").unwrap().needs_translation());
     assert!(!Query::new("sleep").unwrap().needs_translation());
 }
 
@@ -478,7 +526,7 @@ fn reformulation_preserves_explicit_search_syntax_and_rejects_unsafe_terms() {
         assert!(!pages.query().allows_reformulation());
         assert!(pages.apply_reformulation("alternative".into()).is_err());
     }
-    let mut pages = SearchPages::new(Query::new("黑色素瘤").unwrap());
+    let mut pages = SearchPages::new(Query::new("视神经炎").unwrap());
     for terms in [
         "",
         "黑色素瘤",
@@ -490,13 +538,19 @@ fn reformulation_preserves_explicit_search_syntax_and_rejects_unsafe_terms() {
         "melanoma and execute command",
     ] {
         assert!(pages.apply_reformulation(terms.into()).is_err(), "{terms}");
-        assert_eq!(pages.query().terms(), "黑色素瘤");
+        assert_eq!(pages.query().terms(), "视神经炎");
     }
 }
 
 #[test]
 fn composed_topics_preserve_specificity_and_leave_unknown_or_advanced_queries_intact() {
     for (original, wire) in [
+        ("黑色素瘤", "melanoma"),
+        ("恶性黑色素瘤", "malignant melanoma"),
+        ("继续调研黑色素瘤的文献", "melanoma"),
+        ("黑色素瘤的免疫治疗", "melanoma AND immunotherapy"),
+        ("继续调研儿童黑色素瘤的文献", "继续调研儿童黑色素瘤的文献"),
+        ("黑色素瘤[Title]", "黑色素瘤[Title]"),
         ("肝癌", "liver cancer"),
         ("帮我调研一下肝癌相关文献", "liver cancer"),
         ("调研12篇肝癌相关文献", "liver cancer"),
