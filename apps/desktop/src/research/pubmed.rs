@@ -293,13 +293,24 @@ impl<'a> SearchPages<'a> {
             return Ok(topic.to_owned());
         }
         if !groupable_topic(topic) {
-            return Err("PubMed 发文年份筛选需要配对的括号和引号。".into());
+            return Err("PubMed 发表日期筛选需要配对的括号和引号。".into());
         }
-        // PubMed accepts four-digit years and an inclusive publication-date range.
-        let first = years.from.unwrap_or(1000);
-        let last = years.to.unwrap_or(9999);
+        // Preserve year-only searches and use full dates for resolved relative periods.
+        let (first, last) = if years.has_precise_dates() {
+            let (first, last) = years.date_bounds();
+            let format_date = |date: chrono::NaiveDate| date.format("%Y/%m/%d").to_string();
+            (
+                first.map_or_else(|| "1000/01/01".into(), format_date),
+                last.map_or_else(|| "9999/12/31".into(), format_date),
+            )
+        } else {
+            (
+                years.from.unwrap_or(1000).to_string(),
+                years.to.unwrap_or(9999).to_string(),
+            )
+        };
         let dates = if first == last {
-            first.to_string()
+            first
         } else {
             format!("{first}:{last}")
         };

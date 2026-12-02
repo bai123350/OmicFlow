@@ -154,6 +154,34 @@ async fn both_directions_keep_success_when_the_other_direction_is_rate_limited()
 }
 
 #[test]
+fn precise_openalex_citation_period_excludes_unconfirmed_and_future_days() {
+    let years = super::super::PublicationYears {
+        from_date: chrono::NaiveDate::from_ymd_opt(2023, 12, 2),
+        to_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 2),
+        ..super::super::PublicationYears::default()
+    };
+    let data = json!({"results":[
+        {"id":"https://openalex.org/W1","title":"Boundary","publication_year":2026,
+         "publication_date":"2026-12-02","publication_date_precision":"day"},
+        {"id":"https://openalex.org/W2","title":"Beyond boundary","publication_year":2026,
+         "publication_date":"2026-12-03","publication_date_precision":"day"},
+        {"id":"https://openalex.org/W3","title":"Year overlaps lower boundary","publication_year":2023,
+         "publication_date":"2023-01-01","publication_date_precision":"year"},
+        {"id":"https://openalex.org/W4","title":"Unknown precision","publication_year":2024,
+         "publication_date":"2024-01-01"},
+        {"id":"https://openalex.org/W5","title":"Full year within scope","publication_year":2024,
+         "publication_date":"2024-01-01","publication_date_precision":"year"}
+    ]});
+    let batch = rows(&data, "W10", None, RelationDirection::CitedBy, years).unwrap();
+    let ids: Vec<_> = batch
+        .records
+        .iter()
+        .map(|row| row.record.id.as_str())
+        .collect();
+    assert_eq!(ids, ["W1", "W5"]);
+}
+
+#[test]
 fn openalex_citation_neighbors_exclude_confirmed_retractions() {
     let data = json!({"results":[
         {"id":"https://openalex.org/W10","title":"Seed"},

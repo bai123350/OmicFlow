@@ -268,7 +268,7 @@ fn rows(
         let related_year = publication_year(item);
         if id == seed_id
             || retracted.contains(id)
-            || !super::within_publication_years(years, related_year)
+            || !super::within_publication_scope(years, related_year, item)
             || !seen.insert(id)
         {
             continue;
@@ -334,14 +334,15 @@ async fn listing(
         RelationDirection::CitedBy => "cites",
     };
     let mut filters = vec![format!("{filter}:{id}")];
-    filters.extend(super::literature::openalex_year_filters(years));
+    filters.extend(super::literature::openalex_date_filters(years));
+    let fields = super::openalex_date_fields(
+        "id,doi,ids,title,publication_year,locations,is_retracted",
+        years,
+    );
     let value = json(client.get(endpoint.clone()).query(&[
         ("filter", filters.join(",").as_str()),
         ("per_page", &LIMIT.to_string()),
-        (
-            "select",
-            "id,doi,ids,title,publication_year,locations,is_retracted",
-        ),
+        ("select", fields.as_ref()),
         ("sort", "cited_by_count:desc"),
     ]))
     .await?;

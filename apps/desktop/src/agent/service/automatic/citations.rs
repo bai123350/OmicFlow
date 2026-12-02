@@ -275,7 +275,7 @@ impl LiteratureSearch {
         let op = agent.console.start(Source::Research, label)?;
         op.append(&format!("来源 [{seed}] · {direction_label}\n{url}"));
         if let Some(description) = years.description() {
-            op.append(&format!("发表年份 · {description}"));
+            op.append(&format!("{} · {description}", years.label()));
         }
         run.tool_calls += 1;
         agent.report_progress(run, Phase::Searching, Some(label));

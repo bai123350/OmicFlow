@@ -16,20 +16,28 @@ fn project_connector_matches_the_compiled_endpoint() {
 
 #[tokio::test]
 async fn uses_discovered_tools_and_binds_search_titles_and_abstracts_to_pmids() {
-    check_search_session(false).await;
+    check_search_session("liver cancer", None).await;
 }
 
 #[tokio::test]
 async fn pubmed_publication_years_survive_translation_pagination_retry_and_resume() {
-    check_search_session(true).await;
+    check_search_session(
+        "(melanoma) AND 2024:2025[dp]",
+        Some(json!({"from":2024,"to":2025})),
+    )
+    .await;
 }
 
-async fn check_search_session(restricted: bool) {
-    let expected_query = if restricted {
-        "(melanoma) AND 2024:2025[dp]"
-    } else {
-        "liver cancer"
-    };
+#[tokio::test]
+async fn pubmed_exact_dates_survive_translation_pagination_retry_and_resume() {
+    check_search_session(
+        "(melanoma) AND 2023/12/02:2026/12/02[dp]",
+        Some(json!({"from_date":"2023-12-02","to_date":"2026-12-02"})),
+    )
+    .await;
+}
+
+async fn check_search_session(expected_query: &'static str, publication_years: Option<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -179,10 +187,10 @@ async fn check_search_session(restricted: bool) {
     });
     let client = transport::client_builder().no_proxy().build().unwrap();
     let mut session = Session::open(client, &endpoint).await.unwrap();
-    let mut pages = if restricted {
+    let mut pages = if let Some(publication_years) = publication_years {
         let cursor = serde_json::from_value(json!({
             "original_query": "黑色素瘤", "sent_query": "melanoma",
-            "reformulated": true, "publication_years": {"from": 2024, "to": 2025},
+            "reformulated": true, "publication_years": publication_years,
             "offset": 0, "seen_pmids": [], "finished": false, "include_abstracts": false
         }))
         .unwrap();
@@ -328,6 +336,14 @@ fn restoring_a_cursor_validates_its_original_terms_and_committed_pmids() {
         ("seen_pmids", json!(["21", "001"])),
         ("seen_pmids", json!([])),
         ("publication_years", json!({"from":2025,"to":2024})),
+        (
+            "publication_years",
+            json!({"from_date":"2026-12-03","to_date":"2026-12-02"}),
+        ),
+        (
+            "publication_years",
+            json!({"from":2026,"to_date":"2025-12-31"}),
+        ),
     ] {
         let mut malformed = cursor.clone();
         malformed[field] = value;
@@ -343,7 +359,11 @@ fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
         (Some(2024), None, "2024:9999"),
         (None, Some(2024), "1000:2024"),
     ] {
-        let years = PublicationYears { from, to };
+        let years = PublicationYears {
+            from,
+            to,
+            ..PublicationYears::default()
+        };
         let pages = SearchPages::new(Query::new(topic).unwrap()).with_publication_years(years);
         assert_eq!(pages.publication_years(), years);
         assert_eq!(pages.query().original(), topic);
@@ -356,6 +376,7 @@ fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
     let years = PublicationYears {
         from: Some(2024),
         to: Some(2025),
+        ..PublicationYears::default()
     };
     let mut pages = SearchPages::new(Query::new("黑色素瘤").unwrap()).with_publication_years(years);
     pages.apply_reformulation("melanoma".into()).unwrap();
@@ -375,6 +396,34 @@ fn pubmed_publication_years_group_advanced_topics_and_keep_one_sided_bounds() {
         let pages = SearchPages::new(Query::new(malformed).unwrap()).with_publication_years(years);
         assert!(pages.request_query().unwrap_err().contains("配对"));
     }
+}
+
+#[test]
+fn pubmed_exact_dates_preserve_scope_on_zero_hit_reformulation() {
+    let cursor: SearchCursor = serde_json::from_value(json!({
+        "original_query":"黑色素瘤",
+        "sent_query":"malignant melanoma",
+        "reformulated":true,
+        "publication_years":{"from":2024,"from_date":"2023-12-02","to_date":"2026-12-02"},
+        "offset":0,
+        "seen_pmids":[],
+        "finished":true,
+        "include_abstracts":false
+    }))
+    .unwrap();
+    let mut pages = SearchPages::resume(&cursor).unwrap();
+    assert!(!pages.cursor().has_more());
+    assert_eq!(
+        pages.request_query().unwrap(),
+        "(malignant melanoma) AND 2024/01/01:2026/12/02[dp]"
+    );
+    pages.apply_reformulation("melanoma".into()).unwrap();
+    assert!(pages.cursor().has_more());
+    assert_eq!(pages.query().original(), "黑色素瘤");
+    assert_eq!(
+        pages.request_query().unwrap(),
+        "(melanoma) AND 2024/01/01:2026/12/02[dp]"
+    );
 }
 
 #[test]
@@ -510,6 +559,7 @@ async fn live_pubmed_open_ended_publication_years_return_verifiable_citations() 
     let years = PublicationYears {
         from: Some(2024),
         to: None,
+        ..PublicationYears::default()
     };
     let mut pages = SearchPages::new(query).with_publication_years(years);
     let first = pages.next(PAGE_SIZE).await.unwrap();
@@ -532,5 +582,27 @@ async fn live_pubmed_open_ended_publication_years_return_verifiable_citations() 
             index + 1,
             batch.articles.iter().map(|a| &a.id).collect::<Vec<_>>()
         );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the public PubMed MCP service"]
+async fn live_pubmed_exact_date_range_includes_its_boundary() {
+    use chrono::NaiveDate;
+
+    let query = Query::new("33241247[PMID]").unwrap();
+    // PubMed records an issue publication date of 2021-03-01 for this PMID.
+    for (month, day, total) in [(2, 28, 0), (3, 1, 1)] {
+        let mut pages = SearchPages::new(query.clone()).with_publication_years(PublicationYears {
+            from_date: Some(NaiveDate::from_ymd_opt(2021, 2, 27).unwrap()),
+            to_date: Some(NaiveDate::from_ymd_opt(2021, month, day).unwrap()),
+            ..PublicationYears::default()
+        });
+        let page = pages.next(PAGE_SIZE).await.unwrap();
+        assert_eq!(page.total, total);
+        assert_eq!(page.articles.len(), total as usize);
+        if let Some(article) = page.articles.first() {
+            assert_eq!(article.id, "33241247");
+        }
     }
 }

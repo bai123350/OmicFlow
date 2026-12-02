@@ -8,6 +8,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 dom_query = { version = "0.27", default-features = false }
 kagent-core.workspace = true
 tauri = { version = "2", features = [] }

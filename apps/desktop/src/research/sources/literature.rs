@@ -1,6 +1,6 @@
 use super::{
-    client, json, record, text, within_publication_years, PublicationYears, Record, SearchPage,
-    Source, LIMIT,
+    client, json, openalex_date_fields, record, text, within_publication_scope, PublicationYears,
+    Record, SearchPage, Source, LIMIT,
 };
 use crate::research::{crossref, preferences::LiteratureSettings};
 use reqwest::RequestBuilder;
@@ -84,13 +84,14 @@ pub(super) async fn search(
     }
 }
 
-pub(super) fn openalex_year_filters(years: PublicationYears) -> Vec<String> {
+pub(super) fn openalex_date_filters(years: PublicationYears) -> Vec<String> {
+    let (from, to) = years.date_bounds();
     let mut filters = Vec::new();
-    if let Some(year) = years.from {
-        filters.push(format!("from_publication_date:{year}-01-01"));
+    if let Some(from) = from {
+        filters.push(format!("from_publication_date:{from}"));
     }
-    if let Some(year) = years.to {
-        filters.push(format!("to_publication_date:{year}-12-31"));
+    if let Some(to) = to {
+        filters.push(format!("to_publication_date:{to}"));
     }
     filters
 }
@@ -100,17 +101,18 @@ fn openalex_request(
     page_index: u32,
     years: PublicationYears,
 ) -> Result<RequestBuilder, String> {
+    let fields = openalex_date_fields(
+        "id,title,publication_year,type,doi,ids,locations,is_retracted",
+        years,
+    );
     let mut request = client()?.get(OPENALEX).query(&[
         ("search", query),
         ("per_page", &LIMIT.to_string()),
         ("page", &(u64::from(page_index) + 1).to_string()),
-        (
-            "select",
-            "id,title,publication_year,type,doi,ids,locations,is_retracted",
-        ),
+        ("select", fields.as_ref()),
     ]);
     if years.is_restricted() {
-        request = request.query(&[("filter", openalex_year_filters(years).join(","))]);
+        request = request.query(&[("filter", openalex_date_filters(years).join(","))]);
     }
     Ok(request)
 }
@@ -135,8 +137,6 @@ async fn crossref_search(
 ) -> Result<SearchPage, String> {
     let settings = LiteratureSettings {
         rows: LIMIT as u8,
-        from_year: years.from,
-        to_year: years.to,
         ..LiteratureSettings::default()
     };
     let scope = if papers_only {
@@ -145,7 +145,7 @@ async fn crossref_search(
         crossref::Scope::Bibliography
     };
     let offset = u64::from(page_index) * u64::from(settings.rows);
-    let page = crossref::search(query, &settings, offset, scope).await?;
+    let page = crossref::search(query, &settings, offset, scope, years).await?;
     let records = page
         .records
         .iter()
@@ -293,7 +293,7 @@ fn parse_openalex(
         let url = row["id"].as_str()?;
         let id = super::citations::work_id(url)?;
         let year = row["publication_year"].as_u64();
-        if retracted.contains(id) || !within_publication_years(years, year) {
+        if retracted.contains(id) || !within_publication_scope(years, year, row) {
             return None;
         }
         let detail = [
@@ -340,6 +340,7 @@ mod tests {
         let years = PublicationYears {
             from: Some(2021),
             to: Some(2024),
+            ..PublicationYears::default()
         };
         for page_index in [0, 1, u32::MAX] {
             let request = openalex_request("melanoma", page_index, years)
@@ -357,9 +358,10 @@ mod tests {
             );
         }
         assert_eq!(
-            openalex_year_filters(PublicationYears {
+            openalex_date_filters(PublicationYears {
                 from: None,
-                to: Some(2024)
+                to: Some(2024),
+                ..PublicationYears::default()
             }),
             ["to_publication_date:2024-12-31"],
         );
@@ -381,6 +383,53 @@ mod tests {
         assert_eq!(page.total, Some(9));
     }
 
+    #[test]
+    fn exact_openalex_bounds_keep_only_confirmed_dates_and_the_upstream_offset() {
+        let years = PublicationYears {
+            from_date: chrono::NaiveDate::from_ymd_opt(2023, 12, 2),
+            to_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 2),
+            ..PublicationYears::default()
+        };
+        let request = openalex_request("melanoma", 1, years)
+            .unwrap()
+            .build()
+            .unwrap();
+        let params: std::collections::HashMap<_, _> =
+            request.url().query_pairs().into_owned().collect();
+        assert_eq!(params["page"], "2");
+        assert_eq!(
+            params["filter"],
+            "from_publication_date:2023-12-02,to_publication_date:2026-12-02"
+        );
+        assert!(params["select"]
+            .split(',')
+            .any(|key| key == "publication_date"));
+        assert!(params["select"]
+            .split(',')
+            .any(|key| key == "publication_date_precision"));
+
+        let page = parse_openalex(
+            &json!({"results":[
+                {"id":"https://openalex.org/W1","title":"Too early","publication_year":2023,
+                 "publication_date":"2023-12-01","publication_date_precision":"day"},
+                {"id":"https://openalex.org/W2","title":"At the first boundary","publication_year":2023,
+                 "publication_date":"2023-12-02","publication_date_precision":"day"},
+                {"id":"https://openalex.org/W3","title":"No publication date","publication_year":2024},
+                {"id":"https://openalex.org/W4","title":"Full month inside the scope","publication_year":2024,
+                 "publication_date":"2024-01-01","publication_date_precision":"month"},
+                {"id":"https://openalex.org/W5","title":"Month crosses the endpoint","publication_year":2026,
+                 "publication_date":"2026-12-01","publication_date_precision":"month"}
+            ], "meta":{"count":17}}),
+            1,
+            years,
+        )
+        .unwrap();
+        let ids: Vec<_> = page.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["W2", "W4"]);
+        assert!(page.has_more);
+        assert_eq!(page.total, Some(17));
+    }
+
     #[tokio::test]
     async fn mounted_crossref_keeps_year_and_paper_type_filters_at_the_next_offset() {
         use std::{
@@ -391,8 +440,29 @@ mod tests {
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = format!("http://{}/works", listener.local_addr().unwrap());
+        let scopes = [
+            (
+                PublicationYears {
+                    from: Some(2021),
+                    to: Some(2024),
+                    ..PublicationYears::default()
+                },
+                "from-pub-date:2021-01-01,until-pub-date:2024-12-31",
+            ),
+            (
+                PublicationYears {
+                    from_date: chrono::NaiveDate::from_ymd_opt(2023, 12, 2),
+                    to_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 2),
+                    ..PublicationYears::default()
+                },
+                "from-pub-date:2023-12-02,until-pub-date:2026-12-02",
+            ),
+        ];
         let wire = thread::spawn(move || {
-            for offset in [0, 5] {
+            for (date_filters, offset) in scopes
+                .into_iter()
+                .flat_map(|(_, date_filters)| [0, 5].map(|offset| (date_filters, offset)))
+            {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
@@ -404,7 +474,7 @@ mod tests {
                 .unwrap();
                 let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
                 assert_eq!(params["query.bibliographic"], "melanoma");
-                assert_eq!(params["filter"], "from-pub-date:2021-01-01,until-pub-date:2024-12-31,type:journal-article,type:proceedings-article,type:posted-content");
+                assert_eq!(params["filter"], format!("{date_filters},type:journal-article,type:proceedings-article,type:posted-content"));
                 assert_eq!(
                     params
                         .get("offset")
@@ -422,16 +492,14 @@ mod tests {
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        let years = PublicationYears {
-            from: Some(2021),
-            to: Some(2024),
-        };
         crate::research::CROSSREF_ENDPOINT
             .scope(endpoint, async {
-                for page_index in [0, 1] {
-                    crossref_search("melanoma", page_index, true, years)
-                        .await
-                        .unwrap();
+                for (years, _) in scopes {
+                    for page_index in [0, 1] {
+                        crossref_search("melanoma", page_index, true, years)
+                            .await
+                            .unwrap();
+                    }
                 }
             })
             .await;

@@ -1937,6 +1937,7 @@ dependencies = [
 name = "kagent-desktop"
 version = "0.11.1"
 dependencies = [
+ "chrono",
  "dom_query 0.27.0",
  "kagent-core",
  "libc",

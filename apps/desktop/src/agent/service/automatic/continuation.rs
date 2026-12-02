@@ -9,6 +9,8 @@ pub(super) struct Origin {
     query: String,
     #[serde(default, skip_serializing_if = "years_unrestricted")]
     publication_years: PublicationYears,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolved_on: Option<NaiveDate>,
     pub skill: Option<String>,
     pub survey: bool,
 }
@@ -96,6 +98,7 @@ impl Origin {
         question: &str,
         skill: Option<String>,
         survey: bool,
+        requested_on: NaiveDate,
     ) -> Option<Self> {
         let (source, query) = match call {
             Call::PubmedSearch(pages, _) => ("pubmed", pages.query().original()),
@@ -104,11 +107,13 @@ impl Origin {
             }
             _ => return None,
         };
+        let years = call.publication_years();
         Some(Self {
             question: question.into(),
             source: source.into(),
             query: query.into(),
-            publication_years: call.publication_years(),
+            publication_years: years,
+            resolved_on: years.has_precise_dates().then_some(requested_on),
             skill,
             survey,
         })
@@ -121,8 +126,17 @@ impl Origin {
     ) -> Result<Call<'a>, String> {
         validate_query(&self.query, &self.question)?;
         let years = self.publication_years.validate()?;
-        if years != PublicationYears::from_question(&self.question)? {
-            return Err("保存的检索回执未应用当前发表年份条件，请按原条件重新检索。".into());
+        if years.has_precise_dates() != self.resolved_on.is_some()
+            || years
+                != PublicationYears::from_question_on(
+                    &self.question,
+                    self.resolved_on.unwrap_or_else(local_today),
+                )?
+        {
+            return Err(format!(
+                "保存的检索回执未应用当前{}条件，请按原条件重新检索。",
+                years.label()
+            ));
         }
         let count = state.collected.evidence.len();
         let primary = &state.progress.primary;
@@ -429,6 +443,7 @@ pub(in crate::agent::service) async fn try_continue(
                     secondary_index: None,
                     resume: Some(checkpoint),
                     continue_from: expected_source,
+                    requested_on: local_today(),
                 },
             ))
             .await
@@ -480,6 +495,7 @@ mod tests {
             source: "pubmed".into(),
             query: "肝癌".into(),
             publication_years: PublicationYears::default(),
+            resolved_on: None,
             skill: None,
             survey: false,
         };

@@ -100,7 +100,9 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 fn publication_years_schema() -> Value {
     json!({"type":"object","properties":{
         "from":{"type":"integer","minimum":1000,"maximum":9999,"description":"起始发表年份（含）"},
-        "to":{"type":"integer","minimum":1000,"maximum":9999,"description":"截止发表年份（含）"}
+        "to":{"type":"integer","minimum":1000,"maximum":9999,"description":"截止发表年份（含）"},
+        "from_date":{"type":"string","format":"date","description":"起始发表日期（含，YYYY-MM-DD）"},
+        "to_date":{"type":"string","format":"date","description":"截止发表日期（含，YYYY-MM-DD）"}
     },"additionalProperties":false})
 }
 
@@ -405,10 +407,17 @@ mod tests {
         let from_only = PublicationYears {
             from: Some(2021),
             to: None,
+            ..PublicationYears::default()
         };
         let bounded = PublicationYears {
             from: Some(2021),
             to: Some(2024),
+            ..PublicationYears::default()
+        };
+        let precise = PublicationYears {
+            from_date: chrono::NaiveDate::from_ymd_opt(2023, 12, 2),
+            to_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 2),
+            ..PublicationYears::default()
         };
         super::super::SEARCH_PAGE_FIXTURE
             .scope(
@@ -422,8 +431,15 @@ mod tests {
                         }
                         "openalex" => {
                             assert!(args.get("papers_only").is_none());
-                            assert!(args.get("page_index").is_none());
-                            assert_eq!(args["publication_years"], json!({"from":2021}));
+                            if args.get("page_index").is_none() {
+                                assert_eq!(args["publication_years"], json!({"from":2021}));
+                            } else {
+                                assert_eq!(args["page_index"], 1);
+                                assert_eq!(
+                                    args["publication_years"],
+                                    json!({"from_date":"2023-12-02","to_date":"2026-12-02"})
+                                );
+                            }
                         }
                         _ => panic!("Unsupported source started a scoped lookup"),
                     }
@@ -441,6 +457,9 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                    search_mounted_page_in_years(find("openalex").unwrap(), "melanoma", 1, precise)
+                        .await
+                        .unwrap();
                     let message = search_mounted_page_in_years(
                         find("arxiv").unwrap(),
                         "melanoma",
@@ -532,6 +551,11 @@ mod tests {
                 schema["properties"]["publication_years"].is_object(),
                 matches!(source.id, "crossref" | "openalex")
             );
+            if supports_publication_years(source) {
+                let scope = &schema["properties"]["publication_years"]["properties"];
+                assert_eq!(scope["from_date"]["format"], "date");
+                assert_eq!(scope["to_date"]["format"], "date");
+            }
             let blocked = server
                 .handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
                 "params":{"name":"search","arguments":{"query":"C:\\private"}}}))

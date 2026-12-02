@@ -6,11 +6,12 @@ mod specialized;
 mod stdio;
 
 use super::publication_years::PublicationYears;
+use chrono::{Datelike, Months, NaiveDate};
 use kagent_core::agent::research::{self, LocalResearch};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 #[cfg(test)]
 pub(crate) use citations::CITATION_FIXTURE_ENDPOINT;
@@ -113,14 +114,57 @@ fn validate_publication_years(source: &Source, years: PublicationYears) -> Resul
     Ok(())
 }
 
-fn within_publication_years(years: PublicationYears, year: Option<u64>) -> bool {
-    !years.is_restricted()
-        || year
+fn openalex_date_fields(fields: &str, years: PublicationYears) -> Cow<'_, str> {
+    if years.has_precise_dates() {
+        Cow::Owned(format!(
+            "{fields},publication_date,publication_date_precision"
+        ))
+    } else {
+        Cow::Borrowed(fields)
+    }
+}
+
+fn within_publication_scope(years: PublicationYears, year: Option<u64>, row: &Value) -> bool {
+    if !years.is_restricted() {
+        return true;
+    }
+    if !years.has_precise_dates() {
+        return year
             .filter(|year| (1000..=9999).contains(year))
             .is_some_and(|year| {
                 years.from.is_none_or(|lower| year >= u64::from(lower))
                     && years.to.is_none_or(|upper| year <= u64::from(upper))
-            })
+            });
+    }
+    let (lower, upper) = years.date_bounds();
+    openalex_date_span(row).is_some_and(|(earliest, latest)| {
+        lower.is_none_or(|date| earliest >= date) && upper.is_none_or(|date| latest <= date)
+    })
+}
+
+fn openalex_date_span(row: &Value) -> Option<(NaiveDate, NaiveDate)> {
+    let date = NaiveDate::parse_from_str(row["publication_date"].as_str()?, "%Y-%m-%d").ok()?;
+    if !(1000..=9999).contains(&date.year())
+        || row["publication_year"]
+            .as_i64()
+            .is_some_and(|year| year != i64::from(date.year()))
+    {
+        return None;
+    }
+    // OpenAlex fills incomplete dates with the first day of the month or year.
+    // Include such a result only when its whole possible period is in scope.
+    match row["publication_date_precision"].as_str()? {
+        "day" => Some((date, date)),
+        "month" => {
+            let first = date.with_day(1)?;
+            Some((first, first.checked_add_months(Months::new(1))?.pred_opt()?))
+        }
+        "year" => Some((
+            NaiveDate::from_ymd_opt(date.year(), 1, 1)?,
+            NaiveDate::from_ymd_opt(date.year(), 12, 31)?,
+        )),
+        _ => None,
+    }
 }
 
 async fn lookup(

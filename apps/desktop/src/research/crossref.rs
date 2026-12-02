@@ -1,6 +1,7 @@
 //! Crossref bibliography and article searches from the desktop.
 use super::doi::resolver_url;
 use super::preferences::{LiteratureSettings, SortOrder, WorkType};
+use super::publication_years::PublicationYears;
 use kagent_core::agent::research_loop::{Citation, Page};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -29,7 +30,22 @@ pub(super) async fn search_window(
     settings: &LiteratureSettings,
     offset: u64,
 ) -> Result<Page, String> {
-    search(query, settings, offset, Scope::Bibliography).await
+    search(
+        query,
+        settings,
+        offset,
+        Scope::Bibliography,
+        saved_years(settings),
+    )
+    .await
+}
+
+fn saved_years(settings: &LiteratureSettings) -> PublicationYears {
+    PublicationYears {
+        from: settings.from_year,
+        to: settings.to_year,
+        ..PublicationYears::default()
+    }
 }
 
 pub(super) async fn search(
@@ -37,6 +53,7 @@ pub(super) async fn search(
     settings: &LiteratureSettings,
     offset: u64,
     scope: Scope,
+    years: PublicationYears,
 ) -> Result<Page, String> {
     #[cfg(test)]
     if let Ok(endpoint) = super::CROSSREF_ENDPOINT.try_with(Clone::clone) {
@@ -44,13 +61,13 @@ pub(super) async fn search(
             .no_proxy()
             .build()
             .map_err(|_| "无法初始化 Crossref 连接")?;
-        return page_at(&client, &endpoint, query, settings, offset, scope).await;
+        return page_at(&client, &endpoint, query, settings, offset, scope, years).await;
     }
     let client = client_builder()
         .https_only(true)
         .build()
         .map_err(|_| "无法初始化 Crossref 连接")?;
-    page_at(&client, WORKS_URL, query, settings, offset, scope).await
+    page_at(&client, WORKS_URL, query, settings, offset, scope, years).await
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
@@ -71,7 +88,9 @@ async fn page_at(
     settings: &LiteratureSettings,
     offset: u64,
     scope: Scope,
+    years: PublicationYears,
 ) -> Result<Page, String> {
+    let (from, to) = years.validate()?.date_bounds();
     let mut request = client.get(endpoint).query(&[
         ("query.bibliographic", query),
         ("rows", &settings.rows.to_string()),
@@ -88,11 +107,11 @@ async fn page_at(
         request = request.query(&[("sort", "published"), ("order", "desc")]);
     }
     let mut filters = Vec::new();
-    if let Some(year) = settings.from_year {
-        filters.push(format!("from-pub-date:{year}-01-01"));
+    if let Some(from) = from {
+        filters.push(format!("from-pub-date:{from}"));
     }
-    if let Some(year) = settings.to_year {
-        filters.push(format!("until-pub-date:{year}-12-31"));
+    if let Some(to) = to {
+        filters.push(format!("until-pub-date:{to}"));
     }
     match settings.work_type {
         WorkType::Journal => filters.push("type:journal-article".into()),
@@ -354,7 +373,16 @@ mod tests {
         query: &str,
         settings: &LiteratureSettings,
     ) -> Result<String, String> {
-        let page = page_at(client, endpoint, query, settings, 0, Scope::Bibliography).await?;
+        let page = page_at(
+            client,
+            endpoint,
+            query,
+            settings,
+            0,
+            Scope::Bibliography,
+            saved_years(settings),
+        )
+        .await?;
         Ok(format_search(&page, settings))
     }
 
@@ -503,6 +531,7 @@ mod tests {
                 &settings,
                 offset,
                 Scope::Papers,
+                saved_years(&settings),
             )
             .await
             .unwrap();
@@ -633,6 +662,7 @@ mod tests {
             &settings,
             u64::from(u32::MAX) * 2,
             Scope::Bibliography,
+            saved_years(&settings),
         )
         .await
         .unwrap();

@@ -391,7 +391,7 @@ pub(crate) async fn propose(
 PubMed 首批默认读取 5 篇。用户明确只要 1 至 5 篇时，给 pubmed_search 添加整数参数 count，取用户要求的数量。其余请求省略 count，后续可在取得题录后再判断是否翻页。
 根据用户所用语言判断检索范围。需要梳理某个主题的研究现状、比较多个研究方向或做开放式文献综述时，在 research 动作的顶层填写 "survey":true。用户明确篇数、仅要少量示例或指定某篇文献时，省略 survey 或填写 false。
 需要用两个公共论文索引分别查同一主题时，选定主检索工具，并在 research 顶层用 secondary_index 填写另一个已挂载的论文索引 ID。可用项见 research_extensions 中的 comparison_index。例如主库选 pubmed_search，配 "secondary_index":"crossref"。先从两个库各读取一批，再优先沿主库翻页。主库耗尽而覆盖目标还未达到时，从次库已确认的位置继续。所有实际取得的题录共用一份书目的编号。用户限定单库时只查该库。
-publication_years 是程序从用户请求读取的发表年份范围。收到这个字段时，query 只取原问题中的公开主题，程序会把年份范围应用到所选文献库和续查。
+publication_years 是程序从用户请求读取的发表时间范围，可能是年份或精确日期。收到这个字段时，query 只取原问题中的公开主题，程序会把发表时间范围应用到所选文献库和续查。
 若需要依据研究内容回答（例如调研主题、综述证据、比较方法或结论），为 pubmed_search 设置 include_abstracts 为 true，以便在题录中挑选相关阅读摘要。仅列出书目信息时省略此参数。
 对于清单中 type 为 mcp_source 的内置科研来源，使用 {"action":"research","tool":{"name":"source_search","source":"清单中的来源ID","query":"从本轮问题截取的公开主题"}}。用户点名来源时优先匹配该服务；未点名时根据需要的资料类型和覆盖范围选一项。
 科研方法、检索式或综述有明确匹配的 research_skill 时可选用。单独用技能时返回 {"action":"research","skill":"列出的 research_skill 名称"}。仅需检索时省略 skill，方法技能可按需求与工具搭配。每次最多一个工具和一个技能，禁止选择清单外的能力。日常对话、解释技能用法以及无需取证的问题用 discuss。选择动作前不要声称已查阅材料。"#

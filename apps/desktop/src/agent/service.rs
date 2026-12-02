@@ -231,8 +231,9 @@ impl AgentServices for DesktopAgent<'_> {
         request_id: Option<&str>,
     ) -> Result<Option<ChatProposal>, String> {
         use crate::research::{
-            extensions::ExtensionPreferences, paper_skills::PAPER_SKILLS,
-            publication_years::PublicationYears,
+            extensions::ExtensionPreferences,
+            paper_skills::PAPER_SKILLS,
+            publication_years::{local_today, PublicationYears},
         };
         if models::contains_provider_key(question) {
             return Err("输入包含模型凭据，请移除后再发送。".into());
@@ -289,11 +290,12 @@ impl AgentServices for DesktopAgent<'_> {
         } else {
             automatic::Catalog::load(self.console.project, &preferences).await
         };
+        let requested_on = local_today();
         let years = if scoped || material.is_some() {
             PublicationYears::default()
         } else {
             // An invalid range is reported if this request actually uses a literature tool.
-            PublicationYears::from_question(question).unwrap_or_default()
+            PublicationYears::from_question_on(question, requested_on).unwrap_or_default()
         };
         catalog.publish(&mut extensions, years);
         if years.is_restricted() {
@@ -337,6 +339,7 @@ impl AgentServices for DesktopAgent<'_> {
                         secondary_index,
                         resume: None,
                         continue_from: None,
+                        requested_on,
                     },
                 ))
                 .await?,

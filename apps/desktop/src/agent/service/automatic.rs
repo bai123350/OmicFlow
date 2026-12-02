@@ -5,11 +5,12 @@ use crate::{
     research::{
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
-        publication_years::PublicationYears,
+        publication_years::{local_today, PublicationYears},
         pubmed, sources, wisp_study,
     },
     servers::local_console::Source,
 };
+use chrono::NaiveDate;
 use kagent_core::{
     agent::research_loop::{
         cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
@@ -130,8 +131,9 @@ impl Catalog {
         proposal: &'a ResearchTool,
         question: &str,
         preferences: &ExtensionPreferences,
+        requested_on: NaiveDate,
     ) -> Result<Call<'a>, String> {
-        let years = PublicationYears::from_question(question)?;
+        let years = PublicationYears::from_question_on(question, requested_on)?;
         match proposal {
             ResearchTool::PubmedSearch {
                 query,
@@ -154,7 +156,7 @@ impl Catalog {
                 if self.pubmed && preferences.enabled("pubmed") =>
             {
                 if years.is_restricted() {
-                    return Err("按 PMID 读取摘要无法限定发表年份。".into());
+                    return Err(format!("按 PMID 读取摘要无法限定{}。", years.label()));
                 }
                 if !valid_pmid(pmid, question) {
                     return Err("自动读取 PubMed 摘要需要本轮请求给出有效的 PMID。".into());
@@ -163,7 +165,7 @@ impl Catalog {
             }
             ResearchTool::WispStudySearch { query } => {
                 if years.is_restricted() {
-                    return Err("WispStudy 文献库无法限定发表年份。".into());
+                    return Err(format!("WispStudy 文献库无法限定{}。", years.label()));
                 }
                 let mount = self
                     .wisp_study
@@ -181,7 +183,7 @@ impl Catalog {
                     .ok_or("模型选择的科研 MCP 未挂载或已关闭。")?;
                 validate_query(query, question)?;
                 if years.is_restricted() && !sources::supports_publication_years(selected) {
-                    return Err(format!("{} 无法限定发表年份。", selected.title));
+                    return Err(format!("{} 无法限定{}。", selected.title, years.label()));
                 }
                 Ok(Call::Source(selected, query.trim(), years))
             }
@@ -243,8 +245,9 @@ impl Call<'_> {
                 format!("检索词 · {query}")
             }
         };
-        if let Some(description) = self.publication_years().description() {
-            input.push_str(&format!("\n发表年份 · {description}"));
+        let years = self.publication_years();
+        if let Some(description) = years.description() {
+            input.push_str(&format!("\n{} · {description}", years.label()));
         }
         input
     }
@@ -666,6 +669,7 @@ pub(super) struct Request<'a> {
     pub secondary_index: Option<String>,
     pub resume: Option<Checkpoint>,
     pub continue_from: Option<&'a str>,
+    pub requested_on: NaiveDate,
 }
 
 fn single_source_tool(
@@ -711,6 +715,7 @@ pub(super) async fn execute(
         secondary_index,
         resume,
         continue_from,
+        requested_on,
     } = request;
     let id = id.ok_or("自动科研需要有效请求编号，请重新发送。")?;
     let binding = continuation::request_binding(agent, model, continue_from);
@@ -740,20 +745,24 @@ pub(super) async fn execute(
         Some(origin) => Some(origin.restore(&state, catalog)?),
         None => tool
             .as_ref()
-            .map(|proposal| catalog.prepare_tool(proposal, question, &preferences))
+            .map(|proposal| catalog.prepare_tool(proposal, question, &preferences, requested_on))
             .transpose()?,
     };
     let mut skipped_secondary = None;
     if let Some(index) = secondary_index.filter(|_| required.is_none()) {
-        let unsupported = call
+        let years = call
             .as_ref()
-            .filter(|call| call.publication_years().is_restricted())
-            .and_then(|_| sources::find(&index))
+            .map_or_else(PublicationYears::default, Call::publication_years);
+        let unsupported = years
+            .is_restricted()
+            .then(|| sources::find(&index))
+            .flatten()
             .filter(|source| !sources::supports_publication_years(source));
         if let Some(source) = unsupported {
             skipped_secondary = Some(format!(
-                "{} 无法限定发表年份，已跳过该补充来源。",
-                source.title
+                "{} 无法限定{}，已跳过该补充来源。",
+                source.title,
+                years.label()
             ));
         } else {
             state.progress.comparison = Some(comparison::IndexComparison::new(
@@ -777,7 +786,7 @@ pub(super) async fn execute(
         None
     } else {
         call.as_ref()
-            .and_then(|call| Origin::from_call(call, question, skill.clone(), survey))
+            .and_then(|call| Origin::from_call(call, question, skill.clone(), survey, requested_on))
     };
     let origin = saved_origin.as_ref().or(new_origin.as_ref());
     let research_question = if let Some(prior) = &saved_origin {
@@ -1180,16 +1189,20 @@ mod tests {
             query: query.into(),
         };
         assert!(
-            matches!(catalog.prepare_tool(&proposal, query, &prefs), Ok(Call::Source(source, ..)) if source.id == "datacite")
+            matches!(catalog.prepare_tool(&proposal, query, &prefs, local_today()), Ok(Call::Source(source, ..)) if source.id == "datacite")
         );
         let prefs = ExtensionPreferences::set(&store, "datacite", false)
             .await
             .unwrap();
-        assert!(catalog.prepare_tool(&proposal, query, &prefs).is_err());
+        assert!(catalog
+            .prepare_tool(&proposal, query, &prefs, local_today())
+            .is_err());
         let unknown = ResearchTool::SourceSearch {
             source: "https://localhost/papers".into(),
             query: query.into(),
         };
-        assert!(catalog.prepare_tool(&unknown, query, &prefs).is_err());
+        assert!(catalog
+            .prepare_tool(&unknown, query, &prefs, local_today())
+            .is_err());
     }
 }

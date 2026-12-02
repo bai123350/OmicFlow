@@ -1,5 +1,7 @@
 use super::*;
+use crate::research::publication_years::TODAY_FIXTURE;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
+use chrono::NaiveDate;
 use std::cell::RefCell;
 
 const SELECT_PUBMED: &str =
@@ -20,20 +22,89 @@ fn pubmed_page(
 }
 
 fn assert_applied_years(turn: &ChatTurn, request: &Value, from: u16, to: u16, lookups: usize) {
-    assert_eq!(
-        request["context"]["publication_years"],
-        json!({"from":from,"to":to}),
+    assert_applied_scope(
+        turn,
+        request,
+        &json!({"from":from,"to":to}),
+        &format!("发表年份 · {from}–{to} 年"),
+        lookups,
     );
-    let label = format!("发表年份 · {from}–{to} 年");
+}
+
+fn assert_applied_scope(
+    turn: &ChatTurn,
+    request: &Value,
+    expected: &Value,
+    label: &str,
+    lookups: usize,
+) {
+    assert_eq!(&request["context"]["publication_years"], expected);
     let steps = &turn.execution_trace.as_ref().unwrap().steps;
     assert_eq!(
         steps
             .iter()
-            .filter(|step| step.output.contains(&label))
+            .filter(|step| step.output.contains(label))
             .count(),
         lookups,
         "each actual lookup reports its publication years"
     );
+}
+
+#[tokio::test]
+async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_search() {
+    let review = Review::configured().await;
+    let started = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let later = started.succ_opt().unwrap();
+    let question = "请查近三年发表的 5 篇黑色素瘤文献。";
+    let first_query = "(melanoma) AND 2023/12/02:2026/12/02[dp]";
+    let first_scope = json!({"from_date":"2023-12-02","to_date":"2026-12-02"});
+
+    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
+    let mcp = pubmed_page(&review, 0, 10, first_query);
+    let first = TODAY_FIXTURE
+        .scope(started, review.send(question, FIRST, None))
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests[0]["context"]["publication_years"], first_scope);
+    assert_eq!(requests[2]["context"]["publication_years"], first_scope);
+    assert!(first
+        .execution_trace
+        .as_ref()
+        .unwrap()
+        .steps
+        .iter()
+        .any(|step| step.output.contains("发表日期 · 2023-12-02 至 2026-12-02")));
+    assert!(first.research_tool.as_ref().unwrap().can_continue);
+
+    let model = review.model(vec![r#"{"answer":"续查题录见 [1] 和 [10]。"}"#]);
+    let mcp = pubmed_page(&review, 5, 10, first_query);
+    let resumed = TODAY_FIXTURE
+        .scope(later, review.send("下一页", NEXT_TURN, None))
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests[0]["context"]["publication_years"], first_scope);
+    assert_eq!(resumed.source_urls.len(), 10);
+    assert_eq!(&resumed.source_urls[..5], &first.source_urls);
+
+    let model = review.model(vec![SELECT_PUBMED, MELANOMA, FIRST_SUMMARY]);
+    let mcp = pubmed_page(&review, 0, 5, "(melanoma) AND 2023/12/03:2026/12/03[dp]");
+    let fresh = TODAY_FIXTURE
+        .scope(later, review.send(question, LAST, None))
+        .await
+        .unwrap();
+    mcp.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(
+        requests[2]["context"]["publication_years"],
+        json!({"from_date":"2023-12-03","to_date":"2026-12-03"})
+    );
+    assert_eq!(fresh.source_urls.len(), 5);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
 }
 
 #[tokio::test]
@@ -123,16 +194,19 @@ async fn pubmed_year_scope_survives_translation_and_reopen_until_the_user_change
 }
 
 tokio::task_local! {
-    static INDEX_CALLS: RefCell<Vec<(String, usize)>>;
+    static INDEX_CALLS: RefCell<Vec<(String, usize, Value)>>;
 }
 
 fn period_index(source: &str, args: &Value) -> Value {
     assert_eq!(args["query"], "melanoma");
-    assert_eq!(args["publication_years"], json!({"from":2024,"to":2025}));
     let page = args
         .get("page_index")
         .map_or(0, |v| v.as_u64().unwrap() as usize);
-    INDEX_CALLS.with(|calls| calls.borrow_mut().push((source.to_owned(), page)));
+    INDEX_CALLS.with(|calls| {
+        calls
+            .borrow_mut()
+            .push((source.to_owned(), page, args["publication_years"].clone()))
+    });
     match (source, page) {
         ("crossref", 0) => {
             assert_eq!(args["papers_only"], true);
@@ -154,19 +228,33 @@ fn period_index(source: &str, args: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn the_backup_index_uses_the_same_year_scope_on_its_saved_next_page() {
-    let review = Review::configured().await;
-    ChatStore::new(review.directory.path().into())
-        .write_research_setting(
-            "agent",
-            AgentSettings {
-                max_search_pages: Some(2),
-                ..AgentSettings::default()
-            },
-        )
-        .await
-        .unwrap();
-    INDEX_CALLS
+async fn the_backup_index_uses_the_same_publication_scope_on_its_saved_next_page() {
+    let started = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let later = started.succ_opt().unwrap();
+    for (question, expected, label) in [
+        (
+            "请在 Crossref 和 OpenAlex 查询 2024 年至 2025 年发表的 8 篇 melanoma 论文。",
+            json!({"from":2024,"to":2025}),
+            "发表年份 · 2024–2025 年",
+        ),
+        (
+            "请在 Crossref 和 OpenAlex 查询近3年发表的 8 篇 melanoma 论文。",
+            json!({"from_date":"2023-12-02","to_date":"2026-12-02"}),
+            "发表日期 · 2023-12-02 至 2026-12-02",
+        ),
+    ] {
+        let review = Review::configured().await;
+        ChatStore::new(review.directory.path().into())
+            .write_research_setting(
+                "agent",
+                AgentSettings {
+                    max_search_pages: Some(2),
+                    ..AgentSettings::default()
+                },
+            )
+            .await
+            .unwrap();
+        INDEX_CALLS
         .scope(
             RefCell::new(Vec::new()),
             SEARCH_PAGE_FIXTURE.scope(period_index, async {
@@ -174,21 +262,17 @@ async fn the_backup_index_uses_the_same_year_scope_on_its_saved_next_page() {
                     r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"melanoma"},"secondary_index":"openalex"}"#,
                     FIRST_SUMMARY,
                 ]);
-                let first = review.send(
-                    "请在 Crossref 和 OpenAlex 查询 2024 年至 2025 年发表的 8 篇 melanoma 论文。",
-                    FIRST,
-                    None,
-                ).await.unwrap();
+                let first = TODAY_FIXTURE.scope(started, review.send(question, FIRST, None)).await.unwrap();
                 let requests = first_model.join().unwrap();
-                assert_applied_years(&first, &requests[1], 2024, 2025, 2);
+                assert_applied_scope(&first, &requests[1], &expected, label, 2);
                 assert_eq!(first.agent_run.unwrap().stop_reason, StopReason::SearchPageLimit);
                 assert_eq!(first.source_urls.len(), 5);
                 assert!(first.research_tool.as_ref().unwrap().can_continue);
 
                 let resumed_model = review.model(vec![r#"{"answer":"两批题录见 [1] 和 [8]。"}"#]);
-                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                let resumed = TODAY_FIXTURE.scope(later, review.send("继续", NEXT_TURN, None)).await.unwrap();
                 let requests = resumed_model.join().unwrap();
-                assert_applied_years(&resumed, &requests[0], 2024, 2025, 1);
+                assert_applied_scope(&resumed, &requests[0], &expected, label, 1);
                 assert_eq!(resumed.agent_run.unwrap().tool_calls, 1);
                 assert_eq!(resumed.source_urls.len(), 8);
                 assert_eq!(&resumed.source_urls[..5], &first.source_urls);
@@ -196,13 +280,14 @@ async fn the_backup_index_uses_the_same_year_scope_on_its_saved_next_page() {
                 assert!(!resumed.research_tool.as_ref().unwrap().can_continue);
                 INDEX_CALLS.with(|calls| assert_eq!(
                     *calls.borrow(),
-                    [("crossref".into(), 0), ("openalex".into(), 0), ("openalex".into(), 1)],
+                    [("crossref".into(), 0, expected.clone()), ("openalex".into(), 0, expected.clone()), ("openalex".into(), 1, expected.clone())],
                 ));
             })
         )
         .await;
-    assert_no_calls(&review.provider);
-    assert_no_calls(&review.connector);
+        assert_no_calls(&review.provider);
+        assert_no_calls(&review.connector);
+    }
 }
 
 #[tokio::test]
