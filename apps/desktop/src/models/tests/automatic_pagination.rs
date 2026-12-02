@@ -585,19 +585,25 @@ async fn later_page_error_preserves_sources_and_their_identifiers() {
 
 #[tokio::test]
 async fn page_budget_stops_after_first_batch_and_final_citations_require_a_visible_source() {
-    for (answer, reason) in [
-        (r#"{"answer":"证据见 [5]。"}"#, StopReason::SearchPageLimit),
-        (r#"{"answer":"不可见的题录 [1]。"}"#, StopReason::ModelError),
+    let invisible = r#"{"answer":"不可见的题录 [1]。"}"#;
+    for (answers, reason) in [
+        (
+            vec![SELECT, r#"{"answer":"证据见 [5]。"}"#],
+            StopReason::SearchPageLimit,
+        ),
+        (vec![SELECT, invisible, invisible], StopReason::ModelError),
     ] {
         let (turn, contexts) = run(
             "帮我调研一下肝癌相关文献",
-            vec![SELECT, answer],
+            answers,
             vec![(0, 5, false)],
             Some(1),
         )
         .await;
-        assert_eq!(contexts.len(), 2);
         assert_eq!(contexts[1]["observations"][0]["id"], 4);
+        if reason == StopReason::ModelError {
+            assert_eq!(contexts[2]["observations"], contexts[1]["observations"]);
+        }
         assert_eq!(turn.agent_run.unwrap().stop_reason, reason);
         assert!(turn.answer.contains("页数上限") && !turn.answer.contains("不可见的题录"));
         assert_eq!(turn.source_urls.len(), 5);
