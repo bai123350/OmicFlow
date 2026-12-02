@@ -9,6 +9,7 @@ mod live_melanoma;
 mod numbered_abstracts;
 mod publication_years;
 mod survey_abstracts;
+mod synthesis_transport;
 mod transport_retry;
 use crate::research::extensions::ExtensionPreferences;
 

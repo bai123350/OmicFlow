@@ -345,6 +345,42 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ModelError {
+    message: String,
+    http_status: Option<reqwest::StatusCode>,
+}
+
+impl ModelError {
+    pub(crate) fn transient_server_error(&self) -> bool {
+        matches!(
+            self.http_status.map(|status| status.as_u16()),
+            Some(500 | 502..=504)
+        )
+    }
+}
+
+impl From<String> for ModelError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            http_status: None,
+        }
+    }
+}
+
+impl From<&str> for ModelError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<ModelError> for String {
+    fn from(error: ModelError) -> Self {
+        error.message
+    }
+}
+
 async fn request_as<T>(
     client: &Client,
     endpoint: &str,
@@ -352,7 +388,7 @@ async fn request_as<T>(
     body: Value,
     decode: fn(Provider, &[u8]) -> Result<T, String>,
     on_send: impl FnOnce(),
-) -> Result<T, String> {
+) -> Result<T, ModelError> {
     let request = settings
         .provider
         .authenticate(client.post(endpoint), settings.key)?;
@@ -376,10 +412,13 @@ async fn request_as<T>(
             500..=599 => "模型服务暂时不可用",
             _ => "服务返回异常状态",
         };
-        return Err(format!(
-            "{provider_name} 请求失败（HTTP {}），{message}",
-            status.as_u16()
-        ));
+        return Err(ModelError {
+            message: format!(
+                "{provider_name} 请求失败（HTTP {}），{message}",
+                status.as_u16()
+            ),
+            http_status: Some(status),
+        });
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "模型响应接收中断")? {
@@ -388,7 +427,7 @@ async fn request_as<T>(
         }
         bytes.extend_from_slice(&chunk);
     }
-    decode(settings.provider, &bytes)
+    decode(settings.provider, &bytes).map_err(ModelError::from)
 }
 
 pub(crate) async fn propose(
@@ -419,6 +458,7 @@ publication_years 是程序从用户请求读取的发表时间范围，可能�
         on_send,
     )
     .await
+    .map_err(String::from)
 }
 
 pub(crate) async fn answer_research(
@@ -426,7 +466,7 @@ pub(crate) async fn answer_research(
     context: Value,
     selected: &ModelSelection,
     on_send: impl FnOnce(),
-) -> Result<String, String> {
+) -> Result<String, ModelError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Answer {
@@ -603,7 +643,10 @@ pub(crate) async fn research_decision(
     )
     .await
     .and_then(|decision| decision.ok_or_else(|| "迭代决策需要选择模型。".into()))
-    .map_err(|message| DecisionError { attempted, message })
+    .map_err(|error| DecisionError {
+        attempted,
+        message: error.into(),
+    })
 }
 
 async fn model_call<T: ModelOutput>(
@@ -614,7 +657,7 @@ async fn model_call<T: ModelOutput>(
     prompt: &str,
     decode: fn(Provider, &[u8]) -> Result<T, String>,
     on_send: impl FnOnce(),
-) -> Result<Option<T>, String> {
+) -> Result<Option<T>, ModelError> {
     let keys = catalog::Keys::read();
     let Some(settings) = keys.for_selection(selected)? else {
         return Ok(None);
@@ -656,7 +699,7 @@ async fn model_call<T: ModelOutput>(
     if let Some(op) = operation {
         match &result {
             Ok(output) => op.finish(Ok(&output.console_result())),
-            Err(error) => op.finish(Err(error)),
+            Err(error) => op.finish(Err(&error.message)),
         }
     }
     result.map(Some)
@@ -690,7 +733,9 @@ mod tests {
         settings: &Settings<'_>,
         body: Value,
     ) -> Result<Plan, String> {
-        request_as(client, endpoint, settings, body, decode, || ()).await
+        request_as(client, endpoint, settings, body, decode, || ())
+            .await
+            .map_err(String::from)
     }
 
     fn anthropic_reply(content: Value, stop: &str) -> Value {

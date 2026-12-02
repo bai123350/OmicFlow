@@ -606,13 +606,27 @@ async fn synthesize(
     require_readable_citation: bool,
 ) -> Result<String, String> {
     let mut correcting = false;
+    let mut retried_server_error = false;
     loop {
         agent.store.model_for_turn(Some(model)).await?;
-        let answer = models::answer_research(question, context.clone(), model, || {
+        let response = models::answer_research(question, context.clone(), model, || {
             run.iterations += 1;
             agent.report_progress(run, Phase::Thinking, None);
         })
-        .await?;
+        .await;
+        let answer = match response {
+            Ok(answer) => answer,
+            Err(error)
+                if error.transient_server_error()
+                    && !retried_server_error
+                    && run.iterations < run.max_iterations =>
+            {
+                retried_server_error = true;
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         if visible.is_empty() || correcting || run.iterations >= run.max_iterations {
             return Ok(answer);
         }
