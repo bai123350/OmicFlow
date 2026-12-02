@@ -112,8 +112,15 @@ impl Origin {
     ) -> Result<Call<'a>, String> {
         validate_query(&self.query, &self.question)?;
         let count = state.collected.evidence.len();
+        let primary = &state.progress.primary;
+        let first_page_failed = state.progress.primary_first_page_error.is_some();
         if !state.progress.can_continue()
             || !state.search.valid_for(count)
+            || (first_page_failed
+                && (primary.next_page != 0
+                    || !primary.has_more
+                    || primary.last_total.is_some()
+                    || !primary.pending.is_empty()))
             || state
                 .collected
                 .kept_sources
@@ -126,17 +133,19 @@ impl Origin {
             if !catalog.pubmed {
                 return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
             }
-            let primary = &state.progress.primary;
             let cursor = primary
                 .pubmed_cursor
                 .as_ref()
                 .filter(|c| {
                     c.query() == self.query
                         && c.has_more() == primary.has_more
-                        // A finished page may still hold rows to display. Only
-                        // an empty primary followed by another index can resume
-                        // without any committed PubMed offset.
-                        && (c.offset() > 0 || (!c.has_more() && primary.pending.is_empty()))
+                        && if first_page_failed {
+                            c.offset() == 0
+                        } else {
+                            // An exhausted primary can still hold saved rows
+                            // or hand off to the secondary index.
+                            c.offset() > 0 || (!c.has_more() && primary.pending.is_empty())
+                        }
                 })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
             return Ok(Call::PubmedSearch(

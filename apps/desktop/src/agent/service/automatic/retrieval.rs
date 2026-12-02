@@ -64,6 +64,8 @@ pub(super) struct SearchProgress {
     pub primary: IndexCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<comparison::IndexComparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_first_page_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,8 +90,24 @@ impl Default for IndexCursor {
 }
 
 impl SearchProgress {
+    pub(super) fn has_started(&self) -> bool {
+        self.primary.next_page > 0 || self.primary_first_page_error.is_some()
+    }
+
     pub(super) fn can_continue(&self) -> bool {
-        self.primary.next_page > 0 && (self.primary.available() || self.secondary_available())
+        self.has_started() && (self.primary_available() || self.secondary_available())
+    }
+
+    fn primary_available(&self) -> bool {
+        self.primary_first_page_error.is_none() && self.primary.available()
+    }
+
+    fn stop_reason(&self, reason: StopReason) -> StopReason {
+        if reason == StopReason::Completed && self.primary_first_page_error.is_some() {
+            StopReason::ToolError
+        } else {
+            reason
+        }
     }
 
     pub(super) fn secondary_available(&self) -> bool {
@@ -196,8 +214,14 @@ impl Retrieved {
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
     ) -> Result<(), String> {
+        let initial_status = if let Some(error) = &checkpoint.primary_first_page_error {
+            self.note = Some(error.clone());
+            ResearchToolStatus::Failed
+        } else {
+            ResearchToolStatus::Succeeded
+        };
         if let Some(activity) = &mut self.research_tool {
-            activity.status = ResearchToolStatus::Succeeded;
+            activity.status = initial_status;
             activity.synthesis_sources = None;
             activity.can_continue = false;
             activity.continuation_project = None;
@@ -206,7 +230,7 @@ impl Retrieved {
             .max_sources
             .is_some_and(|n| self.evidence.len() >= n)
         {
-            run.stop_reason = StopReason::Completed;
+            run.stop_reason = checkpoint.stop_reason(StopReason::Completed);
             return Ok(());
         }
         let initial_citation_pages = search.citation_pages();
@@ -240,14 +264,14 @@ impl Retrieved {
                 can_continue: false,
                 continuation_project: None,
             });
-        let mut status = ResearchToolStatus::Succeeded;
+        let mut status = initial_status;
         let mut pages_read: u32 = 0;
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
         let preflight = match call {
             Call::PubmedSearch(pages, _)
-                if checkpoint.primary.next_page == 0 && pages.query().needs_translation() =>
+                if !checkpoint.has_started() && pages.query().needs_translation() =>
             {
                 revise_pubmed(agent, pages, model, run, false).await;
                 true
@@ -256,11 +280,12 @@ impl Retrieved {
         };
         let mut retried_zero_results = false;
         let (reason, note) = loop {
-            let primary_available = checkpoint.primary.available();
-            let pending = checkpoint.comparison.as_mut().filter(|c| {
-                checkpoint.primary.next_page > 0
-                    && (c.pending() || (!primary_available && c.can_continue()))
-            });
+            let primary_available = checkpoint.primary_available();
+            let started = checkpoint.has_started();
+            let pending = checkpoint
+                .comparison
+                .as_mut()
+                .filter(|c| started && (c.pending() || (!primary_available && c.can_continue())));
             let added = if let Some(comparison) = pending {
                 let remote_page = !comparison.buffered();
                 if remote_page
@@ -322,6 +347,12 @@ impl Retrieved {
                     consecutive_empty_pages = 0;
                 }
                 if self.evidence.is_empty() && !primary_available && !comparison.can_continue() {
+                    if checkpoint.primary_first_page_error.is_some() {
+                        break (
+                            StopReason::ToolError,
+                            Some(format!("{} 未返回匹配题录。", comparison.label())),
+                        );
+                    }
                     status = ResearchToolStatus::NoResults;
                     break (
                         StopReason::EvidenceExhausted,
@@ -373,36 +404,18 @@ impl Retrieved {
                         Err(error) => {
                             op.finish(Err(&error));
                             status = ResearchToolStatus::Failed;
-                            let Some(comparison) =
-                                checkpoint.comparison.as_mut().filter(|c| c.pending())
-                            else {
+                            if page_index > 0 || !checkpoint.comparison_pending() {
                                 break (StopReason::ToolError, Some(error));
-                            };
-                            let mut note = format!("{label}未完成。{error}");
-                            if run
-                                .max_search_pages
-                                .is_some_and(|limit| pages_fetched >= limit)
-                            {
-                                note.push_str(&format!(
-                                    " 已达到本次检索页数上限，{} 补充检索尚未执行。",
-                                    comparison.label()
-                                ));
-                            } else if let Err(other) = comparison
-                                .collect(
-                                    call,
-                                    agent,
-                                    model,
-                                    run,
-                                    search,
-                                    self,
-                                    maximum,
-                                    pubmed::PAGE_SIZE,
-                                )
-                                .await
-                            {
-                                note.push_str(&format!(" {other}"));
                             }
-                            break (StopReason::ToolError, Some(note));
+                            // Continue the comparison within the same page budget.
+                            // The failed request did not advance the primary cursor.
+                            let note = format!("{label}未完成。{error}");
+                            checkpoint.primary_first_page_error = Some(note.clone());
+                            self.note = Some(note);
+                            if let Call::PubmedSearch(pages, _) = call {
+                                checkpoint.primary.pubmed_cursor = Some(pages.cursor());
+                            }
+                            continue;
                         }
                     };
                     if page_index == 0
@@ -507,10 +520,11 @@ impl Retrieved {
                 }
                 added
             };
+            let primary_available = checkpoint.primary_available();
             let next_secondary = checkpoint
                 .comparison
                 .as_ref()
-                .filter(|c| !checkpoint.primary.available() && c.can_continue());
+                .filter(|c| !primary_available && c.can_continue());
             let progress = PageProgress {
                 requested,
                 pages_read,
@@ -521,7 +535,7 @@ impl Retrieved {
                     Some(c) => c.total(),
                     None => checkpoint.primary.last_total,
                 },
-                has_more: checkpoint.primary.available() || next_secondary.is_some(),
+                has_more: primary_available || next_secondary.is_some(),
                 next_is_buffered: !checkpoint.primary.pending.is_empty()
                     || next_secondary.is_some_and(|c| c.buffered()),
                 next_uses_comparison: next_secondary.is_some(),
@@ -549,7 +563,7 @@ impl Retrieved {
                 }
             }
         };
-        run.stop_reason = reason;
+        run.stop_reason = checkpoint.stop_reason(reason);
         let note = if self.evidence.len() < requested.min_sources {
             let target = if requested == Coverage::survey() {
                 "本次主题调研的默认初筛目标为"
@@ -878,7 +892,7 @@ mod tests {
                 last_total: Some(4),
                 pubmed_cursor: None,
             },
-            comparison: None,
+            ..SearchProgress::default()
         };
         let mut search = LiteratureSearch::default();
         let mut evidence = Vec::new();
@@ -910,7 +924,7 @@ mod tests {
                 pending: [1, 2, 1, 2].map(paper).into(),
                 ..IndexCursor::default()
             },
-            comparison: None,
+            ..SearchProgress::default()
         };
         checkpoint
             .primary

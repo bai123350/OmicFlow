@@ -1,4 +1,5 @@
 use super::*;
+use kagent_core::agent::research_loop::ResearchToolStatus;
 
 const TWELVE: &str = "请从 PubMed 和 Crossref 检索 liver cancer 文献，要 12 篇";
 const REVERSE_ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"secondary_index":"pubmed"}"#;
@@ -18,6 +19,11 @@ fn twelve_crossref(source: &str, args: &Value) -> Value {
         json!({"id":doi,"title":format!("Crossref paper {n}"),"url":format!("https://doi.org/{doi}"),"detail":null})
     }).collect();
     json!({"records":records,"total":12,"has_more":page < 2})
+}
+
+fn fail_first_pubmed_page(review: &Review) -> thread::JoinHandle<()> {
+    let listener = review.connector.try_clone().unwrap();
+    thread::spawn(move || serve_pages(listener, vec![(0, 5, true)], None, 0))
 }
 
 fn assert_crossref_receipt(turn: &ChatTurn, count: usize) {
@@ -118,6 +124,96 @@ async fn an_empty_primary_resumes_crossref_page_two_after_the_per_turn_budget() 
                 assert!(!resumed.research_tool.as_ref().unwrap().can_continue);
                 assert_logged_pages(&resumed, &[6, 11]);
                 assert_eq!(requests.last().unwrap()["context"]["source_count"], 12);
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_primary_keeps_the_secondary_cursor_and_evidence_after_reopen() {
+    let review = configured(2).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let primary = fail_first_pubmed_page(&review);
+                let model = comparison_model(&review);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                let run = first.agent_run.unwrap();
+                assert_eq!(run.stop_reason, StopReason::SearchPageLimit);
+                assert_eq!(run.tool_calls, 2);
+                assert_eq!(
+                    first.research_tool.as_ref().unwrap().status,
+                    ResearchToolStatus::Failed
+                );
+                assert!(first.answer.contains("PubMed MCP · 查题录未完成"));
+                assert!(first.research_tool.as_ref().unwrap().can_continue);
+                assert_crossref_receipt(&first, 5);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+
+                ChatStore::new(review.directory.path().into())
+                    .write_research_setting(
+                        "agent",
+                        AgentSettings {
+                            max_search_pages: Some(1),
+                            ..AgentSettings::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                for (request, total, stop_reason) in [
+                    (NEXT_TURN, 10, StopReason::SearchPageLimit),
+                    (LAST, 12, StopReason::ToolError),
+                ] {
+                    let model = comparison_model(&review);
+                    let resumed = review.send("继续", request, None).await.unwrap();
+                    let requests = model.join().unwrap();
+                    let run = resumed.agent_run.unwrap();
+                    assert_eq!(run.tool_calls, 1);
+                    assert_eq!(run.stop_reason, stop_reason);
+                    assert_crossref_receipt(&resumed, total);
+                    assert!(resumed.answer.contains("PubMed MCP · 查题录未完成"));
+                    assert_eq!(
+                        resumed.research_tool.as_ref().unwrap().can_continue,
+                        total < 12
+                    );
+                    assert_eq!(requests.last().unwrap()["context"]["source_count"], total);
+                    assert_no_calls(&review.connector);
+                }
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1, 2]));
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_primary_can_defer_the_secondary_until_the_next_page_budget() {
+    let review = configured(1).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let primary = fail_first_pubmed_page(&review);
+                let model = review.model(vec![ROUTE]);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                assert!(first.source_urls.is_empty());
+                assert!(first.answer.contains("补充检索尚未执行"));
+                assert_eq!(first.agent_run.unwrap().tool_calls, 1);
+                assert!(first.research_tool.as_ref().unwrap().can_continue);
+                PAGES.with(|p| assert!(p.borrow().is_empty()));
+
+                let model = comparison_model(&review);
+                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                model.join().unwrap();
+                assert_crossref_receipt(&resumed, 5);
+                assert_eq!(resumed.agent_run.unwrap().tool_calls, 1);
+                assert!(resumed.research_tool.as_ref().unwrap().can_continue);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
                 assert_no_calls(&review.connector);
             }),
         )

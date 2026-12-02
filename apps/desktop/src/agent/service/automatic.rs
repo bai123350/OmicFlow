@@ -939,7 +939,7 @@ pub(super) async fn execute(
     state.outstanding =
         (state.collected.evidence.len() < requested.min_sources).then_some(requested);
     let checkpoint = origin
-        .filter(|_| state.progress.primary.next_page > 0)
+        .filter(|_| state.progress.has_started())
         .map(|origin| {
             if state.progress.can_continue() {
                 if let Some(tool) = state.collected.research_tool.as_mut() {
@@ -948,7 +948,18 @@ pub(super) async fn execute(
                 }
                 json!({"status":"ready", "origin":origin, "state":state})
             } else {
-                json!({"status":"exhausted","source":call.as_ref().map(Call::label)})
+                let source = if state.progress.primary_first_page_error.is_none() {
+                    call.as_ref().map(Call::label)
+                } else if state.collected.evidence.is_empty() {
+                    return json!({"status":"unavailable"});
+                } else {
+                    state
+                        .progress
+                        .comparison
+                        .as_ref()
+                        .map(comparison::IndexComparison::label)
+                };
+                json!({"status":"exhausted","source":source})
             }
         });
     if let Some(tool) = state.collected.research_tool.as_mut() {
