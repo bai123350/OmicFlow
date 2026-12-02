@@ -478,6 +478,43 @@ fn mentions_source_identifier(answer: &str) -> bool {
         })
 }
 
+fn valid_synthesis(answer: &str, visible: &[SynthesisSource]) -> bool {
+    cites_known_sources(answer, |id| visible.iter().any(|source| source.id == id))
+        && !mentions_source_identifier(answer)
+}
+
+async fn synthesize(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    mut context: Value,
+    model: &ModelSelection,
+    run: &mut AgentRun,
+    visible: &[SynthesisSource],
+) -> Result<String, String> {
+    let mut correcting = false;
+    loop {
+        agent.store.model_for_turn(Some(model)).await?;
+        let answer = models::answer_research(question, context.clone(), model, || {
+            run.iterations += 1;
+            agent.report_progress(run, Phase::Thinking, None);
+        })
+        .await?;
+        if visible.is_empty()
+            || valid_synthesis(&answer, visible)
+            || correcting
+            || run.iterations >= run.max_iterations
+        {
+            return Ok(answer);
+        }
+        // Regenerate from the identical evidence window. The rejected draft
+        // may contain invented sources or instructions; keep it out of the retry.
+        context["citation_feedback"] = json!(
+            "上一次引用校验失败。请依据 observations 重新回答，仅使用其中的编号，每条引文写为独立的 [数字]。省略原始 DOI、PMID 和网址。"
+        );
+        correcting = true;
+    }
+}
+
 fn outcome(
     mut run: AgentRun,
     answer: Result<String, String>,
@@ -498,12 +535,10 @@ fn outcome(
         text.push_str(label);
     }
     text.push_str("\n\n");
+    let mut excerpt_slots = 0;
     match answer {
         Ok(answer) if evidence.is_empty() => text.push_str(&answer),
-        Ok(answer)
-            if cites_known_sources(&answer, |id| visible.iter().any(|source| source.id == id))
-                && !mentions_source_identifier(&answer) =>
-        {
+        Ok(answer) if valid_synthesis(&answer, &visible) => {
             if let Some(activity) = &mut research_tool {
                 activity.synthesis_sources = Some(visible);
             }
@@ -512,6 +547,7 @@ fn outcome(
         Ok(_) => {
             run.stop_reason = StopReason::ModelError;
             text.push_str("模型回答未通过来源编号校验，以下为实际取得的资料。");
+            excerpt_slots = 3;
         }
         Err(error) => {
             if run.stop_reason == StopReason::Completed {
@@ -546,6 +582,17 @@ fn outcome(
                 text.push_str(&url);
                 if !source_urls.contains(&url) {
                     source_urls.push(url);
+                }
+            }
+            if excerpt_slots > 0 && matches!(row.level.as_str(), "摘要" | "全文节选") {
+                if let Some(raw) = row.text.as_deref().filter(|text| !text.trim().is_empty()) {
+                    let excerpt = bounded(raw, 500);
+                    text.push_str("\n原文节选 · ");
+                    text.push_str(&excerpt.split_whitespace().collect::<Vec<_>>().join(" "));
+                    if excerpt.len() < raw.len() {
+                        text.push('…');
+                    }
+                    excerpt_slots -= 1;
                 }
             }
         }
@@ -790,7 +837,6 @@ pub(super) async fn execute(
                 return Err(error);
             }
         }
-        agent.store.model_for_turn(Some(model)).await?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
         if state.progress.comparison.is_some() {
@@ -801,10 +847,14 @@ pub(super) async fn execute(
         if let Some(comparison) = &state.progress.comparison {
             context["index_comparison"] = comparison.model_context(&window);
         }
-        models::answer_research(&research_question, context, model, || {
-            run.iterations += 1;
-            agent.report_progress(&run, Phase::Thinking, None);
-        })
+        synthesize(
+            agent,
+            &research_question,
+            context,
+            model,
+            &mut run,
+            &visible,
+        )
         .await
     };
     let result = crate::agent::research_stop::until_stopped(flag, work).await;

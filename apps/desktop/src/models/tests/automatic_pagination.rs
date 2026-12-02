@@ -443,11 +443,31 @@ async fn single_last_result_can_be_read_and_page_cap_does_not_block_abstracts() 
 }
 
 #[tokio::test]
-async fn rejected_synthesis_does_not_label_retrieved_sources_as_used() {
+async fn citation_repair_uses_the_same_evidence_and_omits_the_rejected_draft() {
+    let invalid = r#"{"answer":"Unverified draft [999]."}"#;
+    let corrected = r#"{"answer":"本批题录列出了这两篇论文 [1] [2]。"}"#;
+    let (turn, contexts) = run(
+        "请查两篇肝癌论文",
+        vec![SELECT, invalid, corrected],
+        vec![(0, 2, false)],
+        None,
+    )
+    .await;
+    assert_eq!(contexts[2]["observations"], contexts[1]["observations"]);
+    assert!(contexts[2]["citation_feedback"].is_string());
+    assert!(!contexts[2].to_string().contains("Unverified draft"));
+    assert!(!turn.answer.contains("Unverified draft"));
+    assert!(turn.answer.contains("本批题录列出了这两篇论文 [1] [2]"));
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert_synthesis_sources(&turn, &contexts);
+}
+
+#[tokio::test]
+async fn citation_repair_failure_does_not_label_retrieved_sources_as_used() {
     let invalid = r#"{"answer":"推断依据见 [999]。"}"#;
     let (turn, contexts) = run(
         "请查两篇肝癌论文",
-        vec![SELECT, invalid],
+        vec![SELECT, invalid, invalid],
         vec![(0, 2, false)],
         None,
     )
@@ -455,7 +475,24 @@ async fn rejected_synthesis_does_not_label_retrieved_sources_as_used() {
     assert!(!contexts[1]["observations"].as_array().unwrap().is_empty());
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ModelError);
     assert!(turn.answer.contains("模型回答未通过来源编号校验"));
+    assert!(!turn.answer.contains("[999]"));
+    assert!(turn.answer.contains("[1] Article 101"));
     assert!(turn.research_tool.unwrap().synthesis_sources.is_none());
+}
+
+#[tokio::test]
+async fn citation_repair_respects_the_remaining_iteration_budget() {
+    let mut answers = vec![SELECT];
+    answers.extend([r#"{"action":"read_next","count":5}"#; 8]);
+    answers.push(r#"{"answer":"未验证的结论 [999]。"}"#);
+    let pages = (0..9).map(|page| (page * 5, 5, false)).collect();
+    let (turn, contexts) = run("请查45篇肝癌论文", answers, pages, None).await;
+    let run = turn.agent_run.unwrap();
+    assert_eq!(run.iterations, run.max_iterations);
+    assert_eq!(run.stop_reason, StopReason::ModelError);
+    assert!(contexts.last().unwrap()["citation_feedback"].is_null());
+    assert!(!turn.answer.contains("[999]"));
+    assert!(turn.answer.contains("[45] Article 145"));
 }
 
 #[tokio::test]
