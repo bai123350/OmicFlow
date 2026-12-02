@@ -154,7 +154,17 @@ async fn a_failed_primary_keeps_the_secondary_cursor_and_evidence_after_reopen()
                 assert_crossref_receipt(&first, 5);
                 PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
 
-                ChatStore::new(review.directory.path().into())
+                let store = ChatStore::new(review.directory.path().into());
+                let (revision, mut chat) = store.load().await.unwrap();
+                let mut original_receipt = chat.literature_cursor(None).unwrap().clone();
+                let progress = original_receipt["state"]["progress"]
+                    .as_object_mut()
+                    .unwrap();
+                let error = progress.remove("primary_page_error").unwrap();
+                progress.insert("primary_first_page_error".into(), error);
+                chat.remember_literature_cursor(None, FIRST, original_receipt);
+                store.save(revision, chat).await.unwrap();
+                store
                     .write_research_setting(
                         "agent",
                         AgentSettings {
@@ -214,6 +224,154 @@ async fn a_failed_primary_can_defer_the_secondary_until_the_next_page_budget() {
                 assert_eq!(resumed.agent_run.unwrap().tool_calls, 1);
                 assert!(resumed.research_tool.as_ref().unwrap().can_continue);
                 PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_mid_run_primary_failure_reads_the_next_secondary_page_without_losing_sources() {
+    let review = configured(4).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let listener = review.connector.try_clone().unwrap();
+                let primary = thread::spawn(move || {
+                    serve_pages(listener, vec![(0, 5, false), (5, 2, true)], None, 10)
+                });
+                let model = comparison_model(&review);
+                let turn = review.send(TWELVE, FIRST, None).await.unwrap();
+                primary.join().unwrap();
+                let requests = model.join().unwrap();
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1]));
+                assert_eq!(turn.source_urls.len(), 12);
+                assert_eq!(turn.agent_run.unwrap().tool_calls, 4);
+                assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+                assert_eq!(
+                    turn.research_tool.as_ref().unwrap().status,
+                    ResearchToolStatus::Failed
+                );
+                assert!(turn.answer.contains("第 2 批未完成"));
+                assert!(turn.answer.contains("[5] Article 105 ·"));
+                assert!(turn.answer.contains("[6] Crossref paper 1 ·"));
+                assert!(turn.answer.contains("[12] Crossref paper 7 ·"));
+                assert_eq!(providers(&turn, 5), ["pubmed"]);
+                assert_eq!(providers(&turn, 12), ["crossref"]);
+                assert_eq!(requests.last().unwrap()["context"]["source_count"], 12);
+                assert!(turn.research_tool.as_ref().unwrap().can_continue);
+                let (_, chat) = ChatStore::new(review.directory.path().into())
+                    .load()
+                    .await
+                    .unwrap();
+                let progress = &chat.literature_cursor(None).unwrap()["state"]["progress"];
+                assert_eq!(progress["next_page"], 1);
+                assert_eq!(progress["pubmed_cursor"]["offset"], 5);
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_resumed_primary_outage_defers_failover_then_retries_the_committed_offset() {
+    let review = configured(2).await;
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let primary = pubmed(&review, 0, 5, 5, 10);
+                let model = comparison_model(&review);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                assert_eq!(first.source_urls.len(), 11); // first PubMed paper also has a DOI
+                assert!(first.research_tool.as_ref().unwrap().can_continue);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+
+                let store = ChatStore::new(review.directory.path().into());
+                store
+                    .write_research_setting(
+                        "agent",
+                        AgentSettings {
+                            max_search_pages: Some(1),
+                            ..AgentSettings::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let listener = review.connector.try_clone().unwrap();
+                let primary = thread::spawn(move || {
+                    serve_pages(listener, vec![(5, 2, true)], None, 10);
+                });
+                let model = comparison_model(&review);
+                let deferred = review.send("继续", NEXT_TURN, None).await.unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                assert_eq!(deferred.source_urls, first.source_urls);
+                assert_eq!(deferred.agent_run.unwrap().tool_calls, 1);
+                assert_eq!(
+                    deferred.agent_run.unwrap().stop_reason,
+                    StopReason::SearchPageLimit
+                );
+                assert!(deferred.answer.contains("第 2 批未完成"));
+                assert!(deferred.research_tool.as_ref().unwrap().can_continue);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0]));
+
+                ExtensionPreferences::set(&store, "pubmed", false)
+                    .await
+                    .unwrap();
+                let model = comparison_model(&review);
+                let secondary = review.send("继续", LAST, None).await.unwrap();
+                model.join().unwrap();
+                assert_eq!(secondary.agent_run.unwrap().tool_calls, 1);
+                assert!(secondary.answer.contains("[12] Crossref paper 7 ·"));
+                assert_eq!(providers(&secondary, 5), ["pubmed"]);
+                assert!(secondary.research_tool.as_ref().unwrap().can_continue);
+                assert_no_calls(&review.connector);
+
+                let model = comparison_model(&review);
+                let exhausted = review
+                    .send("再查5篇", "00000000-0000-4000-8000-000000000204", None)
+                    .await
+                    .unwrap();
+                model.join().unwrap();
+                assert_eq!(exhausted.agent_run.unwrap().tool_calls, 1);
+                assert_eq!(
+                    exhausted.agent_run.unwrap().stop_reason,
+                    StopReason::ToolError
+                );
+                assert!(exhausted.answer.contains("[17] Crossref paper 12 ·"));
+                assert!(exhausted.research_tool.as_ref().unwrap().can_continue);
+                assert_no_calls(&review.connector);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1, 2]));
+
+                ExtensionPreferences::set(&store, "pubmed", true)
+                    .await
+                    .unwrap();
+                let primary = pubmed(&review, 5, 5, 5, 10);
+                let model = comparison_model(&review);
+                let recovered = review
+                    .send("下一页", "00000000-0000-4000-8000-000000000205", None)
+                    .await
+                    .unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                assert_eq!(recovered.agent_run.unwrap().tool_calls, 1);
+                assert_eq!(
+                    recovered.agent_run.unwrap().stop_reason,
+                    StopReason::Completed
+                );
+                assert_eq!(
+                    recovered.research_tool.as_ref().unwrap().status,
+                    ResearchToolStatus::Succeeded
+                );
+                assert!(recovered.answer.contains("[17] Crossref paper 12 ·"));
+                assert!(recovered.answer.contains("[18] PubMed article 106 ·"));
+                assert_eq!(providers(&recovered, 18), ["pubmed"]);
+                assert!(!recovered.research_tool.unwrap().can_continue);
+                PAGES.with(|p| assert_eq!(*p.borrow(), [0, 1, 2]));
                 assert_no_calls(&review.connector);
             }),
         )

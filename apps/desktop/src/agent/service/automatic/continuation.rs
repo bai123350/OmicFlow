@@ -113,14 +113,13 @@ impl Origin {
         validate_query(&self.query, &self.question)?;
         let count = state.collected.evidence.len();
         let primary = &state.progress.primary;
-        let first_page_failed = state.progress.primary_first_page_error.is_some();
+        let primary_failed = state.progress.primary_page_error.is_some();
+        let first_page_failed = primary_failed && primary.next_page == 0;
+        let using_secondary = primary_failed && state.progress.secondary_available();
         if !state.progress.can_continue()
             || !state.search.valid_for(count)
-            || (first_page_failed
-                && (primary.next_page != 0
-                    || !primary.has_more
-                    || primary.last_total.is_some()
-                    || !primary.pending.is_empty()))
+            || (primary_failed && (!primary.has_more || !primary.pending.is_empty()))
+            || (first_page_failed && primary.last_total.is_some())
             || state
                 .collected
                 .kept_sources
@@ -130,7 +129,7 @@ impl Origin {
             return Err("保存的文献续检位置无效，请重新发送原检索主题。".into());
         }
         if self.source == "pubmed" {
-            if !catalog.pubmed {
+            if !catalog.pubmed && !using_secondary {
                 return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
             }
             let cursor = primary
@@ -148,16 +147,25 @@ impl Origin {
                         }
                 })
                 .ok_or("保存的 PubMed 检索位置与原主题不符。")?;
-            return Ok(Call::PubmedSearch(
-                pubmed::SearchPages::resume(cursor)?,
-                pubmed::PAGE_SIZE,
-            ));
+            let mut pages = pubmed::SearchPages::resume(cursor)?;
+            if !catalog.pubmed {
+                pages.bibliography_only();
+            }
+            return Ok(Call::PubmedSearch(pages, pubmed::PAGE_SIZE));
         }
         let source = catalog
             .sources
             .iter()
             .copied()
-            .find(|s| s.id == self.source && sources::supports_paging(s))
+            .find(|s| s.id == self.source)
+            .or_else(|| {
+                if using_secondary {
+                    sources::find(&self.source)
+                } else {
+                    None
+                }
+            })
+            .filter(|s| sources::supports_paging(s))
             .ok_or("原文献 MCP 已关闭或不再支持翻页。")?;
         Ok(Call::Source(source, &self.query))
     }

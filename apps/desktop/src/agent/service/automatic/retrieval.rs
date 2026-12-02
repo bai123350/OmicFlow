@@ -64,8 +64,12 @@ pub(super) struct SearchProgress {
     pub primary: IndexCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<comparison::IndexComparison>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_first_page_error: Option<String>,
+    #[serde(
+        default,
+        alias = "primary_first_page_error",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub primary_page_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,19 +95,24 @@ impl Default for IndexCursor {
 
 impl SearchProgress {
     pub(super) fn has_started(&self) -> bool {
-        self.primary.next_page > 0 || self.primary_first_page_error.is_some()
+        self.primary.next_page > 0 || self.primary_page_error.is_some()
     }
 
     pub(super) fn can_continue(&self) -> bool {
-        self.has_started() && (self.primary_available() || self.secondary_available())
+        self.has_started()
+            && (self.primary_available(self.primary.next_page > 0) || self.secondary_available())
     }
 
-    fn primary_available(&self) -> bool {
-        self.primary_first_page_error.is_none() && self.primary.available()
+    fn primary_available(&self, retry_failed_primary: bool) -> bool {
+        (self.primary_page_error.is_none() || retry_failed_primary) && self.primary.available()
     }
 
     fn stop_reason(&self, reason: StopReason) -> StopReason {
-        if reason == StopReason::Completed && self.primary_first_page_error.is_some() {
+        if matches!(
+            reason,
+            StopReason::Completed | StopReason::EvidenceExhausted
+        ) && self.primary_page_error.is_some()
+        {
             StopReason::ToolError
         } else {
             reason
@@ -214,14 +223,23 @@ impl Retrieved {
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
     ) -> Result<(), String> {
-        let initial_status = if let Some(error) = &checkpoint.primary_first_page_error {
+        // Once the secondary is exhausted, a later turn can retry a committed
+        // primary offset without spending the same turn's failover budget on it.
+        let retry_failed_primary = checkpoint.primary_page_error.is_some()
+            && checkpoint.primary.next_page > 0
+            && !checkpoint.secondary_available();
+        let mut status = if let Some(error) = checkpoint
+            .primary_page_error
+            .as_ref()
+            .filter(|_| !retry_failed_primary)
+        {
             self.note = Some(error.clone());
             ResearchToolStatus::Failed
         } else {
             ResearchToolStatus::Succeeded
         };
         if let Some(activity) = &mut self.research_tool {
-            activity.status = initial_status;
+            activity.status = status;
             activity.synthesis_sources = None;
             activity.can_continue = false;
             activity.continuation_project = None;
@@ -264,7 +282,6 @@ impl Retrieved {
                 can_continue: false,
                 continuation_project: None,
             });
-        let mut status = initial_status;
         let mut pages_read: u32 = 0;
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
@@ -280,7 +297,7 @@ impl Retrieved {
         };
         let mut retried_zero_results = false;
         let (reason, note) = loop {
-            let primary_available = checkpoint.primary_available();
+            let primary_available = checkpoint.primary_available(retry_failed_primary);
             let started = checkpoint.has_started();
             let pending = checkpoint
                 .comparison
@@ -319,10 +336,7 @@ impl Retrieved {
                 let added = match result {
                     Ok(added) => added,
                     Err(message) => {
-                        if comparison.pending()
-                            || comparison.can_continue()
-                            || (self.evidence.is_empty() && !primary_available)
-                        {
+                        if comparison.pending() || comparison.can_continue() || !primary_available {
                             status = ResearchToolStatus::Failed;
                             break (StopReason::ToolError, Some(message));
                         }
@@ -347,7 +361,7 @@ impl Retrieved {
                     consecutive_empty_pages = 0;
                 }
                 if self.evidence.is_empty() && !primary_available && !comparison.can_continue() {
-                    if checkpoint.primary_first_page_error.is_some() {
+                    if checkpoint.primary_page_error.is_some() {
                         break (
                             StopReason::ToolError,
                             Some(format!("{} 未返回匹配题录。", comparison.label())),
@@ -404,13 +418,13 @@ impl Retrieved {
                         Err(error) => {
                             op.finish(Err(&error));
                             status = ResearchToolStatus::Failed;
-                            if page_index > 0 || !checkpoint.comparison_pending() {
+                            if !checkpoint.secondary_available() {
                                 break (StopReason::ToolError, Some(error));
                             }
                             // Continue the comparison within the same page budget.
                             // The failed request did not advance the primary cursor.
-                            let note = format!("{label}未完成。{error}");
-                            checkpoint.primary_first_page_error = Some(note.clone());
+                            let note = format!("{command}未完成。{error}");
+                            checkpoint.primary_page_error = Some(note.clone());
                             self.note = Some(note);
                             if let Call::PubmedSearch(pages, _) = call {
                                 checkpoint.primary.pubmed_cursor = Some(pages.cursor());
@@ -435,6 +449,7 @@ impl Retrieved {
                             }
                         }
                     }
+                    checkpoint.primary_page_error = None;
                     checkpoint.primary.accept(page, call);
                 }
                 pages_read = pages_read.saturating_add(1);
@@ -520,7 +535,7 @@ impl Retrieved {
                 }
                 added
             };
-            let primary_available = checkpoint.primary_available();
+            let primary_available = checkpoint.primary_available(retry_failed_primary);
             let next_secondary = checkpoint
                 .comparison
                 .as_ref()

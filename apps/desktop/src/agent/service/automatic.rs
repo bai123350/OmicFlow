@@ -958,7 +958,7 @@ pub(super) async fn execute(
                 }
                 json!({"status":"ready", "origin":origin, "state":state})
             } else {
-                let source = if state.progress.primary_first_page_error.is_none() {
+                let source = if state.progress.primary_page_error.is_none() {
                     call.as_ref().map(Call::label)
                 } else if state.collected.evidence.is_empty() {
                     return json!({"status":"unavailable"});
