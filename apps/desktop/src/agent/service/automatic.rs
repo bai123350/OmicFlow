@@ -294,6 +294,7 @@ impl Call<'_> {
                     rows.into_iter()
                         .map(|row| Evidence {
                             providers: vec!["wisp-study".into()],
+                            bibliography: Default::default(),
                             identity_urls: Vec::new(),
                             pmid: None,
                             locator: match row.page {
@@ -331,6 +332,7 @@ impl Call<'_> {
                                 .into_iter()
                                 .map(|row| Evidence {
                                     providers: vec![source.id.into()],
+                                    bibliography: Default::default(),
                                     identity_urls: row.identity_urls,
                                     pmid: None,
                                     locator: format!("{} · {}", source.title, row.id),
@@ -349,6 +351,11 @@ impl Call<'_> {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Evidence {
+    #[serde(
+        default,
+        skip_serializing_if = "pubmed::BibliographicMetadata::is_empty"
+    )]
+    bibliography: pubmed::BibliographicMetadata,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     identity_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -378,6 +385,7 @@ impl Evidence {
             text.push('\n');
             text.push_str(url);
         }
+        self.append_bibliography(&mut text);
         if let Some(detail) = &self.text {
             let excerpt = bounded(detail, 500);
             text.push('\n');
@@ -388,11 +396,19 @@ impl Evidence {
         }
         text
     }
+
+    fn append_bibliography(&self, text: &mut String) {
+        if !self.bibliography.is_empty() {
+            text.push('\n');
+            text.push_str(&self.bibliography.display());
+        }
+    }
 }
 
 impl From<pubmed::Evidence> for Evidence {
     fn from(row: pubmed::Evidence) -> Self {
         Self {
+            bibliography: row.bibliography,
             providers: vec!["pubmed".into()],
             identity_urls: Vec::new(),
             locator: format!("PMID {}", row.id),
@@ -463,6 +479,9 @@ fn observations(
             .map(|text| bounded(text, MAX_SOURCE_TEXT));
         let mut observation =
             json!({"id":id,"title":bounded(&row.title, 500),"level":row.level,"text":excerpt});
+        if !row.bibliography.is_empty() {
+            observation["bibliography"] = json!(row.bibliography);
+        }
         if !row.providers.is_empty() {
             observation["providers"] = json!(row.providers);
         }
@@ -670,8 +689,8 @@ fn outcome(
                 row.level,
                 row.locator
             ));
-            for (url_index, url) in row.urls.into_iter().enumerate() {
-                if let Some(pmid) = pubmed::id_from_url(&url) {
+            for (url_index, url) in row.urls.iter().enumerate() {
+                if let Some(pmid) = pubmed::id_from_url(url) {
                     let label = format!("PMID {pmid}");
                     if url_index != 0 || row.locator != label {
                         text.push('\n');
@@ -683,11 +702,12 @@ fn outcome(
                 } else {
                     text.push_str("\n来源链接：");
                 }
-                text.push_str(&url);
-                if !source_urls.contains(&url) {
-                    source_urls.push(url);
+                text.push_str(url);
+                if !source_urls.contains(url) {
+                    source_urls.push(url.clone());
                 }
             }
+            row.append_bibliography(&mut text);
             if excerpt_slots > 0 && matches!(row.level.as_str(), "摘要" | "全文节选") {
                 if let Some(raw) = row.text.as_deref().filter(|text| !text.trim().is_empty()) {
                     let excerpt = bounded(raw, 500);
@@ -1247,6 +1267,7 @@ mod tests {
     #[test]
     fn synthesis_only_links_observed_sources_and_preserves_them_on_bad_citations() {
         let row = || Evidence {
+            bibliography: Default::default(),
             identity_urls: Vec::new(),
             providers: vec!["pubmed".into()],
             pmid: Some("33241247".into()),

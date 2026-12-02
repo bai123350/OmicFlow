@@ -455,6 +455,7 @@ mod tests {
 
     fn paper(providers: &[&str], abstract_read: bool) -> Evidence {
         Evidence {
+            bibliography: Default::default(),
             providers: providers.iter().map(|name| (*name).into()).collect(),
             identity_urls: Vec::new(),
             pmid: None,

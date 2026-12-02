@@ -40,10 +40,9 @@ fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchTo
 #[tokio::test]
 async fn ordinal_reads_after_reopen_use_persisted_pmids_and_preserve_the_next_search_page() {
     let review = Review::first_page(10).await;
-    let fourth = review.metadata(
-        "104",
-        article("104", "Fetched abstract of the fourth paper."),
-    );
+    let mut fourth_record = article("104", "Fetched abstract of the fourth paper.");
+    fourth_record["journal"] = json!({"title":"Fourth paper journal"});
+    let fourth = review.metadata("104", fourth_record);
     let typed = review.send(FOURTH, NEXT_TURN, None).await.unwrap();
     fourth.join().unwrap();
     assert_read(&typed, 4, "104", ResearchToolStatus::Succeeded);
@@ -51,6 +50,7 @@ async fn ordinal_reads_after_reopen_use_persisted_pmids_and_preserve_the_next_se
         .answer
         .contains("Fetched abstract of the fourth paper."));
     assert!(typed.answer.contains("来源 [4]"));
+    assert!(typed.answer.contains("Fourth paper journal"));
     assert_no_calls(&review.provider);
 
     // The latest turn is now an abstract. Its bibliography still resolves [2] after a restart.
@@ -83,6 +83,11 @@ async fn ordinal_reads_after_reopen_use_persisted_pmids_and_preserve_the_next_se
         let source = observations.iter().find(|row| row["id"] == id).unwrap();
         assert_eq!(source["level"], "摘要");
         assert_eq!(source["text"], expected);
+        if id == 4 {
+            assert_eq!(source["bibliography"]["journal"], "Fourth paper journal");
+        } else {
+            assert!(source.get("bibliography").is_none());
+        }
     }
     assert_eq!(next.source_urls.len(), 10);
     assert!(next.answer.contains("[10] Article 110"));

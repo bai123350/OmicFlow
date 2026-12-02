@@ -83,9 +83,17 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["title"]
-            .as_str()
-            .is_some_and(|title| !title.is_empty() && title != "PubMed 未提供题名")));
+        .any(|row| {
+            let fields = &row["bibliography"];
+            row["title"]
+                .as_str()
+                .is_some_and(|title| !title.is_empty() && title != "PubMed 未提供题名")
+                && fields["authors"]
+                    .as_array()
+                    .is_some_and(|names| !names.is_empty())
+                && fields["journal"].is_string()
+                && fields["publication_date"].is_string()
+        }));
 
     let next = first_pmids.len() + 1;
     let model = review.model(vec![

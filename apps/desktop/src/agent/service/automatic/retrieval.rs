@@ -885,9 +885,9 @@ impl Retrieved {
             source_ids.len() - batch.fetched,
             batch.fetched
         ));
-        for (id, text) in source_ids.iter().zip(batch.texts) {
-            let text = match text {
-                Ok(text) => text,
+        for (id, record) in source_ids.iter().zip(batch.records) {
+            let record = match record {
+                Ok(record) => record,
                 Err(error) => {
                     op.append(&error);
                     self.append_note(&error);
@@ -896,13 +896,14 @@ impl Retrieved {
             };
             let row = &mut self.evidence[id - 1];
             row.record_provider("pubmed");
-            row.level = if text.is_some() {
+            row.bibliography.fill_missing(&record.bibliography);
+            row.level = if record.text.is_some() {
                 "摘要"
             } else {
                 "题录（未收录摘要）"
             }
             .into();
-            row.text = text;
+            row.text = record.text;
             search.abstracts_attempted.insert(*id);
             op.append(&row.console_output(*id));
         }
@@ -917,6 +918,7 @@ mod tests {
 
     fn paper(id: usize) -> Evidence {
         Evidence {
+            bibliography: Default::default(),
             identity_urls: Vec::new(),
             providers: vec!["crossref".into()],
             pmid: None,

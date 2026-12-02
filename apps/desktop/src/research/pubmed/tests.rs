@@ -159,7 +159,10 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
                         request["params"],
                         json!({"name":"get_article_metadata","arguments":{"pmids":["21"]}})
                     );
-                    json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"21"},"abstract":"Freshly fetched after reopening"}]}})
+                    json!({"structuredContent":{"articles":[
+                        {"identifiers":{"pmid":"23"},"journal":{"title":"Unrequested journal"}},
+                        {"identifiers":{"pmid":"21"},"abstract":"Freshly fetched after reopening","journal":{"title":"Updated journal"}}
+                    ]}})
                 }
                 _ => {
                     assert_eq!(request["params"]["arguments"], json!({"pmids":["23"]}));
@@ -278,10 +281,17 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
         .await
         .unwrap();
     assert_eq!(abstracts.fetched, 1);
+    let read = abstracts.records[0].as_ref().unwrap();
     assert_eq!(
-        abstracts.texts[0].as_ref().unwrap().as_deref(),
+        read.text.as_deref(),
         Some("Freshly fetched after reopening")
     );
+    let bibliography = read.bibliography.display();
+    assert!(bibliography.contains("Updated journal"));
+    assert!(!bibliography.contains("Unrequested journal"));
+    let cached = finished.read_abstracts(&["21"]).await.unwrap();
+    assert_eq!(cached.fetched, 0);
+    assert_eq!(cached.records[0].as_ref().unwrap().text, read.text);
     server.join().unwrap();
 }
 
@@ -550,6 +560,11 @@ async fn live_pubmed_search_and_abstract() {
     let full = abstract_by_pmid(id).await.unwrap().display_abstract(None);
     assert!(full.contains(&format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
     assert!(full.len() > 500 && !full.contains("未收录"));
+    for citation in [&results, &full] {
+        assert!(citation.contains("Shuhui Zhu"));
+        assert!(citation.to_lowercase().contains("faraday discussions"));
+        assert!(citation.contains("2021 Mar 01"));
+    }
 }
 
 #[tokio::test]

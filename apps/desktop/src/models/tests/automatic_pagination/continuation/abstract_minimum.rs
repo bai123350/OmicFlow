@@ -13,7 +13,8 @@ fn two_pubmed_papers(review: &Review, supplement: Option<Value>) -> thread::Join
                 (
                     &["102"][..],
                     json!({"structuredContent":{"articles":[
-                        {"identifiers":{"pmid":"102"},"abstract":abstract_text}
+                        {"identifiers":{"pmid":"102"},"abstract":abstract_text,
+                         "journal":{"title":"Supplement journal"}}
                     ]}}),
                 )
             }),
@@ -46,6 +47,11 @@ async fn an_explicit_abstract_minimum_reads_a_second_verified_source() {
     assert_eq!(observations[1]["id"], 2);
     assert_eq!(observations[1]["level"], "摘要");
     assert_eq!(observations[1]["text"], SECOND_ABSTRACT);
+    assert_eq!(
+        observations[1]["bibliography"]["journal"],
+        "Supplement journal"
+    );
+    assert!(observations[0].get("bibliography").is_none());
     let run = turn.agent_run.unwrap();
     assert_eq!(
         (run.iterations, run.tool_calls, run.stop_reason),

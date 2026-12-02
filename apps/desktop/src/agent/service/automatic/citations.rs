@@ -170,6 +170,7 @@ impl LiteratureSearch {
         }
         let id = if let Some(existing) = existing {
             let stored = &mut evidence[existing - 1];
+            stored.bibliography.fill_missing(&row.bibliography);
             // A work first found via OpenAlex can later enter the PubMed
             // cursor's metadata cache and become eligible for abstract reading.
             if let Some(pmid) = row.pmid {
@@ -213,6 +214,7 @@ impl LiteratureSearch {
         let aliases = std::iter::once(work)
             .chain(pmid.map(|id| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
         let row = Evidence {
+            bibliography: Default::default(),
             identity_urls: record.identity_urls,
             providers: vec!["openalex".into()],
             pmid: None,
@@ -466,6 +468,7 @@ mod tests {
             let mut search = LiteratureSearch::default();
             let mut evidence = Vec::new();
             let keyword = Evidence {
+                bibliography: Default::default(),
                 identity_urls: Vec::new(),
                 providers: vec!["openalex".into()],
                 pmid: None,
@@ -522,6 +525,7 @@ mod tests {
     #[test]
     fn ambiguous_identifiers_do_not_move_aliases_or_publish_a_second_provider() {
         let record = |id: &str, doi: &str, provider: &str| Evidence {
+            bibliography: Default::default(),
             identity_urls: Vec::new(),
             pmid: Some(id.into()),
             locator: format!("{provider} · {id}"),
@@ -542,19 +546,18 @@ mod tests {
             Some(2)
         );
         for (id, doi) in [("101", "b"), ("101", "c"), ("103", "a")] {
-            assert_eq!(
-                search.add(&mut items, record(id, doi, "openalex"), [], 8),
-                None
-            );
+            let mut conflicting = record(id, doi, "openalex");
+            conflicting.bibliography.journal = Some("Conflicting journal".into());
+            assert_eq!(search.add(&mut items, conflicting, [], 8), None);
         }
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|r| r.providers == ["pubmed"]));
+        assert!(items.iter().all(|r| r.bibliography.is_empty()));
         assert_eq!(items[0].urls, ["https://doi.org/10.1234/a"]);
         assert_eq!(items[1].urls, ["https://doi.org/10.1234/b"]);
-        assert_eq!(
-            search.add(&mut items, record("101", "a", "openalex"), [], 8),
-            Some(1)
-        );
+        let mut verified = record("101", "a", "pubmed");
+        verified.bibliography.journal = Some("Verified journal".into());
+        assert_eq!(search.add(&mut items, verified, [], 8), Some(1));
         assert_eq!(
             search.add(&mut items, record("101", "a", "openalex"), [], 8),
             Some(1)
@@ -580,6 +583,8 @@ mod tests {
             window[0]["providers"],
             json!(["pubmed", "openalex", "crossref"])
         );
+        assert_eq!(window[0]["bibliography"]["journal"], "Verified journal");
+        assert!(window[1].get("bibliography").is_none());
     }
 
     #[test]
@@ -599,5 +604,6 @@ mod tests {
             &[],
         );
         assert!(observations[0].get("providers").is_none());
+        assert!(observations[0].get("bibliography").is_none());
     }
 }

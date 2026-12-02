@@ -1,5 +1,6 @@
 use super::*;
 mod abstract_minimum;
+mod bibliographic_metadata;
 mod crossref_quantity;
 mod findings_citations;
 mod fixed_page;

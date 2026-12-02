@@ -1,4 +1,5 @@
 //! Read-only PubMed search and abstract retrieval through Anthropic's public MCP connector.
+mod bibliography;
 mod cursor;
 mod query;
 #[cfg(test)]
@@ -6,6 +7,7 @@ mod tests;
 mod transport;
 
 use super::publication_years::PublicationYears;
+pub(crate) use bibliography::BibliographicMetadata;
 pub(crate) use cursor::SearchCursor;
 pub(crate) use query::{valid_search_terms, Query};
 use reqwest::Client;
@@ -30,6 +32,8 @@ pub(crate) struct Evidence {
     pub text: Option<String>,
     pub url: String,
     pub doi_url: Option<String>,
+    #[serde(skip_serializing_if = "BibliographicMetadata::is_empty")]
+    pub bibliography: BibliographicMetadata,
 }
 
 impl Evidence {
@@ -42,6 +46,9 @@ impl Evidence {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "PubMed 未提供题名".into()),
             text: None,
+            bibliography: article
+                .map(BibliographicMetadata::from_article)
+                .unwrap_or_default(),
             url: format!("https://pubmed.ncbi.nlm.nih.gov/{id}/"),
             doi_url: article
                 .and_then(|a| a["identifiers"]["doi"].as_str())
@@ -52,6 +59,10 @@ impl Evidence {
 
     fn display_citation(&self) -> String {
         let mut line = format!("{}\nPMID {} · {}", self.title, self.id, self.url);
+        if !self.bibliography.is_empty() {
+            line.push('\n');
+            line.push_str(&self.bibliography.display());
+        }
         if let Some(url) = &self.doi_url {
             line.push_str(&format!("\nDOI：{url}"));
         }
@@ -259,11 +270,14 @@ impl<'a> SearchPages<'a> {
             session.close().await;
             result?
         };
-        let texts = ids
+        let records = ids
             .iter()
             .map(|&id| {
                 if let Some(text) = cache.get(id) {
-                    return Ok(text.clone());
+                    return Ok(SelectedAbstract {
+                        text: text.clone(),
+                        bibliography: BibliographicMetadata::default(),
+                    });
                 }
                 let row = metadata
                     .iter()
@@ -272,17 +286,20 @@ impl<'a> SearchPages<'a> {
                 let text = abstract_text(row, MAX_EVIDENCE_ABSTRACT)
                     .map_err(|error| format!("PMID {id} · {error}"))?;
                 cache.insert(id.into(), text.clone());
-                Ok(text)
+                Ok(SelectedAbstract {
+                    text,
+                    bibliography: BibliographicMetadata::from_article(row),
+                })
             })
             .collect::<Vec<_>>();
-        if texts.iter().all(Result::is_err) {
-            let errors = texts
+        if records.iter().all(Result::is_err) {
+            let errors = records
                 .into_iter()
                 .filter_map(Result::err)
                 .collect::<Vec<_>>();
             return Err(errors.join("\n"));
         }
-        Ok(AbstractBatch { texts, fetched })
+        Ok(AbstractBatch { records, fetched })
     }
 
     pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
@@ -449,8 +466,13 @@ fn groupable_topic(topic: &str) -> bool {
 }
 
 pub(crate) struct AbstractBatch {
-    pub texts: Vec<Result<Option<String>, String>>,
+    pub records: Vec<Result<SelectedAbstract, String>>,
     pub fetched: usize,
+}
+
+pub(crate) struct SelectedAbstract {
+    pub text: Option<String>,
+    pub bibliography: BibliographicMetadata,
 }
 
 async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, RequestError> {
