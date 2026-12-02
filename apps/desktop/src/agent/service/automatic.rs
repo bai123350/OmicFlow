@@ -858,16 +858,21 @@ pub(super) async fn execute(
                 window = make_window(fetched);
             }
         }
-        evidence_depth.describe_limit(fetched, &window);
-        visible = window
-            .iter()
-            .map(SynthesisSource::deserialize)
-            .collect::<Result<_, _>>()
-            .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         if fetched.evidence.is_empty() {
             if let Some(error) = fetched.note.take() {
                 return Err(error);
             }
+        }
+        if evidence_depth.findings_limit(&window) {
+            if run.stop_reason == StopReason::Completed {
+                run.stop_reason = StopReason::EvidenceExhausted;
+            }
+            let message = if fetched.evidence.is_empty() {
+                "本次未取得可用于核对研究结果的资料。"
+            } else {
+                "已取得可核对的书目。当前证据只有题录或目录信息，研究结果尚无法核对。"
+            };
+            return Err(message.into());
         }
         if run.iterations >= run.max_iterations {
             if run.stop_reason == StopReason::Completed {
@@ -875,6 +880,11 @@ pub(super) async fn execute(
             }
             return Err("已用完本次模型轮数，以下保留实际取得的资料。".into());
         }
+        visible = window
+            .iter()
+            .map(SynthesisSource::deserialize)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
         if let Some(note) = &fetched.note {

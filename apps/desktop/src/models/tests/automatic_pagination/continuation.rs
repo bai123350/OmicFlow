@@ -168,6 +168,69 @@ fn assert_no_calls(listener: &TcpListener) {
 }
 
 #[tokio::test]
+async fn findings_without_readable_abstracts_return_evidence_limits_without_model_prose() {
+    for lookup_failed in [false, true] {
+        let review = Review::configured().await;
+        ChatStore::new(review.directory.path().into())
+            .write_research_setting(
+                "agent",
+                AgentSettings {
+                    max_context_sources: Some(2),
+                    ..AgentSettings::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let result = if lookup_failed {
+            json!({"isError":true})
+        } else {
+            json!({"structuredContent":{"articles":[
+                {"identifiers":{"pmid":"106"},"abstract":null},
+                {"identifiers":{"pmid":"107"},"abstract":null}
+            ]}})
+        };
+        let model = review.model(vec![SELECT, r#"{"action":"read_next","count":2}"#]);
+        let connector = review.connector.try_clone().unwrap();
+        let mcp = thread::spawn(move || {
+            serve_pages(
+                connector,
+                vec![(0, 5, false), (5, 2, false)],
+                Some((&["106", "107"], result)),
+                7,
+            );
+        });
+        let turn = review
+            .send("请调研7篇肝癌论文并总结主要发现", FIRST, None)
+            .await
+            .unwrap();
+        assert_eq!(turn.source_urls.len(), 7);
+        assert!(turn.answer.contains("研究结果尚无法核对"));
+        assert_eq!(turn.answer.contains("补充摘要读取未完成"), lookup_failed);
+        assert!(turn.answer.contains("[7] Article 107"));
+        assert!(turn
+            .research_tool
+            .as_ref()
+            .unwrap()
+            .synthesis_sources
+            .is_none());
+        let run = turn.agent_run.unwrap();
+        let reason = if lookup_failed {
+            StopReason::ToolError
+        } else {
+            StopReason::EvidenceExhausted
+        };
+        assert_eq!(
+            (run.iterations, run.tool_calls, run.stop_reason),
+            (2, 3, reason)
+        );
+        assert_eq!(model.join().unwrap().len(), 2);
+        mcp.join().unwrap();
+        assert_no_calls(&review.provider);
+    }
+}
+
+#[tokio::test]
 async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_synthesis() {
     let review = Review::configured().await;
     ChatStore::new(review.directory.path().into())

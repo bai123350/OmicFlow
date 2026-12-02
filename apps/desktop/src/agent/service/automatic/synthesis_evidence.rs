@@ -154,13 +154,8 @@ impl Depth {
         }
     }
 
-    pub(super) fn describe_limit(self, fetched: &mut Retrieved, window: &[Value]) {
-        if self == Self::Findings && !fetched.evidence.is_empty() && !has_content(window) {
-            add_note(
-                fetched,
-                "本次可用来源仅提供题录或目录信息，研究结果尚无法核对。",
-            );
-        }
+    pub(super) fn findings_limit(self, window: &[Value]) -> bool {
+        self == Self::Findings && !has_content(window)
     }
 }
 
