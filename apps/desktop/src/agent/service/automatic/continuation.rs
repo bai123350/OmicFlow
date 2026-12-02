@@ -153,24 +153,32 @@ impl Origin {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Followup {
+pub(super) enum Followup<'a> {
     Continue,
+    Topic(&'a str),
     OnePage,
     Additional(usize),
 }
 
-pub(super) fn command(input: &str) -> Option<Followup> {
+fn request_text(input: &str) -> &str {
     let s = input
         .trim()
         .trim_end_matches(['。', '！', '!', '.', '？', '?'])
         .trim();
     let s = s.strip_prefix('请').unwrap_or(s).trim();
-    let s = s.strip_suffix('吧').unwrap_or(s).trim();
+    let s = s.strip_prefix("帮我").unwrap_or(s).trim();
+    s.strip_suffix('吧').unwrap_or(s).trim()
+}
+
+pub(super) fn command(input: &str) -> Option<Followup<'_>> {
+    let s = request_text(input);
     if [
         "继续",
         "继续检索",
         "继续调研",
         "继续查文献",
+        "继续调研文献",
+        "继续检索文献",
         "再找几篇",
         "更多文献",
         "continue",
@@ -186,25 +194,48 @@ pub(super) fn command(input: &str) -> Option<Followup> {
     {
         return Some(Followup::OnePage);
     }
-    let quantity = ["再找", "再查", "继续查", "再检索", "继续检索"]
+    if let Some(quantity) = ["再找", "再查", "继续查", "再检索", "继续检索"]
         .iter()
-        .find_map(|prefix| s.strip_prefix(prefix))?
-        .trim();
-    let number = ["篇文献", "篇论文", "条题录", "篇"]
-        .iter()
-        .find_map(|suffix| quantity.strip_suffix(suffix))?
-        .trim();
-    if number.is_empty()
-        || !number
-            .chars()
-            .all(|c| c.is_ascii_digit() || "零〇一二两三四五六七八九十百千万".contains(c))
+        .find_map(|prefix| s.strip_prefix(prefix))
+        .map(str::trim)
     {
-        return None;
+        if let Some(number) = ["篇文献", "篇论文", "条题录", "篇"]
+            .iter()
+            .find_map(|suffix| quantity.strip_suffix(suffix))
+            .map(str::trim)
+        {
+            if !number.is_empty()
+                && number
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || "零〇一二两三四五六七八九十百千万".contains(c))
+            {
+                return coverage::from_question(quantity, false)
+                    .max_sources
+                    .filter(|n| *n > 0)
+                    .map(Followup::Additional);
+            }
+        }
     }
-    coverage::from_question(quantity, false)
-        .max_sources
-        .filter(|n| *n > 0)
-        .map(Followup::Additional)
+    let topic = ["继续调研", "继续检索", "继续查询", "继续查找", "继续查"]
+        .iter()
+        .find_map(|verb| s.strip_prefix(verb))?
+        .trim();
+    let topic = topic.strip_prefix("关于").unwrap_or(topic).trim();
+    let topic = [
+        "相关的文献",
+        "相关的论文",
+        "相关文献",
+        "相关论文",
+        "的文献",
+        "的论文",
+        "文献",
+        "论文",
+    ]
+    .iter()
+    .find_map(|suffix| topic.strip_suffix(suffix))
+    .unwrap_or(topic)
+    .trim();
+    (!topic.is_empty()).then_some(Followup::Topic(topic))
 }
 
 /// Keep an unfulfilled original target. Once reached, a continuation opens the
@@ -225,7 +256,12 @@ pub(super) fn coverage(
             min_pages: 1,
         };
     }
-    if prior.min_sources > collected && command(followup) == Some(Followup::Continue) {
+    if prior.min_sources > collected
+        && matches!(
+            command(followup),
+            Some(Followup::Continue | Followup::Topic(_))
+        )
+    {
         return Coverage {
             min_pages: 1,
             ..prior
@@ -270,7 +306,24 @@ pub(in crate::agent::service) async fn try_continue(
                 && turn.action == Action::Research
         })
     });
-    if expected_source.is_none() && payload.is_none() && !last_is_bibliography && !duplicate {
+    // A named continuation without a matching live checkpoint is a new
+    // research request. Never mix a nearby topic or a new qualifier into
+    // the old bibliography. Retries still replay their own bound receipt.
+    if let Followup::Topic(topic) = followup {
+        if !duplicate
+            && !payload
+                .and_then(|p| p.pointer("/origin/query")?.as_str())
+                .is_some_and(|query| query.eq_ignore_ascii_case(topic))
+        {
+            return Ok(None);
+        }
+    }
+    let missing_context = payload.is_none() && !last_is_bibliography;
+    let asks_for_literature = matches!(followup, Followup::Continue)
+        && !matches!(request_text(question), "继续")
+        && !request_text(question).eq_ignore_ascii_case("continue")
+        || matches!(followup, Followup::Additional(_));
+    if expected_source.is_none() && missing_context && !duplicate && !asks_for_literature {
         return Ok(None);
     }
     let id = request_id.ok_or("继续检索需要有效的请求编号，请重新发送。")?;
@@ -346,6 +399,7 @@ pub(in crate::agent::service) async fn try_continue(
         Some(Saved::Exhausted { source }) => {
             format!("{source} 已读完原检索式的全部可用结果。可以提供新的关键词继续调研。")
         }
+        None if missing_context => "想继续调研哪个主题？请告诉我疾病、研究问题或关键词。".into(),
         None | Some(Saved::Unavailable) => {
             "当前项目的上一条文献回执没有可恢复的分页位置。请发送原检索主题以重新查询。".into()
         }
@@ -359,7 +413,11 @@ pub(in crate::agent::service) async fn try_continue(
         question,
         ResearchOutcome {
             run: AgentRun {
-                stop_reason: StopReason::EvidenceExhausted,
+                stop_reason: if missing_context {
+                    StopReason::LocalOnly
+                } else {
+                    StopReason::EvidenceExhausted
+                },
                 ..run
             },
             answer: message,
@@ -367,7 +425,9 @@ pub(in crate::agent::service) async fn try_continue(
             research_tool: None,
         },
     );
-    chat.remember_literature_cursor(project, id, terminal_state);
+    if !missing_context {
+        chat.remember_literature_cursor(project, id, terminal_state);
+    }
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }
@@ -391,12 +451,17 @@ mod tests {
             coverage(&origin, 5, None, "再找两篇文献").max_sources,
             Some(7)
         );
-        for new_request in [
-            "继续查询乳腺癌",
-            "再查2篇脑炎论文",
-            "继续解释",
-            "再找肺癌的三篇文献",
-        ] {
+        assert_eq!(command("继续查询乳腺癌"), Some(Followup::Topic("乳腺癌")));
+        assert_eq!(
+            command("请帮我继续调研黑色素瘤的文献。"),
+            Some(Followup::Topic("黑色素瘤"))
+        );
+        assert_eq!(
+            command("继续调研黑色素瘤免疫治疗的文献"),
+            Some(Followup::Topic("黑色素瘤免疫治疗"))
+        );
+        for new_request in ["再查2篇脑炎论文", "继续解释", "再找肺癌的三篇文献"]
+        {
             assert_eq!(command(new_request), None);
         }
     }

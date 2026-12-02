@@ -206,6 +206,22 @@ async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_syn
 }
 
 #[tokio::test]
+async fn naming_the_same_topic_continues_the_saved_search_after_reopen() {
+    let review = Review::first_page(10).await;
+    let model = review.model(vec![r#"{"answer":"两次收录的题录见 [1] 和 [10]。"}"#]);
+    let page = review.page(5, 5, 10);
+    let question = "继续调研肝癌的文献";
+    let resumed = review.send(question, NEXT_TURN, None).await.unwrap();
+    assert_eq!(resumed.source_urls.len(), 10);
+    assert_eq!(model.join().unwrap()[0]["context"]["source_count"], 10);
+    page.join().unwrap();
+    let replay = review.send(question, NEXT_TURN, None).await.unwrap();
+    assert_eq!(replay.answer, resumed.answer);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn continue_after_reopen_uses_the_original_pubmed_cursor_and_keeps_prior_citations() {
     let review = Review::first_page(10).await;
     let model = review.model(vec![
