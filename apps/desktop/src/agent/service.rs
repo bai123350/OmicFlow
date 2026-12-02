@@ -304,14 +304,25 @@ impl AgentServices for DesktopAgent<'_> {
         }
         context["research_extensions"] = extensions.into();
         let settings = super::settings::for_review(self.store, self.max_iterations).await?;
-        let run = AgentRun::single_decision(settings);
-        // Only the user's request reaches the selection call. The chosen reader
-        // gets the complete excerpt after we recheck its settings and binding.
-        let prompt = research::pasted_paper_request(question).map_or(question, |(head, _)| head);
-        let decision = models::propose(prompt, context, &selected, || {
-            self.report_progress(&run, Phase::Thinking, None)
-        })
-        .await?;
+        let mut run = AgentRun {
+            iterations: 0,
+            ..AgentRun::single_decision(settings)
+        };
+        let decision = if let Some(decision) = catalog.known_pubmed_request(question) {
+            // Selection normally validates the model and its bound credential before retrieval.
+            models::validate_selection(&selected)?;
+            Some(decision)
+        } else {
+            // Only the request line reaches model selection. A chosen reader
+            // gets the source after its settings and binding are rechecked.
+            let prompt =
+                research::pasted_paper_request(question).map_or(question, |(head, _)| head);
+            models::propose(prompt, context, &selected, || {
+                run.iterations += 1;
+                self.report_progress(&run, Phase::Thinking, None)
+            })
+            .await?
+        };
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),

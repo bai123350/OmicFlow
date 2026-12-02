@@ -44,6 +44,23 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    pub(super) fn known_pubmed_request(&self, question: &str) -> Option<models::ChatDecision> {
+        if !self.pubmed || self.wisp_study.is_some() || !self.project.is_empty() {
+            return None;
+        }
+        let (topic, survey) = pubmed::known_literature_request(question)?;
+        Some(models::ChatDecision::Research {
+            tool: Some(ResearchTool::PubmedSearch {
+                query: topic.to_owned(),
+                include_abstracts: false,
+                count: None,
+            }),
+            skill: None,
+            survey,
+            secondary_index: None,
+        })
+    }
+
     pub(super) async fn load(project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
         let path = project.map(str::to_owned);
         let mount = tauri::async_runtime::spawn_blocking(move || {
@@ -945,10 +962,10 @@ pub(super) async fn execute(
     );
     let mut require_readable_citation = false;
     if !resuming
-        && run.max_iterations < 2
+        && run.iterations >= run.max_iterations
         && evidence_depth != synthesis_evidence::Depth::Bibliography
     {
-        return Err("自动科研需要至少两轮模型预算。".into());
+        return Err("本次模型轮数已用完，无法在检索后整理答复。".into());
     }
     if let Some(call) = call.as_mut() {
         evidence_depth.prepare(call);

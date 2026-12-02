@@ -627,7 +627,7 @@ async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
 async fn later_page_error_preserves_sources_and_their_identifiers() {
     let (turn, _) = run(
         "帮我调研一下肝癌相关文献",
-        vec![SELECT, NEXT, NEXT, r#"{"answer":"已取得的摘要见 [1]。"}"#],
+        vec![NEXT, NEXT, r#"{"answer":"已取得的摘要见 [1]。"}"#],
         vec![(0, 5, false), (5, 2, false), (7, 2, true)],
         None,
     )
@@ -650,10 +650,10 @@ async fn page_budget_stops_after_first_batch_and_final_citations_require_a_visib
     let invisible = r#"{"answer":"不可见的题录 [1]。"}"#;
     for (answers, reason) in [
         (
-            vec![SELECT, r#"{"answer":"已读摘要见 [4]。"}"#],
+            vec![r#"{"answer":"已读摘要见 [4]。"}"#],
             StopReason::SearchPageLimit,
         ),
-        (vec![SELECT, invisible, invisible], StopReason::ModelError),
+        (vec![invisible, invisible], StopReason::ModelError),
     ] {
         let (turn, contexts) = run(
             "帮我调研一下肝癌相关文献",
@@ -662,9 +662,9 @@ async fn page_budget_stops_after_first_batch_and_final_citations_require_a_visib
             Some(1),
         )
         .await;
-        assert_eq!(contexts[1]["observations"][0]["id"], 4);
+        assert_eq!(contexts[0]["observations"][0]["id"], 4);
         if reason == StopReason::ModelError {
-            assert_eq!(contexts[2]["observations"], contexts[1]["observations"]);
+            assert_eq!(contexts[1]["observations"], contexts[0]["observations"]);
         }
         assert_eq!(turn.agent_run.unwrap().stop_reason, reason);
         assert!(turn.answer.contains("页数上限") && !turn.answer.contains("不可见的题录"));

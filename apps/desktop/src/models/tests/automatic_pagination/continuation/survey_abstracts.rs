@@ -16,11 +16,11 @@ async fn initial_survey_uses_an_earlier_cached_abstract_when_the_visible_title_h
         .await
         .unwrap();
     let page = review.page(0, 5, 10);
-    let model = review.model(vec![SELECT, r#"{"answer":"可核对的摘要见 [1]。"}"#]);
+    let model = review.model(vec![r#"{"answer":"可核对的摘要见 [1]。"}"#]);
     let turn = review.send("调研肝癌的文献", FIRST, None).await.unwrap();
     page.join().unwrap();
     let requests = model.join().unwrap();
-    let context = &requests[1]["context"];
+    let context = &requests[0]["context"];
     let rows = context["observations"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], 1);
@@ -40,7 +40,6 @@ async fn ordinary_survey_with_readable_evidence_corrects_a_title_only_citation()
     let review = Review::configured().await;
     let page = review.page(0, 5, 10);
     let model = review.model(vec![
-        SELECT,
         r#"{"answer":"仅据题录归纳了结果 [2]。"}"#,
         r#"{"answer":"本轮读到的摘要见 [1]。"}"#,
     ]);
@@ -49,8 +48,8 @@ async fn ordinary_survey_with_readable_evidence_corrects_a_title_only_citation()
     assert!(!turn.answer.contains("仅据题录"));
     page.join().unwrap();
     let requests = model.join().unwrap();
-    let first = &requests[1]["context"];
-    let corrected = &requests[2]["context"];
+    let first = &requests[0]["context"];
+    let corrected = &requests[1]["context"];
     assert_eq!(first["require_readable_citation"], true);
     assert_eq!(first["observations"], corrected["observations"]);
     assert!(corrected["citation_feedback"]
@@ -109,11 +108,11 @@ async fn survey_after_reopen_includes_a_new_cached_abstract_in_a_tight_synthesis
     let review = Review::configured().await;
     let question = "继续调研肝癌的文献";
     let server = review.page(0, 5, 10);
-    let model = review.model(vec![SELECT, r#"{"answer":"首批摘要见 [4]。"}"#]);
+    let model = review.model(vec![r#"{"answer":"首批摘要见 [4]。"}"#]);
     let first = review.send(question, FIRST, None).await.unwrap();
     server.join().unwrap();
     let first_requests = model.join().unwrap();
-    let first_rows = first_requests[1]["context"]["observations"]
+    let first_rows = first_requests[0]["context"]["observations"]
         .as_array()
         .unwrap();
     assert_eq!(

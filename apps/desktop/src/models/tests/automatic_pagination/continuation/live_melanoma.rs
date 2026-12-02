@@ -27,15 +27,6 @@ async fn public_turn(review: &Review, id: &str) -> ChatTurn {
 fn model_for_page(review: &Review, previous_count: usize) -> thread::JoinHandle<(usize, Value)> {
     let listener = review.provider.try_clone().unwrap();
     thread::spawn(move || {
-        if previous_count == 0 {
-            mock_exchange(&listener, "200 OK", |_, _| {
-                reply(
-                    r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-                    "stop",
-                )
-                .to_string()
-            });
-        }
         let mut observation = None;
         mock_exchange(&listener, "200 OK", |_, packet| {
             let input: Value =
@@ -143,8 +134,8 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
     assert!(first_offset >= first_pmids.len() as u64);
     assert_eq!(
         first.agent_run.unwrap().iterations,
-        2,
-        "only routing and synthesis need a model"
+        1,
+        "the first model request synthesizes the locally selected PubMed results"
     );
     assert!(first_context["observations"]
         .as_array()

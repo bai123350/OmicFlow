@@ -27,7 +27,6 @@ async fn stop_during(second_page: bool) {
         first.try_clone().unwrap()
     };
     let provider = thread::spawn(move || {
-        mock_exchange(&first, "200 OK", |_, _| reply(SELECT, "stop").to_string());
         if second_page {
             mock_exchange(&first, "200 OK", |_, _| reply(NEXT, "stop").to_string());
         }
@@ -43,6 +42,12 @@ async fn stop_during(second_page: bool) {
     });
     let root = tempfile::tempdir().unwrap();
     let store = ChatStore::new(root.path().into());
+    if !second_page {
+        // The exhausted PubMed page should lead straight to the synthesis we hold open.
+        crate::research::extensions::ExtensionPreferences::set(&store, "openalex", false)
+            .await
+            .unwrap();
+    }
     let model = ModelPicker::default()
         .add(
             &store,
@@ -95,7 +100,7 @@ async fn stop_during(second_page: bool) {
     assert_eq!(run.stop_reason, StopReason::UserStopped);
     assert_eq!(
         (run.tool_calls, run.iterations),
-        (if second_page { 2 } else { 1 }, 2)
+        (if second_page { 2 } else { 1 }, 1)
     );
     assert_eq!(turn.source_urls.len(), 5);
     assert!(turn
@@ -110,11 +115,14 @@ async fn stop_during(second_page: bool) {
         .iter()
         .find(|step| step.state == StepState::Stopped)
         .unwrap();
-    assert!(interrupted.label.starts_with(if second_page {
-        "PubMed MCP"
-    } else {
-        "整理科研答复"
-    }));
+    assert!(
+        interrupted.label.starts_with(if second_page {
+            "PubMed MCP"
+        } else {
+            "整理科研答复"
+        }),
+        "{steps:?}"
+    );
     assert!(!steps
         .iter()
         .any(|step| matches!(step.state, StepState::Running | StepState::Failed)));

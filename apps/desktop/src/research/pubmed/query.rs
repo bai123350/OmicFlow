@@ -118,7 +118,7 @@ pub(crate) fn valid_search_terms(raw: &str) -> bool {
 // Local aliases for common PubMed topics. English entry terms retain PubMed's
 // automatic term mapping (https://pubmed.ncbi.nlm.nih.gov/help/#automatic-term-mapping).
 // Liver Cancer and Hepatocellular Carcinoma are distinct search terms.
-const TERMS: &[(&str, &str)] = &[
+const DISEASES: &[(&str, &str)] = &[
     ("肝细胞癌", "hepatocellular carcinoma"),
     ("肝癌", "liver cancer"),
     ("非小细胞肺癌", "non-small cell lung cancer"),
@@ -135,6 +135,9 @@ const TERMS: &[(&str, &str)] = &[
     ("糖尿病", "diabetes"),
     ("高血压", "hypertension"),
     ("阿尔茨海默病", "Alzheimer disease"),
+];
+
+const OTHER_TERMS: &[(&str, &str)] = &[
     ("免疫治疗", "immunotherapy"),
     ("靶向治疗", "targeted therapy"),
     ("放射治疗", "radiotherapy"),
@@ -150,13 +153,13 @@ const TERMS: &[(&str, &str)] = &[
 ];
 
 // A planner may select the entire sentence instead of just the public topic.
-// Remove conversational framing only if the remaining terms can all be parsed.
-fn topic_in_request(query: &str) -> &str {
+// Also return the verb when the sentence explicitly asks for papers without a quantity.
+fn topic_in_request(query: &str) -> (&str, Option<&'static str>) {
     let text = query.trim_end_matches(['。', '？', '?']).trim_end();
     let polite = text.strip_prefix("请").unwrap_or(text).trim_start();
     let request = polite.strip_prefix("帮我").unwrap_or(polite).trim_start();
     let request = request.strip_prefix("继续").unwrap_or(request).trim_start();
-    let rest = [
+    let verb = [
         "调研",
         "检索",
         "查找",
@@ -166,48 +169,67 @@ fn topic_in_request(query: &str) -> &str {
         "查",
         "找",
     ]
-    .iter()
-    .find_map(|verb| request.strip_prefix(verb))
-    .map(str::trim_start)
-    .map(|rest| rest.strip_prefix("一下").unwrap_or(rest).trim_start())
-    .unwrap_or(text);
-    let rest = rest
-        .strip_prefix("一些")
-        .or_else(|| {
-            let (count, topic) = rest.split_once('篇')?;
-            let count = count.trim_end();
-            let number = !count.is_empty()
-                && count.chars().all(|c| {
-                    c.is_ascii_digit()
-                        || ('０'..='９').contains(&c)
-                        || "零一二两三四五六七八九十百千万".contains(c)
-                });
-            (count == "几" || number).then_some(topic)
-        })
-        .unwrap_or(rest)
-        .trim_start();
+    .into_iter()
+    .find(|verb| request.starts_with(verb));
+    let rest = verb
+        .and_then(|verb| request.strip_prefix(verb))
+        .map(str::trim_start)
+        .map(|rest| rest.strip_prefix("一下").unwrap_or(rest).trim_start())
+        .unwrap_or(text);
+    let after_quantity = rest.strip_prefix("一些").or_else(|| {
+        let (count, topic) = rest.split_once('篇')?;
+        let count = count.trim_end();
+        let number = !count.is_empty()
+            && count.chars().all(|c| {
+                c.is_ascii_digit()
+                    || ('０'..='９').contains(&c)
+                    || "零一二两三四五六七八九十百千万".contains(c)
+            });
+        (count == "几" || number).then_some(topic)
+    });
+    let rest = after_quantity.unwrap_or(rest).trim_start();
     let topic = rest.strip_prefix("关于").unwrap_or(rest).trim_start();
     let Some(stem) = topic
         .strip_suffix("文献")
         .or_else(|| topic.strip_suffix("论文"))
     else {
-        return topic;
+        return (topic, None);
     };
     let stem = stem.trim_end_matches('的').trim_end();
-    stem.strip_suffix("相关")
+    let topic = stem
+        .strip_suffix("相关")
         .unwrap_or(stem)
         .trim_end_matches('的')
-        .trim_end()
+        .trim_end();
+    (topic, verb.filter(|_| after_quantity.is_none()))
+}
+
+/// Only an explicit request for papers on one locally recognized disease has
+/// enough information to choose a public index without a routing model.
+pub(crate) fn known_literature_request(question: &str) -> Option<(&str, bool)> {
+    if question.chars().any(char::is_control) {
+        return None;
+    }
+    let (topic, verb) = topic_in_request(question.trim());
+    let verb = verb?;
+    DISEASES
+        .iter()
+        .any(|&(disease, _)| disease == topic)
+        .then_some((topic, verb == "调研"))
 }
 
 fn english_terms(query: &str) -> Option<String> {
     if query.is_ascii() {
         return None;
     }
-    let mut rest = topic_in_request(query);
+    let (mut rest, _) = topic_in_request(query);
     let mut terms = Vec::new();
     while !rest.is_empty() {
-        if let Some((source, english)) = TERMS.iter().find(|(source, _)| rest.starts_with(source)) {
+        if let Some((source, english)) = DISEASES
+            .iter()
+            .chain(OTHER_TERMS)
+            .find(|(source, _)| rest.starts_with(source))
+        {
             terms.push(*english);
             rest = &rest[source.len()..];
         } else {

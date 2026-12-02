@@ -9,7 +9,7 @@ mod transport;
 use super::publication_years::PublicationYears;
 pub(crate) use bibliography::BibliographicMetadata;
 pub(crate) use cursor::SearchCursor;
-pub(crate) use query::{valid_search_terms, Query};
+pub(crate) use query::{known_literature_request, valid_search_terms, Query};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};

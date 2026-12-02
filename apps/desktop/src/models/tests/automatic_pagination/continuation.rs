@@ -6,6 +6,7 @@ mod findings_citations;
 mod fixed_page;
 mod index_comparison;
 mod live_melanoma;
+mod local_medical_route;
 mod numbered_abstracts;
 mod publication_years;
 mod survey_abstracts;
@@ -270,14 +271,13 @@ async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_syn
         .write_research_setting(
             "agent",
             AgentSettings {
-                max_iterations: 2,
+                max_iterations: 1,
                 ..AgentSettings::default()
             },
         )
         .await
         .unwrap();
     let provider = review.model(vec![
-        SELECT,
         r#"{"answer":"已读摘要见 [1]。第三批取得的题录见 [15]。"}"#,
     ]);
     let connector = review.connector.try_clone().unwrap();
@@ -295,11 +295,12 @@ async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_syn
         .unwrap();
     mcp.join().unwrap();
     let requests = provider.join().unwrap();
-    assert_eq!(requests[1]["context"]["source_count"], 15);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["context"]["source_count"], 15);
     let run = turn.agent_run.unwrap();
     assert_eq!(
         (run.iterations, run.tool_calls, run.stop_reason),
-        (2, 3, StopReason::Completed)
+        (1, 3, StopReason::Completed)
     );
     assert!(turn.answer.contains("第三批取得的题录见 [15]"));
 }
@@ -406,14 +407,24 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
 async fn naming_the_same_topic_continues_the_saved_search_after_reopen() {
     let review = Review::configured().await;
     let question = "继续调研黑色素瘤的文献";
-    let model = review.model(vec![
-        r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-        r#"{"answer":"已取得的摘要见 [1]，首批题录见 [5]。"}"#,
-    ]);
+    // This provider can synthesize a grounded answer, but cannot select a research tool.
+    let model = review.model(vec![r#"{"answer":"已取得的摘要见 [1]，首批题录见 [5]。"}"#]);
     let page = review.page_for_query(0, 5, 10, "melanoma");
-    let first = review.send(question, FIRST, None).await.unwrap();
+    let result = review.send(question, FIRST, None).await;
+    let requests = model.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["context"]["source_count"], 5,
+        "the first model request must already include PubMed evidence: {result:?}"
+    );
+    let first = result.unwrap();
     assert!(first.answer.contains("首批题录见 [5]"));
-    assert_eq!(model.join().unwrap()[1]["context"]["source_count"], 5);
+    assert_eq!(first.agent_run.unwrap().iterations, 1);
+    assert!(requests[0]["context"]["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == 1 && row["level"] == "摘要"));
     page.join().unwrap();
 
     let model = review.model(vec![r#"{"answer":"两次收录的题录见 [1] 和 [10]。"}"#]);
