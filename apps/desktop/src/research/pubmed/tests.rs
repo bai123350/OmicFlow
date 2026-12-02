@@ -256,13 +256,13 @@ async fn check_search_session(expected_query: &'static str, publication_years: O
     let mut finished = SearchPages::resume(&end).unwrap();
     assert!(finished.next(1).await.is_err());
 
-    let absent = abstract_in(&mut session, "21", MAX_EXPLICIT_ABSTRACT)
+    let absent = article_in(&mut session, "21", Some(MAX_EXPLICIT_ABSTRACT))
         .await
         .unwrap();
     assert!(absent.text.is_none());
     let result = absent.display_abstract(None);
     assert!(result.contains("未收录") && !result.contains("wrong result"));
-    let abstract_record = abstract_in(&mut session, "23", MAX_EVIDENCE_ABSTRACT)
+    let abstract_record = article_in(&mut session, "23", Some(MAX_EVIDENCE_ABSTRACT))
         .await
         .unwrap();
     let text = abstract_record.text.unwrap();

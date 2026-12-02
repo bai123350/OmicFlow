@@ -257,7 +257,9 @@ async fn run_fixture(
     );
     mcp.join().unwrap();
     let contexts = model.join().unwrap();
-    assert_eq!(contexts.last().unwrap()["source_count"], expected_sources);
+    if expected_decisions > 1 {
+        assert_eq!(contexts.last().unwrap()["source_count"], expected_sources);
+    }
     (turn, contexts)
 }
 

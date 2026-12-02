@@ -189,19 +189,50 @@ async fn findings_summary_reuses_verified_abstracts_when_the_plan_omits_abstract
 }
 
 #[tokio::test]
-async fn a_bibliography_request_keeps_cached_abstracts_out_of_synthesis() {
+async fn a_bibliography_request_delivers_observed_records_without_model_synthesis() {
     let (turn, contexts) = run(
         "请调研两篇肝癌论文，只列题录",
-        vec![SELECT, r#"{"answer":"题录见 [1] 和 [2]。"}"#],
+        vec![SELECT_ABSTRACTS],
         vec![(0, 2, false)],
         None,
     )
     .await;
-    let observations = contexts.last().unwrap()["observations"].as_array().unwrap();
-    assert!(observations
-        .iter()
-        .all(|r| r["level"] == "题录" && r["text"].is_null()));
-    assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(turn.answer.contains("[1] Article 101 · 题录"));
+    assert!(turn.answer.contains("[2] Article 102 · 题录"));
+    assert!(!turn.answer.contains("Verified abstract."));
+    let tool = turn.research_tool.unwrap();
+    assert!(tool.synthesis_sources.is_none());
+    assert!(tool.pubmed_bibliography.is_some());
+}
+
+#[tokio::test]
+async fn an_explicit_pmid_bibliography_does_not_need_a_readable_abstract() {
+    let (turn, _) = run_fixture(
+        "请只列题录，PubMed PMID 101",
+        vec![r#"{"action":"research","tool":{"name":"pubmed_abstract","pmid":"101"}}"#],
+        Some(1),
+        1,
+        1,
+        |listener| {
+            serve_pages(
+                listener,
+                vec![],
+                Some((
+                    &["101"],
+                    json!({"structuredContent":{"articles":[
+                        {"identifiers":{"pmid":"101"},"title":"Exact paper","abstract":42}
+                    ]}}),
+                )),
+                1,
+            );
+        },
+    )
+    .await;
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+    assert!(turn.answer.contains("[1] Exact paper · 题录"));
+    assert_eq!(turn.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/101/"]);
 }
 
 #[tokio::test]

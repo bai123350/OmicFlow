@@ -215,6 +215,7 @@ fn valid_pmid(pmid: &str, question: &str) -> bool {
 enum Call<'a> {
     PubmedSearch(pubmed::SearchPages<'a>, usize),
     PubmedAbstract(&'a str),
+    PubmedBibliography(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
     Source(&'static sources::Source, &'a str, PublicationYears),
 }
@@ -230,7 +231,7 @@ impl Call<'_> {
 
     fn label(&self) -> &'static str {
         match self {
-            Self::PubmedSearch(..) => "PubMed MCP · 查题录",
+            Self::PubmedSearch(..) | Self::PubmedBibliography(_) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
             Self::WispStudy(..) => "WispStudy MCP · 查文献库",
             Self::Source(source, ..) => source.title,
@@ -239,7 +240,7 @@ impl Call<'_> {
 
     fn input(&self) -> String {
         let mut input = match self {
-            Self::PubmedAbstract(pmid) => format!("PMID · {pmid}"),
+            Self::PubmedAbstract(pmid) | Self::PubmedBibliography(pmid) => format!("PMID · {pmid}"),
             Self::PubmedSearch(pages, _) => pages.query().input(),
             Self::WispStudy(_, query) | Self::Source(_, query, _) => {
                 format!("检索词 · {query}")
@@ -283,6 +284,9 @@ impl Call<'_> {
                 })
             }
             Self::PubmedAbstract(pmid) => pubmed::abstract_evidence(pmid)
+                .await
+                .map(|row| Page::single(vec![Evidence::from(row)])),
+            Self::PubmedBibliography(pmid) => pubmed::bibliography_evidence(pmid)
                 .await
                 .map(|row| Page::single(vec![Evidence::from(row)])),
             Self::WispStudy(mount, query) => mount.search(query).await.map(|rows| {
@@ -557,9 +561,14 @@ async fn synthesize(
     }
 }
 
+enum Delivery {
+    Model(String),
+    Bibliography,
+}
+
 fn outcome(
     mut run: AgentRun,
-    answer: Result<String, String>,
+    answer: Result<Delivery, String>,
     fetched: Retrieved,
     skill: Option<&str>,
     visible: Vec<SynthesisSource>,
@@ -579,8 +588,11 @@ fn outcome(
     text.push_str("\n\n");
     let mut excerpt_slots = 0;
     match answer {
-        Ok(answer) if evidence.is_empty() => text.push_str(&answer),
-        Ok(answer) if valid_synthesis(&answer, &visible) => {
+        Ok(Delivery::Bibliography) => {
+            text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
+        }
+        Ok(Delivery::Model(answer)) if evidence.is_empty() => text.push_str(&answer),
+        Ok(Delivery::Model(answer)) if valid_synthesis(&answer, &visible) => {
             if let Some(activity) = &mut research_tool {
                 activity.synthesis_sources = Some(visible);
             }
@@ -727,9 +739,6 @@ pub(super) async fn execute(
     if current != revision {
         return Err("对话已更新，请重新发送科研请求。".into());
     }
-    if resume.is_none() && run.max_iterations < 2 {
-        return Err("自动科研需要至少两轮模型预算。".into());
-    }
     let preferences = ExtensionPreferences::load(agent.store).await?;
     let (saved_origin, mut state) = match resume {
         Some(Checkpoint { origin, state }) => (Some(origin), state),
@@ -825,6 +834,12 @@ pub(super) async fn execute(
             .map(|origin| (origin.question.as_str(), origin.survey)),
         requested,
     );
+    if !resuming
+        && run.max_iterations < 2
+        && evidence_depth != synthesis_evidence::Depth::Bibliography
+    {
+        return Err("自动科研需要至少两轮模型预算。".into());
+    }
     if let Some(call) = call.as_mut() {
         evidence_depth.prepare(call);
     }
@@ -883,6 +898,14 @@ pub(super) async fn execute(
         if let Some(skipped) = skipped_secondary {
             fetched.append_note(&skipped);
         }
+        if fetched.evidence.is_empty() {
+            if let Some(error) = fetched.note.take() {
+                return Err(error);
+            }
+        }
+        if evidence_depth == synthesis_evidence::Depth::Bibliography {
+            return Ok(Delivery::Bibliography);
+        }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
         let comparison_picks = state.progress.comparison.as_ref().map(|comparison| {
             comparison.synthesis_priority(
@@ -925,11 +948,6 @@ pub(super) async fn execute(
                 .await
             {
                 window = make_window(fetched);
-            }
-        }
-        if fetched.evidence.is_empty() {
-            if let Some(error) = fetched.note.take() {
-                return Err(error);
             }
         }
         if let Some(message) = evidence_depth.findings_limit(&window, !fetched.evidence.is_empty())
@@ -976,6 +994,7 @@ pub(super) async fn execute(
             &visible,
         )
         .await
+        .map(Delivery::Model)
     };
     let result = crate::agent::research_stop::until_stopped(flag, work).await;
     let stopped = running.finish_stop();
@@ -1141,7 +1160,7 @@ mod tests {
         }];
         let result = outcome(
             run,
-            Ok("从题录可见该文涉及图基准 [1]。".into()),
+            Ok(Delivery::Model("从题录可见该文涉及图基准 [1]。".into())),
             Retrieved {
                 evidence: vec![row()],
                 research_tool: Some(tool.clone()),
@@ -1159,7 +1178,7 @@ mod tests {
         for invalid in ["未验证的结论 [2]。", "未验证的结论 [1] doi 10.9999/fake。"] {
             let result = outcome(
                 run,
-                Ok(invalid.into()),
+                Ok(Delivery::Model(invalid.into())),
                 Retrieved {
                     evidence: vec![row()],
                     research_tool: Some(tool.clone()),

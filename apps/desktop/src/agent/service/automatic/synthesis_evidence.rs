@@ -75,6 +75,12 @@ impl Depth {
     }
 
     pub(super) fn prepare(self, call: &mut Call<'_>) {
+        if let Call::PubmedAbstract(pmid) = call {
+            if self == Self::Bibliography {
+                *call = Call::PubmedBibliography(pmid);
+            }
+            return;
+        }
         if let Call::PubmedSearch(pages, _) = call {
             match self {
                 Self::Bibliography => pages.bibliography_only(),

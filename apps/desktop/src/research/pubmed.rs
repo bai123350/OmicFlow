@@ -128,21 +128,25 @@ pub(crate) async fn search(query: &Query<'_>) -> Result<SearchResult, String> {
 }
 
 pub(crate) async fn abstract_by_pmid(pmid: &str) -> Result<Evidence, String> {
-    abstract_article(pmid, MAX_EXPLICIT_ABSTRACT).await
+    article(pmid, Some(MAX_EXPLICIT_ABSTRACT)).await
 }
 
 pub(crate) async fn abstract_evidence(pmid: &str) -> Result<Evidence, String> {
-    abstract_article(pmid, MAX_EVIDENCE_ABSTRACT).await
+    article(pmid, Some(MAX_EVIDENCE_ABSTRACT)).await
 }
 
-async fn abstract_article(pmid: &str, limit: usize) -> Result<Evidence, String> {
+pub(crate) async fn bibliography_evidence(pmid: &str) -> Result<Evidence, String> {
+    article(pmid, None).await
+}
+
+async fn article(pmid: &str, abstract_limit: Option<usize>) -> Result<Evidence, String> {
     let id = pmid.trim();
     if !valid_pmid(id) {
         return Err("PubMed 摘要需要有效的数字 PMID。".into());
     }
     let (client, endpoint) = connection()?;
     let mut session = Session::open(client, &endpoint).await?;
-    let result = abstract_in(&mut session, id, limit).await;
+    let result = article_in(&mut session, id, abstract_limit).await;
     session.close().await;
     result
 }
@@ -459,10 +463,10 @@ async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>,
         .ok_or_else(|| "PubMed 未返回有效的文献元数据。".into())
 }
 
-async fn abstract_in(
+async fn article_in(
     session: &mut Session<'_>,
     id: &str,
-    limit: usize,
+    abstract_limit: Option<usize>,
 ) -> Result<Evidence, String> {
     let metadata = articles(session, &[id]).await?;
     let row = metadata
@@ -470,7 +474,9 @@ async fn abstract_in(
         .find(|row| row["identifiers"]["pmid"].as_str() == Some(id))
         .ok_or_else(|| format!("PubMed 未返回 PMID {id} 的文献记录。"))?;
     let mut evidence = Evidence::from_article(id, Some(row));
-    evidence.text = abstract_text(row, limit)?;
+    if let Some(limit) = abstract_limit {
+        evidence.text = abstract_text(row, limit)?;
+    }
     Ok(evidence)
 }
 
