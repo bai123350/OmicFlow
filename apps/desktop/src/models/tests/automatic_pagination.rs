@@ -46,6 +46,23 @@ fn serve_pages_for_query(
     total: usize,
     query: &str,
 ) {
+    let no_supplement = supplement.is_none();
+    serve_pubmed_pages(listener, pages, supplement, total, query, |id| match id {
+        "101" => Some("Verified abstract. ".repeat(100)),
+        "104" => Some(format!("Verified abstract for {id}")),
+        "105" if no_supplement => Some("[Abstract not available]".into()),
+        _ => None,
+    });
+}
+
+fn serve_pubmed_pages(
+    listener: TcpListener,
+    pages: Vec<(usize, usize, bool)>,
+    supplement: Option<(&[&str], Value)>,
+    total: usize,
+    query: &str,
+    page_abstract: impl Fn(&str) -> Option<String>,
+) {
     let rpc = |method: &str, result: Value, expected: Option<Value>| {
         mock_exchange(&listener, "200 OK", |_, packet| {
             assert_eq!(packet["method"], method);
@@ -94,12 +111,8 @@ fn serve_pages_for_query(
                 .map(|id| {
                     let mut row =
                         json!({"identifiers":{"pmid":id},"title":format!("Article {id}")});
-                    if id == "101" {
-                        row["abstract"] = json!("Verified abstract. ".repeat(100));
-                    } else if id == "104" {
-                        row["abstract"] = json!(format!("Verified abstract for {id}"));
-                    } else if id == "105" && supplement.is_none() {
-                        row["abstract"] = json!("[Abstract not available]");
+                    if let Some(text) = page_abstract(id) {
+                        row["abstract"] = text.into();
                     }
                     row
                 })
@@ -538,7 +551,6 @@ async fn citation_repair_respects_the_remaining_iteration_budget() {
 async fn missing_abstract_field_triggers_only_the_selected_pmid_and_lookup_errors_keep_the_bibliography(
 ) {
     let read = r#"{"action":"read_abstracts","source_ids":[5]}"#;
-    let answer = r#"{"answer":"题名出现在本次检索中 [5]。"}"#;
     for (result, ok) in [
         (
             json!({"structuredContent":{"articles":[
@@ -550,9 +562,18 @@ async fn missing_abstract_field_triggers_only_the_selected_pmid_and_lookup_error
         (json!({"isError":true}), false),
     ] {
         let answers = if ok {
-            vec![SELECT_ABSTRACTS, read, FINISH, answer]
+            vec![
+                SELECT_ABSTRACTS,
+                read,
+                FINISH,
+                r#"{"answer":"选读的摘要见 [5]。"}"#,
+            ]
         } else {
-            vec![SELECT_ABSTRACTS, read, answer]
+            vec![
+                SELECT_ABSTRACTS,
+                read,
+                r#"{"answer":"已读摘要见 [4]，另一篇仅取得题录 [5]。"}"#,
+            ]
         };
         let (turn, contexts) = run_scenario(
             "调研肝癌文献摘要",
@@ -577,7 +598,7 @@ async fn missing_abstract_field_triggers_only_the_selected_pmid_and_lookup_error
 
 #[tokio::test]
 async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
-    let answer = r#"{"answer":"本次收录的题录见 [5]。"}"#;
+    let answer = r#"{"answer":"本次可核对的摘要见 [4]。"}"#;
     for (actions, reads) in [
         (vec![r#"{"action":"read_abstracts","source_ids":[1]}"#], 0),
         (vec![r#"{"action":"read_abstracts","source_ids":[5,5]}"#], 0),
@@ -605,7 +626,7 @@ async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
 async fn later_page_error_preserves_sources_and_their_identifiers() {
     let (turn, _) = run(
         "帮我调研一下肝癌相关文献",
-        vec![SELECT, NEXT, NEXT, SUMMARY],
+        vec![SELECT, NEXT, NEXT, r#"{"answer":"已取得的摘要见 [1]。"}"#],
         vec![(0, 5, false), (5, 2, false), (7, 2, true)],
         None,
     )
@@ -617,7 +638,8 @@ async fn later_page_error_preserves_sources_and_their_identifiers() {
         "https://pubmed.ncbi.nlm.nih.gov/107/"
     );
     assert!(
-        turn.answer.contains("第二批取得的新题录见 [7]")
+        turn.answer.contains("已取得的摘要见 [1]")
+            && turn.answer.contains("[7] Article 107")
             && turn.answer.contains("无法完成本次查询")
     );
 }
@@ -627,7 +649,7 @@ async fn page_budget_stops_after_first_batch_and_final_citations_require_a_visib
     let invisible = r#"{"answer":"不可见的题录 [1]。"}"#;
     for (answers, reason) in [
         (
-            vec![SELECT, r#"{"answer":"证据见 [5]。"}"#],
+            vec![SELECT, r#"{"answer":"已读摘要见 [4]。"}"#],
             StopReason::SearchPageLimit,
         ),
         (vec![SELECT, invisible, invisible], StopReason::ModelError),

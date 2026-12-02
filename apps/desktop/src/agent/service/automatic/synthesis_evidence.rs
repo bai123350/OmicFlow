@@ -90,6 +90,51 @@ impl Depth {
         }
     }
 
+    /// Select cached abstracts among papers admitted after the given count.
+    /// Return one readable source to reserve a place for in a narrow window.
+    pub(super) fn select_new_cached_abstracts(
+        self,
+        call: Option<&Call<'_>>,
+        fetched: &mut Retrieved,
+        search: &mut LiteratureSearch,
+        previous: usize,
+        context_limit: Option<u32>,
+    ) -> Option<usize> {
+        if !matches!(self, Self::Cached | Self::Findings(None))
+            || previous >= fetched.evidence.len()
+        {
+            return None;
+        }
+        let pages = match call {
+            Some(Call::PubmedSearch(pages, _)) => Some(pages),
+            _ => None,
+        };
+        let kept = &fetched.kept_sources;
+        let new_ids = kept
+            .iter()
+            .copied()
+            .filter(|id| *id > previous)
+            .chain((previous + 1..=fetched.evidence.len()).filter(|id| !kept.contains(id)));
+        let limit = context_limit.map_or(MAX_ABSTRACTS, |n| MAX_ABSTRACTS.min(n as usize));
+        let mut selected = 0;
+        let mut first = None;
+        for id in new_ids {
+            if selected >= limit {
+                break;
+            }
+            let row = &mut fetched.evidence[id - 1];
+            if !read_abstract(row) {
+                if !pages.is_some_and(|pages| promote_cached_abstract(pages, row)) {
+                    continue;
+                }
+                search.abstracts_attempted.insert(id);
+            }
+            first.get_or_insert(id);
+            selected += 1;
+        }
+        first
+    }
+
     pub(super) async fn enrich(
         self,
         agent: &DesktopAgent<'_>,
@@ -302,7 +347,7 @@ fn abstract_count(window: &[Value]) -> usize {
         .count()
 }
 
-fn has_content(window: &[Value]) -> bool {
+pub(super) fn has_content(window: &[Value]) -> bool {
     window.iter().any(|row| {
         matches!(row["level"].as_str(), Some("摘要" | "全文节选"))
             && row["text"].as_str().is_some_and(|text| !text.is_empty())

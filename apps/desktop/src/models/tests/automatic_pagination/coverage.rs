@@ -6,6 +6,7 @@ const NEXT_FIVE: &str = r#"{"action":"read_next","count":5}"#;
 const CITE_FIVE: &str = r#"{"answer":"本次实际取得的题录见 [5]。"}"#;
 const CITE_TEN: &str = r#"{"answer":"第二批收录的题录见 [10]。"}"#;
 const CITE_TWELVE: &str = r#"{"answer":"最后一批收录的题录见 [12]。"}"#;
+const CITE_SURVEY_ABSTRACT: &str = r#"{"answer":"已有可核对的摘要见 [1]。"}"#;
 
 #[tokio::test]
 async fn first_page_only_is_a_real_limit_even_if_the_provider_has_more_results() {
@@ -23,10 +24,9 @@ async fn first_page_only_is_a_real_limit_even_if_the_provider_has_more_results()
 
 #[tokio::test]
 async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliography() {
-    let cite_last = r#"{"answer":"第三批题录见 [15]。"}"#;
     let (turn, contexts) = run(
         "帮我调研一下肝癌相关文献",
-        vec![SELECT, FINISH, FINISH, FINISH, cite_last],
+        vec![SELECT, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )
@@ -37,8 +37,13 @@ async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliogr
     assert_eq!(contexts[2]["source_count"], 10);
     assert_eq!(contexts[3]["minimum_sources"], 15);
     assert_eq!(contexts[3]["source_count"], 15);
+    let materials = contexts.last().unwrap()["observations"].as_array().unwrap();
+    assert_eq!(materials.len(), 2);
+    assert!(materials
+        .iter()
+        .any(|row| row["id"] == 1 && row["level"] == "摘要"));
     assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
-    assert!(turn.answer.contains("第三批题录见 [15]"));
+    assert!(turn.answer.contains("已有可核对的摘要见 [1]"));
     assert!(turn.answer.contains("[15] Article 115"));
 }
 
@@ -46,13 +51,7 @@ async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliogr
 async fn a_rejected_five_paper_limit_keeps_the_pubmed_survey_paging() {
     let (turn, contexts) = run(
         "帮我调研肝癌相关文献，不要只给我5篇",
-        vec![
-            SELECT_FIVE,
-            FINISH,
-            FINISH,
-            FINISH,
-            r#"{"answer":"第三批见 [15]。"}"#,
-        ],
+        vec![SELECT_FIVE, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )
@@ -60,7 +59,8 @@ async fn a_rejected_five_paper_limit_keeps_the_pubmed_survey_paging() {
     assert!(contexts[1]["maximum_sources"].is_null());
     assert_eq!(turn.agent_run.unwrap().tool_calls, 3);
     assert_eq!(turn.source_urls.len(), 15);
-    assert!(turn.answer.contains("第三批见 [15]"));
+    assert!(turn.answer.contains("已有可核对的摘要见 [1]"));
+    assert!(turn.answer.contains("[15] Article 115"));
 }
 
 #[tokio::test]
@@ -68,13 +68,7 @@ async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_exp
     let survey = r#"{"action":"research","survey":true,"tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
     let (open, contexts) = run(
         "肝癌领域有哪些研究方向和争议？",
-        vec![
-            survey,
-            FINISH,
-            FINISH,
-            FINISH,
-            r#"{"answer":"题录见 [15]。"}"#,
-        ],
+        vec![survey, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )

@@ -923,8 +923,7 @@ pub(super) async fn execute(
             .map(|origin| (origin.question.as_str(), origin.survey)),
         requested,
     );
-    let require_readable_citation =
-        matches!(evidence_depth, synthesis_evidence::Depth::Findings(_));
+    let mut require_readable_citation = false;
     if !resuming
         && run.max_iterations < 2
         && evidence_depth != synthesis_evidence::Depth::Bibliography
@@ -964,6 +963,7 @@ pub(super) async fn execute(
     agent.store.model_for_turn(Some(model)).await?;
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let fetched = &mut state.collected;
+    let prior_source_count = resuming.then_some(fetched.evidence.len());
     if resume_abstracts_only {
         let collected = fetched.evidence.len();
         fetched.note = (collected < requested.min_sources).then(|| {
@@ -1012,20 +1012,31 @@ pub(super) async fn execute(
             return Ok(Delivery::Bibliography);
         }
         let instructions = skill.as_ref().map(|(_, text)| text.as_str());
-        let comparison_picks = state.progress.comparison.as_ref().map(|comparison| {
-            comparison.synthesis_priority(
+        let limit = run.max_context_sources;
+        let fresh_abstract = prior_source_count.and_then(|previous| {
+            evidence_depth.select_new_cached_abstracts(
                 call.as_ref(),
-                &fetched.evidence,
-                &fetched.kept_sources,
-                run.max_context_sources,
+                fetched,
+                &mut state.search,
+                previous,
+                limit,
             )
         });
-        let limit = run.max_context_sources;
-        let make_window = |records: &Retrieved| {
-            let priorities = evidence_depth.synthesis_priorities(
-                &records.evidence,
-                comparison_picks.as_deref().unwrap_or(&records.kept_sources),
-            );
+        let picks_for = |records: &Retrieved,
+                         primary: Option<&Call<'_>>,
+                         readable: Option<usize>| {
+            let mut picks = records.kept_sources.clone();
+            if let Some(id) = readable {
+                picks.retain(|&other| other != id);
+                picks.insert(0, id);
+            }
+            if let Some(comparison) = &state.progress.comparison {
+                picks = comparison.synthesis_priority(primary, &records.evidence, &picks, limit);
+            }
+            picks
+        };
+        let make_window = |records: &Retrieved, picks: &[usize]| {
+            let priorities = evidence_depth.synthesis_priorities(&records.evidence, picks);
             observations(
                 &records.evidence,
                 limit,
@@ -1035,7 +1046,8 @@ pub(super) async fn execute(
                 records.relations(),
             )
         };
-        let mut window = make_window(fetched);
+        let picks = picks_for(fetched, call.as_ref(), fresh_abstract);
+        let mut window = make_window(fetched, &picks);
         let mut secondary_pubmed = None;
         if evidence_depth.minimum_abstracts().is_some()
             && !matches!(call, Some(Call::PubmedSearch(..)))
@@ -1053,7 +1065,21 @@ pub(super) async fn execute(
                 .enrich(agent, call, &mut run, fetched, &mut state.search, &window)
                 .await
             {
-                window = make_window(fetched);
+                window = make_window(fetched, &picks);
+            }
+        }
+        if !resuming && !synthesis_evidence::has_content(&window) {
+            // A narrow window can contain only titles even though this search
+            // already returned an abstract with a paper outside the window.
+            if let Some(id) = evidence_depth.select_new_cached_abstracts(
+                abstract_call.as_deref(),
+                fetched,
+                &mut state.search,
+                0,
+                limit,
+            ) {
+                let picks = picks_for(fetched, abstract_call.as_deref(), Some(id));
+                window = make_window(fetched, &picks);
             }
         }
         if let Some(message) = evidence_depth.findings_limit(&window, !fetched.evidence.is_empty())
@@ -1100,6 +1126,15 @@ pub(super) async fn execute(
             .map_err(|_| "整理答复的来源记录缺少必要字段。")?;
         let mut context = json!({"observations":window, "source_count":fetched.evidence.len(),
             "skill_instructions":instructions});
+        require_readable_citation =
+            matches!(evidence_depth, synthesis_evidence::Depth::Findings(_))
+                || (evidence_depth == synthesis_evidence::Depth::Cached
+                    && visible
+                        .iter()
+                        .any(|source| matches!(source.level.as_str(), "摘要" | "全文节选")));
+        if require_readable_citation {
+            context["require_readable_citation"] = true.into();
+        }
         if let Some(minimum) = evidence_depth.minimum_abstracts() {
             context["minimum_abstracts"] = json!(minimum);
         }

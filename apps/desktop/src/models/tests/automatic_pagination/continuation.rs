@@ -8,6 +8,7 @@ mod index_comparison;
 mod live_melanoma;
 mod numbered_abstracts;
 mod publication_years;
+mod survey_abstracts;
 mod transport_retry;
 use crate::research::extensions::ExtensionPreferences;
 
@@ -222,11 +223,13 @@ async fn findings_without_readable_abstracts_return_evidence_limits_without_mode
         let model = review.model(vec![SELECT, r#"{"action":"read_next","count":2}"#]);
         let connector = review.connector.try_clone().unwrap();
         let mcp = thread::spawn(move || {
-            serve_pages(
+            serve_pubmed_pages(
                 connector,
                 vec![(0, 5, false), (5, 2, false)],
                 Some((&["106", "107"], result)),
                 7,
+                "liver cancer",
+                |_| None,
             );
         });
         let turn = review
@@ -272,7 +275,10 @@ async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_syn
         )
         .await
         .unwrap();
-    let provider = review.model(vec![SELECT, r#"{"answer":"第三批取得的题录见 [15]。"}"#]);
+    let provider = review.model(vec![
+        SELECT,
+        r#"{"answer":"已读摘要见 [1]。第三批取得的题录见 [15]。"}"#,
+    ]);
     let connector = review.connector.try_clone().unwrap();
     let mcp = thread::spawn(move || {
         serve_pages(
@@ -381,7 +387,9 @@ async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query()
     assert!(first.answer.contains("第一批题录见 [1] 和 [5]"));
     assert_eq!(first.agent_run.unwrap().tool_calls, 2);
 
-    let model = review.model(vec![r#"{"answer":"补充题录见 [6] 和 [10]。"}"#]);
+    let model = review.model(vec![
+        r#"{"answer":"此前已核对的摘要见 [1]。补充题录见 [6] 和 [10]。"}"#,
+    ]);
     let mcp = review.page_for_query(5, 5, 10, "uveitis");
     let resumed = review.send(question, NEXT_TURN, None).await.unwrap();
     let requests = model.join().unwrap();
@@ -399,7 +407,7 @@ async fn naming_the_same_topic_continues_the_saved_search_after_reopen() {
     let question = "继续调研黑色素瘤的文献";
     let model = review.model(vec![
         r#"{"action":"research","tool":{"name":"pubmed_search","query":"黑色素瘤"}}"#,
-        r#"{"answer":"首批题录见 [5]。"}"#,
+        r#"{"answer":"已取得的摘要见 [1]，首批题录见 [5]。"}"#,
     ]);
     let page = review.page_for_query(0, 5, 10, "melanoma");
     let first = review.send(question, FIRST, None).await.unwrap();
