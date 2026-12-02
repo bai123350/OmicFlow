@@ -297,6 +297,7 @@ async fn an_unmet_abstract_minimum_preserves_the_bibliography_without_synthesis(
         assert!(turn
             .answer
             .contains("本次可供综述核对的摘要有 1 篇，未达到至少 2 篇的要求。"));
+        assert!(turn.answer.contains("原文节选 · Verified abstract."));
         assert!(turn
             .research_tool
             .as_ref()

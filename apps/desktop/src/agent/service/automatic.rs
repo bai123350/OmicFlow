@@ -671,6 +671,9 @@ fn outcome(
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::ModelError;
             }
+            if run.stop_reason != StopReason::UserStopped {
+                excerpt_slots = 3;
+            }
             text.push_str(&error);
         }
     }
