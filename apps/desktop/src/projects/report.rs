@@ -1,3 +1,5 @@
+mod evidence;
+
 use super::ProjectStore;
 use crate::storage::chat::ChatStore;
 use kagent_core::{
@@ -191,6 +193,7 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
             .as_ref()
             .filter(|_| settings.include_evidence)
         {
+            evidence::write_synthesis_materials(&mut body, turn, tool);
             let mut printed = HashSet::new();
             for edge in &tool.source_relations {
                 let (citing, cited) = match edge.direction {
