@@ -137,7 +137,13 @@ impl Bridge {
         if ledger.attempts >= MAX_QUESTIONS {
             return error(StatusCode::TOO_MANY_REQUESTS);
         }
-        if self.scope.store.model_for_turn(Some(model)).await.is_err() {
+        if self
+            .scope
+            .store
+            .model_for_session(Some(self.scope.session_id), Some(model))
+            .await
+            .is_err()
+        {
             return error(StatusCode::CONFLICT);
         }
         let Ok(history) = self.history(&is_private).await else {

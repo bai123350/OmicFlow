@@ -1,9 +1,11 @@
 use super::catalog::{Keys, ModelOption, ModelProvider, ProviderView};
 use super::{ModelCatalog, ModelSelection};
 use crate::storage::chat::ChatStore;
-use rusqlite::OptionalExtension;
+use rusqlite::TransactionBehavior;
 use serde::Serialize;
 use std::sync::Mutex;
+
+pub(crate) mod bindings;
 
 /// Catalog discovery is independent of choosing a model. A slow provider must
 /// not hold the catalog lock while the user switches to an already known model.
@@ -15,6 +17,7 @@ pub struct ModelPicker {
 #[derive(Serialize)]
 pub struct ModelMenu {
     pub selected: Option<ModelSelection>,
+    pub default_profile: Option<ModelSelection>,
     pub saved_profiles: Vec<ModelSelection>,
     pub providers: Vec<ProviderView>,
     #[serde(flatten)]
@@ -51,21 +54,44 @@ impl ChatStore {
     }
 
     async fn saved_model(&self) -> Result<Option<ModelSelection>, String> {
-        self.run(|conn| {
-            let value: Option<String> = conn
-                .query_row(
-                    "SELECT selection FROM chat_model_preference WHERE id=1",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("读取模型选择失败：{e}"))?;
-            value
-                .map(|s| {
-                    serde_json::from_str(&s)
-                        .map_err(|_| "已保存的模型选择格式无效，请重新选择。".to_owned())
-                })
-                .transpose()
+        self.run(|mut conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            bindings::initialize(&tx)?;
+            let result = bindings::for_session(&tx, bindings::active(&tx)?);
+            tx.commit().map_err(|e| e.to_string())?;
+            result
+        })
+        .await
+    }
+
+    async fn saved_model_default(&self) -> Result<Option<ModelSelection>, String> {
+        self.run(|mut conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            bindings::initialize(&tx)?;
+            let result = bindings::preferred(&tx);
+            tx.commit().map_err(|e| e.to_string())?;
+            result
+        })
+        .await
+    }
+
+    async fn save_model_default(
+        &self,
+        selection: ModelSelection,
+    ) -> Result<ModelSelection, String> {
+        self.run(move |mut conn| {
+            let value = serde_json::to_string(&selection).map_err(|e| e.to_string())?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            bindings::initialize(&tx)?;
+            bindings::set_default(&tx, &value)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(selection)
         })
         .await
     }
@@ -78,7 +104,10 @@ impl ChatStore {
     ) -> Result<ModelSelection, String> {
         self.run(move |mut conn| {
             let value = serde_json::to_string(&selection).map_err(|e| e.to_string())?;
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            bindings::initialize(&tx)?;
             if add_to_catalog {
                 tx.execute_batch(ADDED_MODELS).map_err(|e| e.to_string())?;
                 if let Some(previous) = previous {
@@ -93,6 +122,7 @@ impl ChatStore {
                     {
                         return Err("原模型配置已变化，请重新打开模型设置。".into());
                     }
+                    bindings::replace_default(&tx, &original, &value)?;
                 }
                 tx.execute(
                     "INSERT OR IGNORE INTO desktop_model_catalog(selection) VALUES(?1)",
@@ -100,12 +130,7 @@ impl ChatStore {
                 )
                 .map_err(|e| format!("保存模型配置失败：{e}"))?;
             }
-            tx.execute(
-                "INSERT INTO chat_model_preference(id,selection) VALUES(1,?1)
-                ON CONFLICT(id) DO UPDATE SET selection=excluded.selection",
-                [value],
-            )
-            .map_err(|e| format!("保存模型选择失败：{e}"))?;
+            bindings::bind(&tx, bindings::active(&tx)?, &value)?;
             tx.commit().map_err(|e| e.to_string())?;
             Ok(selection)
         })
@@ -118,10 +143,33 @@ impl ChatStore {
         &self,
         expected: Option<&ModelSelection>,
     ) -> Result<ModelSelection, String> {
-        let selected = match self.saved_model().await? {
-            Some(saved) => saved,
-            None => super::default_selection()?,
-        };
+        self.model_for_session(None, expected).await
+    }
+
+    pub(crate) async fn model_for_session(
+        &self,
+        session: Option<i64>,
+        expected: Option<&ModelSelection>,
+    ) -> Result<ModelSelection, String> {
+        let selection = self
+            .run(move |mut conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|e| e.to_string())?;
+                bindings::initialize(&tx)?;
+                let session = match session {
+                    Some(id) => id,
+                    None => bindings::active(&tx)?,
+                };
+                let saved = match bindings::for_session(&tx, session)? {
+                    Some(selection) => Some(selection),
+                    None => bindings::preferred(&tx)?,
+                };
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(saved)
+            })
+            .await?;
+        let selected = selection.map_or_else(super::default_selection, Ok)?;
         if expected.is_some_and(|expected| expected != &selected) {
             return Err("模型选择已变化，请打开模型菜单并点「刷新列表」，确认后再发送。".into());
         }
@@ -188,6 +236,7 @@ impl ModelPicker {
         };
         Ok(ModelMenu {
             providers: keys.providers(selected.as_ref()),
+            default_profile: store.saved_model_default().await.unwrap_or_default(),
             selected,
             saved_profiles,
             catalog,
@@ -201,6 +250,15 @@ impl ModelPicker {
     ) -> Result<ModelSelection, String> {
         self.require_known(store, &selection).await?;
         store.save_model(selection, false, None).await
+    }
+
+    pub async fn set_default(
+        &self,
+        store: &ChatStore,
+        selection: ModelSelection,
+    ) -> Result<ModelSelection, String> {
+        self.require_known(store, &selection).await?;
+        store.save_model_default(selection).await
     }
 
     pub(crate) async fn require_known(

@@ -164,19 +164,34 @@ async fn chat_model_catalog(
 #[tauri::command]
 async fn chat_set_model(
     selection: ModelSelection,
+    session_id: Option<i64>,
     picker: State<'_, ModelPicker>,
     store: State<'_, ChatStore>,
 ) -> Result<ModelSelection, String> {
+    let _session = store.session_gate.read().await;
+    store.verify_session(session_id).await?;
     picker.select(&store, selection).await
+}
+
+#[tauri::command]
+async fn chat_set_default_model(
+    selection: ModelSelection,
+    picker: State<'_, ModelPicker>,
+    store: State<'_, ChatStore>,
+) -> Result<ModelSelection, String> {
+    picker.set_default(&store, selection).await
 }
 
 #[tauri::command]
 async fn chat_add_model(
     selection: ModelSelection,
     previous: Option<ModelSelection>,
+    session_id: Option<i64>,
     picker: State<'_, ModelPicker>,
     store: State<'_, ChatStore>,
 ) -> Result<ModelSelection, String> {
+    let _session = store.session_gate.read().await;
+    store.verify_session(session_id).await?;
     match previous {
         Some(original) => picker.configure(&store, selection, Some(original)).await,
         None => picker.add(&store, selection).await,
@@ -207,7 +222,13 @@ async fn chat_send(
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
     let routes = network::load(&store).await?;
-    let hooks = agent_hooks::TurnHooks::begin(&store, project_path.as_deref(), session_id, request_id.as_deref()).await?;
+    let hooks = agent_hooks::TurnHooks::begin(
+        &store,
+        project_path.as_deref(),
+        session_id,
+        request_id.as_deref(),
+    )
+    .await?;
     let pet_turn = pet::Turn::start(&app);
     let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
@@ -321,7 +342,9 @@ async fn chat_send(
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
     let result = network::scoped(routes, token_usage::scope(&store, work)).await;
-    hooks.finish(&store, result.is_ok(), recorder.snapshot().as_ref()).await;
+    hooks
+        .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
+        .await;
     pet_turn.finish(result.is_ok());
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
@@ -383,7 +406,9 @@ fn main() {
         })
         .on_page_load(|webview, payload| {
             // A reload replaces the single dashboard and its subscription handles.
-            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
                 let routes = webview.state::<Dispatcher>();
                 let mut paths = routes.subscriptions.lock().expect("subscriptions poisoned");
                 paths.clear();
@@ -482,6 +507,7 @@ fn main() {
             storage::sessions::chat_select_session,
             chat_model_catalog,
             chat_set_model,
+            chat_set_default_model,
             chat_add_model,
             model_credentials::model_key_status,
             model_credentials::model_save_key,

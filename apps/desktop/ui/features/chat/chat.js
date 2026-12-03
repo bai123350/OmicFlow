@@ -654,7 +654,7 @@
         bindContinuation();
         empty.hidden = false;
         renderReceipts();
-        await loadHistory();
+        await Promise.all([loadHistory(), loadModelCatalog(false)]);
       } finally {
         switching = false;
         controls();
@@ -800,7 +800,7 @@
     controls();
     renderModelSelection();
     try {
-      selectedModel = await invoke(command, previous ? {selection, previous} : {selection});
+      selectedModel = await invoke(command, {selection, previous, sessionId:activeSession});
       selectionVersion++;
       return selectedModel;
     } finally {

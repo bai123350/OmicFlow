@@ -229,7 +229,17 @@
       edit.textContent = "编辑";
       edit.setAttribute("aria-label", "编辑 · " + profile.model);
       edit.addEventListener("click", () => editProfile(profile));
-      row.append(name, use, edit);
+      const defaultButton = document.createElement("button");
+      defaultButton.type = "button";
+      const isDefault = sameProfile(catalog.default_profile, profile);
+      defaultButton.textContent = isDefault ? "新会话默认" : "设为默认";
+      defaultButton.dataset.available = String(available && !isDefault);
+      defaultButton.setAttribute("aria-label", `${defaultButton.textContent} · ${profile.model}`);
+      defaultButton.addEventListener("click", () => setDefault(profile));
+      const actions = document.createElement("div");
+      actions.className = "profile-model-actions";
+      actions.append(use, edit, defaultButton);
+      row.append(name, actions);
       group.append(row);
     }
     if (!groups.size) {
@@ -237,6 +247,21 @@
       empty.className = "setting-note";
       empty.textContent = "尚未保存模型配置。";
       list.append(empty);
+    }
+  }
+  async function setDefault(profile) {
+    if (busy || !catalog) return;
+    busy = true;
+    updateControls();
+    try {
+      catalog.default_profile = await invoke("chat_set_default_model", {selection:profile});
+      renderProfiles();
+      feedback(`新建会话默认使用 ${profile.model}。`);
+    } catch (error) {
+      feedback(`保存默认模型失败 · ${error}`, true);
+    } finally {
+      busy = false;
+      updateControls();
     }
   }
   get("settings-new-profile").addEventListener("click", () => editProfile(null));

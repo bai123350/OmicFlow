@@ -186,7 +186,7 @@ pub(crate) async fn remote_access_start(
             crate::project_permissions::Capability::Model,
         )
         .await?;
-        let selected = store.model_for_turn(None).await?;
+        let selected = store.model_for_session(Some(session_id), None).await?;
         if selected.provider == models::catalog::ModelProvider::Local {
             return Err("请先选择对话模型，或关闭远程问答。".into());
         }

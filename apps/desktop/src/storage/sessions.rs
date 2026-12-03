@@ -174,7 +174,9 @@ impl ChatStore {
             } else {
                 tx.execute("INSERT INTO desktop_chat_sessions(title) VALUES('')", [])
                     .map_err(db_error)?;
-                (tx.last_insert_rowid(), "{}".to_owned())
+                let id = tx.last_insert_rowid();
+                crate::models::picker::bindings::bind_new(&tx, id)?;
+                (id, "{}".to_owned())
             };
             tx.execute(
                 "UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1",
@@ -205,6 +207,41 @@ pub async fn chat_select_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn default_model_applies_only_to_new_sessions() {
+        use crate::models::{catalog::ModelProvider, picker::ModelPicker, ModelSelection};
+        let folder = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(folder.path().into());
+        let picker = ModelPicker::default();
+        let config = |model: &str| ModelSelection {
+            provider: ModelProvider::Custom,
+            model: Some(model.into()),
+            base_url: Some("https://example.invalid/v1".into()),
+        };
+        let first = picker.add(&store, config("first-model")).await.unwrap();
+        let second = picker.add(&store, config("second-model")).await.unwrap();
+        picker.select(&store, first.clone()).await.unwrap();
+        picker.set_default(&store, second.clone()).await.unwrap();
+        assert_eq!(store.model_for_turn(None).await.unwrap(), first);
+        let next = store.select(None, 1).await.unwrap();
+        assert_eq!(store.model_for_turn(None).await.unwrap(), second);
+        picker.select(&store, first.clone()).await.unwrap();
+        let third = store.select(None, next).await.unwrap();
+        assert_eq!(store.model_for_turn(None).await.unwrap(), second);
+        assert_eq!(
+            store.model_for_session(Some(next), None).await.unwrap(),
+            first
+        );
+        assert_eq!(store.select(Some(1), third).await.unwrap(), 1);
+        assert_eq!(store.model_for_turn(None).await.unwrap(), first);
+        let reopened = ChatStore::new(folder.path().into());
+        assert_eq!(
+            picker.menu(&reopened, false).await.unwrap().default_profile,
+            Some(second)
+        );
+        assert_eq!(reopened.model_for_turn(None).await.unwrap(), first);
+    }
     #[tokio::test]
     async fn pending_exports_belong_to_one_session_even_for_the_same_project() {
         use crate::storage::report_exports::{ExportRequest, ExportState};

@@ -126,6 +126,7 @@
 .profile-model { border-top: 1px solid var(--line); padding-top: 8px; }
 .profile-model + .profile-model { margin-top: 8px; }
 .profile-model > span { flex: 1 1 12em; overflow-wrap: anywhere; }
+.profile-model-actions { display:flex; flex-wrap:wrap; gap:6px; }
 #settings-model-feedback, #settings-catalog-error, #settings-preference-error { margin-block: 12px; overflow-wrap: anywhere; }
 .settings-content [role="alert"], #settings-model-feedback[data-error="true"] { color: var(--amber); }
 #settings-model-feedback { color: var(--cyan); }
