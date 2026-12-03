@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; font: 16px/1.6 system-ui,sans-serif; }
+body { margin: 0; } main { max-width: 48rem; margin: auto; padding: 1.5rem; }
+h1,h2 { line-height: 1.2; } h2 { font-size: 1.2rem; }
+section { margin-top: 2rem; } input,textarea,button { font: inherit; padding: .4rem .65rem; }
+input,textarea { box-sizing: border-box; width: 100%; margin-bottom: .5rem; }
+article { border-top: 1px solid gray; margin-top: .75rem; padding-top: .5rem; }
+article p, strong { white-space: pre-wrap; overflow-wrap: anywhere; } button { cursor: pointer; }

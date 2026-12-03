@@ -3290,6 +3290,55 @@ async function checkCatalogActions() {
   }
 }
 
+async function checkRemoteAccess() {
+  const get = key => document.getElementById("remote-" + key);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const check = (ok,why) => { if (!ok) throw Error(why); };
+  try {
+    await projectDocument();
+    const project = {name:"远程研究",path:"C:\\lab\\remote"};
+    const invoke = window.__TAURI__.core.invoke;
+    let state = {running:false}, request, generation = 0;
+    window.__TAURI__.core.invoke = async (name,args) => {
+      if (name === "project_list") return [project];
+      if (name === "remote_access_status") return {...state};
+      if (name === "remote_access_stop") return (state = {running:false});
+      if (name === "remote_access_start") {
+        request = args;
+        state = {running:true,port:44888,project_name:project.name,session_id:args.sessionId,
+          model:null,allow_questions:args.allowQuestions,public_origin:args.publicOrigin};
+      }
+      if (name === "remote_access_start" || name === "remote_access_rotate") {
+        return {...state,pairing_url:"http://127.0.0.1:44888/#fixture-" + ++generation};
+      }
+      return invoke(name,args);
+    };
+    window.KagentNavigation.openWorkspace(project);
+    window.KagentSettings.open("remote-access"); await tick();
+    check(!get("ask").checked && get("project").value===project.path && get("session").value==="1",
+      "default to read-only access and show the chosen project and session");
+    get("start").click(); await tick();
+    check(request?.projectPath===project.path && request.sessionId===1 && request.port===0 && !request.allowQuestions &&
+      !get("control").hidden && get("link").type==="password" && get("link").value.endsWith("fixture-1"),
+      "send the concrete scope and mask the freshly minted pairing link");
+    get("show").click();
+    check(get("link").type==="text", "deliberately reveal a link for pairing");
+    get("rotate").click(); await tick();
+    check(get("link").value.endsWith("fixture-2") && get("link").type==="password",
+      "rotation replaces the link and masks the replacement");
+    window.KagentSettings.open("general"); await tick();
+    check(get("link").value==="", "leaving settings clears the revealed secret");
+    window.KagentSettings.open("remote-access"); await tick();
+    check(!get("control").hidden && get("copy").disabled, "active status does not reveal a past pairing code");
+    get("stop").click(); await tick();
+    check(get("control").hidden && !get("start").disabled && !get("link").value,
+      "stopping access restores the editable scope and discards the code");
+    await fetch("/report",{method:"POST",body:"ok"});
+  } catch(error) {
+    await fetch("/report",{method:"POST",body:String(error.stack||error)});
+  }
+}
+
 async function checkExtensionStartup() {
   const kinds = ["mcp", "skills"];
   const count = kind => document.getElementById("sidebar-" + kind + "-count");
@@ -3440,6 +3489,8 @@ test("custom quick action attaches the bound workflow and selected text to a nor
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
+test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>
+  runConsoleRegression("560,440", checkRemoteAccess));
 test("settings catalog shows capability sources and updates matching built-ins in a batch", () =>
   runConsoleRegression("580,720", checkCatalogActions));
 test("research credentials store replacements without exposing saved values", () =>

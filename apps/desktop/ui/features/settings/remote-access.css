@@ -1,0 +1,7 @@
+.remote-access-card fieldset { display: grid; gap: 7px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.remote-access-card fieldset label:not(:first-child) { margin-top: 6px; }
+.remote-access-card small { color: var(--dim); display: block; font-size: 12px; line-height: 1.5; }
+#remote-link { display: block; width: 100%; margin: 6px 0; }
+.remote-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#remote-bound { overflow-wrap: anywhere; }
+#remote-refresh { margin-top: 10px; }

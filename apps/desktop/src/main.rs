@@ -5,6 +5,7 @@ mod local_environment;
 mod model_credentials;
 mod models;
 mod projects;
+mod remote_access;
 mod research;
 mod servers;
 mod storage;
@@ -254,7 +255,11 @@ async fn chat_send(
     );
     let work = recorder.run(async {
         if let Some(id) = acp_id.as_deref() {
-            if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() || workflow_id.is_some() {
+            if continue_from.is_some()
+                || read_from.is_some()
+                || specialist_id.is_some()
+                || workflow_id.is_some()
+            {
                 return Err("请选择单一外部 Agent、工作流、专家或文献回执操作。".into());
             }
             return agent::acp::consult(&agent, id, &question, request_id.as_deref()).await;
@@ -312,6 +317,7 @@ fn main() {
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
         .manage(ModelPicker::default())
+        .manage(remote_access::RemoteAccess::default())
         .manage(local_console::LocalConsole::default())
         .setup(|app| {
             updates::initialize(app);
@@ -378,6 +384,10 @@ fn main() {
             local_environment::save_local_tool_path,
             local_environment::check_local_tool_version,
             token_usage::read_token_usage,
+            remote_access::remote_access_status,
+            remote_access::remote_access_start,
+            remote_access::remote_access_rotate,
+            remote_access::remote_access_stop,
             resource_snapshot,
             unwatch_resources,
             chat_history,

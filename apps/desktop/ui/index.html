@@ -19,6 +19,8 @@
   <script src="features/settings/acp.js" defer></script>
   <link rel="stylesheet" href="features/settings/token-usage.css">
   <script src="features/settings/token-usage.js" defer></script>
+  <link rel="stylesheet" href="features/settings/remote-access.css">
+  <script src="features/settings/remote-access.js" defer></script>
   <link rel="stylesheet" href="features/settings/theme.css">
   <link rel="stylesheet" href="styles/execution-output.css">
   <link rel="stylesheet" href="features/chat/answer.css">
@@ -211,6 +213,7 @@
           <button type="button" data-settings-tab="skills" data-aliases="Skills">技能</button>
           <button type="button" data-settings-tab="mcp" data-aliases="Connections MCP">连接</button>
           <button type="button" data-settings-tab="credentials" data-aliases="Credentials API key 密钥">凭据</button>
+          <button type="button" data-settings-tab="remote-access" data-aliases="Remote Access Browser 手机 隧道">远程接入</button>
         </div>
         <div role="group" aria-labelledby="settings-system-group">
           <h3 id="settings-system-group">系统与资源</h3>
@@ -556,6 +559,9 @@
       <section data-settings-section="credentials" data-search-terms="凭据 API 密钥 OpenAlex WispStudy Credentials" aria-labelledby="credentials-title" hidden>
         <h2 id="credentials-title">凭据</h2>
         <div id="credentials-panel"></div>
+      </section>
+      <section data-settings-section="remote-access" id="remote-access-settings" data-search-terms="远程接入 手机 浏览器 配对码 HTTPS 隧道 Remote Access" aria-labelledby="remote-access-title" hidden>
+        <h2 id="remote-access-title">远程接入</h2>
       </section>
       <section data-settings-section="usage" data-search-terms="模型请求 Token 输入 输出 缓存 每日 用量统计 Usage" aria-labelledby="token-usage-title" hidden>
         <h2 id="token-usage-title">用量统计</h2>

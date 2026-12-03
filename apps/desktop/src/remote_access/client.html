@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OmicFlow · 共享会话</title>
+<link rel="stylesheet" href="/remote.css"><script defer src="/remote.js"></script></head><body><main>
+<h1>共享会话</h1><p id="scope"></p><p id="status" role="status"></p>
+<form id="pair"><label for="token">配对码</label><input id="token" type="password" autocomplete="off" required><button>连接</button></form>
+<section id="session" hidden><h2>桌面会话</h2><div id="history"></div><button id="refresh" type="button">刷新会话</button></section>
+<section id="discussion" hidden><h2>远程问答</h2><p>本次配对中的文本讨论保存在桌面内存中。停止接入或更换配对码时清除。</p><div id="remote"></div>
+<form id="ask"><label for="question">问题</label><textarea id="question" rows="3" required maxlength="4096"></textarea><button id="send">发送</button></form></section>
+</main></body></html>

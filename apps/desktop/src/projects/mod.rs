@@ -154,6 +154,23 @@ impl ProjectStore {
             .await
             .map_err(|e| format!("无法访问本机项目：{e}"))?
     }
+
+    pub(crate) async fn registered_name(&self, path: String) -> Result<String, String> {
+        self.run(move |store| {
+            if !Path::new(&path).is_dir() {
+                return Err("项目目录当前不可用。".into());
+            }
+            store
+                .connect()?
+                .query_row(
+                    "SELECT name FROM recent_projects WHERE path=?1",
+                    [path],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "请先打开要共享的项目。".into())
+        })
+        .await
+    }
 }
 
 fn db_error(error: rusqlite::Error) -> String {

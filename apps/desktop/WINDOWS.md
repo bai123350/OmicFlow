@@ -10,6 +10,8 @@
 
 在「设置 → AI 配置 → 外部 Agent」可添加已安装的 ACP stdio 适配器。命令填本机可执行文件完整路径，或填 `node` 使用本地环境选定的 Node.js，启动参数逐行填写。先用「测试连接」检查握手，再从会话的「任务示例 → 选择外部 Agent」或配置页选用该档案。外部进程以当前系统用户运行，会话保存其文本结果。[Wisp ACP 配置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/acp-agents.md)
 
+「设置 → 工具与连接 → 远程接入」可为指定会话生成浏览器配对链接。先在本机浏览器验证；使用手机时，将自有 HTTPS 隧道的根路径转发到指定的回环端口，并在设置中填入对应的 HTTPS 地址。配对链接授权读取该会话的近期问答。可额外启用只处理文本的远程讨论，讨论随配对结束。「更换配对码」和「停止接入」会撤销旧连接。[Wisp 远程接入参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/remote-access.md)
+
 ## 本机先做一次调研
 
 在「设置 → AI 配置 → 专家」可保存专家名称和指令。点击「使用专家」，在输入框附上材料并发送，回答会保存在当前会话。
