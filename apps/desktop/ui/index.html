@@ -24,6 +24,7 @@
   <script src="features/settings/network.js" defer></script>
   <script src="features/settings/session-context.js" defer></script>
   <script src="features/settings/general-notice.js" defer></script>
+  <script src="features/settings/user-habits.js" defer></script>
   <script src="features/settings/project-context.js" defer></script>
   <script src="features/settings/permissions.js" defer></script>
   <link rel="stylesheet" href="features/settings/browser.css">
@@ -387,8 +388,10 @@
         <button type="button" id="literature-retry" hidden>重新读取</button>
         <button type="button" id="literature-reset">恢复默认检索设置</button>
       </section>
-      <section data-settings-section="memory" data-search-terms="项目偏好 命名记忆 召回 撤回" aria-labelledby="memory-title" hidden>
-        <h2 id="memory-title">项目记忆</h2>
+      <section data-settings-section="memory" data-search-terms="项目偏好 命名记忆 召回 撤回 全局研究习惯" aria-labelledby="memory-title" hidden>
+        <h2 id="memory-title">记忆</h2>
+        <div id="user-habits" class="settings-card"></div>
+        <h3>项目记忆</h3>
         <p class="section-intro">指定保存记忆时使用的主机和工作目录，查看这个范围内的项目偏好和命名记忆。</p>
         <form id="memory-form" autocomplete="off">
           <label for="memory-host">主机</label><input id="memory-host" list="memory-hosts" placeholder="如 node-a 或本机" required spellcheck="false">

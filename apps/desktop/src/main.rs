@@ -19,6 +19,7 @@ mod storage;
 mod storage_settings;
 mod token_usage;
 mod updates;
+mod user_habits;
 
 use agent::{
     dispatcher::{self, Dispatcher},
@@ -344,6 +345,7 @@ async fn chat_send(
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
     let work = session_context::scope(&store, work);
+    let work = user_habits::scope(&store, work);
     let result = network::scoped(
         routes,
         token_usage::scope(
@@ -524,6 +526,8 @@ fn main() {
             storage::research_settings::reset_research_settings,
             agent::memory::settings::project_named_memories,
             agent::memory::settings::project_forget_named_memory,
+            user_habits::get_user_habits,
+            user_habits::edit_user_habits,
             storage::sessions::chat_sessions,
             storage::sessions::chat_select_session,
             chat_model_catalog,

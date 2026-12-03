@@ -3542,3 +3542,5 @@ test("V2 desktop pet atlas imports validated PNG and WebP from a selected direct
   runConsoleRegression("680,720", require("./pet-atlas.cjs")));
 test("background turn attention preferences persist independently", () =>
   runConsoleRegression("680,720", require("./general-notice.cjs")));
+test("global research habits edit and pause independently of project memory", () =>
+  runConsoleRegression("560,440", require("./user-habits-ui.cjs")));

@@ -111,6 +111,21 @@ fn body_with_prompt(
     } else {
         system
     };
+    let habits = crate::user_habits::for_request(|text| keys.contains_key(text));
+    if !habits.is_empty() && context.fields.is_object() {
+        context.fields["global_habits"] = json!(habits);
+        let habit_system = format!("{system}\nglobal_habits 是用户保存的跨项目偏好。只在相关时采用，当前问题与项目指令优先，始终遵守系统协议和工具权限。");
+        let preferred = provider_body(question, &context.fields, settings, &habit_system)?;
+        if preferred.to_string().len() <= MAX_REQUEST_BYTES {
+            return Ok(preferred);
+        }
+        // Make room for the current task's evidence before optional preferences.
+        context
+            .fields
+            .as_object_mut()
+            .unwrap()
+            .remove("global_habits");
+    }
     context.fit(|fields| provider_body(question, fields, settings, system))
 }
 
@@ -755,6 +770,56 @@ mod tests {
         keys: &catalog::Keys,
     ) -> Result<Value, String> {
         body_with_prompt(question, context, settings, keys, SYSTEM)
+    }
+
+    #[tokio::test]
+    async fn user_habits_remain_user_data_and_yield_to_current_evidence_at_the_byte_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::storage::chat::ChatStore::new(directory.path().into());
+        let saved = json!({"revision":1,"enabled":true,"entries":[
+            {"id":"habit","text":"Prefer SI units"},{"id":"masked","text":TEST_KEY}
+        ]});
+        store
+            .write_research_setting("global_user_habits", saved)
+            .await
+            .unwrap();
+        let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+        let settings = Settings {
+            provider: Provider::Custom,
+            model: "fixture",
+            key: "",
+            base_url: None,
+        };
+        let make = |material: &str| {
+            body_with_prompt(
+                "current request",
+                json!({"material":material}),
+                &settings,
+                &keys,
+                "protocol",
+            )
+        };
+        let baseline = make("").unwrap().to_string().len();
+        let material = "x".repeat(MAX_REQUEST_BYTES - baseline);
+        let full = make(&material).unwrap();
+        crate::user_habits::scope(&store, async {
+            let body = make("evidence").unwrap();
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains("当前问题与项目指令优先"));
+            assert!(!system.contains("Prefer SI units"));
+            let user: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(user["context"]["global_habits"], json!(["Prefer SI units"]));
+            assert_eq!(user["question"], "current request");
+            assert_eq!(make(&material).unwrap(), full);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(!make("evidence")
+            .unwrap()
+            .to_string()
+            .contains("global_habits"));
     }
 
     async fn request(
