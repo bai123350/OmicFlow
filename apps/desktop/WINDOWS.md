@@ -26,6 +26,8 @@
 
 在「设置 → 模型」为一个档案点击「设为默认」，此后新会话会采用它。已有会话保留自己的选择，切换会话时输入框会恢复对应的模型。使用按钮只调整当前会话。[Wisp 模型设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/model-configuration.md)
 
+「设置 → 会话 → 模型上下文」可调整发送给模型的历史问答轮数，也可关闭历史问答。启用自动缩短时，达到请求容量后会先移除较早的问答摘录，当前问题和来源材料仍随请求发送。
+
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
 
 在「设置 → 系统与资源 → 用量统计」按本地日期查看请求数、模型、输入和输出 Token，也可逐级查看项目和会话。配对浏览器问答会单独计数，旧记录仍可在汇总中查看。Token 取接口返回值，缓存命中属于输入，缺少用量的请求仍计入请求数。

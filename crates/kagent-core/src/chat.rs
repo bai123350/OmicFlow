@@ -732,11 +732,24 @@ impl Conversation {
     /// Recent general discussion is truncated. Raw tool results and SSH logs
     /// are excluded from provider context.
     pub fn model_context(&self, sources: &Fleet) -> Value {
+        json!({
+            "hosts": sources.keys().take(24).collect::<Vec<_>>(),
+            "host_count": sources.len(),
+            "focus": self.focus().filter(|h| sources.contains_key(*h)),
+            "last_metric": self.metric,
+            "recent_dialogue":self.recent_dialogue(3),
+            "past_turns": self.turns.len().min(HISTORY)
+        })
+    }
+
+    /// Only bounded excerpts from ordinary dialogue may enter the model context.
+    pub fn recent_dialogue(&self, count: usize) -> Vec<Value> {
+        let count = count.min(HISTORY);
         let dialogue: Vec<_> = self
             .turns
             .iter()
             .rev()
-            .take(6)
+            .take(count * 2)
             .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
             .filter(|t| {
                 // Older databases may contain explicit tool commands as ordinary dialogue.
@@ -750,20 +763,13 @@ impl Conversation {
                     && crate::agent::research::natural_paper_command(&t.user).is_none()
                     && crate::agent::research::pasted_paper_request(&t.user).is_none()
             })
-            .take(3)
+            .take(count)
             .map(|t| {
                 json!({"question":t.user.chars().take(160).collect::<String>(),
                 "reply":t.answer.chars().take(400).collect::<String>()})
             })
             .collect();
-        json!({
-            "hosts": sources.keys().take(24).collect::<Vec<_>>(),
-            "host_count": sources.len(),
-            "focus": self.focus().filter(|h| sources.contains_key(*h)),
-            "last_metric": self.metric,
-            "recent_dialogue":dialogue.into_iter().rev().collect::<Vec<_>>(),
-            "past_turns": self.turns.len().min(HISTORY)
-        })
+        dialogue.into_iter().rev().collect()
     }
 
     /// Execute only against the fresh fleet supplied by the application for this

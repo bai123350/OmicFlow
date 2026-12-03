@@ -58,6 +58,23 @@ impl ModelContext {
         if full.to_string().len() <= MAX_REQUEST_BYTES {
             return Ok(full);
         }
+        if crate::session_context::compact() {
+            while let Some(dialogue) = self
+                .fields
+                .get_mut("recent_dialogue")
+                .and_then(Value::as_array_mut)
+            {
+                if dialogue.is_empty() {
+                    break;
+                }
+                // Discard oldest excerpts first. The current request and source evidence stay intact.
+                dialogue.remove(0);
+                let fit = build(&self.fields)?;
+                if fit.to_string().len() <= MAX_REQUEST_BYTES {
+                    return Ok(fit);
+                }
+            }
+        }
         let start = self.abstract_start.ok_or(TOO_LARGE)?;
         let Value::String(material) = self.fields["material"].take() else {
             return Err(TOO_LARGE.into());
@@ -80,5 +97,38 @@ impl ModelContext {
             }
         }
         best.ok_or_else(|| TOO_LARGE.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::chat::ChatStore;
+
+    #[tokio::test]
+    async fn compaction_discards_old_dialogue_without_changing_current_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        store
+            .write_research_setting(
+                "session_context_preferences",
+                json!({"dialogue": 3, "compact": true}),
+            )
+            .await
+            .unwrap();
+        let fields = json!({"recent_dialogue":["旧".repeat(MAX_REQUEST_BYTES), "recent verified dialogue"], "material":"current paper"});
+        assert!(ModelContext::from(fields.clone())
+            .fit(|value| Ok(value.clone()))
+            .is_err());
+        let limited = crate::session_context::scope(&store, async {
+            ModelContext::from(fields).fit(|value| Ok(value.clone()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            limited["recent_dialogue"],
+            json!(["recent verified dialogue"])
+        );
+        assert_eq!(limited["material"], "current paper");
     }
 }

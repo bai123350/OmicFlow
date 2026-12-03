@@ -13,6 +13,7 @@ mod projects;
 mod remote_access;
 mod research;
 mod servers;
+mod session_context;
 mod storage;
 mod storage_settings;
 mod token_usage;
@@ -341,10 +342,18 @@ async fn chat_send(
     }));
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
+    let work = session_context::scope(&store, work);
     let result = network::scoped(
         routes,
-        token_usage::scope(&store, project_path.as_deref(), session_id, token_usage::Origin::Desktop, work),
-    ).await;
+        token_usage::scope(
+            &store,
+            project_path.as_deref(),
+            session_id,
+            token_usage::Origin::Desktop,
+            work,
+        ),
+    )
+    .await;
     hooks
         .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
         .await;
@@ -497,6 +506,8 @@ fn main() {
             agent::specialists::save_specialist,
             agent::specialists::delete_specialist,
             agent::settings::get_agent_settings,
+            session_context::get_session_context,
+            session_context::save_session_context,
             agent::settings::save_agent_settings,
             agent::settings::get_project_agent_settings,
             agent::settings::save_project_agent_settings,

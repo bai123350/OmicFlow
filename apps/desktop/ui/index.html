@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="features/settings/settings.css">
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
+  <script src="features/settings/session-context.js" defer></script>
   <script src="features/settings/project-context.js" defer></script>
   <script src="features/settings/permissions.js" defer></script>
   <link rel="stylesheet" href="features/settings/browser.css">
@@ -314,6 +315,7 @@
         <p id="agent-feedback" class="research-settings-feedback" role="status"></p>
         <button type="button" id="agent-retry" hidden>重新读取</button>
         <button type="button" id="agent-reset">恢复默认运行设置</button>
+        <div id="session-context-controls"></div>
         <h3>调研工具</h3>
         <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
           <button type="button" data-settings-open="models">配置模型</button></div>
