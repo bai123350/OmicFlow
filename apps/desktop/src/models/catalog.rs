@@ -402,9 +402,12 @@ pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog
         let Ok(endpoint) = provider.models_url(base) else {
             continue;
         };
+        let Ok(route_base) = provider.base_url(base) else {
+            continue;
+        };
         let transport = crate::network::model_client(
             transport().https_only(endpoint.scheme() == "https"),
-            &endpoint,
+            &route_base,
         )
         .and_then(|builder| builder.build().map_err(|_| "无法初始化模型目录连接".into()));
         let client = match transport {

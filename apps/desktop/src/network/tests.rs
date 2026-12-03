@@ -141,6 +141,56 @@ fn server(reply: &'static str) -> (String, thread::JoinHandle<String>) {
 }
 
 #[tokio::test]
+async fn one_api_base_overrides_the_model_route_for_catalog_and_completion() {
+    let reject = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (global, global_frame) = server(reject);
+    let (specific, completion_frame) = server(reject);
+    let (same_base, catalog_frame) = server(reject);
+    let a = model_api_base("custom", Some("https://deployment.example/lab/v1")).unwrap();
+    let b = model_api_base("custom", Some("https://other.example/v1")).unwrap();
+    assert_eq!(a.as_str(), "https://deployment.example/lab/v1/");
+    assert!(model_api_base(
+        "custom",
+        Some("https://user:pass@deployment.example/lab/v1")
+    )
+    .is_err());
+    let default = Route::Custom { address: global };
+    let settings = |specific| Settings {
+        model: default.clone(),
+        model_api_routes: [(a.to_string(), Route::Custom { address: specific })].into(),
+        ..Settings::default()
+    };
+    let request = |base: Url, path| async move {
+        let client = model_client(
+            reqwest::Client::builder().timeout(Duration::from_secs(3)),
+            &base,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert!(client.get(base.join(path).unwrap()).send().await.is_err());
+    };
+    scoped(settings(specific), async {
+        request(a.clone(), "chat/completions").await;
+        request(b.clone(), "models").await;
+    })
+    .await;
+    scoped(settings(same_base), request(a.clone(), "models")).await;
+    assert!(completion_frame
+        .join()
+        .unwrap()
+        .starts_with("CONNECT deployment.example:443"));
+    assert!(catalog_frame
+        .join()
+        .unwrap()
+        .starts_with("CONNECT deployment.example:443"));
+    assert!(global_frame
+        .join()
+        .unwrap()
+        .starts_with("CONNECT other.example:443"));
+}
+
+#[tokio::test]
 async fn routes_model_and_mcp_requests_separately_and_keeps_loopback_direct() {
     let reject = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let (model_address, model_wire) = server(reject);

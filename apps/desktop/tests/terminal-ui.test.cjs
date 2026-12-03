@@ -3546,3 +3546,5 @@ test("global research habits edit and pause independently of project memory", ()
   runConsoleRegression("560,440", require("./user-habits-ui.cjs")));
 test("new project directory defaults reach the create form and native picker", () =>
   runConsoleRegression("680,720", require("./project-directory.cjs")));
+test("model API route recovers from conflicts and keeps endpoint reads isolated", () =>
+  runConsoleRegression("680,720", require("./model-api-route.cjs")));

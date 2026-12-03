@@ -20,15 +20,19 @@ pub(super) trait DecisionProvider: Sync {
     ) -> impl Future<Output = Result<Proposal, String>> + Send;
 }
 
-struct DesktopProvider;
-impl DecisionProvider for DesktopProvider {
+struct DesktopProvider<'a> {
+    store: &'a ChatStore,
+}
+
+impl DecisionProvider for DesktopProvider<'_> {
     async fn propose(
         &self,
         goal: &str,
         context: Value,
         selected: &ModelSelection,
     ) -> Result<Proposal, String> {
-        models::decision::propose(goal, context, selected).await
+        let routes = crate::network::load(self.store).await?;
+        crate::network::scoped(routes, models::decision::propose(goal, context, selected)).await
     }
 }
 
@@ -115,7 +119,9 @@ pub(crate) async fn run_worker(store: ChatStore) {
             match store.decision_claim().await {
                 Ok(Some(claim)) => {
                     let store = store.clone();
-                    running.spawn(async move { evaluate(&store, claim, &DesktopProvider).await });
+                    running.spawn(async move {
+                        evaluate(&store, claim, &DesktopProvider { store: &store }).await
+                    });
                 }
                 Ok(None) => break,
                 Err(err) => {

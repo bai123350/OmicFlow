@@ -93,6 +93,54 @@ async fn run_one(store: &ChatStore, provider: &Witness) {
 }
 
 #[tokio::test]
+async fn background_provider_uses_the_saved_route_for_its_api_base() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", proxy.local_addr().unwrap());
+    store
+        .write_research_setting(
+            "network_routes",
+            json!({
+                "model_api_routes": {
+                    "https://background-route.invalid/v1/": {"mode":"custom", "address":address}
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    let selection = serde_json::from_value(json!({
+        "provider":"custom", "model":"test-planner", "base_url":"https://background-route.invalid/v1"
+    }))
+    .unwrap();
+    let worker = tokio::spawn(async move {
+        DesktopProvider { store: &store }
+            .propose(GOAL, json!({}), &selection)
+            .await
+    });
+
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(3), proxy.accept())
+        .await
+        .expect("background provider must connect to the saved proxy")
+        .unwrap();
+    let mut stream = BufReader::new(stream);
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.starts_with("CONNECT background-route.invalid:443 "));
+    stream
+        .get_mut()
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(worker.await.unwrap().is_err());
+}
+
+#[tokio::test]
 async fn model_receives_split_verdict_without_experiment_records() {
     use kagent_core::agent::comparison::BoundExperiment;
 

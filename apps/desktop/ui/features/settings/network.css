@@ -7,3 +7,6 @@
 .network-card [data-note] { margin:8px 0 0; }
 .network-card [data-note]:empty { display:none; }
 .network-card [data-error="true"], #network-load-status[data-error="true"] { color:var(--danger, #bb3435); }
+#model-api-routing { margin-block:14px; }
+#model-api-route-panel { padding-top:10px; }
+#model-api-route-base { overflow-wrap:anywhere; }

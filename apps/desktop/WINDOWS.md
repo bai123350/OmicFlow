@@ -6,6 +6,8 @@
 
 在「设置 → 网络」可分别为模型 API、科研数据与 MCP、本地代码请求保存跟随系统、直连或自定义代理。新模型调用、模型目录刷新和新科研连接会使用相应设置，本机回环模型始终直连。软件包镜像和 CA 证书包会传给新启动的本地工具，SSH 节点与 ACP 适配器使用各自的环境。[Wisp 网络设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/network-settings.md)
 
+编辑模型时，可展开「此 API 地址的网络路由」，为该地址设置直连或自定义代理，也可恢复继承。该地址下的模型目录查询、对话请求和后台科研决策均采用这条路由。
+
 打开项目后，可在「设置 → AI 配置 → 项目指令」填写研究背景、约定和交付要求，也可预览项目内的 `AGENTS.md` 或 `.wisp/WISP.md`，确认后采用其中的文字。对话首次使用时固定当时的指令版本，修改后可为当前会话重新载入。[Wisp 项目指令参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md)
 
 在「设置 → 工具与连接 → 浏览器」选择系统默认浏览器或一款已安装浏览器。可以按域名和子域设置禁用理由及首选站点。回执上的「打开首选来源」按所设优先级挑选已核验来源，也可以选择在新研究回执产生时自动打开。[Wisp 浏览器设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/real-browser-automation.md)

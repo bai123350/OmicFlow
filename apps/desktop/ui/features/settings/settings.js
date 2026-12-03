@@ -105,6 +105,9 @@
     } catch { return null; }
   }
   async function readKeyStatus(entry) {
+    document.dispatchEvent(new CustomEvent("kagent:model-api-address", {detail:{
+      provider:entry.id, baseUrl:entry.custom_endpoint ? endpointInput.value.trim() : null,
+    }}));
     const request = ++keyRequest;
     keyStatus = null;
     get("settings-key-entry").hidden = get("settings-remove-key").hidden = true;

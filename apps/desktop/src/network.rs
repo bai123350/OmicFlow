@@ -2,7 +2,7 @@ use crate::storage::{chat::ChatStore, research_settings};
 use reqwest::{ClientBuilder, Proxy, Url};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, path::Path};
+use std::{collections::BTreeMap, future::Future, path::Path};
 use tokio::process::Command;
 
 const SECTION: &str = "network_routes";
@@ -172,6 +172,7 @@ impl Mirrors {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     model: Route,
+    model_api_routes: BTreeMap<String, Route>,
     mcp: Route,
     code: Route,
     mirrors: Mirrors,
@@ -210,17 +211,99 @@ pub(crate) fn scoped<F: Future>(settings: Settings, future: F) -> impl Future<Ou
     CURRENT.scope(settings, future)
 }
 
-pub(crate) fn model_client(
-    builder: ClientBuilder,
-    endpoint: &Url,
-) -> Result<ClientBuilder, String> {
-    if is_loopback(endpoint) {
+pub(crate) fn model_client(builder: ClientBuilder, base: &Url) -> Result<ClientBuilder, String> {
+    if is_loopback(base) {
         return Ok(builder.no_proxy());
     }
     CURRENT
-        .try_with(|settings| settings.model.clone())
+        .try_with(|settings| {
+            settings
+                .model_api_routes
+                .get(base.as_str())
+                .unwrap_or(&settings.model)
+                .clone()
+        })
         .unwrap_or_default()
         .client(builder)
+}
+
+fn model_api_base(provider: &str, base_url: Option<&str>) -> Result<Url, String> {
+    use crate::models::catalog::ModelProvider;
+    let provider = ModelProvider::ALL
+        .into_iter()
+        .find(|entry| entry.id() == provider)
+        .ok_or("请选择要设置网络路由的模型服务商。")?;
+    let base = provider.base_url(base_url)?;
+    if contains_credentials(base.as_str()) {
+        return Err("模型 API 地址包含凭据，请移除后再保存。".into());
+    }
+    Ok(base)
+}
+
+#[derive(Serialize)]
+pub(crate) struct ModelApiRoute {
+    base_url: String,
+    route: Option<Route>,
+    loopback: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn get_model_api_route(
+    provider: String,
+    base_url: Option<String>,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<ModelApiRoute, String> {
+    let base = model_api_base(&provider, base_url.as_deref())?;
+    let saved = load(&store).await?;
+    Ok(ModelApiRoute {
+        loopback: is_loopback(&base),
+        route: saved.model_api_routes.get(base.as_str()).cloned(),
+        base_url: base.to_string(),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn save_model_api_route(
+    provider: String,
+    base_url: Option<String>,
+    route: Option<Route>,
+    previous: Option<Route>,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<ModelApiRoute, String> {
+    let base = model_api_base(&provider, base_url.as_deref())?;
+    let loopback = is_loopback(&base);
+    if route == Some(Route::System) || (loopback && route.is_some()) {
+        return Err("请选择继承网络设置、直连或自定义代理。本机回环模型始终直连。".into());
+    }
+    store
+        .run(move |mut conn| {
+            let route = route.map(Route::validate).transpose()?;
+            let base_url = base.to_string();
+            update(&mut conn, |settings| {
+                if settings.model_api_routes.get(&base_url) != previous.as_ref() {
+                    return Err("此 API 地址的路由已更新，请重新读取。".into());
+                }
+                if let Some(route) = &route {
+                    if !settings.model_api_routes.contains_key(&base_url)
+                        && settings.model_api_routes.len() >= 128
+                    {
+                        return Err("最多可单独设置 128 个 API 地址的路由。".into());
+                    }
+                    settings
+                        .model_api_routes
+                        .insert(base_url.clone(), route.clone());
+                } else {
+                    settings.model_api_routes.remove(&base_url);
+                }
+                Ok(())
+            })?;
+            Ok(ModelApiRoute {
+                base_url,
+                route,
+                loopback,
+            })
+        })
+        .await
 }
 
 fn mcp_route() -> Result<Route, String> {

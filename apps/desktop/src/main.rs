@@ -487,6 +487,8 @@ fn main() {
             network::network_settings,
             network::save_network_route,
             network::save_package_mirrors,
+            network::get_model_api_route,
+            network::save_model_api_route,
             pet::get_pet_settings,
             pet::save_pet_settings,
             pet::atlas::import_pet_atlas,

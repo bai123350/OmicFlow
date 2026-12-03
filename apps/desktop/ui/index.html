@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="features/settings/settings.css">
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
+  <script src="features/settings/model-api-route.js" defer></script>
   <script src="features/settings/session-context.js" defer></script>
   <script src="features/settings/general-notice.js" defer></script>
   <script src="features/settings/project-directory.js" defer></script>
@@ -443,6 +444,10 @@
             <input type="url" id="settings-endpoint" form="settings-model-form" list="settings-saved-endpoints" placeholder="https://your-server.example/v1" spellcheck="false">
             <datalist id="settings-saved-endpoints"></datalist>
           </div>
+          <details id="model-api-routing" class="network-card">
+            <summary>此 API 地址的网络路由</summary>
+            <div id="model-api-route-panel"></div>
+          </details>
           <form id="settings-key-form" autocomplete="off">
             <label for="settings-key">API 密钥</label>
             <p id="settings-key-status" class="setting-note"></p>
