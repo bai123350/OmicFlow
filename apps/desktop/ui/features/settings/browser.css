@@ -1,0 +1,15 @@
+#browser-fields { border:0; padding:0; margin:0; min-width:0; }
+.browser-card { display:grid; gap:8px; }
+.browser-card h3, .browser-card p { margin:0; }
+.browser-card p { color:var(--dim); }
+.browser-card select, .browser-card > button, #browser-save { justify-self:start; }
+.browser-check { display:flex; align-items:center; gap:6px; }
+.browser-card textarea { box-sizing:border-box; width:100%; resize:vertical; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+#browser-blocked { display:grid; gap:6px; }
+.browser-rule { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:6px; }
+.browser-rule input { min-width:0; width:100%; }
+@media (max-width:650px) {
+  .browser-rule { grid-template-columns:minmax(0,1fr) auto; }
+  .browser-rule input:nth-child(2) { grid-row:2; }
+  .browser-rule button { grid-column:2; grid-row:1/3; align-self:center; }
+}

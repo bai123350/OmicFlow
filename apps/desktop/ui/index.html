@@ -14,6 +14,8 @@
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
   <script src="features/settings/project-context.js" defer></script>
+  <link rel="stylesheet" href="features/settings/browser.css">
+  <script src="features/settings/browser.js" defer></script>
   <link rel="stylesheet" href="features/settings/local-environment.css">
   <script src="features/settings/local-environment.js" defer></script>
   <link rel="stylesheet" href="features/settings/credentials.css">
@@ -216,6 +218,7 @@
         <div role="group" aria-labelledby="settings-services-group">
           <h3 id="settings-services-group">工具与连接</h3>
           <button type="button" data-settings-tab="skills" data-aliases="Skills">技能</button>
+          <button type="button" data-settings-tab="browser" data-aliases="Browser 来源 站点">浏览器</button>
           <button type="button" data-settings-tab="mcp" data-aliases="Connections MCP">连接</button>
           <button type="button" data-settings-tab="credentials" data-aliases="Credentials API key 密钥">凭据</button>
           <button type="button" data-settings-tab="remote-access" data-aliases="Remote Access Browser 手机 隧道">远程接入</button>
@@ -567,6 +570,9 @@
       <section data-settings-section="acp" data-search-terms="ACP Agent Client Protocol stdio 外部 Agent Codex Claude Code" aria-labelledby="acp-title" hidden>
         <h2 id="acp-title">外部 Agent</h2>
         <div id="acp-panel"></div>
+      </section>
+      <section data-settings-section="browser" data-search-terms="浏览器 域名 首选 来源 Browser" aria-labelledby="browser-title" hidden>
+        <h2 id="browser-title">浏览器</h2><div id="browser-settings-panel"></div>
       </section>
       <section data-settings-section="credentials" data-search-terms="凭据 API 密钥 OpenAlex WispStudy Credentials" aria-labelledby="credentials-title" hidden>
         <h2 id="credentials-title">凭据</h2>

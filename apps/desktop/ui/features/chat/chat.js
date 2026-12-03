@@ -352,7 +352,7 @@
     if (!doi && !pmid && !source) return null;
     const button = element("button", "doi-source", pmid || doi || "打开来源");
     button.type = "button";
-    button.title = source ? "使用系统浏览器打开科研来源" : pmid ? "使用系统浏览器打开 PubMed" : "使用系统浏览器打开 DOI";
+    button.title = source ? "使用所选浏览器打开科研来源" : pmid ? "使用所选浏览器打开 PubMed" : "使用所选浏览器打开 DOI";
     button.setAttribute("aria-label", button.title + " " + (pmid || doi || source));
     button.onclick = async () => {
       if (button.getAttribute("aria-busy") === "true") return;
@@ -447,6 +447,22 @@
       provenance = source ? `来源 · ${source}` : turn.mode === "local" ? "本地回复" : "模型回复";
     }
     const meta = element("div", "turn-meta", provenance);
+    if (!replay && hasVerifiedSources && (literature || researchSources || sourcedReport)) {
+      const notice = element("span", "preferred-source-notice", "");
+      notice.setAttribute("role", "status");
+      notice.hidden = true;
+      if (turn.source_urls.length > 1) {
+        const open = element("button", "receipt-replay preferred-source", "打开首选来源");
+        open.type = "button";
+        open.onclick = async () => {
+          open.disabled = true;
+          await openPreferred(turn.source_urls, notice, false);
+          open.disabled = false;
+        };
+        meta.append(open);
+      }
+      meta.append(notice);
+    }
     const retryQuery = pubmedRetryQuery(turn);
     if (retryQuery) {
       const retry = element("button", "receipt-replay pubmed-retry", "重新检索 PubMed");
@@ -473,6 +489,16 @@
     if (meta.hasChildNodes()) row.append(meta);
     renderedTurns.set(row, JSON.stringify(turn));
     return row;
+  }
+
+  async function openPreferred(urls, notice, automatic) {
+    notice.hidden = true;
+    try {
+      await invoke("open_preferred_research_source", {urls, automatic});
+    } catch (reason) {
+      notice.textContent = "打开首选来源失败 · " + reason;
+      notice.hidden = false;
+    }
   }
 
   function bindContinuation(turn, row) {
@@ -957,6 +983,11 @@
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
       const row = renderTurn(turn, true);
       pending.replaceWith(row);
+      const sourceNotice = row.querySelector(".preferred-source-notice");
+      if (sourceNotice && turn.action !== "job_report" && turn.agent_run?.stop_reason !== "user_stopped" && sessionId === activeSession &&
+          document.body.dataset.view === "workspace" && projectPath === (history.state?.project?.path ?? null)) {
+        openPreferred(turn.source_urls, sourceNotice, true);
+      }
       bindContinuation(turn, row);
       clear.hidden = false;
       if (!fromHistory) {

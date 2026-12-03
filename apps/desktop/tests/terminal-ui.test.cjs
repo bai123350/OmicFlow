@@ -228,6 +228,7 @@ function mockTransport(deferExtensionPreferences) {
       window.openedPmids.push(args.pmid);
       return Promise.resolve();
     }
+    if (name === "open_preferred_research_source" && args.automatic) return Promise.resolve(false);
     if (name === "open_literature_doi") {
       window.openedDois.push(args.doi);
       return window.openDoiError ? Promise.reject(window.openDoiError) : Promise.resolve();
@@ -925,7 +926,7 @@ async function checkFirstRun() {
     "external metadata stays text and only a confirmed DOI line in the search result becomes a control");
   link.focus();
   check(link.tagName === "BUTTON" && link.tabIndex === 0 && document.activeElement === link &&
-    link.getAttribute("aria-label").includes("系统浏览器"), "the source can be activated with native keyboard controls");
+    link.getAttribute("aria-label").includes("浏览器"), "the source can be activated with native keyboard controls");
   window.openDoiError = "系统浏览器不可用";
   link.click();
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -3495,6 +3496,8 @@ test("settings catalog shows capability sources and updates matching built-ins i
   runConsoleRegression("580,720", checkCatalogActions));
 test("research credentials store replacements without exposing saved values", () =>
   runConsoleRegression("680,700", require("./credentials-browser.cjs")));
+test("browser settings control verified literature source opening", () =>
+  runConsoleRegression("680,720", require("./browser-settings.cjs")));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
   runConsoleRegression("720,800", checkProjectBudgets));
 test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>

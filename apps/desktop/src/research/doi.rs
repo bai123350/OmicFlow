@@ -1,4 +1,6 @@
+use crate::storage::chat::ChatStore;
 use reqwest::Url;
+pub(crate) mod browser;
 
 /// Build only DOI resolver URLs. A legacy DOI suffix can itself contain URL
 /// delimiters, so append its raw path segments instead of interpolating a URL.
@@ -27,24 +29,33 @@ fn checked_url(doi: &str) -> Result<Url, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn open_literature_doi(doi: String) -> Result<(), String> {
-    open_source(checked_url(&doi)?).await
+pub(crate) async fn open_literature_doi(
+    doi: String,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<(), String> {
+    browser::open(&store, checked_url(&doi)?).await
 }
 
 #[tauri::command]
-pub(crate) async fn open_pubmed_record(pmid: String) -> Result<(), String> {
+pub(crate) async fn open_pubmed_record(
+    pmid: String,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<(), String> {
     if !super::pubmed::valid_pmid(&pmid) {
         return Err("PubMed 记录需要有效的 PMID。".into());
     }
     let url = Url::parse(&format!("https://pubmed.ncbi.nlm.nih.gov/{pmid}/"))
         .map_err(|_| "PubMed 来源地址无效。".to_owned())?;
-    open_source(url).await
+    browser::open(&store, url).await
 }
 
 #[tauri::command]
-pub(crate) async fn open_research_source(url: String) -> Result<(), String> {
+pub(crate) async fn open_research_source(
+    url: String,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<(), String> {
     let source = super::sources::citation_url(&url).ok_or("科研来源地址不在支持的来源范围内。")?;
-    open_source(source).await
+    browser::open(&store, source).await
 }
 
 #[cfg(windows)]
