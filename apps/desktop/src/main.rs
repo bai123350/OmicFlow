@@ -185,6 +185,7 @@ async fn chat_send(
     question: String,
     specialist_id: Option<String>,
     workflow_id: Option<String>,
+    acp_id: Option<String>,
     request_id: Option<String>,
     continue_from: Option<String>,
     read_from: Option<String>,
@@ -252,6 +253,12 @@ async fn chat_send(
         },
     );
     let work = recorder.run(async {
+        if let Some(id) = acp_id.as_deref() {
+            if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() || workflow_id.is_some() {
+                return Err("请选择单一外部 Agent、工作流、专家或文献回执操作。".into());
+            }
+            return agent::acp::consult(&agent, id, &question, request_id.as_deref()).await;
+        }
         if let Some(id) = workflow_id.as_deref() {
             if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
                 return Err("请选择单一工作流、专家或文献回执操作。".into());
@@ -341,6 +348,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             agent::quick_actions::quick_action_list,
+            agent::acp::list_acp_agents,
+            agent::acp::save_acp_agent,
+            agent::acp::delete_acp_agent,
+            agent::acp::test_acp_agent,
             agent::templates::list_workflow_templates,
             agent::templates::save_workflow_template,
             agent::templates::delete_workflow_template,

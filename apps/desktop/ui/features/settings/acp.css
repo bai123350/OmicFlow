@@ -1,0 +1,8 @@
+#acp-list { display: grid; gap: 8px; }
+#acp-list .settings-path { white-space: pre-wrap; }
+.acp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#acp-args {
+  width: 100%; resize: vertical; padding: 8px 10px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--settings-edge); border-radius: 7px; font: 13px/1.5 var(--mono);
+}
+#acp-command { font-family: var(--mono); }

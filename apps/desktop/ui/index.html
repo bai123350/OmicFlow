@@ -15,6 +15,8 @@
   <script src="features/settings/local-environment.js" defer></script>
   <link rel="stylesheet" href="features/settings/credentials.css">
   <script src="features/settings/credentials.js" defer></script>
+  <link rel="stylesheet" href="features/settings/acp.css">
+  <script src="features/settings/acp.js" defer></script>
   <link rel="stylesheet" href="features/settings/token-usage.css">
   <script src="features/settings/token-usage.js" defer></script>
   <link rel="stylesheet" href="features/settings/theme.css">
@@ -197,6 +199,7 @@
         <div role="group" aria-labelledby="settings-research-group">
           <h3 id="settings-research-group">AI 配置</h3>
           <button type="button" data-settings-tab="models" data-aliases="Models API Key 服务商">模型</button>
+          <button type="button" data-settings-tab="acp" data-aliases="ACP Agents Agent Client Protocol 外部代理">外部 Agent</button>
           <button type="button" data-settings-tab="quick-actions" data-aliases="Quick Actions selected text">快捷动作</button>
           <button type="button" data-settings-tab="specialists" data-aliases="Specialists persona">专家</button>
           <button type="button" data-settings-tab="workflows" data-aliases="Workflows DAG 流程模板">工作流</button>
@@ -546,6 +549,10 @@
         <p data-extension-save-error role="alert" hidden></p>
         <div class="setting-row"><span data-extension-checked></span><button type="button" data-extension-refresh>重新加载清单</button></div>
       </section>
+      <section data-settings-section="acp" data-search-terms="ACP Agent Client Protocol stdio 外部 Agent Codex Claude Code" aria-labelledby="acp-title" hidden>
+        <h2 id="acp-title">外部 Agent</h2>
+        <div id="acp-panel"></div>
+      </section>
       <section data-settings-section="credentials" data-search-terms="凭据 API 密钥 OpenAlex WispStudy Credentials" aria-labelledby="credentials-title" hidden>
         <h2 id="credentials-title">凭据</h2>
         <div id="credentials-panel"></div>
@@ -694,6 +701,7 @@
                   <button type="button" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
                   <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看科研任务</button>
                   <button type="button" id="choose-workflow" data-follow-up>选择工作流…</button>
+                  <button type="button" id="choose-acp" data-follow-up>选择外部 Agent…</button>
                   <button type="button" data-follow-up data-draft="导出研究报告"><i class="task-icon icon-research" aria-hidden="true">↓</i>导出研究报告</button>
                 </div>
               </div>

@@ -228,14 +228,17 @@
     const exporting = !attachment && exportPrefix.test(question.value);
     const usesModel = selectedModel && selectedModel.provider !== "local";
     const workflow = attachment?.kind === "workflow";
+    const external = attachment?.kind === "acp";
+    const needsModel = attachment && !external && !usesModel;
     if (!review && !plan && !workflow) reviewLimit.value = "";
     reviewBudget.hidden = !(review || plan || workflow) || !usesModel;
     const attachmentChip = document.getElementById("chat-assistant-chip");
     attachmentChip.hidden = !attachment;
     attachmentChip.disabled = busy;
     if (attachment) {
-      attachmentChip.textContent = (workflow ? "工作流 · " : "专家 · ") + attachment.title + "　×";
-      attachmentChip.setAttribute("aria-label", "移除" + (workflow ? "工作流" : "专家") + attachment.title);
+      const type = external ? "外部 Agent" : workflow ? "工作流" : "专家";
+      attachmentChip.textContent = type + " · " + attachment.title + "　×";
+      attachmentChip.setAttribute("aria-label", "移除" + type + attachment.title);
     }
     reviewLimit.disabled = busy || reviewBudget.hidden;
     reviewLimit.setAttribute("aria-invalid", String(!reviewLimit.validity.valid));
@@ -245,8 +248,10 @@
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
     const incomplete = searching && !question.value.slice(prefix[0].length).trim();
-    literatureHint.hidden = !searching && !plan && !exporting && !(attachment && !usesModel);
-    if (attachment && !usesModel) {
+    literatureHint.hidden = !searching && !plan && !exporting && !needsModel && !external;
+    if (external) {
+      literatureHint.textContent = "发送给所选外部 Agent，并附上此 Agent 在当前项目和会话中的最近对话摘录。";
+    } else if (needsModel) {
       literatureHint.textContent = "请先选择对话模型。";
     } else if (exporting) {
       literatureHint.textContent = "默认导出本会话在当前项目创建的最近一项科研计划。指定计划时，在命令后加空格和任务编号。";
@@ -255,7 +260,7 @@
         "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
-    send.disabled = busy || (Boolean(attachment) && !usesModel) || loadingInitialModel || savingModel || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
+    send.disabled = busy || needsModel || (!external && (loadingInitialModel || savingModel)) || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
@@ -590,7 +595,7 @@
     clearAssistant,
     attachAssistant(profile, material = "") {
       if (templateToggle.disabled || document.body.dataset.view !== "workspace") throw Error("请先进入可编辑的对话。");
-      if (!["workflow", "specialist"].includes(profile.kind) || !profile.id || !profile.title) throw Error("所选配置无效。");
+      if (!["workflow", "specialist", "acp"].includes(profile.kind) || !profile.id || !profile.title) throw Error("所选配置无效。");
       attachment = {kind:profile.kind, id:profile.id, title:profile.title};
       attachmentProject = history.state?.project?.path ?? null;
       if (material && question.value.trim() !== material.trim()) {
@@ -925,11 +930,12 @@
       const attached = fromHistory ? null : attachment;
       const workflowId = attached?.kind === "workflow" ? attached.id : undefined;
       const specialistId = attached?.kind === "specialist" ? attached.id : undefined;
+      const acpId = attached?.kind === "acp" ? attached.id : undefined;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
       const reading = /^(?:论文精读|方法审读|论文对读|论文筛选)\s*[:：]/u.test(draft);
       const research = Boolean(attached) || reading || review || planPrefix.test(draft);
       const projectChanged = request && request.projectPath !== projectPath;
-      const modelChanged = request && !sameModel(request.modelSelection, modelSelection);
+      const modelChanged = !acpId && request && !sameModel(request.modelSelection, modelSelection);
       let changedScope = (research && (projectChanged || modelChanged)) || (projectChanged && exportPrefix.test(draft));
       if (!changedScope && request?.question === draft && (projectChanged || modelChanged)) {
         // A lost reply can belong to a model-selected reading or to a remote job.
@@ -938,8 +944,8 @@
         changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research");
       }
       if (request?.question !== draft || request.maxIterations !== maxIterations ||
-          request.workflowId !== workflowId || request.specialistId !== specialistId || changedScope) {
-        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId};
+          request.workflowId !== workflowId || request.specialistId !== specialistId || request.acpId !== acpId || changedScope) {
+        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId, acpId};
       }
       if (!fromHistory) draftRequest = request;
       if (sourceAction) sourceAction.request = request;
@@ -958,7 +964,7 @@
         if (turn.agent_run?.stop_reason !== "user_stopped") {
           question.value = "";
           reviewLimit.value = "";
-          attachment = undefined;
+          if (!acpId) attachment = undefined;
         }
       }
       document.dispatchEvent(new Event("kagent:history-updated"));
