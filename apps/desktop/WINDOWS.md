@@ -2,6 +2,8 @@
 
 将 Windows x64 压缩包解压到本机目录，双击 `OmicFlow.exe`。桌面界面使用 Microsoft Edge WebView2 Runtime。在首页选择一个科研文件夹，或新建项目。
 
+在「设置 → 常规 → 本地环境」可检测 Python、Rscript、uv、Node.js、npm、npx、pixi 和 sci。若工具位于系统 PATH 之外，点「编辑路径」并填写完整可执行文件路径。保存只校验文件，「检查版本」会运行该工具的 `--version`，「恢复自动」会移除手动路径。[Wisp 本地环境参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md)
+
 ## 本机先做一次调研
 
 在「设置 → AI 配置 → 专家」可保存专家名称和指令。点击「使用专家」，在输入框附上材料并发送，回答会保存在当前会话。

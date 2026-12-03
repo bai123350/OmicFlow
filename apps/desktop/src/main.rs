@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod agent;
+mod local_environment;
 mod model_credentials;
 mod models;
 mod projects;
@@ -364,6 +365,9 @@ fn main() {
             watch_resources,
             watch_local_resources,
             servers::environment::detect_local_environment,
+            local_environment::list_local_tools,
+            local_environment::save_local_tool_path,
+            local_environment::check_local_tool_version,
             resource_snapshot,
             unwatch_resources,
             chat_history,

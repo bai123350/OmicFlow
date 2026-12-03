@@ -1,0 +1,13 @@
+.local-tools { margin-top: 12px; }
+.local-tools > header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.local-tools > header h3 { margin:0; }
+.local-tool { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:start; gap:8px; border-top:1px solid var(--line); padding:12px 0; }
+.local-tool h4 { display:inline; margin:0; font-size:inherit; }
+.local-tool small { margin-left:10px; color:var(--muted); }
+.local-tool p { margin:4px 0 0; overflow-wrap:anywhere; }
+.local-tool > p:empty, #local-tools-status:empty { display:none; }
+.local-tool > p, .local-tool form { grid-column:1 / -1; }
+.local-tool > p[data-error="true"] { color:var(--danger, #bd352d); }
+.local-tool input { display:block; width:100%; margin:6px 0; }
+.local-tool-actions { display:flex; gap:6px; flex-wrap:wrap; }
+@media (max-width:780px) { .local-tool { grid-template-columns:minmax(0, 1fr); } }

@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="features/sidebar/sidebar.css">
   <link rel="stylesheet" href="features/tasks/replay.css">
   <link rel="stylesheet" href="features/settings/settings.css">
+  <link rel="stylesheet" href="features/settings/local-environment.css">
+  <script src="features/settings/local-environment.js" defer></script>
   <link rel="stylesheet" href="features/settings/theme.css">
   <link rel="stylesheet" href="styles/execution-output.css">
   <link rel="stylesheet" href="features/chat/answer.css">
@@ -215,7 +217,7 @@
       </section>
     </aside>
     <div class="settings-content">
-      <section data-settings-section="general" aria-labelledby="general-title">
+      <section data-settings-section="general" data-search-terms="本地环境 Python Rscript uv Node npm npx pixi sci local environment" aria-labelledby="general-title">
         <h2 id="general-title">常规</h2>
         <div class="settings-card-grid"><div class="settings-card"><h3>工作区与交互</h3>
         <div class="setting-row">
@@ -229,6 +231,12 @@
         </div><div class="settings-card"><h3>项目工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
         </div></div>
+        <section class="settings-card local-tools" aria-labelledby="local-tools-title">
+          <header><h3 id="local-tools-title">本地环境</h3><button type="button" id="local-tools-refresh">重新检测</button></header>
+          <p class="setting-note">检测系统 PATH 中的工具，可为每项指定完整路径。检查版本会启动相应工具。</p>
+          <p id="local-tools-status" role="status"></p>
+          <div id="local-tools-list"></div>
+        </section>
       </section>
       <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
         <h2 id="agent-title">会话</h2>
