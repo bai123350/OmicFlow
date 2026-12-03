@@ -3,7 +3,7 @@ use crate::{
     models::{self, ModelSelection, ResearchTool},
     projects::extensions::{self, ResearchSkill},
     research::{
-        byte_prefix as bounded,
+        byte_prefix as bounded, custom_mcp,
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
         publication_years::{local_today, PublicationYears},
@@ -41,6 +41,7 @@ pub(super) struct Catalog {
     pubmed: bool,
     wisp_study: Option<wisp_study::Mount>,
     sources: Vec<&'static sources::Source>,
+    custom: Vec<custom_mcp::Approved>,
     builtin: Vec<&'static BuiltinSkill>,
     project: Vec<ResearchSkill>,
     installed: Vec<extensions::packages::ActiveSkill>,
@@ -52,6 +53,7 @@ impl Catalog {
             || self.wisp_study.is_some()
             || !self.project.is_empty()
             || !self.installed.is_empty()
+            || !self.custom.is_empty()
         {
             return None;
         }
@@ -80,6 +82,7 @@ impl Catalog {
         let installed = extensions::packages::active(store, project)
             .await
             .unwrap_or_default();
+        let custom = custom_mcp::active(store, project).await.unwrap_or_default();
         let project = extensions::project_research_skills(project)
             .await
             .unwrap_or_default();
@@ -95,6 +98,7 @@ impl Catalog {
                 .collect(),
             project,
             installed,
+            custom,
         }
     }
 
@@ -120,6 +124,12 @@ impl Catalog {
                 entry["comparison_index"] = source.id.into();
             }
             entries.push(entry);
+        }
+        if !years.is_restricted() {
+            for tool in &self.custom {
+                entries.push(json!({"type":"mcp_source","name":tool.source,"title":tool.title,
+                    "supports_paging":false,"description":"此项目已授权的科研目录。只提交本轮问题中的公开检索关键词。"}));
+            }
         }
         for skill in &self.builtin {
             entries.push(
@@ -217,6 +227,13 @@ impl Catalog {
                 Ok(Call::WispStudy(mount, query.trim()))
             }
             ResearchTool::SourceSearch { source, query } => {
+                if let Some(tool) = self.custom.iter().find(|tool| &tool.source == source) {
+                    if years.is_restricted() {
+                        return Err(format!("{} 无法限定{}。", tool.title, years.label()));
+                    }
+                    validate_query(query, question)?;
+                    return Ok(Call::Custom(tool, query.trim()));
+                }
                 let selected = self
                     .sources
                     .iter()
@@ -259,10 +276,11 @@ enum Call<'a> {
     PubmedAbstract(&'a str),
     PubmedBibliography(&'a str),
     WispStudy(&'a wisp_study::Mount, &'a str),
+    Custom(&'a custom_mcp::Approved, &'a str),
     Source(&'static sources::Source, &'a str, PublicationYears),
 }
 
-impl Call<'_> {
+impl<'a> Call<'a> {
     fn publication_years(&self) -> PublicationYears {
         match self {
             Self::PubmedSearch(pages, _) => pages.publication_years(),
@@ -271,12 +289,13 @@ impl Call<'_> {
         }
     }
 
-    fn label(&self) -> &'static str {
+    fn label(&self) -> &'a str {
         match self {
             Self::PubmedSearch(..) | Self::PubmedBibliography(_) => "PubMed MCP · 查题录",
             Self::PubmedAbstract(_) => "PubMed MCP · 读摘要",
             Self::WispStudy(..) => "WispStudy MCP · 查文献库",
             Self::Source(source, ..) => source.title,
+            Self::Custom(tool, _) => &tool.title,
         }
     }
 
@@ -284,7 +303,7 @@ impl Call<'_> {
         let mut input = match self {
             Self::PubmedAbstract(pmid) | Self::PubmedBibliography(pmid) => format!("PMID · {pmid}"),
             Self::PubmedSearch(pages, _) => pages.query().input(),
-            Self::WispStudy(_, query) | Self::Source(_, query, _) => {
+            Self::WispStudy(_, query) | Self::Source(_, query, _) | Self::Custom(_, query) => {
                 format!("检索词 · {query}")
             }
         };
@@ -356,6 +375,25 @@ impl Call<'_> {
                         .collect(),
                 )
             }),
+            Self::Custom(tool, query) => {
+                let rows = Box::pin(tool.search(query)).await?;
+                Ok(Page::single(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(index, row)| Evidence {
+                            providers: vec![tool.source.clone()],
+                            bibliography: Default::default(),
+                            identity_urls: Vec::new(),
+                            pmid: None,
+                            locator: format!("{} · {}", tool.title, index + 1),
+                            level: "目录元数据".into(),
+                            title: row.title,
+                            text: row.excerpt,
+                            urls: row.url.into_iter().collect(),
+                        })
+                        .collect(),
+                ))
+            }
             Self::Source(source, query, years) => {
                 sources::search_mounted_page_in_years(source, query, page_index, *years)
                     .await

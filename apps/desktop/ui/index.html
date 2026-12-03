@@ -10,6 +10,8 @@
   <script src="features/settings/pet.js" defer></script>
   <link rel="stylesheet" href="features/settings/hooks.css">
   <script src="features/settings/hooks.js" defer></script>
+  <link rel="stylesheet" href="features/settings/custom-mcp.css">
+  <script src="features/settings/custom-mcp.js" defer></script>
   <link rel="stylesheet" href="features/settings/storage-tools.css">
   <script src="features/settings/storage-tools.js" defer></script>
   <link rel="stylesheet" href="styles/workspace.css">
@@ -500,6 +502,7 @@
       </section>
       <section data-settings-section="mcp" data-search-terms="PubMed WispStudy Crossref Open Library arXiv OpenAlex DataCite Zenodo Figshare Dryad DOAJ NASA Library of Congress 文献 图书 摘要 数据集 检索 服务 挂载 项目扩展 全局开关 配置 清单 自动刷新" aria-labelledby="extensions-mcp-title" hidden>
         <h2 id="extensions-mcp-title">MCP 连接</h2>
+        <div id="custom-mcp-panel"></div>
         <p class="section-intro">管理 Agent 可调用的内置科研数据源，检查当前项目声明的连接。</p>
         <div class="extension-filters">
           <input type="search" id="extensions-mcp-query" aria-label="搜索 MCP 服务" placeholder="搜索服务名称或描述">

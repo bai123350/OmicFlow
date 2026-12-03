@@ -2,6 +2,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 
+pub(crate) mod custom_mcp;
 pub(crate) mod services;
 
 const ENDPOINT_PREFIX: &str = "Kagent/model-endpoint/";

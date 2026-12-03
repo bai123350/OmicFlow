@@ -146,7 +146,7 @@ fn check_service_key(key: &str) -> Result<(), String> {
 }
 
 pub(crate) fn private_values() -> Vec<String> {
-    let mut values = Vec::new();
+    let mut values = super::custom_mcp::private_values();
     values.extend(env_key(ALEX_VAR));
     for (target, key) in native::entries(PREFIX) {
         if let Some(variable) = target.strip_prefix(WISP).filter(|v| custom_variable(v)) {

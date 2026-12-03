@@ -1,5 +1,5 @@
-//! The PubMed connector uses MCP Streamable HTTP. Each user request gets one
-//! session, and only the two bibliographic tools used by this module are called.
+//! Streamable HTTP sessions for PubMed and project-approved research indexes.
+//! The caller selects the allowed operations for each session.
 use reqwest::{header, Client, Response};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -10,7 +10,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 const BAD_REPLY: &str = "PubMed MCP 返回了无效的协议响应。";
 
 #[derive(Debug)]
-pub(super) enum RequestError {
+pub(crate) enum RequestError {
     Timeout,
     Http(u16),
     Other(String),
@@ -44,17 +44,18 @@ impl From<RequestError> for String {
     }
 }
 
-pub(super) fn client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
         .user_agent(concat!("OmicFlow/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
 }
 
-pub(super) struct Session<'a> {
+pub(crate) struct Session<'a> {
     client: Client,
     endpoint: &'a str,
     session_id: Option<header::HeaderValue>,
+    peer_token: Option<String>,
     initialized: bool,
     sequence: u64,
     tools: Vec<String>,
@@ -62,14 +63,7 @@ pub(super) struct Session<'a> {
 
 impl<'a> Session<'a> {
     pub(super) async fn open(client: Client, endpoint: &'a str) -> Result<Self, RequestError> {
-        let mut session = Self {
-            client,
-            endpoint,
-            session_id: None,
-            initialized: false,
-            sequence: 0,
-            tools: Vec::new(),
-        };
+        let mut session = Self::new(client, endpoint);
         if let Err(error) = session.initialize().await {
             session.close().await;
             return Err(error);
@@ -77,7 +71,19 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    async fn initialize(&mut self) -> Result<(), RequestError> {
+    fn new(client: Client, endpoint: &'a str) -> Self {
+        Self {
+            client,
+            endpoint,
+            session_id: None,
+            peer_token: None,
+            initialized: false,
+            sequence: 0,
+            tools: Vec::new(),
+        }
+    }
+
+    async fn negotiate(&mut self) -> Result<(), RequestError> {
         let handshake = self
             .request(
                 "initialize",
@@ -95,7 +101,11 @@ impl<'a> Session<'a> {
         self.initialized = true;
         let notification = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         self.post(&notification).await?;
+        Ok(())
+    }
 
+    async fn initialize(&mut self) -> Result<(), RequestError> {
+        self.negotiate().await?;
         let mut args = json!({});
         for _ in 0..8 {
             let result = self.request("tools/list", args).await?;
@@ -121,6 +131,59 @@ impl<'a> Session<'a> {
             args = json!({"cursor": cursor});
         }
         Ok(())
+    }
+
+    pub(crate) async fn custom_catalog(
+        client: Client,
+        endpoint: &'a str,
+        peer_token: Option<String>,
+    ) -> Result<(Self, Vec<Value>), RequestError> {
+        let mut session = Self::new(client, endpoint);
+        session.peer_token = peer_token;
+        let result = async {
+            session.negotiate().await?;
+            let mut catalog = Vec::new();
+            let mut args = json!({});
+            for _ in 0..8 {
+                let mut response = session.request("tools/list", args).await?;
+                let page = response["tools"].as_array_mut().ok_or(BAD_REPLY)?;
+                if catalog.len() + page.len() > 128 {
+                    return Err("MCP 工具目录超过 128 项。".into());
+                }
+                catalog.append(page);
+                match response.get("nextCursor") {
+                    None | Some(Value::Null) => return Ok(catalog),
+                    Some(c) => {
+                        let cursor = c
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 2048)
+                            .ok_or(BAD_REPLY)?;
+                        args = json!({"cursor":cursor});
+                    }
+                }
+            }
+            Err("MCP 工具目录超过 8 页。".into())
+        }
+        .await;
+        match result {
+            Ok(tools) => Ok((session, tools)),
+            Err(e) => {
+                session.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) async fn search_publications(
+        &mut self,
+        name: &str,
+        query: &str,
+    ) -> Result<Value, RequestError> {
+        self.request(
+            "tools/call",
+            json!({"name":name,"arguments":{"query":query}}),
+        )
+        .await
     }
 
     fn headers(&self) -> header::HeaderMap {
@@ -174,7 +237,15 @@ impl<'a> Session<'a> {
                 self.session_id = Some(id);
             }
         }
-        read_rpc(response, self.sequence).await
+        let result = read_rpc(response, self.sequence).await?;
+        if self
+            .peer_token
+            .as_deref()
+            .is_some_and(|token| echoes_token(&result, token))
+        {
+            return Err("MCP 响应含本连接的 Bearer 凭据，已停止读取。".into());
+        }
+        Ok(result)
     }
 
     pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, RequestError> {
@@ -218,7 +289,7 @@ impl<'a> Session<'a> {
         }))
     }
 
-    pub(super) async fn close(&mut self) {
+    pub(crate) async fn close(&mut self) {
         if let Some(cleanup) = self.terminate() {
             let _ = cleanup.await;
         }
@@ -230,6 +301,18 @@ impl Drop for Session<'_> {
         // A stopped request drops its network future. Release any established
         // session even when the caller cannot reach the normal close().await.
         drop(self.terminate());
+    }
+}
+
+// Inspect decoded JSON strings so quoting or escaping cannot hide an echoed token.
+pub(crate) fn echoes_token(value: &Value, token: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(token),
+        Value::Array(values) => values.iter().any(|v| echoes_token(v, token)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| k.contains(token) || echoes_token(v, token)),
+        _ => false,
     }
 }
 

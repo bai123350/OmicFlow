@@ -4,7 +4,7 @@ mod cursor;
 mod query;
 #[cfg(test)]
 mod tests;
-mod transport;
+pub(crate) mod transport;
 
 use super::publication_years::PublicationYears;
 pub(crate) use bibliography::BibliographicMetadata;

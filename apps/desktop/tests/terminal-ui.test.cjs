@@ -3494,6 +3494,8 @@ test("remote browser access binds an explicit session and rotates or revokes its
   runConsoleRegression("560,440", checkRemoteAccess));
 test("settings catalog shows capability sources and updates matching built-ins in a batch", () =>
   runConsoleRegression("580,720", checkCatalogActions));
+test("custom MCP connects and approves research tools for one project", () =>
+  runConsoleRegression("680,720", require("./custom-mcp-browser.cjs")));
 test("research credentials store replacements without exposing saved values", () =>
   runConsoleRegression("680,700", require("./credentials-browser.cjs")));
 test("browser settings control verified literature source opening", () =>
