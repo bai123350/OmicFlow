@@ -1,5 +1,6 @@
 use super::{Package, Skill};
 use crate::models::CredentialSnapshot;
+use crate::research::custom_mcp::imports;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +10,7 @@ use std::{
 
 pub(super) const MAX_UPLOAD: usize = 2 * 1024 * 1024;
 const MANIFEST: &str = ".wisp-plugin/plugin.json";
+const CLAUDE: &str = ".claude-plugin/plugin.json";
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -18,9 +20,19 @@ struct Manifest {
     version: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
     skills: Vec<String>,
     #[serde(default)]
     mcp_servers: Vec<serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct ClaudeManifest {
+    name: String,
+    #[serde(rename = "displayName")]
+    display: Option<String>,
+    version: String,
+    #[serde(default)]
+    description: String,
 }
 
 fn clean(text: &str, max: usize, credentials: &CredentialSnapshot) -> bool {
@@ -55,6 +67,7 @@ fn standalone(skill: Skill) -> Package {
         skills: vec![skill],
         source: String::new(),
         sha256: String::new(),
+        declarations: Vec::new(),
     }
 }
 
@@ -82,13 +95,10 @@ fn from_zip(bytes: &[u8], credentials: &CredentialSnapshot) -> Result<Package, S
             continue;
         }
         let leaf = path.rsplit('/').next().unwrap_or("");
-        if leaf == ".mcp.json" {
-            return Err(
-                "此包声明了 MCP 服务，请使用对应的连接设置。此导入器仅支持文本技能。".into(),
-            );
-        }
-        let manifest = path == MANIFEST || path.ends_with(&format!("/{MANIFEST}"));
-        if !manifest && leaf != "SKILL.md" {
+        let manifest = [MANIFEST, CLAUDE]
+            .iter()
+            .any(|suffix| path == *suffix || path.ends_with(&format!("/{suffix}")));
+        if !manifest && !matches!(leaf, "SKILL.md" | ".mcp.json") {
             continue;
         }
         if manifest {
@@ -111,23 +121,61 @@ fn from_zip(bytes: &[u8], credentials: &CredentialSnapshot) -> Result<Package, S
     }
     if manifests.is_empty() && files.len() == 1 {
         let (path, body) = files.first_key_value().unwrap();
-        if path == "SKILL.md" || path.split('/').count() == 2 {
+        if path == "SKILL.md" || (path.ends_with("/SKILL.md") && path.split('/').count() == 2) {
             return Ok(standalone(skill(body, credentials)?));
         }
     }
     let [manifest_path] = manifests.as_slice() else {
-        return Err(
-            "请选择包含单个 SKILL.md 的技能 ZIP，或含 .wisp-plugin/plugin.json 的技能插件 ZIP。"
-                .into(),
-        );
+        return Err("请选择单个 SKILL.md 的 ZIP，或仅含一个 Wisp / Claude 插件清单的 ZIP。".into());
     };
-    let root = manifest_path.strip_suffix(MANIFEST).unwrap();
-    let manifest: Manifest =
-        serde_json::from_slice(&files[manifest_path]).map_err(|_| "插件清单格式无效。")?;
-    if manifest.schema != "wisp.plugin.v1" || !manifest.mcp_servers.is_empty() {
-        return Err(
-            "此导入器支持 wisp.plugin.v1 文本技能包；包含 MCP 服务的插件需单独接入其服务。".into(),
-        );
+    let (root, manifest) = if let Some(root) = manifest_path.strip_suffix(MANIFEST) {
+        let m: Manifest =
+            serde_json::from_slice(&files[manifest_path]).map_err(|_| "Wisp 插件清单格式无效。")?;
+        if m.schema != "wisp.plugin.v1" {
+            return Err("插件清单 schema 需要为 wisp.plugin.v1。".into());
+        }
+        (root, m)
+    } else {
+        let root = manifest_path.strip_suffix(CLAUDE).unwrap();
+        let m: ClaudeManifest = serde_json::from_slice(&files[manifest_path])
+            .map_err(|_| "Claude 插件清单格式无效。")?;
+        let skills = files
+            .keys()
+            .filter_map(|path| {
+                let dir = path.strip_prefix(root)?.strip_suffix("/SKILL.md")?;
+                (dir.starts_with("skills/") && dir.split('/').count() == 2).then(|| dir.to_owned())
+            })
+            .collect();
+        (
+            root,
+            Manifest {
+                schema: String::new(),
+                display_name: m.display.unwrap_or_else(|| m.name.clone()),
+                id: m.name,
+                version: m.version,
+                description: m.description,
+                skills,
+                mcp_servers: Vec::new(),
+            },
+        )
+    };
+    let sidecar = format!("{root}.mcp.json");
+    if files
+        .keys()
+        .any(|path| path.rsplit('/').next() == Some(".mcp.json") && path != &sidecar)
+    {
+        return Err("MCP 声明必须位于插件根目录的 .mcp.json。".into());
+    }
+    if manifest
+        .mcp_servers
+        .iter()
+        .any(|s| s.get("id").and_then(|v| v.as_str()).is_none())
+    {
+        return Err("Wisp 原生 MCP 声明缺少 id。".into());
+    }
+    let mut declarations = imports::native(&manifest.mcp_servers, credentials)?;
+    if let Some(content) = files.get(&sidecar) {
+        declarations.extend(imports::sidecar(content, credentials)?);
     }
     let id = &manifest.id;
     if id.is_empty()
@@ -144,9 +192,13 @@ fn from_zip(bytes: &[u8], credentials: &CredentialSnapshot) -> Result<Package, S
         || !clean(&manifest.version, 80, credentials)
         || manifest.version.trim().is_empty()
         || !clean(&manifest.description, 2048, credentials)
-        || !(1..=16).contains(&manifest.skills.len())
+        || manifest.skills.len() > 16
+        || declarations.len() > 128
+        || manifest.skills.is_empty() && declarations.is_empty()
     {
-        return Err("请核对插件 ID、名称、版本及 1 至 16 个技能目录。".into());
+        return Err(
+            "请核对插件 ID、名称、版本、技能目录（最多 16 项）或 MCP 声明（最多 128 项）。".into(),
+        );
     }
     let mut skills = Vec::new();
     let mut ids = BTreeSet::new();
@@ -171,6 +223,7 @@ fn from_zip(bytes: &[u8], credentials: &CredentialSnapshot) -> Result<Package, S
         description: manifest.description,
         version: manifest.version,
         skills,
+        declarations,
         source: String::new(),
         sha256: String::new(),
     })

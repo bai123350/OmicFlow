@@ -296,3 +296,52 @@ fn promotion_keeps_an_identical_shared_copy_and_its_saved_default() {
     assert_eq!(shared.scope, Scope::Global);
     assert!(!shared.global_enabled && !shared.enabled);
 }
+
+#[test]
+fn retains_only_reviewable_https_declarations_from_wisp_and_claude_plugin_roots() {
+    let mcp = r#"{"mcpServers":{"library":{"type":"http","url":"https://papers.example/mcp"},"local":{"command":"PRIVATE_COMMAND","env":{"TOKEN":"PRIVATE_VALUE"}}}}"#;
+    let claude = r#"{"name":"shared-index","displayName":"Shared index","version":"1.0"}"#;
+    let package = archive::parse(
+        "claude.zip",
+        &zipped(&[
+            ("root/.claude-plugin/plugin.json", claude),
+            ("root/.mcp.json", mcp),
+        ]),
+    )
+    .unwrap();
+    assert!(package.skills.is_empty());
+    assert_eq!(package.key, "plugin:shared-index");
+    assert_eq!(package.declarations.len(), 2);
+    assert!(!serde_json::to_string(&package)
+        .unwrap()
+        .contains("PRIVATE_"));
+    let native = MANIFEST.replace(
+        "\"skills\":",
+        "\"mcp_servers\":[{\"id\":\"stdio\",\"command\":\"PRIVATE_SCRIPT\"}],\"skills\":",
+    );
+    let entries = [
+        (".wisp-plugin/plugin.json", native.as_str()),
+        ("skills/audit-trail/SKILL.md", SKILL),
+        (".mcp.json", mcp),
+    ];
+    let p = archive::parse("native.zip", &zipped(&entries)).unwrap();
+    assert_eq!(p.skills.len(), 1);
+    assert_eq!(
+        p.declarations.iter().filter(|e| e.issue.is_none()).count(),
+        1
+    );
+    assert!(!serde_json::to_string(&p).unwrap().contains("PRIVATE_"));
+    let mut db = Connection::open_in_memory().unwrap();
+    install(&mut db, &p, None).unwrap();
+    let (digest, decls) = plugin_declarations(&db, &p.key, &CredentialSnapshot::read()).unwrap();
+    assert_eq!(digest, p.sha256);
+    assert_eq!(decls.len(), 3);
+    assert!(archive::parse(
+        "wrong.zip",
+        &zipped(&[
+            (".claude-plugin/plugin.json", claude),
+            ("untrusted/.mcp.json", mcp)
+        ])
+    )
+    .is_err());
+}

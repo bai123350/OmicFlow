@@ -19,6 +19,8 @@
   host.innerHTML = `
     <div class="profile-toolbar"><h3>项目科研连接</h3><button type="button" id="custom-mcp-add">添加连接</button></div>
     <p class="setting-note">连接受信任的 Streamable HTTP MCP 目录。选定工具并对项目启用后，研究助手可发送本轮问题中的公开检索词。</p>
+    <button type="button" id="custom-mcp-source">从项目 .mcp.json 导入</button>
+    <div id="custom-mcp-preview" hidden></div>
     <details class="setting-note"><summary>兼容的科研目录工具</summary>
       <p>支持 search_papers、search_articles、search_literature、search_publications、search_datasets、search_books 和 search_works。工具须声明 readOnlyHint 为 true，支持字符串参数 query，且没有其他必填参数。</p>
       <p>结果可使用 MCP 文本块，或在 structuredContent 的 records、results、items 数组中提供题名、摘要和 DOI。每次最多读取五条。</p>
@@ -37,6 +39,7 @@
   fieldset.append(...Array.from(host.children));
   host.append(fieldset);
   let revision = 0, loadedPath, rows = [], busy = false, editing = null, removing = null, visible = false;
+  let pendingImport = null;
   function say(message, error = false) {
     get("status").textContent = message;
     get("status").dataset.error = String(error);
@@ -55,21 +58,64 @@
   }
   function clear() {
     revision++; loadedPath = null; rows = []; busy = false; removing = null;
-    fieldset.disabled = false; get("add").disabled = true;
+    fieldset.disabled = false; get("add").disabled = true; get("source").disabled = true;
+    get("preview").replaceChildren(); get("preview").hidden = true;
     closeEditor(); get("list").replaceChildren(); get("refresh").hidden = true; say("");
   }
   async function load() {
+    const request = pendingImport; pendingImport = null;
     clear();
     const path = project(), generation = revision;
     if (!visible || !path) { if (visible) say("打开项目后可以配置科研连接。"); return; }
     try {
       const data = await invoke("list_custom_mcp", {projectPath:path});
       if (path !== project() || generation !== revision) return;
-      rows = data; loadedPath = path; get("add").disabled = false; render();
+      rows = data; loadedPath = path; get("add").disabled = false; get("source").disabled=false; render();
+      if(request?.path===path) await previewImport(request.source,request.title);
     } catch(e) {
       if (generation !== revision) return;
       say(String(e), true); get("refresh").hidden = false;
     }
+  }
+  async function previewImport(source, title) {
+    const path=loadedPath, generation=revision;
+    if(!visible || !path || path!==project() || busy) return;
+    const area=get("preview");
+    area.hidden=true; area.replaceChildren(); busy=true; fieldset.disabled=true; say("");
+    try {
+      const result=await invoke("preview_mcp_import",{projectPath:path,source});
+      if(path!==project() || generation!==revision) return;
+      const options=node("fieldset","","custom-mcp-tools");
+      options.append(node("legend","预览 · "+title),node("p","选择要保存为本项目独立连接的端点。导入后可测试连接并授权工具。","setting-note"));
+      const choices=[];
+      const confirm=button("确认导入所选连接",async()=>{
+        if (busy || generation!==revision || path!==project()) return;
+        busy=true;fieldset.disabled=true;
+        try{
+          const count=await invoke("apply_mcp_import",{projectPath:path,source,revision:result.revision,
+            selected:choices.filter(item=>item.input.checked && !item.input.disabled).map(item=>item.index)});
+          if(generation!==revision || path!==project())return;
+          await load();if(path===project() && visible) say("已导入 "+count+" 个连接，均为未启用。");
+        }catch(e){if(generation===revision && path===project()) say(String(e),true);}
+        finally{if(generation===revision){busy=false;fieldset.disabled=false;}}
+      });
+      confirm.disabled=true;
+      result.entries.forEach((entry,index)=>{
+        const label=node("label"), input=node("input");input.type="checkbox";input.disabled=Boolean(entry.issue);
+        const text=node("span",entry.name);
+        if(entry.endpoint)text.append(node("small",entry.endpoint,"settings-path"));
+        if(entry.issue)text.append(node("small",entry.issue,"setting-note"));
+        choices.push({input,index});
+        input.onchange=()=>{confirm.disabled=!choices.some(o=>o.input.checked&&!o.input.disabled);};
+        label.append(input,text);options.append(label);
+      });
+      if(!result.entries.length)options.append(node("p","此来源没有 MCP 声明。","setting-note"));
+      const actions=node("div","","custom-mcp-actions");
+      actions.append(confirm,button("重新预览",()=>previewImport(source,title)),button("取消导入",()=>{area.replaceChildren();area.hidden=true;}));
+      options.append(actions);area.append(options);area.hidden=false;
+      area.scrollIntoView({block:"nearest"});
+    }catch(e){if(path===project() && generation===revision)say(String(e),true);}
+    finally{if(generation===revision){busy=false;fieldset.disabled=false;}}
   }
   async function act(command, row, extra, message) {
     const path = loadedPath, generation = revision;
@@ -144,6 +190,12 @@
     if (!cards.length) get("list").append(node("p", "此项目尚未添加科研连接。", "setting-note"));
   }
   get("add").onclick = () => editor(null);
+  get("source").onclick=()=>previewImport({kind:"project"},"项目 .mcp.json");
+  window.KagentMcpImports={openPlugin(key,title){
+    const path=project();if(!path) return;
+    pendingImport={source:{kind:"plugin",key},title,path};
+    window.KagentSettings.open("mcp");
+  }};
   get("cancel").onclick = closeEditor;
   get("editor").onsubmit = event => {
     event.preventDefault();

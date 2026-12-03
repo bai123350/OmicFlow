@@ -24,6 +24,8 @@
 
 打开项目后，在「设置 → 连接」可登记本项目的 Streamable HTTP MCP 服务，测试连接并逐项启用只读科研检索工具。API 令牌可保存在 Windows 凭据管理器。本机数字回环地址可用 HTTP，其他服务使用 HTTPS。[Wisp MCP 连接参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/mcp-connection-lifecycle.md)
 
+还可预览项目 `.mcp.json` 或已审阅插件中声明的 HTTPS 连接，勾选后导入当前项目。导入保留为待配置的连接，测试并逐项授权后才会用于科研检索。
+
 在「设置 → 模型」为一个档案点击「设为默认」，此后新会话会采用它。已有会话保留自己的选择，切换会话时输入框会恢复对应的模型。使用按钮只调整当前会话。[Wisp 模型设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/model-configuration.md)
 
 「设置 → 会话 → 模型上下文」可调整发送给模型的历史问答轮数，也可关闭历史问答。启用自动缩短时，达到请求容量后会先移除较早的问答摘录，当前问题和来源材料仍随请求发送。

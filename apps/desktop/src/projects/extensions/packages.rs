@@ -4,6 +4,7 @@ mod scopes;
 #[cfg(test)]
 mod tests;
 
+use crate::research::custom_mcp::imports::Declaration;
 use crate::{models::CredentialSnapshot, projects::ProjectStore, storage::chat::ChatStore};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use scopes::Scope;
@@ -39,6 +40,8 @@ pub(crate) struct Package {
     source: String,
     sha256: String,
     skills: Vec<Skill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    declarations: Vec<Declaration>,
 }
 #[derive(Serialize)]
 pub(crate) struct Row {
@@ -99,6 +102,7 @@ fn list(conn: &Connection, project: Option<&str>, active: bool) -> Result<Vec<Ro
             package.version.clear();
             package.source.clear();
             package.skills.clear();
+            package.declarations.clear();
         }
         for skill in &mut package.skills {
             skill.body.clear();
@@ -119,12 +123,39 @@ impl Package {
         ]
         .into_iter()
         .any(|value| snapshot.contains_key(value))
+            || self
+                .declarations
+                .iter()
+                .any(|d| d.contains_secret(snapshot))
             || self.skills.iter().any(|s| {
                 [&s.name, &s.description, &s.body]
                     .iter()
                     .any(|field| snapshot.contains_key(field))
             })
     }
+}
+
+pub(crate) fn plugin_declarations(
+    conn: &Connection,
+    key: &str,
+    keys: &CredentialSnapshot,
+) -> Result<(String, Vec<Declaration>), String> {
+    schema(conn)?;
+    if !key.starts_with("plugin:") {
+        return Err("请选择已安装的插件。".into());
+    }
+    let body: String = conn
+        .query_row("SELECT body FROM skill_packages WHERE key=?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or("插件已卸载，请重新选择。")?;
+    let p = decode(&body)?;
+    if p.has_credentials(keys) {
+        return Err("插件含已登记的凭据，请先核对来源。".into());
+    }
+    Ok((p.sha256, p.declarations))
 }
 
 #[cfg(test)]

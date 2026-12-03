@@ -17,7 +17,7 @@
   function setup(host, plugins) {
     if (!host) return;
     const kind = plugins ? "plugin" : "skill";
-    const title = plugins ? "文本技能插件" : "本机安装的技能";
+    const title = plugins ? "已安装的插件" : "本机安装的技能";
     const heading = element("div", "", "profile-toolbar");
     const input = element("input");
     input.type = "file";
@@ -26,7 +26,7 @@
     const select = button(plugins ? "选择插件 ZIP…" : "选择 SKILL.md 或 ZIP…", () => input.click());
     heading.append(element("h3", title), select, input);
     const hint = element("p", plugins ?
-      "选择含 .wisp-plugin/plugin.json 的本机 ZIP。安装器保存清单与声明的 SKILL.md，按项目启用科研指令。含 MCP 服务器的插件需单独配置连接。" :
+      "选择 Wisp 或 Claude 格式的本机 ZIP，预览技能正文和 MCP 声明。安装后可将选定的 HTTPS 声明导入项目连接。" :
       "从本机导入 SKILL.md 或单个技能的 ZIP。可在安装时选择当前项目或所有项目，并为个别项目覆盖默认设置。", "setting-note");
     const preview = element("div", "", "package-preview");
     preview.hidden = true;
@@ -60,12 +60,15 @@
     }
     function details(pkg, source) {
       const panel = element("details");
-      panel.append(element("summary", source ? "查看技能正文" : "查看技能与来源"));
+      panel.append(element("summary", plugins && pkg.declarations?.length ? "查看插件内容与连接声明" : source ? "查看技能正文" : "查看技能与来源"));
       const meta = element("p", [pkg.source, pkg.version, "SHA-256 " + pkg.sha256].filter(Boolean).join(" · "), "settings-path");
       panel.append(meta);
       for (const skill of pkg.skills) {
         panel.append(element("strong", skill.name), element("p", skill.description));
         if (source) panel.append(element("pre", skill.body));
+      }
+      for (const entry of pkg.declarations || []) {
+        panel.append(element("strong",entry.name),element("p",[entry.endpoint,entry.issue].filter(Boolean).join(" · "),"setting-note"));
       }
       return panel;
     }
@@ -85,7 +88,7 @@
       finally { lock(false); }
     }
     function render() {
-      const relevant = rows.filter(row => row.kind === kind || !plugins && row.kind === "plugin");
+      const relevant = rows.filter(row => row.kind === kind || !plugins && row.kind === "plugin" && row.skills.length);
       list.replaceChildren(...relevant.map(row => {
         const managed = !plugins && row.kind === "plugin";
         const card = element("article", "", "profile-connection");
@@ -116,7 +119,13 @@
         toggle.dataset.requiresProject = "true";
         toggle.disabled = !project();
         const copyKey = JSON.stringify([row.key,row.scope]);
-        if (!row.blocked && plugins) actions.append(toggle);
+        if (!row.blocked && plugins && row.skills.length) actions.append(toggle);
+        if (!row.blocked && plugins && row.declarations?.length) {
+          const review=button("预览项目连接导入",()=>{
+            if(project() && project()===loadedProject) window.KagentMcpImports.openPlugin(row.key,row.title);
+          });
+          review.dataset.requiresProject="true";review.disabled=!project();actions.append(review);
+        }
         if (!row.blocked && !plugins) {
           if (project() && row.preferred !== false) {
             actions.append(button(row.enabled ? "在当前项目停用" : "在当前项目启用", () => configure(row,"project",!row.enabled)));
@@ -148,7 +157,7 @@
         card.append(actions);
         return card;
       }));
-      if (!relevant.length) list.append(element("p", "尚未安装" + (plugins ? "文本技能插件。" : "本机技能。"), "setting-note"));
+      if (!relevant.length) list.append(element("p", "尚未安装" + (plugins ? "插件。" : "本机技能。"), "setting-note"));
     }
     async function load() {
       const path = project(), token = ++generation;

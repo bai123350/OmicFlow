@@ -470,6 +470,8 @@ fn main() {
             research::custom_mcp::set_custom_mcp_tools,
             research::custom_mcp::set_custom_mcp_token,
             research::custom_mcp::remove_custom_mcp,
+            research::custom_mcp::imports::preview_mcp_import,
+            research::custom_mcp::imports::apply_mcp_import,
             projects::picker::select_project_folder,
             terminal_snapshot,
             local_console::local_console_snapshot,

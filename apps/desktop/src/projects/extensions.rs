@@ -181,7 +181,7 @@ pub(crate) fn open_regular(
     Ok(file)
 }
 
-fn mcp_file(root: &Path) -> Result<Option<McpFile>, String> {
+fn mcp_bytes(root: &Path) -> Result<Option<Vec<u8>>, String> {
     let path = root.join(".mcp.json");
     let Some(initial) = metadata(&path)? else {
         return Ok(None);
@@ -194,6 +194,17 @@ fn mcp_file(root: &Path) -> Result<Option<McpFile>, String> {
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(".mcp.json 超过 256 KiB。".into());
     }
+    Ok(Some(bytes))
+}
+pub(crate) fn project_mcp_bytes(project: &str) -> Result<Option<Vec<u8>>, String> {
+    let root = project_root(project)?;
+    let _root = guard_directory(root)?;
+    mcp_bytes(root)
+}
+fn mcp_file(root: &Path) -> Result<Option<McpFile>, String> {
+    let Some(bytes) = mcp_bytes(root)? else {
+        return Ok(None);
+    };
     // Never serialize server definitions or JSON parser messages containing user values.
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     if json.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {

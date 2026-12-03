@@ -1,5 +1,6 @@
 //! Per-project, opt-in connections for public bibliographic keyword searches.
 mod catalog;
+pub(crate) mod imports;
 #[cfg(test)]
 mod tests;
 use super::pubmed::transport::{self, RequestError, Session};
@@ -204,6 +205,31 @@ pub(crate) async fn list_custom_mcp(
 ) -> Result<Vec<Profile>, String> {
     store.run(move |conn| rows(&conn, &project_path)).await
 }
+fn insert_profile(
+    conn: &Connection,
+    project: &str,
+    title: String,
+    endpoint: String,
+) -> Result<Profile, String> {
+    init(conn)?;
+    let p = Profile {
+        id: uuid::Uuid::new_v4().to_string(),
+        title,
+        endpoint,
+        revision: 1,
+        enabled: false,
+        tools: vec![],
+        approved: BTreeSet::new(),
+        has_token: false,
+    };
+    let raw = serde_json::to_string(&p).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO custom_research_mcp(project,id,revision,body) VALUES(?1,?2,1,?3)",
+        params![project, p.id, raw],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(p)
+}
 #[tauri::command]
 pub(crate) async fn save_custom_mcp(
     store: State<'_, ChatStore>,
@@ -226,26 +252,7 @@ pub(crate) async fn save_custom_mcp(
     let url = endpoint(url.trim())?;
     store
         .run(move |mut conn| match (id, revision) {
-            (None, None) => {
-                init(&conn)?;
-                let p = Profile {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    title,
-                    endpoint: url,
-                    revision: 1,
-                    enabled: false,
-                    tools: vec![],
-                    approved: BTreeSet::new(),
-                    has_token: false,
-                };
-                let raw = serde_json::to_string(&p).map_err(|e| e.to_string())?;
-                conn.execute(
-                    "INSERT INTO custom_research_mcp(project,id,revision,body) VALUES(?1,?2,1,?3)",
-                    params![project_path, p.id, raw],
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(p)
-            }
+            (None, None) => insert_profile(&conn, &project_path, title, url),
             (Some(id), Some(rev)) => update(&mut conn, &project_path, &id, rev, |p| {
                 if p.endpoint != url {
                     if p.has_token {
