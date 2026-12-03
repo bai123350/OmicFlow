@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
   <script src="features/settings/session-context.js" defer></script>
+  <script src="features/settings/general-notice.js" defer></script>
   <script src="features/settings/project-context.js" defer></script>
   <script src="features/settings/permissions.js" defer></script>
   <link rel="stylesheet" href="features/settings/browser.css">
@@ -255,7 +256,7 @@
       </section>
     </aside>
     <div class="settings-content">
-      <section data-settings-section="general" data-search-terms="本地环境 Python Rscript uv Node npm npx pixi sci local environment" aria-labelledby="general-title">
+      <section data-settings-section="general" data-search-terms="本地环境 Python Rscript uv Node npm npx pixi sci local environment 后台 通知 任务栏 提醒" aria-labelledby="general-title">
         <h2 id="general-title">常规</h2>
         <div class="settings-card-grid"><div class="settings-card"><h3>工作区与交互</h3>
         <div class="setting-row">
@@ -269,6 +270,7 @@
         </div><div class="settings-card"><h3>项目工作目录</h3>
         <div class="setting-row"><div><strong id="settings-project-name">当前项目</strong><p id="settings-project-path" class="settings-path"></p></div></div>
         </div></div>
+        <div id="general-notice-controls"></div>
         <section class="settings-card local-tools" aria-labelledby="local-tools-title">
           <header><h3 id="local-tools-title">本地环境</h3><button type="button" id="local-tools-refresh">重新检测</button></header>
           <p class="setting-note">检测系统 PATH 中的工具，可为每项指定完整路径。检查版本会启动相应工具。</p>

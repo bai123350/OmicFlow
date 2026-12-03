@@ -3540,3 +3540,5 @@ test("model usage drills into project and session receipts", () =>
   runConsoleRegression("560,440", require("./token-usage-detail-ui.cjs")));
 test("V2 desktop pet atlas imports validated PNG and WebP from a selected directory", () =>
   runConsoleRegression("680,720", require("./pet-atlas.cjs")));
+test("background turn attention preferences persist independently", () =>
+  runConsoleRegression("680,720", require("./general-notice.cjs")));

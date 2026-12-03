@@ -2,6 +2,7 @@
 
 mod agent;
 mod agent_hooks;
+mod general_notice;
 mod local_environment;
 mod model_credentials;
 mod models;
@@ -358,6 +359,7 @@ async fn chat_send(
         .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
         .await;
     pet_turn.finish(result.is_ok());
+    general_notice::turn_finished(&app, &store, &result).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
             "agent-run-control",
@@ -429,6 +431,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             agent::quick_actions::quick_action_list,
+            general_notice::get_general_notice_settings,
+            general_notice::save_general_notice_settings,
             agent_hooks::get_hook_settings,
             agent_hooks::save_hook_settings,
             agent_hooks::preview_project_hooks,
