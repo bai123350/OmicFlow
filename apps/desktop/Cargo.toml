@@ -25,6 +25,8 @@ subtle = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]

@@ -22,6 +22,7 @@ pub(super) struct SkillDetails {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Description {
+    pub(super) name: String,
     pub(super) text: String,
     pub(super) research: bool,
 }
@@ -103,6 +104,17 @@ fn parse(
     name: &str,
     credentials: &CredentialSnapshot,
 ) -> Result<Description, &'static str> {
+    let header = read_header(file, credentials)?;
+    if header.name != name {
+        return Err("SKILL.md 中的 name 与技能目录名不一致。");
+    }
+    Ok(header)
+}
+
+fn read_header(
+    file: &mut impl BufRead,
+    credentials: &CredentialSnapshot,
+) -> Result<Description, &'static str> {
     let header = frontmatter(file)?;
     let yaml =
         std::str::from_utf8(&header).map_err(|_| "SKILL.md 的 YAML 头部需要 UTF-8 编码。")?;
@@ -116,9 +128,6 @@ fn parse(
         serde_saphyr::from_str_with_options(yaml, options).map_err(|_| INVALID_YAML)?;
     if !valid_name(&header.name) {
         return Err("技能 name 须为 1–64 个小写英文字母、数字或连字符，连字符不可连续或位于首尾。");
-    }
-    if header.name != name {
-        return Err("SKILL.md 中的 name 与技能目录名不一致。");
     }
     let description = header.description.trim();
     if !(1..=1024).contains(&description.chars().count()) {
@@ -134,6 +143,7 @@ fn parse(
     let research = header.metadata["omicflow-research"].as_str() == Some("true")
         && normalized.len() <= MAX_RESEARCH_DESCRIPTION_BYTES;
     Ok(Description {
+        name: header.name,
         text: normalized,
         research,
     })
@@ -172,6 +182,26 @@ pub(super) fn load_research(
     if !metadata.research || metadata.text != chosen.description {
         return Err("项目科研技能的元数据已变化，请重新选择。");
     }
+    read_body(file, credentials)
+}
+
+pub(super) fn imported(
+    input: &[u8],
+    credentials: &CredentialSnapshot,
+) -> Result<(Description, String), &'static str> {
+    let mut file = input;
+    let header = read_header(&mut file, credentials)?;
+    if paper_skills::all().any(|item| item.name == header.name) {
+        return Err("导入的技能与同名内置技能冲突。");
+    }
+    if credentials.contains_key(&header.name) || header.text.len() > MAX_RESEARCH_DESCRIPTION_BYTES
+    {
+        return Err("科研技能名称含凭据或描述超过 768 字节。");
+    }
+    Ok((header, read_body(file, credentials)?))
+}
+
+fn read_body(file: impl Read, credentials: &CredentialSnapshot) -> Result<String, &'static str> {
     let mut bytes = Vec::new();
     file.take(MAX_BODY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)

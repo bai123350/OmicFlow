@@ -474,7 +474,7 @@ pub(in crate::agent::service) async fn try_continue(
                 return Err("请先选择对话模型，再继续这次文献检索。".into());
             }
             let prefs = ExtensionPreferences::load(agent.store).await?;
-            let catalog = Catalog::load(project, &prefs).await;
+            let catalog = Catalog::load(project, &prefs, agent.store).await;
             return Box::pin(execute(
                 agent,
                 &catalog,

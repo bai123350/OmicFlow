@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod packages;
 mod skill_metadata;
 use skill_metadata::SkillDetails;
 #[cfg(test)]

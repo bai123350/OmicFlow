@@ -43,11 +43,16 @@ pub(super) struct Catalog {
     sources: Vec<&'static sources::Source>,
     builtin: Vec<&'static BuiltinSkill>,
     project: Vec<ResearchSkill>,
+    installed: Vec<extensions::packages::ActiveSkill>,
 }
 
 impl Catalog {
     pub(super) fn known_pubmed_request(&self, question: &str) -> Option<models::ChatDecision> {
-        if !self.pubmed || self.wisp_study.is_some() || !self.project.is_empty() {
+        if !self.pubmed
+            || self.wisp_study.is_some()
+            || !self.project.is_empty()
+            || !self.installed.is_empty()
+        {
             return None;
         }
         let (topic, survey) = pubmed::known_literature_request(question)?;
@@ -63,11 +68,18 @@ impl Catalog {
         })
     }
 
-    pub(super) async fn load(project: Option<&str>, preferences: &ExtensionPreferences) -> Self {
+    pub(super) async fn load(
+        project: Option<&str>,
+        preferences: &ExtensionPreferences,
+        store: &crate::storage::chat::ChatStore,
+    ) -> Self {
         let path = project.map(str::to_owned);
         let mount = tauri::async_runtime::spawn_blocking(move || {
             wisp_study::Mount::for_project(path.as_deref())
         });
+        let installed = extensions::packages::active(store, project)
+            .await
+            .unwrap_or_default();
         let project = extensions::project_research_skills(project)
             .await
             .unwrap_or_default();
@@ -82,6 +94,7 @@ impl Catalog {
                 .filter(|skill| preferences.enabled(skill.name))
                 .collect(),
             project,
+            installed,
         }
     }
 
@@ -120,6 +133,11 @@ impl Catalog {
                 "description":skill.description}),
             );
         }
+        for skill in &self.installed {
+            entries.push(
+                json!({"type":"research_skill","name":skill.name,"description":skill.description}),
+            );
+        }
     }
 
     async fn load_skill(
@@ -128,6 +146,7 @@ impl Catalog {
         project: Option<&str>,
         preferences: &ExtensionPreferences,
         uses_mcp: bool,
+        store: &crate::storage::chat::ChatStore,
     ) -> Result<(String, String), String> {
         if let Some(skill) = self.builtin.iter().find(|skill| skill.name == name) {
             if !preferences.enabled(name) {
@@ -137,6 +156,9 @@ impl Catalog {
                 return Err("文献证据综述需要已挂载的文献工具查找来源。".into());
             }
             return Ok((skill.title.into(), skill.instructions.into()));
+        }
+        if let Some(skill) = self.installed.iter().find(|skill| skill.name == name) {
+            return extensions::packages::instructions(store, project, skill).await;
         }
         let selected = name
             .strip_prefix("project:")
@@ -916,12 +938,12 @@ pub(super) async fn execute(
     }
     let skill = saved_origin.as_ref().map_or(skill, |origin| {
         origin.skill.clone().filter(|name| {
-            preferences.enabled(name)
-                && (catalog.builtin.iter().any(|s| s.name == name)
-                    || catalog
-                        .project
-                        .iter()
-                        .any(|s| name.strip_prefix("project:") == Some(s.name.as_str())))
+            (preferences.enabled(name) && catalog.builtin.iter().any(|s| s.name == name))
+                || catalog.installed.iter().any(|s| s.name == *name)
+                || catalog
+                    .project
+                    .iter()
+                    .any(|s| name.strip_prefix("project:") == Some(s.name.as_str()))
         })
     });
     let new_origin = if resuming {
@@ -1006,7 +1028,13 @@ pub(super) async fn execute(
         Some(name) => {
             let operation = agent.console.start(Source::Skill, "加载科研技能").ok();
             let result = catalog
-                .load_skill(&name, agent.console.project, &preferences, call.is_some())
+                .load_skill(
+                    &name,
+                    agent.console.project,
+                    &preferences,
+                    call.is_some(),
+                    agent.store,
+                )
                 .await;
             if let Some(op) = operation {
                 match &result {
@@ -1438,7 +1466,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = crate::storage::chat::ChatStore::new(temp.path().into());
         let prefs = ExtensionPreferences::load(&store).await.unwrap();
-        let catalog = Catalog::load(None, &prefs).await;
+        let catalog = Catalog::load(None, &prefs, &store).await;
         let mut entries = Vec::new();
         catalog.publish(&mut entries, PublicationYears::default());
         assert_eq!(

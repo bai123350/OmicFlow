@@ -16,6 +16,8 @@
   <script src="features/settings/project-context.js" defer></script>
   <link rel="stylesheet" href="features/settings/browser.css">
   <script src="features/settings/browser.js" defer></script>
+  <link rel="stylesheet" href="features/settings/packages.css">
+  <script src="features/settings/packages.js" defer></script>
   <link rel="stylesheet" href="features/settings/local-environment.css">
   <script src="features/settings/local-environment.js" defer></script>
   <link rel="stylesheet" href="features/settings/credentials.css">
@@ -218,6 +220,7 @@
         <div role="group" aria-labelledby="settings-services-group">
           <h3 id="settings-services-group">工具与连接</h3>
           <button type="button" data-settings-tab="skills" data-aliases="Skills">技能</button>
+          <button type="button" data-settings-tab="plugins" data-aliases="Plugins ZIP 扩展包">插件</button>
           <button type="button" data-settings-tab="browser" data-aliases="Browser 来源 站点">浏览器</button>
           <button type="button" data-settings-tab="mcp" data-aliases="Connections MCP">连接</button>
           <button type="button" data-settings-tab="credentials" data-aliases="Credentials API key 密钥">凭据</button>
@@ -538,6 +541,7 @@
       </section>
       <section data-settings-section="skills" data-search-terms="技能包 论文精读 方法审读 论文对读 论文筛选 阅读 项目扩展 全局开关 清单 自动刷新" aria-labelledby="extensions-skills-title" hidden>
         <h2 id="extensions-skills-title">Skills 技能库</h2>
+        <div id="direct-skill-packages"></div>
         <p class="section-intro">查看科研技能的用途、调用方式和来源，选择在各项目中启用的内置技能。</p>
         <div class="extension-filters">
           <input type="search" id="extensions-skills-query" aria-label="搜索科研技能" placeholder="搜索技能名称或描述">
@@ -570,6 +574,9 @@
       <section data-settings-section="acp" data-search-terms="ACP Agent Client Protocol stdio 外部 Agent Codex Claude Code" aria-labelledby="acp-title" hidden>
         <h2 id="acp-title">外部 Agent</h2>
         <div id="acp-panel"></div>
+      </section>
+      <section data-settings-section="plugins" data-search-terms="插件 包 ZIP 安装 审阅 Skills Wisp" aria-labelledby="plugins-title" hidden>
+        <h2 id="plugins-title">插件</h2><div id="plugin-packages"></div>
       </section>
       <section data-settings-section="browser" data-search-terms="浏览器 域名 首选 来源 Browser" aria-labelledby="browser-title" hidden>
         <h2 id="browser-title">浏览器</h2><div id="browser-settings-panel"></div>

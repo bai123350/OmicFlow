@@ -289,7 +289,7 @@ impl AgentServices for DesktopAgent<'_> {
         let catalog = if scoped || material.is_some() {
             automatic::Catalog::default()
         } else {
-            automatic::Catalog::load(self.console.project, &preferences).await
+            automatic::Catalog::load(self.console.project, &preferences, self.store).await
         };
         let requested_on = local_today();
         let years = if scoped || material.is_some() {

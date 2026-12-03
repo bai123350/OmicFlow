@@ -1,0 +1,8 @@
+.package-list { display: grid; gap: 8px; margin-top: 12px; }
+.package-list article, .package-preview { overflow-wrap: anywhere; }
+.package-list details, .package-preview details { margin-top: 8px; }
+.package-list .settings-path, .package-preview .settings-path { overflow-wrap: anywhere; font-size: 12px; color: var(--dim); }
+.package-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.package-preview { padding: 12px; margin-top: 12px; border: 1px solid var(--settings-edge); border-radius: 8px; }
+.package-format { margin-top: 8px; color: var(--dim); }
+.package-format pre, .package-preview pre { max-height: 18em; overflow: auto; white-space: pre-wrap; }
