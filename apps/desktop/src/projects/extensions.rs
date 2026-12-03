@@ -136,7 +136,11 @@ struct McpFile {
     servers: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
-fn open_regular(path: &Path, initial: &fs::Metadata, label: &str) -> Result<fs::File, String> {
+pub(crate) fn open_regular(
+    path: &Path,
+    initial: &fs::Metadata,
+    label: &str,
+) -> Result<fs::File, String> {
     if !initial.is_file() || linked(initial) {
         return Err(format!("{label} 需要是项目内的普通文件。"));
     }

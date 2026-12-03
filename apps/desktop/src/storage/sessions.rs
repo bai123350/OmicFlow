@@ -6,7 +6,7 @@ use tauri::State;
 
 // NULL means this session's live context is in the original conversation row.
 // Older databases acquire their first session without copying or resetting it.
-pub(super) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS desktop_chat_sessions (
             id INTEGER PRIMARY KEY, title TEXT NOT NULL, snapshot TEXT

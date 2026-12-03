@@ -5,6 +5,7 @@ mod local_environment;
 mod model_credentials;
 mod models;
 mod network;
+mod project_context;
 mod projects;
 mod remote_access;
 mod research;
@@ -256,7 +257,8 @@ async fn chat_send(
             }
         },
     );
-    let work = recorder.run(async {
+    // Keep the routed turn on the heap as it passes through several scoped futures.
+    let work = Box::pin(recorder.run(async {
         if let Some(id) = acp_id.as_deref() {
             if continue_from.is_some()
                 || read_from.is_some()
@@ -265,35 +267,52 @@ async fn chat_send(
             {
                 return Err("请选择单一外部 Agent、工作流、专家或文献回执操作。".into());
             }
-            return agent::acp::consult(&agent, id, &question, request_id.as_deref()).await;
+            return Box::pin(agent::acp::consult(
+                &agent,
+                id,
+                &question,
+                request_id.as_deref(),
+            ))
+            .await;
         }
         if let Some(id) = workflow_id.as_deref() {
             if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
                 return Err("请选择单一工作流、专家或文献回执操作。".into());
             }
-            return agent::templates::execute(&agent, id, &question, request_id.as_deref()).await;
+            return Box::pin(agent::templates::execute(
+                &agent,
+                id,
+                &question,
+                request_id.as_deref(),
+            ))
+            .await;
         }
         if let Some(id) = specialist_id.as_deref() {
             if continue_from.is_some() || read_from.is_some() {
                 return Err("专家咨询与文献回执操作请分别发送。".into());
             }
-            return agent::specialists::consult(&agent, id, &question, request_id.as_deref()).await;
+            return Box::pin(agent::specialists::consult(
+                &agent,
+                id,
+                &question,
+                request_id.as_deref(),
+            ))
+            .await;
         }
         match (continue_from.as_deref(), read_from.as_deref()) {
             (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
             (Some(source), None) => {
-                agent
-                    .continue_from_receipt(&question, request_id.as_deref(), source)
+                Box::pin(agent.continue_from_receipt(&question, request_id.as_deref(), source))
                     .await
             }
             (None, Some(source)) => {
-                agent
-                    .read_from_bibliography(&question, request_id.as_deref(), source)
+                Box::pin(agent.read_from_bibliography(&question, request_id.as_deref(), source))
                     .await
             }
-            (None, None) => respond(&agent, &question, request_id.as_deref()).await,
+            (None, None) => Box::pin(respond(&agent, &question, request_id.as_deref())).await,
         }
-    });
+    }));
+    let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let result = network::scoped(routes, token_usage::scope(&store, work)).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
@@ -389,6 +408,10 @@ fn main() {
             network::network_settings,
             network::save_network_route,
             network::save_package_mirrors,
+            project_context::get_project_context,
+            project_context::save_project_context,
+            project_context::preview_project_context_file,
+            project_context::reload_project_context,
             token_usage::read_token_usage,
             remote_access::remote_access_status,
             remote_access::remote_access_start,

@@ -3519,3 +3519,5 @@ test("model settings group saved profiles by endpoint and edit the selected prof
   runConsoleRegression("580,720", checkSavedModelProfiles));
 test("specialist editor creates a reusable expert and attaches it to one chat turn", () =>
   runConsoleRegression("580,720", checkSpecialistSettings));
+test("project instructions preview and pin per chat", () =>
+  runConsoleRegression("560,440", require("./project-context-ui.cjs")));

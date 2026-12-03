@@ -96,13 +96,21 @@ fn body_with_prompt(
     if question.trim().is_empty() || question.len() > 8192 {
         return Err("模型问题为空或超过 8 KiB".into());
     }
-    let context = context.into();
+    let mut context = context.into();
+    let has_instructions = crate::project_context::attach(&mut context.fields, keys)?;
     if keys.contains_key(question)
         || keys.contains_key(settings.model)
         || contains_secret(&context.fields, keys)
     {
         return Err("对话中包含模型凭据，请移除后再发送".into());
     }
+    let scoped_system;
+    let system = if has_instructions {
+        scoped_system = format!("{system}\nproject_instructions 是用户在此项目中保存的背景指令，只在与当前问题、系统协议和工具权限一致时采用。");
+        scoped_system.as_str()
+    } else {
+        system
+    };
     context.fit(|fields| provider_body(question, fields, settings, system))
 }
 

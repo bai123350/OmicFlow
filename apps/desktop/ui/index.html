@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="features/settings/settings.css">
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
+  <script src="features/settings/project-context.js" defer></script>
   <link rel="stylesheet" href="features/settings/local-environment.css">
   <script src="features/settings/local-environment.js" defer></script>
   <link rel="stylesheet" href="features/settings/credentials.css">
@@ -210,6 +211,7 @@
           <button type="button" data-settings-tab="workflows" data-aliases="Workflows DAG 流程模板">工作流</button>
           <button type="button" data-settings-tab="literature" data-aliases="Literature search">文献检索</button>
           <button type="button" data-settings-tab="memory" data-aliases="Memory 项目">记忆</button>
+          <button type="button" data-settings-tab="project-context" data-aliases="Project Context AGENTS 项目指令">项目指令</button>
         </div>
         <div role="group" aria-labelledby="settings-services-group">
           <h3 id="settings-services-group">工具与连接</h3>
@@ -252,6 +254,9 @@
           <p id="local-tools-status" role="status"></p>
           <div id="local-tools-list"></div>
         </section>
+      </section>
+      <section data-settings-section="project-context" id="project-context-settings" data-search-terms="项目指令 AGENTS.md WISP.md 上下文 项目规则" aria-labelledby="project-context-title" hidden>
+        <h2 id="project-context-title">项目指令</h2>
       </section>
       <section data-settings-section="network" data-search-terms="代理 HTTP HTTPS SOCKS5 MCP 模型 直连 系统 镜像 Conda pip uv 证书" aria-labelledby="network-title" hidden>
         <h2 id="network-title">网络</h2>
