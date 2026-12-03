@@ -4,6 +4,8 @@
 
 在「设置 → 常规 → 本地环境」可检测 Python、Rscript、uv、Node.js、npm、npx、pixi 和 sci。若工具位于系统 PATH 之外，点「编辑路径」并填写完整可执行文件路径。保存只校验文件，「检查版本」会运行该工具的 `--version`，「恢复自动」会移除手动路径。[Wisp 本地环境参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md)
 
+在「设置 → 网络」可分别为模型 API、科研数据与 MCP、本地代码请求保存跟随系统、直连或自定义代理。新模型调用、模型目录刷新和新科研连接会使用相应设置，本机回环模型始终直连。软件包镜像和 CA 证书包会传给新启动的本地工具，SSH 节点与 ACP 适配器使用各自的环境。[Wisp 网络设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/network-settings.md)
+
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
 
 在「设置 → 系统与资源 → 用量统计」按本地日期查看请求数、模型、输入和输出 Token。统计从当前版本发起的 HTTP 模型请求开始。Token 取接口返回值，缓存命中属于输入，缺少用量的请求仍计入请求数。

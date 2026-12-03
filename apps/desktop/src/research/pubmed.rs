@@ -150,8 +150,7 @@ fn connection() -> Result<(Client, String), String> {
             .map_err(|_| "无法初始化 PubMed MCP 连接。")?;
         return Ok((client, endpoint));
     }
-    let client = builder
-        .https_only(true)
+    let client = crate::network::mcp_client(builder.https_only(true))?
         .build()
         .map_err(|_| "无法初始化 PubMed MCP 连接。")?;
     Ok((client, ENDPOINT.into()))

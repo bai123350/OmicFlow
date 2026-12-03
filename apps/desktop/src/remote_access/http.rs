@@ -155,17 +155,23 @@ impl Bridge {
             .map(|t| t.visible(&is_private))
             .collect();
         let data = json!({"desktop":recent(&history),"remote":recent(&remote)});
+        let Ok(routes) = crate::network::load(&self.scope.store).await else {
+            return error(StatusCode::SERVICE_UNAVAILABLE);
+        };
         ledger.attempts += 1;
         let answer = tokio::time::timeout(
             Duration::from_secs(65),
-            crate::token_usage::scope(
-                &self.scope.store,
-                models::run_text_task(
-                    model,
-                    question,
-                    "围绕共享会话中的文字回答，区分引文与用户本次问题。",
-                    data,
-                    || {},
+            crate::network::scoped(
+                routes,
+                crate::token_usage::scope(
+                    &self.scope.store,
+                    models::run_text_task(
+                        model,
+                        question,
+                        "围绕共享会话中的文字回答，区分引文与用户本次问题。",
+                        data,
+                        || {},
+                    ),
                 ),
             ),
         )

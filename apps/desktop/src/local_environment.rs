@@ -234,6 +234,9 @@ pub(crate) async fn check_local_tool_version(
         .await?
         .ok_or("未检测到此工具，请先设置完整路径。")?;
     let mut command = crate::model_credentials::command_without_model_keys(&path);
+    crate::network::load(&store)
+        .await?
+        .configure_code_process(&mut command);
     command
         .arg("--version")
         .stdin(Stdio::null())

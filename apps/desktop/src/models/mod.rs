@@ -691,11 +691,10 @@ async fn model_call<T: ModelOutput>(
         None
     };
     let body = body_with_prompt(question, context, &settings, &keys, prompt)?;
-    let builder = if endpoint.scheme() == "http" {
-        transport().no_proxy()
-    } else {
-        transport().https_only(true)
-    };
+    let builder = crate::network::model_client(
+        transport().https_only(endpoint.scheme() == "https"),
+        &endpoint,
+    )?;
     let client = builder.build().map_err(|_| "无法初始化模型连接")?;
     use crate::servers::local_console::{trace, Source};
     let operation = trace::current().and_then(|recorder| {

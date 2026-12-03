@@ -4,6 +4,7 @@ mod agent;
 mod local_environment;
 mod model_credentials;
 mod models;
+mod network;
 mod projects;
 mod remote_access;
 mod research;
@@ -151,7 +152,8 @@ async fn chat_model_catalog(
     picker: State<'_, ModelPicker>,
     store: State<'_, ChatStore>,
 ) -> Result<ModelMenu, String> {
-    picker.menu(&store, refresh).await
+    let routes = network::load(&store).await?;
+    network::scoped(routes, picker.menu(&store, refresh)).await
 }
 
 #[tauri::command]
@@ -199,6 +201,7 @@ async fn chat_send(
     let store = app.state::<ChatStore>();
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
+    let routes = network::load(&store).await?;
     let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
                     phase: kagent_core::agent::research_loop::Phase,
@@ -291,7 +294,7 @@ async fn chat_send(
             (None, None) => respond(&agent, &question, request_id.as_deref()).await,
         }
     });
-    let result = token_usage::scope(&store, work).await;
+    let result = network::scoped(routes, token_usage::scope(&store, work)).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
             "agent-run-control",
@@ -383,6 +386,9 @@ fn main() {
             local_environment::list_local_tools,
             local_environment::save_local_tool_path,
             local_environment::check_local_tool_version,
+            network::network_settings,
+            network::save_network_route,
+            network::save_package_mirrors,
             token_usage::read_token_usage,
             remote_access::remote_access_status,
             remote_access::remote_access_start,

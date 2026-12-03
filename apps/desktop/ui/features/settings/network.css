@@ -1,0 +1,9 @@
+.network-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.network-controls:not(.network-actions) { margin-bottom:12px; }
+.network-controls p { margin:0; }
+.network-card fieldset { border:0; padding:0; margin:0; min-width:0; display:grid; gap:7px; }
+.network-card input, .network-card select { width:100%; min-width:0; }
+.network-card fieldset button { justify-self:start; }
+.network-card [data-note] { margin:8px 0 0; }
+.network-card [data-note]:empty { display:none; }
+.network-card [data-error="true"], #network-load-status[data-error="true"] { color:var(--danger, #bb3435); }

@@ -211,21 +211,28 @@ impl ShellAction {
 #[tauri::command]
 pub async fn local_console_run(
     console: State<'_, LocalConsole>,
+    store: State<'_, crate::storage::chat::ChatStore>,
     project_path: Option<String>,
     action: ShellAction,
 ) -> Result<(), String> {
+    let network = crate::network::load(&store).await?;
     let scope = Scope {
         console: &console,
         project: project_path.as_deref(),
     };
     let activity = scope.start(Source::PowerShell, action.command())?;
-    let result = run_shell(scope.project, action, &activity).await;
+    let result = run_shell(scope.project, action, &activity, &network).await;
     activity.finish(result.as_ref().map(|_| "").map_err(String::as_str));
     result
 }
 
 #[cfg(not(windows))]
-async fn run_shell(_: Option<&str>, _: ShellAction, _: &Activity) -> Result<(), String> {
+async fn run_shell(
+    _: Option<&str>,
+    _: ShellAction,
+    _: &Activity,
+    _: &crate::network::Settings,
+) -> Result<(), String> {
     Err("本机 PowerShell 终端需要 Windows 桌面。".into())
 }
 
@@ -234,6 +241,7 @@ async fn run_shell(
     project: Option<&str>,
     action: ShellAction,
     activity: &Activity,
+    network: &crate::network::Settings,
 ) -> Result<(), String> {
     use std::{path::PathBuf, process::Stdio, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
@@ -259,7 +267,9 @@ async fn run_shell(
     // PowerShell can interpret brackets in an inherited working directory as wildcards.
     // Transfer the path as data and explicitly select it in the filesystem provider.
     let script = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Set-Location -LiteralPath $env:KAGENT_CONSOLE_DIRECTORY; {}", action.command());
-    let mut child = crate::model_credentials::command_without_model_keys(shell)
+    let mut command = crate::model_credentials::command_without_model_keys(shell);
+    network.configure_code_process(&mut command);
+    let mut child = command
         .current_dir(system_directory)
         .env("KAGENT_CONSOLE_DIRECTORY", directory)
         .args([
@@ -363,7 +373,14 @@ mod tests {
         };
         for action in [ShellAction::Location, ShellAction::List] {
             let activity = scope.start(Source::PowerShell, action.command()).unwrap();
-            run_shell(scope.project, action, &activity).await.unwrap();
+            run_shell(
+                scope.project,
+                action,
+                &activity,
+                &crate::network::Settings::default(),
+            )
+            .await
+            .unwrap();
             activity.finish(Ok(""));
         }
         let entries = console.snapshot(scope.project);

@@ -209,7 +209,7 @@ async fn lookup(
 }
 
 fn client() -> Result<Client, String> {
-    Client::builder()
+    let builder = Client::builder()
         .user_agent(concat!(
             "OmicFlow/",
             env!("CARGO_PKG_VERSION"),
@@ -218,7 +218,8 @@ fn client() -> Result<Client, String> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(20));
+    crate::network::mcp_client(builder)?
         .build()
         .map_err(|_| "无法初始化科研数据连接。".into())
 }

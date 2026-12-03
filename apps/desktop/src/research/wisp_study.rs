@@ -66,6 +66,7 @@ impl Mount {
             return Err("请移除 WispStudy 检索词中的凭据。".into());
         }
         let mut command = command_without_model_keys(&self.executable);
+        crate::network::configure_mcp_process(&mut command, false)?;
         crate::model_credentials::services::configure_wisp_study(&mut command)?;
         command
             .args(["mcp", "--read-only"])

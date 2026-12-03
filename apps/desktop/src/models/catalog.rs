@@ -391,13 +391,6 @@ async fn list(
 pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog {
     let keys = Arc::new(Keys::read());
     let mut catalog = fallback(&keys);
-    let (Ok(client), Ok(tunnel)) = (
-        transport().https_only(true).build(),
-        transport().no_proxy().build(),
-    ) else {
-        catalog.notices.push("无法初始化模型目录连接".into());
-        return catalog;
-    };
     let mut queries = tokio::task::JoinSet::new();
     for provider in Provider::ALL {
         let base = selected
@@ -409,12 +402,20 @@ pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog
         let Ok(endpoint) = provider.models_url(base) else {
             continue;
         };
-        let client = if endpoint.scheme() == "http" {
-            &tunnel
-        } else {
-            &client
-        }
-        .clone();
+        let transport = crate::network::model_client(
+            transport().https_only(endpoint.scheme() == "https"),
+            &endpoint,
+        )
+        .and_then(|builder| builder.build().map_err(|_| "无法初始化模型目录连接".into()));
+        let client = match transport {
+            Ok(client) => client,
+            Err(message) => {
+                catalog
+                    .notices
+                    .push(format!("{} · {message}", provider.name()));
+                continue;
+            }
+        };
         let keys = keys.clone();
         let base = base.map(str::to_owned);
         queries.spawn(async move {
