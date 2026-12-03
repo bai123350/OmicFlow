@@ -444,6 +444,7 @@ fn main() {
             projects::extensions::packages::preview_skill_package,
             projects::extensions::packages::install_skill_package,
             projects::extensions::packages::set_skill_package_enabled,
+            projects::extensions::packages::promote_skill_package,
             projects::extensions::packages::remove_skill_package,
             research::extensions::read_extension_preferences,
             research::extensions::set_extension_enabled,

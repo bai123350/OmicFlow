@@ -10,7 +10,7 @@
 
 在「设置 → 工具与连接 → 浏览器」选择系统默认浏览器或一款已安装浏览器。可以按域名和子域设置禁用理由及首选站点。回执上的「打开首选来源」按所设优先级挑选已核验来源，也可以选择在新研究回执产生时自动打开。[Wisp 浏览器设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/real-browser-automation.md)
 
-从「设置 → 技能」可预览和导入本机 `SKILL.md`。从「设置 → 插件」可查看 ZIP 插件清单、版本和技能正文，再为当前项目启用。后续科研对话可按用户意图选用已启用的文本技能。[Wisp 插件参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/feature-plugins.md)
+从「设置 → 技能」可预览和导入本机 `SKILL.md`，选择仅存本机、当前项目或所有项目共用。项目可继承全局设置，也可独立启用或停用。提升为全局使用前会检查同名副本。从「设置 → 插件」可查看 ZIP 插件清单、版本和技能正文，再为当前项目启用。后续科研对话可按用户意图选用已启用的文本技能。[Wisp 插件参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/feature-plugins.md) · [Wisp 技能作用域](https://github.com/xuzhougeng/wisp-science/releases/tag/v1.22.0)
 
 「设置 → 系统与资源 → 权限」可为全部项目设置默认策略，或覆盖当前项目的模型 API、ACP 和本机 PowerShell 权限。保存后新的调用按当前策略检查，已开启的远程讨论也会重新检查所属项目。
 

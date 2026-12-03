@@ -1,10 +1,12 @@
 //! Imported packages contain data only. Project activation never modifies project files.
 mod archive;
+mod scopes;
 #[cfg(test)]
 mod tests;
 
 use crate::{models::CredentialSnapshot, projects::ProjectStore, storage::chat::ChatStore};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use scopes::Scope;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -12,6 +14,12 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS skill_packages (
     key TEXT PRIMARY KEY, digest TEXT NOT NULL, body TEXT NOT NULL
 ); CREATE TABLE IF NOT EXISTS project_skill_packages (
     project TEXT NOT NULL, package TEXT NOT NULL, PRIMARY KEY(project,package)
+); CREATE TABLE IF NOT EXISTS project_skill_copies (
+    project TEXT NOT NULL, package TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(project,package)
+); CREATE TABLE IF NOT EXISTS global_skill_defaults (
+    package TEXT PRIMARY KEY, enabled INTEGER NOT NULL
+); CREATE TABLE IF NOT EXISTS skill_project_overrides (
+    project TEXT NOT NULL, package TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY(project,package)
 )";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,11 +46,18 @@ pub(crate) struct Row {
     package: Package,
     enabled: bool,
     blocked: bool,
+    scope: Scope,
+    preferred: bool,
+    global_enabled: bool,
+    project_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadowed_by: Option<String>,
 }
 #[derive(Serialize)]
 pub(crate) struct Preview {
     package: Package,
     previous_digest: Option<String>,
+    previous_project_digest: Option<String>,
 }
 
 fn schema(conn: &Connection) -> Result<(), String> {
@@ -61,24 +76,17 @@ fn decode(body: &str) -> Result<Package, String> {
     serde_json::from_str(body).map_err(|_| "已保存的技能包格式无效。".into())
 }
 fn list(conn: &Connection, project: Option<&str>, active: bool) -> Result<Vec<Row>, String> {
-    schema(conn)?;
-    let mut query = conn
-        .prepare(
-            "SELECT p.body, a.package IS NOT NULL FROM skill_packages p
-      LEFT JOIN project_skill_packages a ON p.key=a.package AND a.project=?1
-      WHERE NOT ?2 OR a.package IS NOT NULL ORDER BY p.key",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = query
-        .query_map(params![project, active], |row| {
-            Ok((row.get::<_, String>(0)?, row.get(1)?))
-        })
-        .map_err(|e| e.to_string())?;
+    let records = scopes::copies(conn, project, None)?;
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut entries = Vec::new();
     let credentials = CredentialSnapshot::read();
-    for row in rows {
-        let (body, enabled) = row.map_err(|e| e.to_string())?;
-        let mut package = decode(&body)?;
+    for mut row in records {
+        if active && (!row.enabled || !row.preferred) {
+            continue;
+        }
+        let package = &mut row.package;
         // A credential might have been registered after the package was imported.
         let blocked = package.has_credentials(&credentials);
         if blocked {
@@ -95,11 +103,8 @@ fn list(conn: &Connection, project: Option<&str>, active: bool) -> Result<Vec<Ro
         for skill in &mut package.skills {
             skill.body.clear();
         }
-        entries.push(Row {
-            package,
-            enabled,
-            blocked,
-        });
+        row.blocked = blocked;
+        entries.push(row);
     }
     Ok(entries)
 }
@@ -122,22 +127,26 @@ impl Package {
     }
 }
 
+#[cfg(test)]
 fn install(conn: &mut Connection, package: &Package, previous: Option<&str>) -> Result<(), String> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    schema(&tx)?;
-    if digest(&tx, &package.key)?.as_deref() != previous {
+    scopes::install(conn, package, Scope::Library, None, previous)
+}
+fn write_shared(
+    conn: &Connection,
+    package: &Package,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    if digest(conn, &package.key)?.as_deref() != previous {
         return Err("技能包已更改，请重新预览后安装。".into());
     }
     let body = serde_json::to_string(package).map_err(|e| e.to_string())?;
-    tx.execute(
+    conn.execute(
         "INSERT INTO skill_packages(key,digest,body) VALUES(?1,?2,?3)
         ON CONFLICT(key) DO UPDATE SET digest=excluded.digest, body=excluded.body",
         params![package.key, package.sha256, body],
     )
     .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn activate(
@@ -180,9 +189,15 @@ fn remove(conn: &mut Connection, key: &str, expected: &str) -> Result<(), String
         .ok_or("技能包已更改或移除，请刷新后重试。")?;
     tx.execute(
         "DELETE FROM project_skill_packages WHERE package=?1",
-        [original_key],
+        [&original_key],
     )
     .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM global_skill_defaults WHERE package=?1",
+        [&original_key],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM skill_project_overrides WHERE package=?1 AND NOT EXISTS (SELECT 1 FROM project_skill_copies c WHERE c.project=skill_project_overrides.project AND c.package=?1)", [&original_key]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -191,15 +206,40 @@ pub(crate) async fn list_skill_packages(
     store: State<'_, ChatStore>,
     project_path: Option<String>,
 ) -> Result<Vec<Row>, String> {
-    store
-        .run(move |conn| list(&conn, project_path.as_deref(), false))
-        .await
+    scoped_rows(&store, project_path.as_deref(), false).await
+}
+async fn scoped_rows(
+    store: &ChatStore,
+    project: Option<&str>,
+    active: bool,
+) -> Result<Vec<Row>, String> {
+    let path = project.map(str::to_owned);
+    let mut rows = store
+        .run(move |conn| list(&conn, path.as_deref(), active))
+        .await?;
+    if rows
+        .iter()
+        .any(|row| row.package.kind == "skill" && !row.blocked)
+    {
+        let reserved = scopes::reserved(store, project).await?;
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.package.kind == "skill" && !row.blocked)
+        {
+            if let Some(source) = reserved.get(&row.package.title) {
+                row.shadowed_by = Some(source.clone());
+                row.preferred = false;
+            }
+        }
+    }
+    Ok(rows)
 }
 #[tauri::command]
 pub(crate) async fn preview_skill_package(
     store: State<'_, ChatStore>,
     source: String,
     bytes: Vec<u8>,
+    project_path: Option<String>,
 ) -> Result<Preview, String> {
     store
         .run(move |conn| {
@@ -207,6 +247,11 @@ pub(crate) async fn preview_skill_package(
             schema(&conn)?;
             Ok(Preview {
                 previous_digest: digest(&conn, &package.key)?,
+                previous_project_digest: scopes::project_digest(
+                    &conn,
+                    project_path.as_deref(),
+                    &package.key,
+                )?,
                 package,
             })
         })
@@ -215,18 +260,33 @@ pub(crate) async fn preview_skill_package(
 #[tauri::command]
 pub(crate) async fn install_skill_package(
     store: State<'_, ChatStore>,
+    projects: State<'_, ProjectStore>,
     source: String,
     bytes: Vec<u8>,
     expected_digest: String,
     previous_digest: Option<String>,
+    scope: Option<Scope>,
+    project_path: Option<String>,
 ) -> Result<(), String> {
+    let scope = scope.unwrap_or(Scope::Library);
+    if scope == Scope::Project {
+        projects
+            .registered_name(scopes::path(project_path.as_deref())?.to_owned())
+            .await?;
+    }
     store
         .run(move |mut conn| {
             let package = archive::parse(&source, &bytes)?;
             if package.sha256 != expected_digest {
                 return Err("来源文件与刚才的预览不一致。".into());
             }
-            install(&mut conn, &package, previous_digest.as_deref())
+            scopes::install(
+                &mut conn,
+                &package,
+                scope,
+                project_path.as_deref(),
+                previous_digest.as_deref(),
+            )
         })
         .await
 }
@@ -236,12 +296,36 @@ pub(crate) async fn set_skill_package_enabled(
     projects: State<'_, ProjectStore>,
     key: String,
     expected_digest: String,
-    project_path: String,
-    enabled: bool,
+    project_path: Option<String>,
+    enabled: Option<bool>,
+    scope: Option<Scope>,
 ) -> Result<(), String> {
-    projects.registered_name(project_path.clone()).await?;
+    let scope = scope.unwrap_or(Scope::Project);
+    if scope == Scope::Project {
+        projects
+            .registered_name(scopes::path(project_path.as_deref())?.to_owned())
+            .await?;
+    }
     store
-        .run(move |mut conn| activate(&mut conn, &key, &expected_digest, &project_path, enabled))
+        .run(move |mut conn| {
+            if key.starts_with("plugin:") && scope == Scope::Project {
+                return activate(
+                    &mut conn,
+                    &key,
+                    &expected_digest,
+                    scopes::path(project_path.as_deref())?,
+                    enabled.ok_or("请选择插件启用状态。")?,
+                );
+            }
+            scopes::configure(
+                &mut conn,
+                &key,
+                &expected_digest,
+                scope,
+                project_path.as_deref(),
+                enabled,
+            )
+        })
         .await
 }
 #[tauri::command]
@@ -249,9 +333,36 @@ pub(crate) async fn remove_skill_package(
     store: State<'_, ChatStore>,
     key: String,
     expected_digest: String,
+    scope: Option<Scope>,
+    project_path: Option<String>,
 ) -> Result<(), String> {
     store
-        .run(move |mut conn| remove(&mut conn, &key, &expected_digest))
+        .run(move |mut conn| {
+            if scope == Some(Scope::Project) {
+                scopes::remove_local(
+                    &mut conn,
+                    scopes::path(project_path.as_deref())?,
+                    &key,
+                    &expected_digest,
+                )
+            } else {
+                remove(&mut conn, &key, &expected_digest)
+            }
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn promote_skill_package(
+    store: State<'_, ChatStore>,
+    projects: State<'_, ProjectStore>,
+    project_path: String,
+    key: String,
+    expected_digest: String,
+) -> Result<(), String> {
+    projects.registered_name(project_path.clone()).await?;
+    store
+        .run(move |mut conn| scopes::promote(&mut conn, &project_path, &key, &expected_digest))
         .await
 }
 
@@ -262,6 +373,8 @@ pub(crate) struct ActiveSkill {
     package: String,
     skill: String,
     digest: String,
+    scope: Scope,
+    project: String,
 }
 
 pub(crate) async fn active(
@@ -271,24 +384,26 @@ pub(crate) async fn active(
     let Some(project) = project.map(str::to_owned) else {
         return Ok(Vec::new());
     };
-    store
-        .run(move |conn| {
-            let mut items = Vec::new();
-            for row in list(&conn, Some(&project), true)? {
-                let package = row.package;
-                for s in package.skills {
-                    items.push(ActiveSkill {
-                        name: format!("installed:{}:{}", package.key, s.name),
-                        description: s.description,
-                        package: package.key.clone(),
-                        skill: s.name,
-                        digest: package.sha256.clone(),
-                    });
-                }
-            }
-            Ok(items)
-        })
-        .await
+    let mut items = Vec::new();
+    for row in scoped_rows(store, Some(&project), true)
+        .await?
+        .into_iter()
+        .filter(|r| r.preferred)
+    {
+        let package = row.package;
+        for s in package.skills {
+            items.push(ActiveSkill {
+                name: format!("installed:{}:{}", package.key, s.name),
+                description: s.description,
+                package: package.key.clone(),
+                skill: s.name,
+                digest: package.sha256.clone(),
+                scope: row.scope,
+                project: project.clone(),
+            });
+        }
+    }
+    Ok(items)
 }
 
 pub(crate) async fn instructions(
@@ -297,21 +412,29 @@ pub(crate) async fn instructions(
     selected: &ActiveSkill,
 ) -> Result<(String, String), String> {
     let project = project.ok_or("请打开已启用此技能的项目。")?.to_owned();
+    if project != selected.project {
+        return Err("此技能选择属于其他项目。".into());
+    }
+    if selected.package.starts_with("skill:")
+        && scopes::reserved(store, Some(&project))
+            .await?
+            .contains_key(&selected.skill)
+    {
+        return Err("同名技能的生效来源已更改，请重新发送。".into());
+    }
     let selected = selected.clone();
     store
         .run(move |conn| {
-            schema(&conn)?;
-            let body: String = conn
-                .query_row(
-                    "SELECT p.body FROM skill_packages p JOIN project_skill_packages a ON a.package=p.key
-                     WHERE a.project=?1 AND p.key=?2 AND p.digest=?3",
-                    params![project, selected.package, selected.digest],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-                .ok_or("此技能已更改、移除或在当前项目关闭。")?;
-            let package = decode(&body)?;
+            let package = scopes::copies(&conn, Some(&project), Some(&selected.package))?
+                .into_iter()
+                .find(|row| {
+                    row.preferred
+                        && row.enabled
+                        && row.scope == selected.scope
+                        && row.package.sha256 == selected.digest
+                })
+                .ok_or("此技能已更改、移除或在当前项目关闭。")?
+                .package;
             if package.has_credentials(&CredentialSnapshot::read()) {
                 return Err("技能包含已登记的凭据。".into());
             }

@@ -135,3 +135,164 @@ async fn activation_is_scoped_rechecked_and_survives_restart_and_replacement() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn local_promotion_defaults_and_overrides_drive_the_effective_model_material() {
+    let data = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let base = archive::parse("SKILL.md", SKILL.as_bytes()).unwrap();
+    let a = base.clone();
+    store
+        .run(move |mut conn| {
+            scopes::install(&mut conn, &a, Scope::Project, Some("a"), None)?;
+            assert!(scopes::promote(&mut conn, "b", &a.key, &a.sha256).is_err());
+            scopes::promote(&mut conn, "a", &a.key, &a.sha256)
+        })
+        .await
+        .unwrap();
+    let b = active(&store, Some("b")).await.unwrap().pop().unwrap();
+    assert_eq!(b.scope, Scope::Global);
+    assert_eq!(
+        active(&store, Some("a")).await.unwrap()[0].scope,
+        Scope::Project
+    );
+    let alt = archive::parse(
+        "SKILL.md",
+        SKILL
+            .replace("Record provenance", "Local replacement")
+            .as_bytes(),
+    )
+    .unwrap();
+    let key = alt.key.clone();
+    let sha = alt.sha256.clone();
+    let shared = base.sha256.clone();
+    store
+        .run(move |mut conn| {
+            scopes::install(&mut conn, &alt, Scope::Project, Some("a"), Some(&shared))?;
+            assert!(scopes::promote(&mut conn, "a", &key, &sha).is_err());
+            assert_eq!(digest(&conn, &key)?.as_deref(), Some(shared.as_str()));
+            assert!(scopes::configure(
+                &mut conn,
+                &key,
+                &shared,
+                Scope::Project,
+                Some("a"),
+                Some(false)
+            )
+            .is_err());
+            scopes::configure(
+                &mut conn,
+                &key,
+                &shared,
+                Scope::Project,
+                Some("b"),
+                Some(false),
+            )?;
+            scopes::configure(&mut conn, &key, &shared, Scope::Global, None, Some(false))?;
+            let rows = list(&conn, Some("a"), false)?;
+            assert_eq!(rows.len(), 2);
+            assert!(rows[0].preferred && !rows[1].preferred);
+            assert_eq!(rows[0].project_override, Some(true));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let reopened = ChatStore::new(data.path().into());
+    let a = active(&reopened, Some("a")).await.unwrap().pop().unwrap();
+    assert!(instructions(&reopened, Some("a"), &a)
+        .await
+        .unwrap()
+        .1
+        .starts_with("Local replacement"));
+    assert!(active(&reopened, Some("b")).await.unwrap().is_empty());
+    assert!(instructions(&reopened, Some("b"), &b).await.is_err());
+    let key = base.key.clone();
+    let sha = base.sha256.clone();
+    let local_sha = a.digest.clone();
+    reopened
+        .run(move |mut conn| {
+            scopes::configure(&mut conn, &key, &sha, Scope::Global, None, Some(true))?;
+            assert_eq!(
+                list(&conn, Some("b"), false)?[0].project_override,
+                Some(false)
+            );
+            scopes::configure(&mut conn, &key, &sha, Scope::Project, Some("b"), None)?;
+            scopes::remove_local(&mut conn, "a", &key, &local_sha)
+        })
+        .await
+        .unwrap();
+    assert!(instructions(&reopened, Some("a"), &a).await.is_err());
+    for project in ["a", "b", "c"] {
+        let selected = active(&reopened, Some(project))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(selected.scope, Scope::Global);
+        assert_eq!(
+            instructions(&reopened, Some(project), &selected)
+                .await
+                .unwrap()
+                .1,
+            base.skills[0].body
+        );
+    }
+}
+
+#[tokio::test]
+async fn personal_project_file_and_bundled_skill_keep_precedence_and_remain_unmodified() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().to_str().unwrap();
+    let store = ChatStore::new(data.path().into());
+    let skill = archive::parse("SKILL.md", SKILL.as_bytes()).unwrap();
+    assert!(archive::parse(
+        "SKILL.md",
+        SKILL.replace("audit-trail", "search-strategy").as_bytes(),
+    )
+    .is_err());
+    store
+        .run(move |mut conn| scopes::install(&mut conn, &skill, Scope::Global, None, None))
+        .await
+        .unwrap();
+    let selected = active(&store, Some(path)).await.unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].skill, "audit-trail");
+    let dir = project.path().join(".agents/skills/audit-trail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("SKILL.md");
+    let text="---\nname: audit-trail\ndescription: Local review.\nmetadata: {omicflow-research: \"true\"}\n---\nAuthor's original file.";
+    std::fs::write(&file, text).unwrap();
+    assert!(active(&store, Some(path)).await.unwrap().is_empty());
+    assert!(instructions(&store, Some(path), &selected[0])
+        .await
+        .is_err());
+    let rows = scoped_rows(&store, Some(path), false).await.unwrap();
+    assert!(rows.iter().all(|r| !r.preferred));
+    assert_eq!(
+        rows[0].shadowed_by.as_deref(),
+        Some(".agents/skills/audit-trail/SKILL.md")
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+}
+
+#[test]
+fn promotion_keeps_an_identical_shared_copy_and_its_saved_default() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let p = archive::parse("SKILL.md", SKILL.as_bytes()).unwrap();
+    scopes::install(&mut conn, &p, Scope::Global, None, None).unwrap();
+    scopes::configure(
+        &mut conn,
+        &p.key,
+        &p.sha256,
+        Scope::Global,
+        None,
+        Some(false),
+    )
+    .unwrap();
+    scopes::install(&mut conn, &p, Scope::Project, Some("one"), None).unwrap();
+    scopes::promote(&mut conn, "one", &p.key, &p.sha256).unwrap();
+    let shared = list(&conn, Some("other"), false).unwrap().remove(0);
+    assert_eq!(shared.scope, Scope::Global);
+    assert!(!shared.global_enabled && !shared.enabled);
+}

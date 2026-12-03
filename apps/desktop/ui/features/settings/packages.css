@@ -6,3 +6,5 @@
 .package-preview { padding: 12px; margin-top: 12px; border: 1px solid var(--settings-edge); border-radius: 8px; }
 .package-format { margin-top: 8px; color: var(--dim); }
 .package-format pre, .package-preview pre { max-height: 18em; overflow: auto; white-space: pre-wrap; }
+.package-install-scope { display:grid; gap:4px; margin-top:10px; }
+.package-scope { font-size: 12px; color: var(--dim); overflow-wrap:anywhere; }
