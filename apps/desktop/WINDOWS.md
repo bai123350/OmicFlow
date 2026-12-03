@@ -18,7 +18,7 @@
 
 「设置 → 系统与资源 → 存储」显示应用数据和当前项目的文件大小。可整理会话数据库的空闲页。用量记录可按 30、90 或 365 天预览清理，确认后移除该日期之前的记录。
 
-「设置 → 桌面宠物」可打开原创小螈浮窗并调整大小和停靠角。浮窗显示对话待命、运行、完成或失败状态。关闭主窗口时浮窗一同关闭。[Wisp 桌面宠物参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/pet.md)
+「设置 → 桌面宠物」可打开原创小螈浮窗并调整大小和停靠角。浮窗显示对话待命、运行、完成或失败状态。可选择本机 V2 宠物目录导入 PNG 或 WebP 图集，或切回内置小螈。关闭主窗口时浮窗一同关闭。[Wisp 桌面宠物参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/pet.md)
 
 「设置 → AI 配置 → 钩子」可配置失败工具的摘要阈值，并为提交前或回复结束配置本机可执行程序。项目钩子先预览并按文件版本授权，修改文件后需重新授权。执行结果可在钩子页查看。[Wisp 钩子参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/hooks.md)
 

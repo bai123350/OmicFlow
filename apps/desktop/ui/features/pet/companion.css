@@ -5,6 +5,7 @@
 #axolotl[data-phase=working] canvas { animation:pet-think .7s ease-in-out infinite alternate; }
 #axolotl[data-phase=done] canvas { animation:pet-hop .54s ease 3; }
 #axolotl[data-phase=failed] canvas { animation:none; }
+#axolotl[data-skin=imported] canvas { animation:none; }
 #axolotl[data-phase=failed] #pet-caption { color:#ffdbb7; }
 @keyframes pet-breathe { 50% { transform:scaleY(.96) translateY(1px); } }
 @keyframes pet-think { to { transform:translateY(-3%) rotate(2deg); } }

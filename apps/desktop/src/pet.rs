@@ -1,4 +1,5 @@
 //! A packaged, display-only companion. The renderer receives a fixed state name.
+pub(crate) mod atlas;
 use crate::storage::{chat::ChatStore, research_settings};
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -50,6 +51,7 @@ pub(crate) struct Settings {
     enabled: bool,
     corner: Corner,
     size: Size,
+    skin: atlas::Skin,
 }
 
 #[derive(Serialize)]
@@ -58,6 +60,7 @@ pub(crate) struct View {
     settings: Settings,
     visible: bool,
     error: Option<String>,
+    atlas_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -304,15 +307,17 @@ async fn load(store: &ChatStore) -> Result<Settings, String> {
         .await
 }
 
-fn view(app: &AppHandle, settings: Settings) -> View {
-    View {
+async fn view(app: &AppHandle, settings: Settings, store: &ChatStore) -> Result<View, String> {
+    let atlas_name = store.run(|conn| atlas::name(&conn)).await?;
+    Ok(View {
         settings,
         visible: app
             .get_webview_window(LABEL)
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false),
         error: app.state::<PetHost>().last_error.lock().unwrap().clone(),
-    }
+        atlas_name,
+    })
 }
 
 #[tauri::command]
@@ -325,7 +330,7 @@ pub(crate) async fn get_pet_settings(
     }
     let state = window.state::<PetHost>();
     let _guard = state.changes.lock().await;
-    Ok(view(window.app_handle(), load(&store).await?))
+    view(window.app_handle(), load(&store).await?, &store).await
 }
 
 #[tauri::command]
@@ -342,6 +347,11 @@ pub(crate) async fn save_pet_settings(
     let _guard = host.changes.lock().await;
     let previous = load(&store).await?;
     let result = async {
+        if settings.skin == atlas::Skin::Imported && settings.enabled {
+            store
+                .run(|conn| atlas::verified_data(&conn).map(|_| ()))
+                .await?;
+        }
         apply(app, settings).await?;
         store
             .run(move |conn| research_settings::write(&conn, SECTION, &settings))
@@ -354,7 +364,10 @@ pub(crate) async fn save_pet_settings(
         return Err(error);
     }
     *host.last_error.lock().unwrap() = None;
-    Ok(view(app, settings))
+    if settings.enabled && (settings.skin != previous.skin || !previous.enabled) {
+        atlas::refresh(app);
+    }
+    view(app, settings, &store).await
 }
 
 pub(crate) fn restore(app: AppHandle) {

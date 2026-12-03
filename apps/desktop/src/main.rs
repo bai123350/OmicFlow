@@ -470,6 +470,8 @@ fn main() {
             network::save_package_mirrors,
             pet::get_pet_settings,
             pet::save_pet_settings,
+            pet::atlas::import_pet_atlas,
+            pet::atlas::read_pet_atlas,
             project_context::get_project_context,
             project_context::save_project_context,
             project_context::preview_project_context_file,

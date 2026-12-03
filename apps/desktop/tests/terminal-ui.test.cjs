@@ -3538,3 +3538,5 @@ test("desktop pet settings persist enabled state size and corner", () =>
   runConsoleRegression("680,720", require("./pet.cjs")));
 test("model usage drills into project and session receipts", () =>
   runConsoleRegression("560,440", require("./token-usage-detail-ui.cjs")));
+test("V2 desktop pet atlas imports validated PNG and WebP from a selected directory", () =>
+  runConsoleRegression("680,720", require("./pet-atlas.cjs")));

@@ -5,6 +5,14 @@
   const ctx=canvas.getContext("2d");
   const caption=document.getElementById("pet-caption");
   const phases={idle:"待命",working:"工作中",done:"已完成",failed:"需检查"};
+  const clips={
+    idle:{row:0,frames:[280,110,110,140,140,320]},
+    working:{row:7,frames:[120,120,120,120,120,220]},
+    done:{row:4,frames:[140,140,140,140,280]},
+    failed:{row:5,frames:[140,140,140,140,140,140,140,240]}
+  };
+  const motion=matchMedia("(prefers-reduced-motion: reduce)");
+  let sprite=null, revision=0, frameTimer;
   let timer;
   function rect(color,x,y,w,h) {ctx.fillStyle=color;ctx.fillRect(x,y,w,h);}
   function rows(color,lines) {for(const [x,y,w,h=1] of lines) rect(color,x,y,w,h);}
@@ -38,14 +46,54 @@
       if(phase==="working") rows("#f5cb59",[[33,6,1,3],[32,7,3],[36,3,2]]);
     }
   }
+  function paint(phase) {
+    clearTimeout(frameTimer);
+    figure.dataset.skin=sprite?"imported":"builtin";
+    canvas.setAttribute("aria-label",sprite?"自定义桌面宠物":"原创像素小螈");
+    if(!sprite){
+      canvas.width=42;canvas.height=29;
+      draw(phase);
+      return;
+    }
+    canvas.width=192;canvas.height=208;
+    ctx.imageSmoothingEnabled=false;
+    const {row,frames}=clips[phase];
+    let frame=0;
+    function step(){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(sprite,frame*192,row*208,192,208,0,0,192,208);
+      if(!motion.matches){
+        frameTimer=setTimeout(step,frames[frame]);
+        frame=(frame+1)%frames.length;
+      }
+    }
+    step();
+  }
+  async function reloadSkin(){
+    const current=++revision;
+    let next=null;
+    try{
+      const bytes=await window.__TAURI__?.core?.invoke("read_pet_atlas");
+      if(bytes?.byteLength){
+        next=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+        if(next.width!==1536 || next.height!==2288){next.close();next=null;}
+      }
+    }catch{/* A missing or damaged atlas falls back to the bundled companion. */}
+    if(current!==revision){next?.close();return;}
+    sprite?.close();
+    sprite=next;
+    paint(figure.dataset.phase);
+  }
   function show(phase) {
     if(!Object.hasOwn(phases,phase))return;
     clearTimeout(timer);
     figure.dataset.phase=phase;
     caption.textContent=phases[phase];
-    draw(phase);
+    paint(phase);
     if(phase==="done"||phase==="failed") timer=setTimeout(()=>show("idle"),6000);
   }
-  window.OmicPet={show};
+  window.OmicPet={show,reloadSkin};
+  motion.addEventListener("change",()=>paint(figure.dataset.phase));
   show("idle");
+  reloadSkin();
 })();
