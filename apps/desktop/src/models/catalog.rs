@@ -67,6 +67,13 @@ pub(crate) struct Keys {
 
 impl Keys {
     pub(crate) fn read() -> Self {
+        let mut keys = Self::read_models();
+        keys.shadowed
+            .extend(crate::model_credentials::services::private_values());
+        keys
+    }
+
+    pub(crate) fn read_models() -> Self {
         let mut keys = Self::from_sources(|provider| {
             let saved = if provider.base_env().is_none() {
                 crate::model_credentials::saved_key(provider.id())

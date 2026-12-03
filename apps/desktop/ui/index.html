@@ -13,6 +13,8 @@
   <link rel="stylesheet" href="features/settings/settings.css">
   <link rel="stylesheet" href="features/settings/local-environment.css">
   <script src="features/settings/local-environment.js" defer></script>
+  <link rel="stylesheet" href="features/settings/credentials.css">
+  <script src="features/settings/credentials.js" defer></script>
   <link rel="stylesheet" href="features/settings/theme.css">
   <link rel="stylesheet" href="styles/execution-output.css">
   <link rel="stylesheet" href="features/chat/answer.css">
@@ -203,6 +205,7 @@
           <h3 id="settings-services-group">工具与连接</h3>
           <button type="button" data-settings-tab="skills" data-aliases="Skills">技能</button>
           <button type="button" data-settings-tab="mcp" data-aliases="Connections MCP">连接</button>
+          <button type="button" data-settings-tab="credentials" data-aliases="Credentials API key 密钥">凭据</button>
         </div>
         <div role="group" aria-labelledby="settings-system-group">
           <h3 id="settings-system-group">系统与资源</h3>
@@ -539,6 +542,10 @@
           <input type="checkbox" id="skills-auto" data-extension-auto checked></div>
         <p data-extension-save-error role="alert" hidden></p>
         <div class="setting-row"><span data-extension-checked></span><button type="button" data-extension-refresh>重新加载清单</button></div>
+      </section>
+      <section data-settings-section="credentials" data-search-terms="凭据 API 密钥 OpenAlex WispStudy Credentials" aria-labelledby="credentials-title" hidden>
+        <h2 id="credentials-title">凭据</h2>
+        <div id="credentials-panel"></div>
       </section>
       <section data-settings-section="updates" data-search-terms="应用 软件 版本 检查更新 发布通道 安装 签名 自动更新" aria-labelledby="updates-title" hidden>
         <h2 id="updates-title">软件更新</h2>

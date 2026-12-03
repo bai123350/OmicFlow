@@ -3442,6 +3442,8 @@ test("sidebar distinguishes unconfirmed extensions from an empty catalog and ret
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("settings catalog shows capability sources and updates matching built-ins in a batch", () =>
   runConsoleRegression("580,720", checkCatalogActions));
+test("research credentials store replacements without exposing saved values", () =>
+  runConsoleRegression("680,700", require("./credentials-browser.cjs")));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
   runConsoleRegression("720,800", checkProjectBudgets));
 test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>

@@ -105,7 +105,8 @@ fn openalex_request(
         "id,title,publication_year,type,doi,ids,locations,is_retracted",
         years,
     );
-    let mut request = client()?.get(OPENALEX).query(&[
+    let url = reqwest::Url::parse(OPENALEX).map_err(|_| "OpenAlex 接口地址无效。")?;
+    let mut request = crate::model_credentials::services::openalex_get(&client()?, url)?.query(&[
         ("search", query),
         ("per_page", &LIMIT.to_string()),
         ("page", &(u64::from(page_index) + 1).to_string()),

@@ -4,6 +4,8 @@
 
 在「设置 → 常规 → 本地环境」可检测 Python、Rscript、uv、Node.js、npm、npx、pixi 和 sci。若工具位于系统 PATH 之外，点「编辑路径」并填写完整可执行文件路径。保存只校验文件，「检查版本」会运行该工具的 `--version`，「恢复自动」会移除手动路径。[Wisp 本地环境参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md)
 
+「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
+
 ## 本机先做一次调研
 
 在「设置 → AI 配置 → 专家」可保存专家名称和指令。点击「使用专家」，在输入框附上材料并发送，回答会保存在当前会话。

@@ -2,6 +2,8 @@
 use serde::Serialize;
 use std::collections::HashMap;
 
+pub(crate) mod services;
+
 const ENDPOINT_PREFIX: &str = "Kagent/model-endpoint/";
 
 /// Desktop helpers do not call the model. Keep their own configuration and
@@ -13,6 +15,7 @@ pub(crate) fn command_without_model_keys(
     for provider in crate::models::catalog::ModelProvider::ALL {
         command.env_remove(provider.key_env());
     }
+    services::scrub_child(&mut command);
     command
 }
 
@@ -147,7 +150,7 @@ mod native {
         unsafe { CredFree(record.cast()) };
         value
             .map(Some)
-            .ok_or_else(|| "已保存的模型凭据格式无效，请替换。".into())
+            .ok_or_else(|| "已保存的凭据格式无效，请替换。".into())
     }
 
     fn blob(record: &CREDENTIALW) -> Option<String> {
@@ -163,12 +166,20 @@ mod native {
         }
     }
 
-    pub(super) fn entries(prefix: &str) -> Vec<(String, String)> {
+    fn enumerate(
+        prefix: &str,
+        value: impl Fn(&CREDENTIALW) -> Option<String>,
+    ) -> Result<Vec<(String, String)>, String> {
         let filter = wide(&format!("{prefix}*"));
         let mut count = 0;
         let mut records = ptr::null_mut();
         if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut records) } == 0 {
-            return Vec::new();
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                Ok(Vec::new())
+            } else {
+                Err(failure(error))
+            };
         }
         let mut result = Vec::new();
         // The OS returns one allocation containing the array, credentials and
@@ -177,21 +188,41 @@ mod native {
             let entry = unsafe { &**records.add(i) };
             if entry.Type == CRED_TYPE_GENERIC && !entry.TargetName.is_null() {
                 let name = unsafe { windows::core::PCWSTR::from_raw(entry.TargetName).to_string() };
-                if let (Ok(name), Some(key)) = (name, blob(entry)) {
-                    result.push((name, key));
+                if let (Ok(name), Some(value)) = (name, value(entry)) {
+                    result.push((name, value));
                 }
             }
         }
         unsafe { CredFree(records.cast()) };
-        result
+        Ok(result)
+    }
+
+    pub(super) fn entries(prefix: &str) -> Vec<(String, String)> {
+        enumerate(prefix, blob).unwrap_or_default()
+    }
+
+    pub(super) fn labels(prefix: &str) -> Result<Vec<(String, String)>, String> {
+        enumerate(prefix, |entry| {
+            if entry.Comment.is_null() {
+                Some(String::new())
+            } else {
+                unsafe { windows::core::PCWSTR::from_raw(entry.Comment).to_string() }.ok()
+            }
+        })
     }
 
     pub(super) fn write(name: &str, value: &str) -> Result<(), String> {
+        write_labeled(name, value, "")
+    }
+
+    pub(super) fn write_labeled(name: &str, value: &str, label: &str) -> Result<(), String> {
         let mut name = wide(name);
+        let mut label = wide(label);
         // CredWriteW copies the input blob during this call.
         let record = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: name.as_mut_ptr(),
+            Comment: label.as_mut_ptr(),
             CredentialBlob: value.as_ptr().cast_mut(),
             CredentialBlobSize: value.len() as u32,
             Persist: CRED_PERSIST_LOCAL_MACHINE,
@@ -223,6 +254,12 @@ mod native {
     }
     pub(super) fn entries(_: &str) -> Vec<(String, String)> {
         Vec::new()
+    }
+    pub(super) fn labels(_: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+    pub(super) fn write_labeled(_: &str, _: &str, _: &str) -> Result<(), String> {
+        Err(UNAVAILABLE.into())
     }
     pub(super) fn write(_: &str, _: &str) -> Result<(), String> {
         Err(UNAVAILABLE.into())

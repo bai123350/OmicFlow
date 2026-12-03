@@ -370,6 +370,9 @@ async fn call_process(
     }
     let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
     let mut command = crate::model_credentials::command_without_model_keys(executable);
+    if source.id == "openalex" {
+        crate::model_credentials::services::configure_openalex_mcp(&mut command)?;
+    }
     command
         .args(["--mcp-source", source.id])
         .stdin(Stdio::piped())

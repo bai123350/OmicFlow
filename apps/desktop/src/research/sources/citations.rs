@@ -339,12 +339,14 @@ async fn listing(
         "id,doi,ids,title,publication_year,locations,is_retracted",
         years,
     );
-    let value = json(client.get(endpoint.clone()).query(&[
-        ("filter", filters.join(",").as_str()),
-        ("per_page", &LIMIT.to_string()),
-        ("select", fields.as_ref()),
-        ("sort", "cited_by_count:desc"),
-    ]))
+    let value = json(
+        crate::model_credentials::services::openalex_get(client, endpoint.clone())?.query(&[
+            ("filter", filters.join(",").as_str()),
+            ("per_page", &LIMIT.to_string()),
+            ("select", fields.as_ref()),
+            ("sort", "cited_by_count:desc"),
+        ]),
+    )
     .await?;
     rows(&value, id, year, direction, years)
 }
@@ -375,8 +377,7 @@ pub(super) async fn expand(
     };
     location.set_path(&format!("{}/{path}", endpoint.path()));
     let identity = json(
-        client
-            .get(location)
+        crate::model_credentials::services::openalex_get(&client, location)?
             .query(&[("select", "id,ids,publication_year,locations")]),
     )
     .await?;
