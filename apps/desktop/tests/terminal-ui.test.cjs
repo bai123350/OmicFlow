@@ -3530,3 +3530,5 @@ test("specialist editor creates a reusable expert and attaches it to one chat tu
   runConsoleRegression("580,720", checkSpecialistSettings));
 test("project instructions preview and pin per chat", () =>
   runConsoleRegression("560,440", require("./project-context-ui.cjs")));
+test("desktop pet settings persist enabled state size and corner", () =>
+  runConsoleRegression("680,720", require("./pet.cjs")));

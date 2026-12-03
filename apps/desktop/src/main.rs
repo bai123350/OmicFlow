@@ -5,6 +5,7 @@ mod local_environment;
 mod model_credentials;
 mod models;
 mod network;
+mod pet;
 mod project_context;
 mod project_permissions;
 mod projects;
@@ -205,6 +206,7 @@ async fn chat_send(
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
     let routes = network::load(&store).await?;
+    let pet_turn = pet::Turn::start(&app);
     let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
                     phase: kagent_core::agent::research_loop::Phase,
@@ -317,6 +319,7 @@ async fn chat_send(
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
     let result = network::scoped(routes, token_usage::scope(&store, work)).await;
+    pet_turn.finish(result.is_ok());
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
             "agent-run-control",
@@ -342,6 +345,7 @@ fn main() {
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
         .manage(ModelPicker::default())
+        .manage(pet::PetHost::default())
         .manage(remote_access::RemoteAccess::default())
         .manage(local_console::LocalConsole::default())
         .setup(|app| {
@@ -366,11 +370,17 @@ fn main() {
             ));
             tauri::async_runtime::spawn(evidence::run(store.clone()));
             app.manage(store);
+            pet::restore(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                pet::main_closed(window.app_handle());
+            }
         })
         .on_page_load(|webview, payload| {
             // A reload replaces the single dashboard and its subscription handles.
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 let routes = webview.state::<Dispatcher>();
                 let mut paths = routes.subscriptions.lock().expect("subscriptions poisoned");
                 paths.clear();
@@ -416,6 +426,8 @@ fn main() {
             network::network_settings,
             network::save_network_route,
             network::save_package_mirrors,
+            pet::get_pet_settings,
+            pet::save_pet_settings,
             project_context::get_project_context,
             project_context::save_project_context,
             project_context::preview_project_context_file,

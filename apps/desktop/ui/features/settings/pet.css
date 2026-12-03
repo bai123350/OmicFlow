@@ -1,0 +1,4 @@
+.pet-card { display:grid; gap:10px; }
+.pet-card fieldset { border:0; padding:0; margin:0; min-width:0; }
+.pet-card .pet-toggle { display:flex; align-items:center; gap:6px; }
+.pet-card #pet-retry { justify-self:start; }

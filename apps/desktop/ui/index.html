@@ -6,6 +6,8 @@
   <title>OmicFlow · 项目首页</title>
   <script src="features/settings/theme.js"></script>
   <script src="features/settings/appearance.js" defer></script>
+  <link rel="stylesheet" href="features/settings/pet.css">
+  <script src="features/settings/pet.js" defer></script>
   <link rel="stylesheet" href="features/settings/storage-tools.css">
   <script src="features/settings/storage-tools.js" defer></script>
   <link rel="stylesheet" href="styles/workspace.css">
@@ -209,6 +211,7 @@
           <button type="button" data-settings-tab="network" data-aliases="Network proxy 网络代理 镜像">网络</button>
           <button type="button" data-settings-tab="agent" data-aliases="Session Agent 运行">会话</button>
           <button type="button" data-settings-tab="appearance" data-aliases="Appearance font theme">外观</button>
+          <button type="button" data-settings-tab="pet" data-aliases="Desktop Pet 吉祥物 浮窗">桌面宠物</button>
         </div>
         <div role="group" aria-labelledby="settings-research-group">
           <h3 id="settings-research-group">AI 配置</h3>
@@ -456,6 +459,9 @@
         </div>
         </div><div class="settings-card settings-preview" aria-label="字号预览"><h3>实时预览</h3><p>本次检索已完成，文献来源随会话保存。</p><code>$ tmux list-sessions</code></div></div>
         <div id="appearance-customization"></div>
+      </section>
+      <section data-settings-section="pet" aria-labelledby="pet-title" hidden>
+        <h2 id="pet-title">桌面宠物</h2><div id="pet-settings-panel"></div>
       </section>
       <section data-settings-section="servers" data-search-terms="服务器 SSH tmux 添加服务器 本机 Windows 计算节点 PowerShell OpenSSH 环境 工具路径" aria-labelledby="servers-title" hidden>
         <h2 id="servers-title">环境</h2>

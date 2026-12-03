@@ -18,6 +18,8 @@
 
 「设置 → 系统与资源 → 存储」显示应用数据和当前项目的文件大小。可整理会话数据库的空闲页。用量记录可按 30、90 或 365 天预览清理，确认后移除该日期之前的记录。
 
+「设置 → 桌面宠物」可打开原创小螈浮窗并调整大小和停靠角。浮窗显示对话待命、运行、完成或失败状态。关闭主窗口时浮窗一同关闭。[Wisp 桌面宠物参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/pet.md)
+
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
 
 在「设置 → 系统与资源 → 用量统计」按本地日期查看请求数、模型、输入和输出 Token。统计从当前版本发起的 HTTP 模型请求开始。Token 取接口返回值，缓存命中属于输入，缺少用量的请求仍计入请求数。

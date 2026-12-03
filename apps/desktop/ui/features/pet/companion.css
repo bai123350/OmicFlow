@@ -1,0 +1,12 @@
+:root, body { margin:0; width:100%; height:100%; background:transparent; overflow:hidden; }
+#axolotl { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:2px; user-select:none; }
+#axolotl canvas { width:96%; height:auto; max-height:76%; object-fit:contain; image-rendering:pixelated; animation:pet-breathe 2.8s ease-in-out infinite; transform-origin:center bottom; }
+#pet-caption { display:inline-block; padding:1px 7px; margin-bottom:3px; border-radius:20px; background:#332839; color:#fff3ec; font:600 clamp(10px,10vw,15px)/1.4 system-ui,sans-serif; }
+#axolotl[data-phase=working] canvas { animation:pet-think .7s ease-in-out infinite alternate; }
+#axolotl[data-phase=done] canvas { animation:pet-hop .54s ease 3; }
+#axolotl[data-phase=failed] canvas { animation:none; }
+#axolotl[data-phase=failed] #pet-caption { color:#ffdbb7; }
+@keyframes pet-breathe { 50% { transform:scaleY(.96) translateY(1px); } }
+@keyframes pet-think { to { transform:translateY(-3%) rotate(2deg); } }
+@keyframes pet-hop { 45% { transform:translateY(-10%); } }
+@media(prefers-reduced-motion:reduce) { #axolotl canvas { animation:none!important; } }
