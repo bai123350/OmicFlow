@@ -3536,3 +3536,5 @@ test("project instructions preview and pin per chat", () =>
   runConsoleRegression("560,440", require("./project-context-ui.cjs")));
 test("desktop pet settings persist enabled state size and corner", () =>
   runConsoleRegression("680,720", require("./pet.cjs")));
+test("model usage drills into project and session receipts", () =>
+  runConsoleRegression("560,440", require("./token-usage-detail-ui.cjs")));

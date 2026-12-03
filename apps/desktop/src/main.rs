@@ -341,7 +341,10 @@ async fn chat_send(
     }));
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
-    let result = network::scoped(routes, token_usage::scope(&store, work)).await;
+    let result = network::scoped(
+        routes,
+        token_usage::scope(&store, project_path.as_deref(), session_id, token_usage::Origin::Desktop, work),
+    ).await;
     hooks
         .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
         .await;

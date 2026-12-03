@@ -16,6 +16,12 @@
 .usage-models th:first-child { text-align:left; overflow-wrap:anywhere; }
 .usage-models small { display:block; color:var(--muted); font-weight:400; }
 #token-usage-status[data-error="true"] { color:var(--danger, #bd352d); }
+.usage-drill ul { list-style:none; padding:0; margin:0; }
+.usage-drill li { display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 12px; border-top:1px solid var(--line); padding:8px 0; }
+.usage-drill small { color:var(--muted); }
+.usage-drill .usage-path { flex-basis:100%; overflow-wrap:anywhere; }
+.usage-drill .usage-toolbar { overflow-wrap:anywhere; }
+.usage-drill .usage-toolbar button { overflow-wrap:anywhere; max-width:100%; text-align:left; }
 @media (max-width:850px) { .usage-metrics { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 @media (max-width:650px) {
   .usage-days li { grid-template-columns:6.2rem minmax(24px,1fr); row-gap:0; padding-block:4px; }

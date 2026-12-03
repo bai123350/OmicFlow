@@ -174,6 +174,9 @@ impl Bridge {
                 routes,
                 crate::token_usage::scope(
                     &self.scope.store,
+                    Some(&self.scope.project_path),
+                    Some(self.scope.session_id),
+                    crate::token_usage::Origin::Remote,
                     crate::project_permissions::scope(
                         &self.scope.store,
                         Some(&self.scope.project_path),
