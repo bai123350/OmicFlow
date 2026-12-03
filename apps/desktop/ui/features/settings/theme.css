@@ -43,3 +43,12 @@
   #chat-send:disabled { background: #e5e3e9; color: #827c8d; }
   #chat-send:hover:enabled { background: #3064bb; color: white; }
 }
+:root[data-custom-bg] #workspace-settings { --settings-paper:var(--bg); }
+:root[data-custom-panel] #workspace-settings { --settings-card:var(--panel); --settings-sidebar:var(--panel); }
+:root[data-custom-line] #workspace-settings { --settings-edge:var(--line); }
+:root[data-custom-raised] #workspace-settings { --settings-selected:var(--raised); }
+:root[data-custom-bg] #workspace-settings .settings-preview { background:var(--bg); }
+:root[data-custom-accent] #workspace-settings .settings-preview h3 { color:var(--accent); }
+#appearance-customization .appearance-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#appearance-customization .appearance-tokens { font-family:var(--mono); overflow-wrap:anywhere; }
+#appearance-status:empty { display:none; }

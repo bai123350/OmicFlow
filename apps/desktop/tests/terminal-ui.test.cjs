@@ -3498,6 +3498,8 @@ test("research credentials store replacements without exposing saved values", ()
   runConsoleRegression("680,700", require("./credentials-browser.cjs")));
 test("browser settings control verified literature source opening", () =>
   runConsoleRegression("680,720", require("./browser-settings.cjs")));
+test("appearance fonts and imported palettes follow the live theme", () =>
+  runConsoleRegression("680,720", require("./appearance.cjs")));
 test("installed skill packages preview before import and activate per project", () =>
   runConsoleRegression("680,700", require("./packages-browser.cjs")));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
