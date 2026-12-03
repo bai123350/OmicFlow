@@ -19,6 +19,9 @@
   let mode = "create";
   let busy = false;
   let listVersion = 0;
+  let formVersion = 0;
+  let parentEdited = false;
+  let formDefault = Promise.resolve(null);
 
   function message(id, content = "") {
     const box = find(id);
@@ -100,8 +103,10 @@
   }
 
   function showForm(action) {
+    const version = ++formVersion;
     mode = action;
     const create = mode === "create";
+    parentEdited = false;
     form.reset();
     find("project-name-field").hidden = !create;
     name.required = create;
@@ -112,7 +117,17 @@
     message("project-error");
     dialog.showModal();
     (create ? name : path).focus();
+    formDefault = create ? invoke("get_project_directory_default").then(saved => {
+      const preferred = saved?.available ? saved.path : null;
+      if (preferred && version === formVersion && dialog.open && !parentEdited && !path.value) {
+        path.value = preferred;
+      }
+      return preferred;
+    }).catch(() => null) : Promise.resolve(null);
   }
+
+  path.addEventListener("input", () => { parentEdited = true; });
+  dialog.addEventListener("close", () => { if (!dialog.open) formVersion++; });
 
   async function chooseFolder() {
     if (busy) return;
@@ -120,7 +135,12 @@
     setBusy(true);
     message(inForm ? "project-form-error" : "project-error");
     try {
-      const directory = await invoke("select_project_folder");
+      let initial;
+      if (inForm && mode === "create") {
+        initial = path.value.trim();
+        if (!initial && !parentEdited) initial = await formDefault;
+      }
+      const directory = await invoke("select_project_folder", initial ? {initialDirectory:initial} : undefined);
       if (!directory) return;
       if (inForm) path.value = directory;
       else enter(await invoke("project_open", {path:directory}));

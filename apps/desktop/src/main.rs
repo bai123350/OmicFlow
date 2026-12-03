@@ -452,6 +452,8 @@ fn main() {
             updates::download_app_update,
             updates::install_app_update,
             projects::project_create,
+            projects::defaults::get_project_directory_default,
+            projects::defaults::save_project_directory_default,
             projects::project_open,
             projects::project_list,
             projects::extensions::project_extensions,

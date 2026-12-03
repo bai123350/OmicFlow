@@ -1,7 +1,10 @@
 //! Platform folder selection for the desktop project home.
 #[cfg(windows)]
 #[tauri::command]
-pub(crate) async fn select_project_folder(window: tauri::Window) -> Result<Option<String>, String> {
+pub(crate) async fn select_project_folder(
+    window: tauri::Window,
+    initial_directory: Option<String>,
+) -> Result<Option<String>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let owner = window.clone();
     window
@@ -10,7 +13,8 @@ pub(crate) async fn select_project_folder(window: tauri::Window) -> Result<Optio
                 .hwnd()
                 .map_err(|error| error.to_string())
                 .and_then(|hwnd| {
-                    windows_picker::choose(hwnd).map_err(|error| format!("无法选择文件夹：{error}"))
+                    windows_picker::choose(hwnd, initial_directory.as_deref())
+                        .map_err(|error| format!("无法选择文件夹：{error}"))
                 });
             let _ = sender.send(result);
         })
@@ -23,7 +27,7 @@ pub(crate) async fn select_project_folder(window: tauri::Window) -> Result<Optio
 #[cfg(windows)]
 mod windows_picker {
     use windows::{
-        core::{w, Result, HRESULT},
+        core::{w, Result, HRESULT, HSTRING},
         Win32::{
             Foundation::{ERROR_CANCELLED, HWND},
             System::Com::{
@@ -31,21 +35,22 @@ mod windows_picker {
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
             },
             UI::Shell::{
-                FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-                FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+                FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+                SIGDN_FILESYSPATH,
             },
         },
     };
 
-    pub(super) fn choose(owner: HWND) -> Result<Option<String>> {
+    pub(super) fn choose(owner: HWND, initial: Option<&str>) -> Result<Option<String>> {
         // Balance both S_OK and S_FALSE on the window's own STA thread.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let result = show_dialog(owner);
+        let result = show_dialog(owner, initial);
         unsafe { CoUninitialize() };
         result
     }
 
-    fn show_dialog(owner: HWND) -> Result<Option<String>> {
+    fn show_dialog(owner: HWND, initial: Option<&str>) -> Result<Option<String>> {
         // The live Tauri window owns this modal dialog. All COM objects are used and
         // released on its thread before choose() uninitializes the apartment.
         unsafe {
@@ -59,6 +64,15 @@ mod windows_picker {
                     | FOS_NOCHANGEDIR,
             )?;
             dialog.SetTitle(w!("选择文件夹"))?;
+            if let Some(directory) =
+                initial.and_then(|path| super::super::LocalDirectory::open(path).ok())
+            {
+                let path = HSTRING::from(directory.path.as_str());
+                let folder: Result<IShellItem> = SHCreateItemFromParsingName(&path, None);
+                if let Ok(folder) = folder {
+                    let _ = dialog.SetFolder(&folder);
+                }
+            }
             match dialog.Show(Some(owner)) {
                 Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
                     return Ok(None)

@@ -32,6 +32,8 @@
 
 「设置 → 常规」可分别打开完成和失败的后台提醒。窗口失去焦点时，Windows 任务栏会提示对应结果。由用户停止的请求不会触发提醒。
 
+「设置 → 常规」也可保存新建项目的默认父目录。打开新建表单会预填该路径，从表单打开文件夹选择器时也会把它作为起点。每次新建仍可选择其他位置。
+
 「设置 → AI 配置 → 记忆」可以逐条添加、编辑和停用应用级研究习惯。启用后，桌面模型聊天读取当时保存的习惯。当前请求和项目指令的优先级更高。[Wisp 记忆设置参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/basic-configuration.md)
 
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)

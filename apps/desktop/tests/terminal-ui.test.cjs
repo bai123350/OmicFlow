@@ -3544,3 +3544,5 @@ test("background turn attention preferences persist independently", () =>
   runConsoleRegression("680,720", require("./general-notice.cjs")));
 test("global research habits edit and pause independently of project memory", () =>
   runConsoleRegression("560,440", require("./user-habits-ui.cjs")));
+test("new project directory defaults reach the create form and native picker", () =>
+  runConsoleRegression("680,720", require("./project-directory.cjs")));

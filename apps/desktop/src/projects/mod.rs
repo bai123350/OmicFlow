@@ -1,3 +1,4 @@
+pub(crate) mod defaults;
 pub(crate) mod delivery;
 pub(crate) mod extensions;
 pub(crate) mod picker;
@@ -53,25 +54,8 @@ impl ProjectStore {
     }
 
     fn register(&self, directory: &str, new_name: Option<&str>) -> Result<Project, String> {
-        let input = Path::new(directory);
-        #[cfg(windows)]
-        let _held = {
-            if !kagent_core::agent::research::valid_local_research_path(directory) {
-                return Err("请选择带盘符的本机绝对目录。".into());
-            }
-            crate::research::local::hold_local_directories(input)?
-        };
-        #[cfg(not(windows))]
-        check_local_directory(input)?;
-
-        let canonical = fs::canonicalize(input).map_err(|e| format!("无法打开项目目录：{e}"))?;
-        let directory = canonical
-            .to_str()
-            .ok_or("项目路径需要是有效的 Unicode 文本。")?;
-        // canonicalize returns an extended path; the chat catalog uses ordinary drive paths.
-        #[cfg(windows)]
-        let directory = directory.strip_prefix(r"\\?\").unwrap_or(directory);
-        let mut path = PathBuf::from(directory);
+        let directory = LocalDirectory::open(directory)?;
+        let mut path = PathBuf::from(&directory.path);
         if let Some(name) = new_name {
             if !valid_folder_name(name) || name.trim().is_empty() {
                 return Err("请输入一个有效的文件夹名，名称中不能含路径或设备名。".into());
@@ -175,6 +159,39 @@ impl ProjectStore {
 
 fn db_error(error: rusqlite::Error) -> String {
     format!("无法读写最近项目：{error}")
+}
+
+/// Keep validated ancestors open through creation, registration or shell folder selection.
+struct LocalDirectory {
+    path: String,
+    #[cfg(windows)]
+    _ancestors: Vec<fs::File>,
+}
+
+impl LocalDirectory {
+    fn open(directory: &str) -> Result<Self, String> {
+        let input = Path::new(directory);
+        #[cfg(windows)]
+        let ancestors = {
+            if !kagent_core::agent::research::valid_local_research_path(directory) {
+                return Err("请选择带盘符的本机绝对目录。".into());
+            }
+            crate::research::local::hold_local_directories(input)?
+        };
+        #[cfg(not(windows))]
+        check_local_directory(input)?;
+        let canonical = fs::canonicalize(input).map_err(|e| format!("无法打开项目目录：{e}"))?;
+        let path = canonical
+            .to_str()
+            .ok_or("项目路径需要是有效的 Unicode 文本。")?;
+        #[cfg(windows)]
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        Ok(Self {
+            path: path.to_owned(),
+            #[cfg(windows)]
+            _ancestors: ancestors,
+        })
+    }
 }
 
 #[cfg(not(windows))]
