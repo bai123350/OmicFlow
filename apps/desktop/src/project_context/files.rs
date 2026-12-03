@@ -2,7 +2,7 @@ use super::{validate, Source, MAX_BYTES};
 use std::{fs::File, io::Read, path::Path};
 
 #[cfg(windows)]
-fn open_file(path: &Path) -> Result<File, String> {
+pub(crate) fn open_file(path: &Path) -> Result<File, String> {
     let directory = path.parent().ok_or("项目文件位置无效。")?;
     let _held = crate::research::local::hold_local_directories(directory)?;
     let initial = std::fs::symlink_metadata(path).map_err(|_| "项目中没有可读取的指令文件。")?;
@@ -10,7 +10,7 @@ fn open_file(path: &Path) -> Result<File, String> {
 }
 
 #[cfg(unix)]
-fn open_file(path: &Path) -> Result<File, String> {
+pub(crate) fn open_file(path: &Path) -> Result<File, String> {
     use std::{
         ffi::CString,
         os::{

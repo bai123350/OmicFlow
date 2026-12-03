@@ -1,5 +1,6 @@
 //! User-approved instructions, frozen independently for each desktop project and chat.
 mod files;
+pub(crate) use files::open_file as open_regular_project_file;
 #[cfg(test)]
 mod tests;
 

@@ -85,7 +85,7 @@ impl Recorder {
             .await
     }
 
-    fn snapshot(&self) -> Option<ExecutionTrace> {
+    pub(crate) fn snapshot(&self) -> Option<ExecutionTrace> {
         let trace = self.trace.lock().unwrap();
         (!trace.steps.is_empty()).then(|| trace.clone())
     }

@@ -6,6 +6,7 @@
     ["model","对话模型请求","桌面对话、工作流和专家向所选 HTTP 模型发送材料。已开启的浏览器配对也遵循共享项目的设置。"],
     ["acp","外部 ACP Agent","桌面对话向已配置的本机 Agent 发送选中的任务。"],
     ["powershell","项目终端 PowerShell 操作","允许在项目终端查看当前目录或列出目录内容。"],
+    ["hooks","本机命令钩子","运行已启用的应用命令和已信任的项目命令。提交检查被阻止时，本轮提交随之停止。"],
   ];
   page.insertAdjacentHTML("beforeend", `
     <p class="section-intro">选择应用或项目可用的能力。保存后，每次新的模型请求、Agent 调用和终端操作都会检查这些设置。</p>
@@ -52,7 +53,7 @@
     get("save").disabled = unavailable || !modified;
     get("inherit").disabled = get("deny").disabled = unavailable;
     get("refresh").disabled = busy;
-    get("path").textContent = path() ? "当前项目 · " + path() : "应用初始设置允许三项能力。项目可逐项覆盖应用默认。";
+    get("path").textContent = path() ? "当前项目 · " + path() : "项目可以逐项覆盖应用默认权限。";
   }
   function display(data) {
     view = data;

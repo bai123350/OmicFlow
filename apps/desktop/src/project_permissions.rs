@@ -14,6 +14,7 @@ pub(crate) struct Rules {
     model: Option<bool>,
     acp: Option<bool>,
     powershell: Option<bool>,
+    hooks: Option<bool>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -21,6 +22,7 @@ struct Effective {
     model: bool,
     acp: bool,
     powershell: bool,
+    hooks: bool,
 }
 
 impl Default for Effective {
@@ -29,6 +31,7 @@ impl Default for Effective {
             model: true,
             acp: true,
             powershell: true,
+            hooks: true,
         }
     }
 }
@@ -39,6 +42,7 @@ impl Rules {
             model: self.model.unwrap_or(defaults.model),
             acp: self.acp.unwrap_or(defaults.acp),
             powershell: self.powershell.unwrap_or(defaults.powershell),
+            hooks: self.hooks.unwrap_or(defaults.hooks),
         }
     }
 }
@@ -56,6 +60,7 @@ pub(crate) enum Capability {
     Model,
     Acp,
     PowerShell,
+    Hooks,
 }
 
 fn read(conn: &Connection, project: &str) -> Result<(i64, Rules), String> {
@@ -145,6 +150,7 @@ pub(crate) async fn ensure(
         Capability::Model => (policy.model, "对话模型请求"),
         Capability::Acp => (policy.acp, "调用外部 ACP Agent"),
         Capability::PowerShell => (policy.powershell, "项目终端的 PowerShell 操作"),
+        Capability::Hooks => (policy.hooks, "执行本机命令钩子"),
     };
     if allowed {
         Ok(())

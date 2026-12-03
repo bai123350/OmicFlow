@@ -4,8 +4,8 @@ module.exports = async function checkProjectPermissions() {
   const check = (ok, why) => { if (!ok) throw Error(why); };
   const project = {name:"Permission A",path:"C:\\fixture\\permission-a"};
   const previous = window.__TAURI__.core.invoke;
-  const initial = {model:true,acp:true,powershell:true};
-  const inherit = {model:null,acp:null,powershell:null};
+  const initial = {model:true,acp:true,powershell:true,hooks:true};
+  const inherit = {model:null,acp:null,powershell:null,hooks:null};
   const records = new Map(), writes = [];
   const merge = (base, override) => Object.fromEntries(Object.keys(base).map(key=>[key, override[key] ?? base[key]]));
   window.__TAURI__.core.invoke = async (name,args) => {

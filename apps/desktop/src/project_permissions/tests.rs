@@ -10,6 +10,7 @@ async fn global_and_project_rules_apply_independently_and_survive_restarts() {
         model: Some(false),
         acp: Some(false),
         powershell: Some(false),
+        hooks: Some(false),
     };
     assert!(ensure(&store, a, Capability::PowerShell).await.is_ok());
     settings(&store, None, Some((0, defaults))).await.unwrap();

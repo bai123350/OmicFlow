@@ -1,0 +1,7 @@
+#hooks-settings .settings-card { display: grid; gap: 8px; }
+#hooks-settings .settings-card h3, #hooks-settings .settings-card p { margin: 0; }
+#hooks-settings button { justify-self: start; }
+#hooks-settings form:not([hidden]) { display: grid; gap: 8px; }
+#hooks-settings pre, #hook-trust-status, #hook-log p { white-space: pre-wrap; overflow-wrap: anywhere; }
+#hook-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+#hook-log > div { padding: 8px 0; border-bottom: 1px solid var(--line); }

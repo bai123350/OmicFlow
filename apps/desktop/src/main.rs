@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod agent;
+mod agent_hooks;
 mod local_environment;
 mod model_credentials;
 mod models;
@@ -206,6 +207,7 @@ async fn chat_send(
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
     let routes = network::load(&store).await?;
+    let hooks = agent_hooks::TurnHooks::begin(&store, project_path.as_deref(), session_id, request_id.as_deref()).await?;
     let pet_turn = pet::Turn::start(&app);
     let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
@@ -262,7 +264,7 @@ async fn chat_send(
         },
     );
     // Keep the routed turn on the heap as it passes through several scoped futures.
-    let work = Box::pin(recorder.run(async {
+    let work = Box::pin(recorder.clone().run(async {
         if let Some(id) = acp_id.as_deref() {
             if continue_from.is_some()
                 || read_from.is_some()
@@ -319,6 +321,7 @@ async fn chat_send(
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
     let work = project_permissions::scope(&store, project_path.as_deref(), work);
     let result = network::scoped(routes, token_usage::scope(&store, work)).await;
+    hooks.finish(&store, result.is_ok(), recorder.snapshot().as_ref()).await;
     pet_turn.finish(result.is_ok());
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
@@ -389,6 +392,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             agent::quick_actions::quick_action_list,
+            agent_hooks::get_hook_settings,
+            agent_hooks::save_hook_settings,
+            agent_hooks::preview_project_hooks,
+            agent_hooks::trust_project_hooks,
             agent::acp::list_acp_agents,
             agent::acp::save_acp_agent,
             agent::acp::delete_acp_agent,

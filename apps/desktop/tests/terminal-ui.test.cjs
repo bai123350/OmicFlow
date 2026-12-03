@@ -3510,6 +3510,8 @@ test("bibliography traces host-recorded citation relations inside each research 
   runConsoleRegression("720,800", checkSourceRelations));
 test("execution permissions inherit and override by project", () =>
   runConsoleRegression("560,440", require("./project-permissions-ui.cjs")));
+test("hooks preview trust and configure real event settings", () =>
+  runConsoleRegression("560,440", require("./hooks-ui.cjs")));
 test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>
   runConsoleRegression("560,620", checkSourceProviders));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
