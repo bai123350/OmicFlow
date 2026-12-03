@@ -691,6 +691,7 @@ async fn model_call<T: ModelOutput>(
     let Some(settings) = keys.for_selection(selected)? else {
         return Ok(None);
     };
+    crate::project_permissions::ensure_scoped_model().await?;
     let endpoint = settings.provider.completion_url(settings.base_url)?;
     let context = context.into();
     let source_note = if purpose == source_window::SYNTHESIS {

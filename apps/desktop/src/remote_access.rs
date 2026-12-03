@@ -29,6 +29,7 @@ struct Running {
 #[derive(Clone)]
 struct Scope {
     store: ChatStore,
+    project_path: String,
     project_name: String,
     session_id: i64,
     model: Option<ModelSelection>,
@@ -170,7 +171,7 @@ pub(crate) async fn remote_access_start(
         return Err("远程接入正在运行。请先停止再更换共享范围。".into());
     }
     let origin = self::public_origin(public_origin)?;
-    let project_name = projects.registered_name(project_path).await?;
+    let project_name = projects.registered_name(project_path.clone()).await?;
     if models::contains_provider_key(&project_name) {
         return Err("请检查项目名称。".into());
     }
@@ -179,6 +180,12 @@ pub(crate) async fn remote_access_start(
         .await
         .map_err(|_| "请先选择一个现有会话。")?;
     let model = if allow_questions {
+        crate::project_permissions::ensure(
+            &store,
+            Some(&project_path),
+            crate::project_permissions::Capability::Model,
+        )
+        .await?;
         let selected = store.model_for_turn(None).await?;
         if selected.provider == models::catalog::ModelProvider::Local {
             return Err("请先选择对话模型，或关闭远程问答。".into());
@@ -199,6 +206,7 @@ pub(crate) async fn remote_access_start(
         Arc::new(socket),
         Scope {
             store: store.inner().clone(),
+            project_path,
             model,
             project_name,
             session_id,

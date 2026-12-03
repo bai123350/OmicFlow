@@ -3506,6 +3506,8 @@ test("workflow editor saves and runs a specialist graph copied from a built-in t
   runConsoleRegression("900,760", checkWorkflowEditor));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
+test("execution permissions inherit and override by project", () =>
+  runConsoleRegression("560,440", require("./project-permissions-ui.cjs")));
 test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>
   runConsoleRegression("560,620", checkSourceProviders));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>

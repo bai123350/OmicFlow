@@ -12,6 +12,8 @@
 
 从「设置 → 技能」可预览和导入本机 `SKILL.md`。从「设置 → 插件」可查看 ZIP 插件清单、版本和技能正文，再为当前项目启用。后续科研对话可按用户意图选用已启用的文本技能。[Wisp 插件参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/feature-plugins.md)
 
+「设置 → 系统与资源 → 权限」可为全部项目设置默认策略，或覆盖当前项目的模型 API、ACP 和本机 PowerShell 权限。保存后新的调用按当前策略检查，已开启的远程讨论也会重新检查所属项目。
+
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
 
 在「设置 → 系统与资源 → 用量统计」按本地日期查看请求数、模型、输入和输出 Token。统计从当前版本发起的 HTTP 模型请求开始。Token 取接口返回值，缓存命中属于输入，缺少用量的请求仍计入请求数。

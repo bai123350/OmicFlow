@@ -215,6 +215,12 @@ pub async fn local_console_run(
     project_path: Option<String>,
     action: ShellAction,
 ) -> Result<(), String> {
+    crate::project_permissions::ensure(
+        &store,
+        project_path.as_deref(),
+        crate::project_permissions::Capability::PowerShell,
+    )
+    .await?;
     let network = crate::network::load(&store).await?;
     let scope = Scope {
         console: &console,

@@ -8,6 +8,7 @@ async fn start(model: Option<ModelSelection>, store: ChatStore) -> (Running, Str
     let (scope, base) = (
         Scope {
             store,
+            project_path: "remote-fixture-project".into(),
             project_name: "显式共享项目".into(),
             session_id: 1,
             public_origin: None,

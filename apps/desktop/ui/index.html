@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
   <script src="features/settings/project-context.js" defer></script>
+  <script src="features/settings/permissions.js" defer></script>
   <link rel="stylesheet" href="features/settings/browser.css">
   <script src="features/settings/browser.js" defer></script>
   <link rel="stylesheet" href="features/settings/packages.css">
@@ -228,6 +229,7 @@
         </div>
         <div role="group" aria-labelledby="settings-system-group">
           <h3 id="settings-system-group">系统与资源</h3>
+          <button type="button" data-settings-tab="permissions" data-aliases="Permissions Approvals 权限 审批">权限</button>
           <button type="button" data-settings-tab="servers" data-aliases="Environments SSH 服务器">环境</button>
           <button type="button" data-settings-tab="reports" data-aliases="Reports export">报告与导出</button>
           <button type="button" data-settings-tab="usage" data-aliases="Usage Token 用量统计">用量统计</button>
@@ -587,6 +589,9 @@
       </section>
       <section data-settings-section="remote-access" id="remote-access-settings" data-search-terms="远程接入 手机 浏览器 配对码 HTTPS 隧道 Remote Access" aria-labelledby="remote-access-title" hidden>
         <h2 id="remote-access-title">远程接入</h2>
+      </section>
+      <section data-settings-section="permissions" id="permissions-settings" data-search-terms="权限 项目 限制 授权 模型 ACP PowerShell" aria-labelledby="permissions-title" hidden>
+        <h2 id="permissions-title">权限</h2>
       </section>
       <section data-settings-section="usage" data-search-terms="模型请求 Token 输入 输出 缓存 每日 用量统计 Usage" aria-labelledby="token-usage-title" hidden>
         <h2 id="token-usage-title">用量统计</h2>

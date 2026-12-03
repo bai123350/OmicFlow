@@ -6,6 +6,7 @@ mod model_credentials;
 mod models;
 mod network;
 mod project_context;
+mod project_permissions;
 mod projects;
 mod remote_access;
 mod research;
@@ -313,6 +314,7 @@ async fn chat_send(
         }
     }));
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);
+    let work = project_permissions::scope(&store, project_path.as_deref(), work);
     let result = network::scoped(routes, token_usage::scope(&store, work)).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
@@ -417,6 +419,8 @@ fn main() {
             project_context::save_project_context,
             project_context::preview_project_context_file,
             project_context::reload_project_context,
+            project_permissions::get_project_permissions,
+            project_permissions::save_project_permissions,
             research::doi::browser::get_browser_settings,
             research::doi::browser::save_browser_settings,
             research::doi::browser::open_preferred_research_source,

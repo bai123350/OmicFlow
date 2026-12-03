@@ -112,6 +112,9 @@ impl Bridge {
         let Some(model) = &self.scope.model else {
             return error(StatusCode::FORBIDDEN);
         };
+        if !self.questions_allowed().await {
+            return error(StatusCode::FORBIDDEN);
+        }
         let Ok(Ok(bytes)) = tokio::time::timeout(
             Duration::from_secs(5),
             Limited::new(body, 16 * 1024).collect(),
@@ -165,12 +168,16 @@ impl Bridge {
                 routes,
                 crate::token_usage::scope(
                     &self.scope.store,
-                    models::run_text_task(
-                        model,
-                        question,
-                        "围绕共享会话中的文字回答，区分引文与用户本次问题。",
-                        data,
-                        || {},
+                    crate::project_permissions::scope(
+                        &self.scope.store,
+                        Some(&self.scope.project_path),
+                        models::run_text_task(
+                            model,
+                            question,
+                            "围绕共享会话中的文字回答，区分引文与用户本次问题。",
+                            data,
+                            || {},
+                        ),
                     ),
                 ),
             ),
@@ -189,6 +196,17 @@ impl Bridge {
         };
         ledger.turns.push(turn.clone());
         json_response(json!({"turn":turn}))
+    }
+
+    async fn questions_allowed(&self) -> bool {
+        self.scope.model.is_some()
+            && crate::project_permissions::ensure(
+                &self.scope.store,
+                Some(&self.scope.project_path),
+                crate::project_permissions::Capability::Model,
+            )
+            .await
+            .is_ok()
     }
 }
 
@@ -301,7 +319,7 @@ async fn route(bridge: &Bridge, request: Request<Incoming>) -> Reply {
     let project = safe_text(&bridge.scope.project_name, 512, &is_private);
     json_response(
         json!({"project":project,"session_id":bridge.scope.session_id,
-        "allow_questions":bridge.scope.model.is_some(),"history":history,"remote":remote}),
+        "allow_questions":bridge.questions_allowed().await,"history":history,"remote":remote}),
     )
 }
 

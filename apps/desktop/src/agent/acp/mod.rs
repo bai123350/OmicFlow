@@ -266,6 +266,12 @@ pub(crate) async fn consult(
     let guard = agent.store.start_review(request)?;
     let (revision, mut chat) = agent.store.load().await?;
     let profile = profile(agent.store, id).await?;
+    crate::project_permissions::ensure(
+        agent.store,
+        agent.console.project,
+        crate::project_permissions::Capability::Acp,
+    )
+    .await?;
     let program = profile.program(agent.store).await?;
     let binding = profile.binding(&program, agent.console.project, session);
     if let Some(old) = chat.cached_review(request, &binding, question)? {
