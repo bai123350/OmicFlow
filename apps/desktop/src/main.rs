@@ -12,6 +12,7 @@ mod remote_access;
 mod research;
 mod servers;
 mod storage;
+mod storage_settings;
 mod token_usage;
 mod updates;
 
@@ -425,6 +426,10 @@ fn main() {
             research::doi::browser::save_browser_settings,
             research::doi::browser::open_preferred_research_source,
             token_usage::read_token_usage,
+            storage_settings::read_storage_overview,
+            storage_settings::preview_storage_cleanup,
+            storage_settings::apply_storage_cleanup,
+            storage_settings::compact_conversation_database,
             remote_access::remote_access_status,
             remote_access::remote_access_start,
             remote_access::remote_access_rotate,

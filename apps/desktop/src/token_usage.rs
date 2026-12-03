@@ -10,6 +10,24 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS model_usage (
     input INTEGER, output INTEGER, cached INTEGER
 ); CREATE INDEX IF NOT EXISTS model_usage_day ON model_usage(day);";
 
+pub(crate) fn count_before(
+    conn: &rusqlite::Connection,
+    before: Option<&str>,
+) -> Result<u64, String> {
+    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM model_usage WHERE (?1 IS NULL OR day < ?1)",
+        [before],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn delete_before(conn: &rusqlite::Connection, before: &str) -> Result<usize, String> {
+    conn.execute("DELETE FROM model_usage WHERE day < ?1", [before])
+        .map_err(|e| e.to_string())
+}
+
 tokio::task_local! { static STORE: ChatStore; }
 
 pub(crate) async fn scope<F: Future>(store: &ChatStore, work: F) -> F::Output {

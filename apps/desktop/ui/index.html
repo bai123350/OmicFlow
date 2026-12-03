@@ -6,6 +6,8 @@
   <title>OmicFlow · 项目首页</title>
   <script src="features/settings/theme.js"></script>
   <script src="features/settings/appearance.js" defer></script>
+  <link rel="stylesheet" href="features/settings/storage-tools.css">
+  <script src="features/settings/storage-tools.js" defer></script>
   <link rel="stylesheet" href="styles/workspace.css">
   <link rel="stylesheet" href="features/chat/chat.css">
   <link rel="stylesheet" href="features/fleet/fleet.css">
@@ -233,6 +235,7 @@
           <button type="button" data-settings-tab="permissions" data-aliases="Permissions Approvals 权限 审批">权限</button>
           <button type="button" data-settings-tab="servers" data-aliases="Environments SSH 服务器">环境</button>
           <button type="button" data-settings-tab="reports" data-aliases="Reports export">报告与导出</button>
+          <button type="button" data-settings-tab="storage" data-aliases="Storage Disk 磁盘 清理 保留">存储</button>
           <button type="button" data-settings-tab="usage" data-aliases="Usage Token 用量统计">用量统计</button>
           <button type="button" data-settings-tab="updates" data-aliases="Updates">软件更新<small id="updates-indicator" hidden>有新版</small></button>
         </div>
@@ -594,6 +597,9 @@
       </section>
       <section data-settings-section="permissions" id="permissions-settings" data-search-terms="权限 项目 限制 授权 模型 ACP PowerShell" aria-labelledby="permissions-title" hidden>
         <h2 id="permissions-title">权限</h2>
+      </section>
+      <section data-settings-section="storage" data-search-terms="存储 文件 路径 磁盘 占用 清理 用量 保留 数据库" aria-labelledby="storage-tools-title" hidden>
+        <h2 id="storage-tools-title">存储</h2><div id="storage-tools-panel"></div>
       </section>
       <section data-settings-section="usage" data-search-terms="模型请求 Token 输入 输出 缓存 每日 用量统计 Usage" aria-labelledby="token-usage-title" hidden>
         <h2 id="token-usage-title">用量统计</h2>

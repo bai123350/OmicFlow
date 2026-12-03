@@ -1,0 +1,6 @@
+.storage-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.storage-toolbar:first-child { margin-bottom:12px; }
+.storage-toolbar p { margin:0; }
+#storage-status[data-error="true"] { color:var(--danger, #bd352d); }
+#storage-app-size, #storage-project-size { font-size:1.35em; }
+#storage-confirm-panel { border-top:1px solid var(--line); margin-top:9px; }

@@ -64,6 +64,10 @@ impl ChatStore {
         }
     }
 
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        &self.directory
+    }
+
     // chat_send holds session_gate through completion. Only one session is active
     // in the desktop, and dropping the guard also handles errors and cancellation.
     pub(crate) fn start_review<'a>(&'a self, id: &'a str) -> Result<RunningReview<'a>, String> {
