@@ -13,7 +13,7 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
     let witness = thread::spawn(move || {
-        for _ in 0..6 {
+        for _ in 0..9 {
             mock_exchange(&listener, "200 OK", |_, wire| {
                 let body: Value =
                     serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -22,7 +22,18 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
                 assert!(!material["workflow"]["goal"].as_str().unwrap().is_empty());
                 assert!(!material["workflow"]["title"].as_str().unwrap().is_empty());
                 let predecessors = material["predecessor_outputs"].as_array().unwrap();
-                let answer = if material["user_material"] == "验证后继停止" {
+                let answer = if material["user_material"] == "验证独立分支" {
+                    match task {
+                        "失败分支" => "{\"wrong\":true}".to_owned(),
+                        "独立分支" => json!({"answer":"已收集的观察"}).to_string(),
+                        "独立分支复核" => {
+                            assert_eq!(predecessors.len(), 1);
+                            assert_eq!(predecessors[0]["answer"], "已收集的观察");
+                            json!({"answer":"独立分支结果"}).to_string()
+                        }
+                        _ => panic!("unexpected workflow step: {task}"),
+                    }
+                } else if material["user_material"] == "验证后继停止" {
                     assert_eq!(task, "梳理方法");
                     "{\"wrong\":true}".to_owned()
                 } else if task == "核对证据" {
@@ -148,5 +159,42 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     assert!(
         stopped.answer.contains("未执行步骤 · 复核清单") && stopped.answer.contains("执行失败")
     );
+
+    reopened
+        .write_research_setting(
+            "workflow_templates",
+            json!({"branch-review": {
+                "id":"branch-review", "title":"分支复核", "description":"分别复核结论与观察",
+                "steps":[
+                    {"id":"error", "title":"失败分支", "instructions":"提取结论"},
+                    {"id":"independent", "title":"独立分支", "instructions":"整理观察"},
+                    {"id":"blocked", "title":"受阻的复核", "instructions":"复核结论", "depends_on":["error"]},
+                    {"id":"finish", "title":"独立分支复核", "instructions":"复核观察", "depends_on":["independent"]}
+                ]
+            }}),
+        )
+        .await
+        .unwrap();
+    let agent = DesktopAgent {
+        max_iterations: Some(4),
+        ..agent
+    };
+    let partial = templates::execute(
+        &agent,
+        "branch-review",
+        "验证独立分支",
+        Some("00000000-0000-4000-8000-000000000048"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        partial.answer.contains("独立分支结果"),
+        "the independent branch lost its follow-up result: {}",
+        partial.answer
+    );
+    assert!(partial.answer.contains("未执行步骤 · 受阻的复核"));
+    let run = partial.agent_run.unwrap();
+    assert_eq!(run.stop_reason, StopReason::ModelError);
+    assert_eq!(run.iterations, 3);
     witness.join().unwrap();
 }

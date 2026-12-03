@@ -10,6 +10,8 @@
 
 在「设置 → AI 配置 → 工作流」选择「证据审读」，可以看到「提取结论」和「整理依据」位于同一阶段，「核对证据」依赖这两步。点击「在对话中使用」，粘贴待审读的摘要，选择对话模型后发送。想修改流程时，先复制内置模板，再编辑每步的指令、前置步骤或执行专家，最后保存。每个模板可包含 1–8 个文本分析步骤，同一阶段最多并发两步。步数超过本次模型轮数上限时，工作台会在发起调用前提示调整。[Wisp 工作流设计参考](https://github.com/xuzhougeng/wisp-science/blob/main/docs/agent-delegation.md#quick-actions-and-workflow-templates)
 
+步骤出现模型错误时，依赖它的后续步骤会被跳过，其他分支继续执行。点击「停止」可结束当前运行，已完成的步骤与失败原因会写入会话。
+
 在对话框发送 `检索文献：graph neural networks` 可通过 Crossref 查找公开书目和 DOI。在「设置 → 模型」选好模型后，可用 `调研文献：graph neural networks` 做多轮检索。Windows 本机还可以用「整理此项目文献」盘点项目文件。联网书目检索需要能访问 Crossref。
 
 ## 通过 PubMed 找论文并审读

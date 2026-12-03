@@ -180,7 +180,14 @@ pub(crate) async fn execute(
     let mut outputs = BTreeMap::new();
     let mut sections = Vec::new();
     let stop = guard.allow_stop();
-    'run: for layer in layers {
+    'run: for mut layer in layers {
+        // A failed step blocks its descendants, while unrelated branches can still run.
+        layer.retain(|&index| {
+            template.steps[index]
+                .depends_on
+                .iter()
+                .all(|id| outputs.contains_key(id))
+        });
         for batch in layer.chunks(2) {
             let results = if let [a, b] = batch {
                 let (first, second) = tokio::join!(
@@ -204,11 +211,10 @@ pub(crate) async fn execute(
                     }
                     None => {
                         sections.push((index, "已停止。".to_owned()));
-                        run.stop_reason = StopReason::UserStopped;
                     }
                 }
             }
-            if run.stop_reason != StopReason::Completed {
+            if *stop.borrow() {
                 break 'run;
             }
         }
