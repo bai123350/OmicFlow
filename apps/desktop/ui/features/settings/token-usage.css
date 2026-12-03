@@ -1,0 +1,23 @@
+.usage-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.usage-toolbar label { font-weight:600; }
+.usage-metrics { display:grid; gap:8px; grid-template-columns:repeat(4, minmax(0, 1fr)); }
+.usage-metrics div { border:1px solid var(--line); border-radius:8px; padding:12px; }
+.usage-metrics dt { color:var(--muted); font-size:.85em; }
+.usage-metrics dd { margin:5px 0 0; font-size:1.4em; font-weight:650; overflow-wrap:anywhere; }
+.usage-days { list-style:none; padding:0; margin:0; }
+.usage-days li { display:grid; grid-template-columns:6.2rem minmax(30px, 1fr) minmax(9rem,auto); align-items:center; gap:8px; min-height:26px; }
+.usage-bar { display:flex; border-radius:6px; overflow:hidden; min-height:7px; background:var(--line); }
+.usage-input { background:var(--accent, #5277eb); }
+.usage-output { background:#31a27b; }
+.usage-count { color:var(--muted); text-align:right; font-size:.85em; }
+.usage-models { overflow:auto; }
+.usage-models table { width:100%; text-align:right; border-collapse:collapse; }
+.usage-models th, .usage-models td { padding:8px 10px; border-bottom:1px solid var(--line); }
+.usage-models th:first-child { text-align:left; overflow-wrap:anywhere; }
+.usage-models small { display:block; color:var(--muted); font-weight:400; }
+#token-usage-status[data-error="true"] { color:var(--danger, #bd352d); }
+@media (max-width:850px) { .usage-metrics { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+@media (max-width:650px) {
+  .usage-days li { grid-template-columns:6.2rem minmax(24px,1fr); row-gap:0; padding-block:4px; }
+  .usage-count { grid-column:2; text-align:left; }
+}

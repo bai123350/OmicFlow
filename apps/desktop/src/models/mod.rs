@@ -394,7 +394,11 @@ async fn request_as<T>(
         .authenticate(client.post(endpoint), settings.key)?;
     let provider_name = settings.provider.name();
     on_send();
-    let mut response = request.json(&body).send().await.map_err(|e| {
+    let (response, usage) = tokio::join!(biased;
+        request.json(&body).send(),
+        crate::token_usage::Call::start(settings.provider, settings.model),
+    );
+    let mut response = response.map_err(|e| {
         if e.is_timeout() {
             "模型请求超时"
         } else {
@@ -426,6 +430,9 @@ async fn request_as<T>(
             return Err("模型响应超过 64 KiB".into());
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if let Some(call) = usage {
+        call.record(&bytes).await;
     }
     decode(settings.provider, &bytes).map_err(ModelError::from)
 }

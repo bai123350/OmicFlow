@@ -6,6 +6,8 @@
 
 「设置 → 工具与连接 → 凭据」可保存或覆盖 OpenAlex API 密钥，以及仅供本机 WispStudy 进程使用的命名凭据。值由 Windows 凭据管理器保管，设置页显示名称和是否已配置。HTTP 模型密钥仍在「模型」页面按服务或端点管理。[Wisp 凭据参考](https://github.com/xuzhougeng/wisp-science/wiki/Configuration#credentials-and-the-keyring)
 
+在「设置 → 系统与资源 → 用量统计」按本地日期查看请求数、模型、输入和输出 Token。统计从当前版本发起的 HTTP 模型请求开始。Token 取接口返回值，缓存命中属于输入，缺少用量的请求仍计入请求数。
+
 ## 本机先做一次调研
 
 在「设置 → AI 配置 → 专家」可保存专家名称和指令。点击「使用专家」，在输入框附上材料并发送，回答会保存在当前会话。

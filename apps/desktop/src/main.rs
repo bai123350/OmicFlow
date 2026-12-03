@@ -8,6 +8,7 @@ mod projects;
 mod research;
 mod servers;
 mod storage;
+mod token_usage;
 mod updates;
 
 use agent::{
@@ -250,38 +251,35 @@ async fn chat_send(
             }
         },
     );
-    let result = recorder
-        .run(async {
-            if let Some(id) = workflow_id.as_deref() {
-                if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
-                    return Err("请选择单一工作流、专家或文献回执操作。".into());
-                }
-                return agent::templates::execute(&agent, id, &question, request_id.as_deref())
-                    .await;
+    let work = recorder.run(async {
+        if let Some(id) = workflow_id.as_deref() {
+            if continue_from.is_some() || read_from.is_some() || specialist_id.is_some() {
+                return Err("请选择单一工作流、专家或文献回执操作。".into());
             }
-            if let Some(id) = specialist_id.as_deref() {
-                if continue_from.is_some() || read_from.is_some() {
-                    return Err("专家咨询与文献回执操作请分别发送。".into());
-                }
-                return agent::specialists::consult(&agent, id, &question, request_id.as_deref())
-                    .await;
+            return agent::templates::execute(&agent, id, &question, request_id.as_deref()).await;
+        }
+        if let Some(id) = specialist_id.as_deref() {
+            if continue_from.is_some() || read_from.is_some() {
+                return Err("专家咨询与文献回执操作请分别发送。".into());
             }
-            match (continue_from.as_deref(), read_from.as_deref()) {
-                (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
-                (Some(source), None) => {
-                    agent
-                        .continue_from_receipt(&question, request_id.as_deref(), source)
-                        .await
-                }
-                (None, Some(source)) => {
-                    agent
-                        .read_from_bibliography(&question, request_id.as_deref(), source)
-                        .await
-                }
-                (None, None) => respond(&agent, &question, request_id.as_deref()).await,
+            return agent::specialists::consult(&agent, id, &question, request_id.as_deref()).await;
+        }
+        match (continue_from.as_deref(), read_from.as_deref()) {
+            (Some(_), Some(_)) => Err("请选择一项文献操作。".into()),
+            (Some(source), None) => {
+                agent
+                    .continue_from_receipt(&question, request_id.as_deref(), source)
+                    .await
             }
-        })
-        .await;
+            (None, Some(source)) => {
+                agent
+                    .read_from_bibliography(&question, request_id.as_deref(), source)
+                    .await
+            }
+            (None, None) => respond(&agent, &question, request_id.as_deref()).await,
+        }
+    });
+    let result = token_usage::scope(&store, work).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = app.emit(
             "agent-run-control",
@@ -368,6 +366,7 @@ fn main() {
             local_environment::list_local_tools,
             local_environment::save_local_tool_path,
             local_environment::check_local_tool_version,
+            token_usage::read_token_usage,
             resource_snapshot,
             unwatch_resources,
             chat_history,
