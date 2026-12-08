@@ -131,7 +131,7 @@ impl AgentServices for DesktopAgent<'_> {
             let id = request_id.ok_or("迭代调研需要有效的请求编号，请刷新对话后重新发送。")?;
             return review::handle(self, id, question, &query).await.map(Some);
         }
-        local::handle(question, self.store, self.console).await
+        local::handle(question, self.store, self.console, request_id).await
     }
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
         if let Some(query) = kagent_core::agent::intervention::trace_query(question) {

@@ -1,0 +1,76 @@
+module.exports = async function literatureSummary() {
+  const project = {name:"建模调研", path:"C:\\literature-project"};
+  const other = {name:"另一项目", path:"C:\\other-project"};
+  const original = window.__TAURI__.core.invoke;
+  const reads = [];
+  let finishRead;
+  let summary;
+  window.__TAURI__.core.invoke = (name, args) => {
+    if (name !== "read_literature_summary") return original(name, args);
+    reads.push(args);
+    if (args.projectPath !== project.path || args.sessionId !== 1) return Promise.resolve(null);
+    if (summary) return Promise.resolve(summary);
+    return new Promise(resolve => { finishRead = resolve; });
+  };
+  const find = selector => document.querySelector(selector);
+  const reportButton = () => find(".literature-summary-open:not([hidden])");
+  const check = (ok, why) => { if (!ok) throw Error(why); };
+  const waitFor = async (predicate, why) => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const value = predicate();
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw Error(why);
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(project);
+    await window.KagentChat.selectSession(1, 1);
+    await window.KagentModels.configure({provider:"deepseek", model:"deepseek-chat"});
+    const question = find("#chat-question");
+    question.value = "调研图分类的文献";
+    question.dispatchEvent(new Event("input"));
+    find("#chat-send").click();
+    const request = await waitFor(() => window.chatRequests.shift(), "research submission missing");
+    request.complete({
+      user:request.question, mode:"model", action:"research", request_id:request.requestId,
+      answer:"科研回答 · PubMed\n\n基准评测需要明确数据划分。[1]\n\n来源\n\n[1] Graph classification · 摘要\n数据划分说明\nDOI：https://doi.org/10.1234/graphs",
+      source_urls:["https://doi.org/10.1234/graphs"],
+      research_tool:{label:"PubMed", status:"succeeded", can_continue:true, continuation_project:project.path,
+        synthesis_sources:[{id:1,level:"摘要",text_truncated:false}]},
+    });
+    await waitFor(() => finishRead, "the finished result should load its standalone summary");
+    check(reads[0].requestId === request.requestId && reads[0].sessionId === 1 && reads[0].projectPath === project.path,
+      "open the report from the saved receipt and current scope");
+    const more = find(".research-continue");
+    check(!more || more.disabled || more.hidden, "continuation must wait while the current document is being loaded");
+    summary = {title:"文献调研总结", path:"C:\\literature-project\\reports\\literature.md", file_error:null,
+      markdown:"# 文献调研总结\n\n## 主要发现\n\n数据划分会影响评测结果。[1]\n\n## 局限\n\n材料来自摘要。\n\n## 引用\n\n[1] Graph classification <img data-unsafe src=x>"};
+    finishRead(summary);
+    const open = await waitFor(reportButton, "summary should be ready to open in chat");
+    const continueButton = await waitFor(() => find(".research-continue:enabled"), "offer continuation after the summary");
+    check(open.compareDocumentPosition(continueButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the document appears before the optional continuation control");
+    open.click();
+    const dialog = find("#literature-summary-dialog");
+    check(dialog.open && dialog.textContent.includes("数据划分会影响评测结果") && dialog.textContent.includes("材料来自摘要") &&
+      dialog.textContent.includes(summary.path) && !dialog.querySelector("[data-unsafe]"),
+      "the document displays substantive summary, limitations and its saved location safely");
+    find("#literature-summary-close").click();
+    check(!window.chatRequests.length, "reading or closing the document cannot start another research round");
+    window.KagentNavigation.openWorkspace(other);
+    await waitFor(() => !reportButton(), "a different project cannot open the saved report");
+    window.KagentNavigation.openWorkspace(project);
+    await waitFor(reportButton, "the document can be reopened from its saved receipt");
+    await waitFor(() => find(".research-continue:enabled"), "the original continuation is available in the original project");
+    find(".research-continue").click();
+    const next = await waitFor(() => window.chatRequests.shift(), "explicit continuation starts exactly one round");
+    check(next.continueFrom === request.requestId && next.sessionId === 1,
+      "the user chooses to continue from the matching saved receipt");
+    next.reject("fixture complete");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+};

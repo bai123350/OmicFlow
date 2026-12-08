@@ -232,6 +232,7 @@ impl ChatStore {
             tx.execute("UPDATE job_requests SET turn=NULL WHERE id IN (
                     SELECT request_id FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))", []).map_err(|e|e.to_string())?;
             tx.execute("DELETE FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
+            tx.execute("DELETE FROM literature_summaries WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
             let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             if shared {

@@ -97,7 +97,7 @@ impl ProjectStore {
     }
 }
 
-fn report_path(directory: &Path, digest: &str) -> std::path::PathBuf {
+pub(super) fn report_path(directory: &Path, digest: &str) -> std::path::PathBuf {
     directory.join(format!("科研报告-{digest}.md"))
 }
 

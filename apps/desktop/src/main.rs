@@ -357,6 +357,19 @@ async fn chat_send(
         ),
     )
     .await;
+    if let Ok(turn) = &result {
+        if let Err(error) = projects::literature_summary::capture(
+            &store,
+            &app.state::<projects::ProjectStore>(),
+            project_path.as_deref(),
+            session_id,
+            turn,
+        )
+        .await
+        {
+            eprintln!("保存文献调研总结失败：{error}");
+        }
+    }
     hooks
         .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
         .await;
@@ -529,6 +542,7 @@ fn main() {
             projects::report::get_report_settings,
             projects::report::save_report_settings,
             projects::report::export_session_report,
+            projects::literature_summary::read_literature_summary,
             storage::research_settings::reset_research_settings,
             agent::memory::settings::project_named_memories,
             agent::memory::settings::project_forget_named_memory,

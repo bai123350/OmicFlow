@@ -570,6 +570,8 @@ impl Conversation {
 
     pub fn record_crossref_search(
         &mut self,
+        request_id: &str,
+        binding: String,
         question: &str,
         answer: String,
         source_urls: Vec<String>,
@@ -587,13 +589,19 @@ impl Conversation {
             source_relations: Vec::new(),
             synthesis_sources: None,
         });
-        self.local_turn_with_sources(
-            Action::LiteratureSearch,
-            question,
+        self.review_bindings.insert(request_id.to_owned(), binding);
+        self.remember(ChatTurn {
+            action: Action::LiteratureSearch,
+            mode: "local".into(),
+            request_id: Some(request_id.to_owned()),
+            user: question.to_owned(),
             answer,
             source_urls,
-            tool,
-        )
+            research_tool: tool,
+            evidence: Vec::new(),
+            execution_trace: None,
+            agent_run: None,
+        })
     }
 
     pub fn record_literature_review(
@@ -680,10 +688,13 @@ impl Conversation {
         turn.user = question.to_owned();
         turn.execution_trace = None;
         // This turn re-displays an old receipt without another model call.
-        if turn.agent_run.take().is_some() {
+        let iterative = turn.agent_run.take().is_some();
+        if iterative || turn.request_id.is_some() {
             turn.mode = "replay".into();
             turn.research_tool = None;
             turn.request_id = None;
+        }
+        if iterative {
             turn.answer.insert_str(0, "上次调研回执\n");
         }
         Some(self.append_turn(turn))

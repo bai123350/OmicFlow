@@ -44,23 +44,24 @@ fn db_error(error: rusqlite::Error) -> String {
     format!("访问科研会话失败：{error}")
 }
 
+pub(crate) fn transcript(conn: &Connection, id: i64) -> Result<Conversation, String> {
+    initialize(conn).map_err(db_error)?;
+    let body: String = conn
+        .query_row(
+            "SELECT COALESCE(s.snapshot,c.body) FROM desktop_chat_sessions s
+                 LEFT JOIN conversation c ON c.id=1 AND s.snapshot IS NULL WHERE s.id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("找不到所选会话。")?;
+    serde_json::from_str(&body).map_err(|_| "无法解析所选会话。".into())
+}
+
 impl ChatStore {
     pub(crate) async fn shared_transcript(&self, id: i64) -> Result<Conversation, String> {
-        self.run(move |conn| {
-            initialize(&conn).map_err(db_error)?;
-            let body: String = conn
-                .query_row(
-                    "SELECT COALESCE(s.snapshot,c.body) FROM desktop_chat_sessions s
-                 LEFT JOIN conversation c ON c.id=1 AND s.snapshot IS NULL WHERE s.id=?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(db_error)?
-                .ok_or("找不到所选会话。")?;
-            serde_json::from_str(&body).map_err(|_| "无法解析所选会话。".into())
-        })
-        .await
+        self.run(move |conn| transcript(&conn, id)).await
     }
 
     pub(crate) async fn transcript_for_export(&self, id: i64) -> Result<Conversation, String> {

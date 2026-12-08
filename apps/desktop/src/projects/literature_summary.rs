@@ -1,0 +1,306 @@
+//! One immutable document per saved investigation. The chat receipt supplies the
+//! evidence; clients can identify it but cannot provide document content.
+mod render;
+mod sources;
+pub(crate) use sources::{belongs as belongs_to_project, sources_for_turn, SummarySource};
+
+use super::{delivery, ProjectStore};
+use crate::{
+    models::CredentialSnapshot,
+    storage::{chat::ChatStore, sessions},
+};
+use kagent_core::chat::{ChatTurn, Conversation};
+use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use tauri::State;
+
+struct Stored {
+    title: String,
+    markdown: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Document {
+    title: String,
+    markdown: String,
+    path: Option<String>,
+    file_error: Option<String>,
+}
+
+fn identity(id: Option<&str>, question: Option<&str>, answer: Option<&str>) -> Option<String> {
+    if let Some(id) = id {
+        return kagent_core::agent::valid_request_id(id).then(|| format!("id:{id}"));
+    }
+    let question = question?;
+    let answer = answer?;
+    if question.len() > 4096 || answer.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update((question.len() as u64).to_be_bytes());
+    hash.update(question);
+    hash.update(answer);
+    Some(format!("turn:{:x}", hash.finalize()))
+}
+
+fn topic<'a>(chat: &'a Conversation, turn: &'a ChatTurn, project: Option<&str>) -> &'a str {
+    let mut current = turn;
+    for _ in 0..chat.history().len() {
+        let Some(binding) = current
+            .request_id
+            .as_deref()
+            .and_then(|id| chat.review_binding(id))
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        else {
+            break;
+        };
+        let id = if binding[1] == "continue_from" || binding[0] == "literature-summary" {
+            binding[2].as_str()
+        } else {
+            None
+        };
+        let Some(parent) = id
+            .and_then(|id| {
+                chat.history()
+                    .iter()
+                    .find(|t| t.request_id.as_deref() == Some(id))
+            })
+            .filter(|t| sources::belongs(chat, t, project))
+        else {
+            break;
+        };
+        current = parent;
+    }
+    &current.user
+}
+
+async fn resolve_session(store: &ChatStore, expected: Option<i64>) -> Result<i64, String> {
+    if let Some(id) = expected {
+        return Ok(id);
+    }
+    store
+        .run(|conn| {
+            sessions::initialize(&conn).map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+}
+
+#[derive(Clone)]
+struct Lookup {
+    project: Option<String>,
+    session: i64,
+    key: String,
+    id: Option<String>,
+    question: Option<String>,
+    answer: Option<String>,
+}
+
+impl Lookup {
+    async fn document(&self, store: &ChatStore, live: bool) -> Result<Option<Stored>, String> {
+        let lookup = self.clone();
+        store
+            .run(move |mut c| {
+                // A cleared chat must never acquire a newly backfilled document from
+                // an obsolete read of its transcript.
+                let tx = c
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| e.to_string())?;
+                let doc = lookup.in_transaction(&tx, live)?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(doc)
+            })
+            .await
+    }
+
+    fn in_transaction(
+        &self,
+        c: &rusqlite::Connection,
+        live: bool,
+    ) -> Result<Option<Stored>, String> {
+        let key = params![
+            self.session,
+            self.project.as_deref().unwrap_or(""),
+            self.key
+        ];
+        let found = c.query_row(
+            "SELECT title,markdown FROM literature_summaries WHERE session_id=?1 AND project=?2 AND receipt=?3",
+            key,|row| Ok(Stored {title: row.get(0)?, markdown: row.get(1)?}),
+        ).optional().map_err(|e|e.to_string())?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        let chat = sessions::transcript(c, self.session)?;
+        let turn = chat
+            .history()
+            .iter()
+            .rev()
+            .chain(chat.latest_task())
+            .find(|turn| {
+                if let Some(id) = self.id.as_deref() {
+                    return turn.request_id.as_deref() == Some(id) && turn.mode != "replay";
+                }
+                turn.request_id.is_none()
+                    && Some(turn.user.as_str()) == self.question.as_deref()
+                    && Some(turn.answer.as_str()) == self.answer.as_deref()
+            });
+        let Some(turn) = turn else {
+            return Ok(None);
+        };
+        let has_binding = turn
+            .request_id
+            .as_deref()
+            .is_some_and(|id| chat.review_binding(id).is_some());
+        if (!live || has_binding) && !sources::belongs(&chat, turn, self.project.as_deref()) {
+            return Ok(None);
+        }
+        let subject = topic(&chat, turn, self.project.as_deref());
+        let keys = CredentialSnapshot::read();
+        if [subject, &turn.user, &turn.answer]
+            .iter()
+            .any(|s| keys.contains_key(s))
+        {
+            return Err("文献调研记录包含已配置的凭据，已停止交付。".into());
+        }
+        let Some(doc) = render::render(turn, self.session, subject) else {
+            return Ok(None);
+        };
+        check_secrets(&doc)?;
+        c.execute(
+            "INSERT INTO literature_summaries(session_id,project,receipt,title,markdown) VALUES(?1,?2,?3,?4,?5)",
+            params![self.session,self.project.as_deref().unwrap_or(""),self.key,doc.title,doc.markdown],
+        ).map_err(|e|e.to_string())?;
+        Ok(Some(doc))
+    }
+}
+
+fn check_secrets(doc: &Stored) -> Result<(), String> {
+    let keys = CredentialSnapshot::read();
+    let visible = doc
+        .markdown
+        .replace('\\', "")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    if [&doc.title, &doc.markdown, &visible]
+        .iter()
+        .any(|s| keys.contains_key(s))
+    {
+        return Err("文献调研总结包含已配置的凭据，已停止交付。".into());
+    }
+    Ok(())
+}
+
+async fn present(
+    projects: &ProjectStore,
+    project: Option<&str>,
+    doc: Stored,
+) -> Result<Document, String> {
+    check_secrets(&doc)?;
+    let mut result = Document {
+        title: doc.title,
+        markdown: doc.markdown,
+        path: None,
+        file_error: None,
+    };
+    if let Some(project) = project {
+        let digest = format!("{:x}", Sha256::digest(result.markdown.as_bytes()));
+        let verified = projects
+            .verify_delivery(project.into(), digest.clone(), result.markdown.len() as u64)
+            .await;
+        if verified.is_ok() {
+            result.path = Some(
+                delivery::report_path(&Path::new(project).join("reports"), &digest)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        } else {
+            match projects
+                .deliver(project.into(), result.markdown.clone())
+                .await
+            {
+                Ok(file) => result.path = Some(file.path),
+                Err(error) => result.file_error = Some(error),
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) async fn capture(
+    store: &ChatStore,
+    projects: &ProjectStore,
+    project: Option<&str>,
+    session: Option<i64>,
+    turn: &ChatTurn,
+) -> Result<(), String> {
+    if !turn.action.is_local_research() || turn.research_tool.is_none() || turn.mode == "replay" {
+        return Ok(());
+    }
+    let Some(key) = identity(
+        turn.request_id.as_deref(),
+        Some(&turn.user),
+        Some(&turn.answer),
+    ) else {
+        return Ok(());
+    };
+    let session = resolve_session(store, session).await?;
+    let lookup = Lookup {
+        project: project.map(str::to_owned),
+        session,
+        key,
+        id: turn.request_id.clone(),
+        question: Some(turn.user.clone()),
+        answer: Some(turn.answer.clone()),
+    };
+    if let Some(doc) = lookup.document(store, true).await? {
+        present(projects, project, doc).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn read_literature_summary(
+    project_path: Option<String>,
+    session_id: i64,
+    request_id: Option<String>,
+    question: Option<String>,
+    answer: Option<String>,
+    store: State<'_, ChatStore>,
+    projects: State<'_, ProjectStore>,
+) -> Result<Option<Document>, String> {
+    let Some(key) = identity(
+        request_id.as_deref(),
+        question.as_deref(),
+        answer.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    if project_path.as_deref() == Some("") {
+        return Err("请选择有效项目。".into());
+    }
+    let lookup = Lookup {
+        project: project_path,
+        session: session_id,
+        key,
+        id: request_id,
+        question,
+        answer,
+    };
+    match lookup.document(&store, false).await? {
+        Some(doc) => present(&projects, lookup.project.as_deref(), doc)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests;

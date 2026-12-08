@@ -270,7 +270,8 @@
     });
     if (continuation) {
       const button = continuation.button;
-      button.hidden = !usesModel || continuation.project !== (history.state?.project?.path ?? null);
+      button.hidden = !usesModel || continuation.project !== (history.state?.project?.path ?? null) ||
+        window.KagentLiteratureSummary.loading(continuation.row);
       button.disabled = button.hidden || busy || historyFailed || savingModel || loadingInitialModel;
     }
     starters.disabled = busy;
@@ -437,6 +438,7 @@
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
+    window.KagentLiteratureSummary.attach(row, turn);
     row.append(body);
     const plan = turn.mode === "research_plan" && turn.request_id;
     let provenance = "";
@@ -520,6 +522,13 @@
     continuation = {row, button, binding:{continueFrom:origin}, project:turn.research_tool.continuation_project ?? null};
   }
 
+  function refreshLiteratureSummaries() {
+    const inWorkspace = document.body.dataset.view === "workspace";
+    const session = inWorkspace ? activeSession : null;
+    const project = inWorkspace ? (history.state?.project?.path ?? null) : null;
+    for (const row of log.children) window.KagentLiteratureSummary.refresh(row, session, project, controls);
+  }
+
   // A history refresh immediately follows a successful reply. Reuse the same
   // turn when its saved data matches, including its disclosure and focus state.
   function renderHistory(turns) {
@@ -535,6 +544,7 @@
       log.replaceChildren(empty, ...rows);
     }
     bindContinuation(turns.at(-1), rows.at(-1));
+    refreshLiteratureSummaries();
   }
 
   async function loadHistory() {
@@ -602,7 +612,9 @@
     }
   };
   document.addEventListener("kagent:sessions-listed", event => {
+    if (activeSession !== event.detail.active) window.KagentLiteratureSummary.close();
     activeSession = event.detail.active;
+    refreshLiteratureSummaries();
     const changed = multipleSessions !== event.detail.multiple;
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
@@ -649,6 +661,7 @@
           attachment = drafts.get(next)?.project === attachmentProject ? drafts.get(next)?.attachment : undefined;
         }
         activeSession = next;
+        window.KagentLiteratureSummary.close();
         turnsByRequest.clear();
         log.replaceChildren(empty);
         bindContinuation();
@@ -989,6 +1002,7 @@
         openPreferred(turn.source_urls, sourceNotice, true);
       }
       bindContinuation(turn, row);
+      refreshLiteratureSummaries();
       clear.hidden = false;
       if (!fromHistory) {
         draftRequest = undefined;
@@ -1018,6 +1032,12 @@
       }
     }
     if (!question.value && !failedAttempt) loadHistory();
+  }
+  for (const event of ["kagent:project-opened", "kagent:workspace-left"]) {
+    document.addEventListener(event, () => {
+      window.KagentLiteratureSummary.close();
+      refreshLiteratureSummaries();
+    });
   }
   loadHistory();
   refreshJobs();

@@ -229,6 +229,7 @@ function mockTransport(deferExtensionPreferences) {
       return Promise.resolve();
     }
     if (name === "open_preferred_research_source" && args.automatic) return Promise.resolve(false);
+    if (name === "read_literature_summary") return Promise.resolve(null);
     if (name === "open_literature_doi") {
       window.openedDois.push(args.doi);
       return window.openDoiError ? Promise.reject(window.openDoiError) : Promise.resolve();
@@ -3548,3 +3549,5 @@ test("new project directory defaults reach the create form and native picker", (
   runConsoleRegression("680,720", require("./project-directory.cjs")));
 test("model API route recovers from conflicts and keeps endpoint reads isolated", () =>
   runConsoleRegression("680,720", require("./model-api-route.cjs")));
+test("a finished literature investigation delivers its document before offering continuation", () =>
+  runConsoleRegression("680,720", require("./literature-summary.cjs")));

@@ -166,10 +166,15 @@ pub async fn handle(
     question: &str,
     store: &ChatStore,
     scope: Scope<'_>,
+    request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
-    handle_with(question, store, scope, |query, settings| async move {
-        super::crossref::search_page(&query, &settings, 0).await
-    })
+    handle_with(
+        question,
+        store,
+        scope,
+        request_id,
+        |query, settings| async move { super::crossref::search_page(&query, &settings, 0).await },
+    )
     .await
 }
 
@@ -177,6 +182,7 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
     question: &str,
     store: &ChatStore,
     scope: Scope<'_>,
+    request_id: Option<&str>,
     search: impl FnOnce(String, LiteratureSettings) -> F,
 ) -> Result<Option<ChatTurn>, String> {
     let Some(action) = parse(question) else {
@@ -189,6 +195,19 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
         LocalResearch::LiteratureSearch(query) => {
             if crate::models::contains_provider_key(&query) {
                 return Err(SEARCH_USAGE.into());
+            }
+            let generated;
+            let id = match request_id {
+                Some(id) => id,
+                None => {
+                    generated = uuid::Uuid::new_v4().to_string();
+                    &generated
+                }
+            };
+            let _running = store.start_review(id)?;
+            let binding = serde_json::json!(["crossref", scope.project]).to_string();
+            if let Some(prior) = conversation.cached_review(id, &binding, question)? {
+                return Ok(Some(prior));
             }
             let settings = LiteratureSettings::load(store).await?;
             let operation =
@@ -207,7 +226,7 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
                 operation.finish(Ok(&answer));
             }
             let urls = page.records.into_iter().map(|r| r.doi_url).collect();
-            conversation.record_crossref_search(question, answer, urls)
+            conversation.record_crossref_search(id, binding, question, answer, urls)
         }
         LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
@@ -258,6 +277,7 @@ mod tests {
             question,
             &store,
             research_scope(&console),
+            None,
             |query, settings| async move {
                 assert_eq!(query, "图神经网络");
                 assert_eq!(settings, LiteratureSettings::default());
@@ -279,6 +299,7 @@ mod tests {
             question,
             &store,
             research_scope(&console),
+            None,
             |query, settings| async move {
                 assert_eq!(query, "图神经网络");
                 assert_eq!(settings, latest);
@@ -309,7 +330,8 @@ mod tests {
         assert_eq!(transcript[1]["state"], "succeeded");
         assert_eq!(transcript[1]["output"], result.answer);
         assert_eq!(result.mode, "local");
-        assert!(result.request_id.is_none());
+        let id = result.request_id.as_deref().unwrap();
+        assert!(kagent_core::agent::valid_request_id(id));
         let reopened = ChatStore::new(data.path().into());
         let replay = crate::agent::dispatcher::report("任务结果", &reopened)
             .await
@@ -317,6 +339,8 @@ mod tests {
         assert_eq!(replay.answer, result.answer);
         assert_eq!(replay.action, Action::LiteratureSearch);
         let (_, history) = reopened.load().await.unwrap();
+        assert_eq!(history.review_binding(id), Some("[\"crossref\",null]"));
+        assert!(replay.request_id.is_none());
         assert_eq!(history.history().len(), 3);
         assert_eq!(history.latest_task().unwrap().user, question);
         let context = history.model_context(&Default::default()).to_string();
@@ -335,6 +359,7 @@ mod tests {
             "检索文献: case/control studies",
             &store,
             research_scope(&console),
+            None,
             |_, _| async {
                 store.clear().await.unwrap();
                 Ok(Page {
@@ -393,7 +418,7 @@ mod tests {
         let store = ChatStore::new(data.path().into());
         let q = format!("在本机的 \"{}\" 整理文献目录", papers.path().display());
         let console = LocalConsole::default();
-        let receipt = handle(&q, &store, research_scope(&console))
+        let receipt = handle(&q, &store, research_scope(&console), None)
             .await
             .unwrap()
             .unwrap();
@@ -408,7 +433,7 @@ mod tests {
             .model_context(&Default::default())
             .to_string()
             .contains("project-source"));
-        let rejected = handle("在本机执行训练", &store, research_scope(&console))
+        let rejected = handle("在本机执行训练", &store, research_scope(&console), None)
             .await
             .unwrap()
             .unwrap();

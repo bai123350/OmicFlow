@@ -59,6 +59,7 @@
   <script src="features/tasks/replay.js" defer></script>
   <script src="features/chat/answer-markup.js" defer></script>
   <script src="features/chat/answer-view.js" defer></script>
+  <script src="features/chat/literature-summary.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
@@ -139,6 +140,14 @@
       <button id="library-close" type="button" aria-label="关闭面板" title="关闭">×</button>
     </header>
     <div id="library-body"></div>
+  </dialog>
+  <dialog id="literature-summary-dialog" aria-labelledby="literature-summary-title">
+    <header class="library-header">
+      <h2 id="literature-summary-title">文献调研总结</h2>
+      <form method="dialog"><button id="literature-summary-close" aria-label="关闭总结文档" autofocus>×</button></form>
+    </header>
+    <article id="literature-summary-document" class="answer-prose"></article>
+    <footer id="literature-summary-location"></footer>
   </dialog>
   <dialog id="task-history" aria-labelledby="task-history-title">
     <header class="library-header">

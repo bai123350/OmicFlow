@@ -1,6 +1,7 @@
 pub(crate) mod defaults;
 pub(crate) mod delivery;
 pub(crate) mod extensions;
+pub(crate) mod literature_summary;
 pub(crate) mod picker;
 pub(crate) mod report;
 
