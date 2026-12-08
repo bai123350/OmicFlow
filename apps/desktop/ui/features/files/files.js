@@ -22,6 +22,7 @@
   let selected = null;
   let listingRequest = 0;
   let previewRequest = 0;
+  let targetLocation;
   const notices = new Map();
 
   function paintNotice(id, message) {
@@ -121,7 +122,7 @@
     else notice("status");
   }
 
-  async function browse(path = directories.get(host) ?? (host ? null : project)) {
+  async function browse(path = directories.get(host) ?? (host ? null : project), file = null) {
     const requestedHost = host;
     const request = ++listingRequest;
     const current = () => request === listingRequest;
@@ -145,6 +146,12 @@
       if (pathInput.value === (path ?? "")) pathInput.value = result.path;
       parent.disabled = !result.parent;
       renderEntries();
+      if (file) {
+        const entry = result.entries.find(item => item.path === file.path) ?? file;
+        const button = Array.from(list.querySelectorAll(".file-entry")).find(row => row.dataset.path === entry.path);
+        button?.scrollIntoView({block:"nearest"});
+        void showPreview(entry, button);
+      }
     } catch (error) {
       if (current()) notice("status", "无法读取目录。", "Could not read this folder.", String(error));
     } finally {
@@ -156,7 +163,7 @@
     clearPreview();
     const request = previewRequest;
     selected = entry;
-    button.setAttribute("aria-pressed", "true");
+    button?.setAttribute("aria-pressed", "true");
     preview.hidden = false;
     previewName.textContent = entry.name;
     previewName.title = entry.path;
@@ -262,12 +269,37 @@
     if (tools.compact) tools.close({restoreFocus:false});
     question.focus({preventScroll:true});
   });
+
+  function reveal(path, targetHost, file = null) {
+    targetHost ??= "";
+    if (document.body.dataset.view !== "workspace" || typeof path !== "string" || !path ||
+        (targetHost && !fleet.nodes().some(node => !node.local && node.host === targetHost))) return false;
+    targetLocation = {path, host:targetHost, file};
+    tools.open("files", {host:targetHost});
+    return true;
+  }
+
+  window.KagentFiles = {
+    openDirectory(path, targetHost = "") { return reveal(path, targetHost); },
+    openFile(path, targetHost = "") {
+      if (typeof path !== "string") return false;
+      const slash = targetHost ? path.lastIndexOf("/") : Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+      if (slash < 0 || slash === path.length - 1) return false;
+      const rootLength = /^[A-Za-z]:[/\\]/u.test(path) && !targetHost ? 3 : 1;
+      return reveal(path.slice(0, Math.max(rootLength, slash)), targetHost,
+        {path, name:path.slice(slash + 1), kind:"file"});
+    },
+  };
   document.addEventListener("kagent:tools-updated", event => {
     if (host !== event.detail.host) {
       host = event.detail.host;
       resetLocation();
     }
-    if (!pane.hidden && !directory && !list.hasAttribute("aria-busy")) void browse();
+    if (pane.hidden) return;
+    const target = targetLocation;
+    targetLocation = null;
+    if (target?.host === host) void browse(target.path, target.file);
+    else if (!directory && !list.hasAttribute("aria-busy")) void browse();
   });
   document.addEventListener("kagent:fleet-updated", () => {
     const aliases = new Set(fleet.nodes().filter(node => !node.local).map(node => node.host));

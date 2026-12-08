@@ -29,12 +29,25 @@ impl ProjectStore {
         digest: String,
         size: u64,
     ) -> Result<(), String> {
+        self.verified_delivery_path(project, digest, size)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn verified_delivery_path(
+        &self,
+        project: String,
+        digest: String,
+        size: u64,
+    ) -> Result<String, String> {
         self.run(move |store| {
             store.in_report_directory(&project, false, |directory| {
                 if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("报告摘要无效。".into());
                 }
-                check_existing(&report_path(directory, &digest), &digest, size)
+                let path = report_path(directory, &digest);
+                check_existing(&path, &digest, size)?;
+                Ok(path.to_string_lossy().into_owned())
             })
         })
         .await
@@ -108,29 +121,10 @@ fn check_existing(path: &Path, digest: &str, size: u64) -> Result<(), String> {
     if !crate::research::local::plain_file(&before) || before.len() != size {
         return Err(conflict.into());
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-        };
-        options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(FILE_SHARE_READ);
-    }
-    let file = options.open(path).map_err(describe)?;
+    let file = super::extensions::open_regular(path, &before, "既有报告")?;
     let opened = file.metadata().map_err(describe)?;
     if !crate::research::local::plain_file(&opened) || opened.len() != size {
         return Err(conflict.into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
-            return Err(conflict.into());
-        }
     }
     let mut hasher = Sha256::new();
     let read = io::copy(&mut file.take(size.saturating_add(1)), &mut hasher).map_err(describe)?;

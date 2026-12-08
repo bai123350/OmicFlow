@@ -15,6 +15,7 @@
   const reviewDefault = dock.querySelector("#review-default");
   const reviewBudgetError = dock.querySelector("#review-budget-error");
   const runView = window.KagentRun;
+  const researchSidebar = window.KagentResearchSidebar;
   const literaturePrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:在本机\s*)?(检索文献|调研文献)\s*[:：]\s*/u;
   const planPrefix = /^\s*(?:(?:请帮我|帮我|请)\s*)?(?:跨节点研究|科研计划)\s*[:：]/u;
   const exportPrefix = /^\s*导出研究报告(?:$|[\s:：])/u;
@@ -514,6 +515,11 @@
       open.type = "button";
       open.onclick = () => window.OmicFlowTasks.open(turn.request_id, true);
       meta.append(open);
+      const progress = element("button", "receipt-replay", "查看进度");
+      progress.type = "button";
+      progress.dataset.en = "View progress";
+      progress.onclick = () => researchSidebar?.showTask(turn.request_id);
+      meta.append(progress);
     }
     if (turn.evidence?.length) {
       const sources = element("details", "turn-sources", "");
@@ -523,7 +529,7 @@
       meta.append(sources);
     }
     if (meta.hasChildNodes()) row.append(meta);
-    renderedTurns.set(row, JSON.stringify(turn));
+    renderedTurns.set(row, {key:JSON.stringify(turn), turn});
     return row;
   }
 
@@ -563,12 +569,22 @@
     for (const row of log.children) window.KagentLiteratureSummary.refresh(row, session, project, controls);
   }
 
+  function syncResearchSidebar() {
+    const active = document.body.dataset.view === "workspace";
+    researchSidebar?.update({
+      active,
+      projectPath:active ? history.state?.project?.path ?? null : null,
+      sessionId:active ? activeSession : null,
+      turns:active ? Array.from(log.children, row => renderedTurns.get(row)?.turn).filter(Boolean) : [],
+    });
+  }
+
   // A history refresh immediately follows a successful reply. Reuse the same
   // turn when its saved data matches, including its disclosure and focus state.
   function renderHistory(turns) {
     const existing = new Map();
     for (const row of log.children) {
-      const key = renderedTurns.get(row);
+      const key = renderedTurns.get(row)?.key;
       if (!key) continue;
       if (!existing.has(key)) existing.set(key, []);
       existing.get(key).push(row);
@@ -592,6 +608,7 @@
       turnsByRequest = new Map(turns.map(turn => [turn.request_id, turn.user]));
       historyFailed = false;
       renderHistory(turns);
+      syncResearchSidebar();
       empty.hidden = turns.length > 0;
       renderReceipts();
       reload.hidden = true;
@@ -630,6 +647,7 @@
       if (!multipleSessions) receipts = receipts.filter(job => activePlans.has(job.request_id || job.operation));
       turnsByRequest.clear();
       log.replaceChildren(empty);
+      syncResearchSidebar();
       bindContinuation();
       empty.hidden = false;
       confirm.hidden = clear.hidden = reload.hidden = true;
@@ -649,6 +667,7 @@
     if (activeSession !== event.detail.active) window.KagentLiteratureSummary.close();
     activeSession = event.detail.active;
     refreshLiteratureSummaries();
+    syncResearchSidebar();
     const changed = multipleSessions !== event.detail.multiple;
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
@@ -698,6 +717,7 @@
         window.KagentLiteratureSummary.close();
         turnsByRequest.clear();
         log.replaceChildren(empty);
+        syncResearchSidebar();
         bindContinuation();
         empty.hidden = false;
         renderReceipts();
@@ -1022,7 +1042,7 @@
       }
       if (!fromHistory) draftRequest = request;
       if (sourceAction) sourceAction.request = request;
-      const subscription = runView.begin(request.requestId, projectPath);
+      const subscription = runView.begin(request.requestId, projectPath, sessionId, draft);
       if (subscription) await subscription;
       const turn = await invoke("chat_send", {...request, ...sourceAction?.binding, modelSelection, projectPath, sessionId});
       if (sourceAction) sourceAction.request = undefined;
@@ -1030,6 +1050,7 @@
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
       const row = renderTurn(turn, true);
       pending.replaceWith(row);
+      syncResearchSidebar();
       const sourceNotice = row.querySelector(".preferred-source-notice");
       if (sourceNotice && turn.action !== "job_report" && turn.agent_run?.stop_reason !== "user_stopped" && sessionId === activeSession &&
           document.body.dataset.view === "workspace" && projectPath === (history.state?.project?.path ?? null)) {
@@ -1071,6 +1092,7 @@
     document.addEventListener(event, () => {
       window.KagentLiteratureSummary.close();
       refreshLiteratureSummaries();
+      syncResearchSidebar();
     });
   }
   loadHistory();

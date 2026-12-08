@@ -70,10 +70,13 @@ pub(super) fn save(
     let json = serde_json::to_string(&c).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO metric_artifacts(operation,request_id,host,helper,workdir,fingerprint,output,capture)
-         SELECT operation,request_id,host,helper,workdir,fingerprint,output,?1
-         FROM bound_research_jobs
-         WHERE operation=?2 AND request_id=?3 AND host=?4 AND helper=?5
-           AND workdir=?6 AND fingerprint=?7 AND state='succeeded' AND exit_code=0",
+         SELECT j.operation,j.request_id,j.host,j.helper,j.workdir,j.fingerprint,j.output,?1
+         FROM agent_jobs j
+         WHERE j.operation=?2 AND j.request_id=?3 AND j.host=?4 AND j.helper=?5
+           AND j.workdir=?6 AND j.fingerprint=?7 AND j.state='succeeded' AND j.exit_code=0
+           AND j.kind='\"metrics_summary\"'
+           AND (EXISTS(SELECT 1 FROM bound_research_jobs b WHERE b.operation=j.operation)
+             OR EXISTS(SELECT 1 FROM workspace_research_tasks t WHERE t.task_id=j.task_id AND t.kind='job'))",
         params![
             json,
             job.operation,

@@ -222,7 +222,14 @@ impl AgentServices for DesktopAgent<'_> {
         plan: Result<WorkflowPlan, String>,
     ) -> Result<ChatTurn, String> {
         self.routes
-            .submit(plan, id, question, self.store, self.fleet)
+            .submit(
+                plan,
+                id,
+                question,
+                self.store,
+                self.fleet,
+                self.console.project,
+            )
             .await
     }
     async fn propose(

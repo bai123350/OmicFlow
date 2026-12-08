@@ -1,0 +1,97 @@
+#research-pane {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 12px 12px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.research-section + .research-section { border-top: 1px solid var(--line); }
+.research-section-title, .research-citation > summary {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  align-items: baseline;
+}
+.research-section-title {
+  padding: 10px 4px 9px;
+  font-weight: 650;
+}
+.research-section-title::-webkit-details-marker, .research-citation > summary::-webkit-details-marker { display: none; }
+.research-section-title::before, .research-citation > summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-bottom: 2px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+  flex: none;
+  color: var(--dim);
+}
+.research-section[open] > summary::before, .research-citation[open] > summary::before { transform: rotate(45deg); }
+.research-section-title:focus-visible, .research-citation > summary:focus-visible { outline-offset: -2px; }
+.research-section-content { display: grid; gap: 7px; padding-bottom: 9px; }
+.research-muted, .research-meta { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.research-muted { padding-inline: 4px; }
+.research-error, .research-pending { color: var(--amber); }
+.research-task-select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+.research-task-state { padding-inline: 4px; }
+.research-task-state[data-state="succeeded"], .research-step[data-state="succeeded"] .research-state { color: var(--cyan); }
+.research-task-state:is([data-state="failed"], [data-state="blocked"], [data-state="unknown"]),
+.research-step:is([data-state="failed"], [data-state="blocked"], [data-state="unknown"]) .research-state { color: var(--amber); }
+.research-task-state[data-state="running"], .research-step[data-state="running"] .research-state { color: var(--accent); }
+.research-steps { display: grid; gap: 5px; padding: 0; margin: 0; list-style: none; }
+.research-step, .research-artifact, .research-citation {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.research-step-head, .research-preview-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.research-state { color: var(--dim); font-size: 12px; }
+.research-title { min-width: 0; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.research-reason, .research-error { max-height: 8em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.research-reason { color: var(--dim); font-size: 12px; }
+.research-citation[data-selected] { border-color: var(--accent); }
+.research-citation-body { display: grid; gap: 3px; padding-block: 5px 0; }
+.research-citation .answer-source-link { overflow-wrap: anywhere; font-size: 12px; }
+.research-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.research-step .research-actions, .research-artifact .research-actions { margin-top: 5px; }
+.research-action {
+  padding: 2px 6px;
+  border-color: var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.45;
+}
+#research-pane .research-action:hover:enabled { background: var(--raised); }
+.research-preview {
+  position: sticky;
+  bottom: 0;
+  max-height: min(35dvh, 320px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 2px 12px #0003;
+}
+.research-preview-head { padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.research-preview-head button { flex: none; }
+.research-preview-body { min-height: 28px; padding: 6px 8px; overflow: auto; overflow-wrap: anywhere; }
+.research-preview-body pre { font: 12px/1.45 var(--mono); white-space: pre-wrap; }
+.research-preview-body img { display: block; max-width: 100%; height: auto; margin-inline: auto; }

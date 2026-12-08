@@ -1,6 +1,7 @@
 "use strict";
 
 (() => {
+  const bibliographyByTurn = new WeakMap();
   function element(tag, className, text = "") {
     const node = document.createElement(tag);
     node.className = className;
@@ -125,7 +126,7 @@
     if (bib.footer.length) section.append(element("p", "answer-source-info", bib.footer.join("\n")));
     const back = element("button", "citation-return", "返回引用处");
     back.type = "button";
-    function citation(number, label, returnLabel = "返回引用处") {
+    function citation(number, label, returnLabel = "返回引用处", openInSidebar) {
       const item = targets.get(number);
       if (!item) return null;
       const button = element("button", "citation-jump", label || "[" + number + "]");
@@ -133,6 +134,7 @@
       button.title = "查看来源 " + number + " · " + item.querySelector(".citation-title").textContent;
       button.setAttribute("aria-label", label ? label + " · " + button.title : button.title);
       button.onclick = () => {
+        if (openInSidebar?.(number, button)) return;
         back.textContent = returnLabel;
         item.append(back);
         back.onclick = () => {
@@ -163,6 +165,16 @@
     return {section, citation};
   }
 
+  function openCitation(turn, number, button) {
+    return window.KagentResearchSidebar?.showCitation(turn, number, {
+      returnFocus() {
+        const tools = window.KagentWorkspaceTools;
+        if (tools.compact) tools.close({restoreFocus:false});
+        if (button.isConnected) button.focus();
+      },
+    });
+  }
+
   function render(turn, sourceControl, readAbstract) {
     const body = element("div", "chat-body answer-content");
     const lines = turn.answer.replace(/\r\n?/gu, "\n").split("\n");
@@ -174,6 +186,8 @@
     notice.setAttribute("role", "alert");
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
+    const cited = new Set();
+    if (bib) bibliographyByTurn.set(turn, {bib, cited, sourceControl});
     let activity = turn.action === "research" ? turn.research_tool : null;
     if (turn.action === "literature_search") {
       activity = {source_providers:turn.research_tool?.source_providers};
@@ -192,7 +206,12 @@
       prose.classList.add("answer-verbatim");
       prose.textContent = text;
     } else {
-      prose.append(window.KagentAnswerMarkup.render(text, link, sources?.citation));
+      const citation = sources && (number => {
+        const control = sources.citation(number, undefined, undefined, (id, button) => openCitation(turn, id, button));
+        if (control) cited.add(number);
+        return control;
+      });
+      prose.append(window.KagentAnswerMarkup.render(text, link, citation));
     }
     if (prose.hasChildNodes()) body.append(prose);
     if (sources) body.append(sources.section);
@@ -200,5 +219,10 @@
     return body;
   }
 
-  window.KagentAnswerView = {render};
+  window.KagentAnswerView = {
+    render,
+    sources:turn => bibliographyByTurn.get(turn)?.bib ?? null,
+    citedSources:turn => bibliographyByTurn.get(turn)?.cited ?? new Set(),
+    sourceControl:(turn, line, notice) => bibliographyByTurn.get(turn)?.sourceControl(line, notice) ?? null,
+  };
 })();

@@ -1350,6 +1350,27 @@ async function checkReopenedPubmedRetry() {
     "returning to the original session restores the hit, old receipt and ordinary draft");
 }
 
+function checkCitationRoundTrip(jump, reference) {
+  const tools = document.getElementById("workspace-tools");
+  const wasClosed = tools.hidden;
+  jump.click();
+  const focused = document.activeElement;
+  let back;
+  if (focused === reference) {
+    back = reference.querySelector(".citation-return");
+  } else {
+    const exact = focused?.closest("#research-pane .research-citation");
+    const title = reference.querySelector(".citation-title").textContent;
+    if (exact?.dataset.citationNumber !== String(reference.value) || !exact.open || !exact.textContent.includes(title)) {
+      throw Error("the citation focuses the exact source, in the bibliography or in Research");
+    }
+    back = [...exact.querySelectorAll("button")].find(button => button.textContent === "返回引用处");
+  }
+  back?.click();
+  if (!back || document.activeElement !== jump) throw Error("return to the exact citation that was activated");
+  if (wasClosed && !tools.hidden) document.getElementById("tools-close").click();
+}
+
 async function checkResearchAnswerLayout() {
   const check = (ok, why) => { if (!ok) throw Error(why); };
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -1399,12 +1420,7 @@ async function checkResearchAnswerLayout() {
     const jumps = prose.querySelectorAll(".citation-jump");
     check(jumps.length === 2 && jumps[1].closest("li") && jumps[0].title.includes("Liver cancer.") &&
       prose.querySelector("code")?.textContent === "[1]", "only matching prose and list citations navigate");
-    for (const jump of jumps) {
-      jump.click();
-      check(document.activeElement === reference, "a citation focuses its own source in this answer");
-      reference.querySelector(".citation-return").click();
-      check(document.activeElement === jump, "return to the exact citation that was activated");
-    }
+    for (const jump of jumps) checkCitationRoundTrip(jump, reference);
     const originalTheme = document.documentElement.dataset.theme;
     try {
       for (const theme of ["light", "dark"]) {
@@ -1536,14 +1552,12 @@ async function checkSourceProviders() {
     const jump = row.querySelector(".answer-prose .citation-jump");
     jump.focus();
     check(document.activeElement === jump && !jump.getAttribute("aria-label").includes("检索来源"), "the citation retains the paper title");
-    jump.click();
-    check(document.activeElement === shared && shared.querySelector(".doi-source") && !shared.querySelector(".retrieval-providers button"),
-      "the source remains keyboard-readable and keeps its DOI opener without extra tab stops");
+    checkCitationRoundTrip(jump, shared);
+    check(shared.querySelector(".doi-source") && !shared.querySelector(".retrieval-providers button"),
+      "the inline bibliography keeps its DOI opener without extra tab stops");
     const badge = shared.querySelector(".retrieval-providers").getBoundingClientRect();
     const bounds = shared.getBoundingClientRect();
     check(badge.width > 0 && badge.left >= bounds.left - 1 && badge.right <= bounds.right + 1, "provider labels fit the narrow bibliography");
-    shared.querySelector(".citation-return").click();
-    check(document.activeElement === jump, "return to the original citation");
   }
   try {
     await projectDocument();
@@ -1592,11 +1606,8 @@ async function checkSynthesisMaterials() {
     check(labels.join("|") === ["仅收录", "仅收录", "仅收录", "送入综述 · 摘要节选", "仅收录", "仅收录", "送入综述 · 题录"].join("|"),
       "show exactly the supplied materials, including a truncated abstract and an uncited bibliographic record");
     check(list.querySelectorAll(".answer-source-info").length === 7, "source text that looks like a status stays literal");
-    row.querySelector(".answer-prose .citation-jump").click();
     const fourth = list.querySelectorAll("li")[3];
-    check(document.activeElement === fourth, "a reference still focuses the matching marked record");
-    fourth.querySelector(".citation-return").click();
-    check(document.activeElement === row.querySelector(".citation-jump"), "the matching citation receives focus on return");
+    checkCitationRoundTrip(row.querySelector(".answer-prose .citation-jump"), fourth);
   }
   try {
     await projectDocument();
@@ -1650,11 +1661,9 @@ async function checkCrossrefSynthesisMaterials() {
       [...items].map(n => n.querySelector(".synthesis-material")?.textContent).join("|") === "仅收录|送入综述 · 题录（已截短）|送入综述 · 题录",
       "a Crossref review shows the bounded final input and distinguishes a shortened citation from a complete one");
     const jump = row.querySelector(".answer-prose .citation-jump");
-    jump.click();
-    check(document.activeElement === items[1] && items[1].querySelector(".doi-source")?.textContent.includes("paper-2"),
-      "the citation focuses the correct Crossref entry and retains its own verified DOI link");
-    items[1].querySelector(".citation-return").click();
-    check(document.activeElement === jump, "return to the original inline citation");
+    checkCitationRoundTrip(jump, items[1]);
+    check(items[1].querySelector(".doi-source")?.textContent.includes("paper-2"),
+      "the inline bibliography retains the correct Crossref entry's verified DOI link");
   }
   try {
     await projectDocument();
@@ -3591,7 +3600,7 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${openTerminalTools}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${checkResearchAnswerLayout}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${openTerminalTools}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${checkCitationRoundTrip}; ${checkResearchAnswerLayout}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);
@@ -3650,6 +3659,8 @@ test("wide tools share a host across tabs and insert file references into the dr
   runConsoleRegression("1200,820", require("./files-pane.cjs")));
 test("compact tools fill the content area and restore the chat on Escape", () =>
   runConsoleRegression("560,440", require("./files-pane.cjs")));
+test("workspace Research follows citations, failed terminals and report files in the active scope", () =>
+  runConsoleRegression("1200,820", require("./workspace-research.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>

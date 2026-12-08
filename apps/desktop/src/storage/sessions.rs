@@ -46,6 +46,10 @@ fn db_error(error: rusqlite::Error) -> String {
 
 pub(crate) fn transcript(conn: &Connection, id: i64) -> Result<Conversation, String> {
     initialize(conn).map_err(db_error)?;
+    read_transcript(conn, id)
+}
+
+pub(super) fn read_transcript(conn: &Connection, id: i64) -> Result<Conversation, String> {
     let body: String = conn
         .query_row(
             "SELECT COALESCE(s.snapshot,c.body) FROM desktop_chat_sessions s

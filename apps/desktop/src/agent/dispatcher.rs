@@ -43,6 +43,7 @@ impl Dispatcher {
         question: &str,
         store: &ChatStore,
         fleet: &FleetMonitor,
+        project: Option<&str>,
     ) -> Result<ChatTurn, String> {
         let _guard = self.scheduling.lock().await;
         if let Some(old) = store
@@ -58,7 +59,14 @@ impl Dispatcher {
             Err(reason) => {
                 let turn = conversation.record_assignment(id, question, reason, &[], &sources);
                 return store
-                    .reserve(revision, conversation, turn, String::new(), vec![], vec![])
+                    .reserve_scoped(
+                        revision,
+                        conversation,
+                        turn,
+                        String::new(),
+                        (vec![], vec![]),
+                        None,
+                    )
                     .await;
             }
         };
@@ -121,13 +129,13 @@ impl Dispatcher {
         let names = bindings.iter().map(|b| b.host.clone()).collect::<Vec<_>>();
         let turn = conversation.record_assignment(id, question, answer, &names, &sources);
         store
-            .reserve(
+            .reserve_scoped(
                 revision,
                 conversation,
                 turn,
                 request.workdir,
-                steps,
-                bindings,
+                (steps, bindings),
+                Some(project.unwrap_or_default().to_owned()),
             )
             .await
     }

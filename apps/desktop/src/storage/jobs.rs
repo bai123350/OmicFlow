@@ -258,14 +258,35 @@ impl ChatStore {
 
     /// Queue all host bindings and their conversation reply in one transaction.
     /// The worker can only see them after the conversation revision is accepted.
+    #[cfg(test)]
     pub async fn reserve(
+        &self,
+        revision: i64,
+        conversation: Conversation,
+        turn: ChatTurn,
+        workdir: String,
+        steps: Vec<JobKind>,
+        bindings: Vec<Binding>,
+    ) -> Result<ChatTurn, String> {
+        self.reserve_scoped(
+            revision,
+            conversation,
+            turn,
+            workdir,
+            (steps, bindings),
+            None,
+        )
+        .await
+    }
+
+    pub async fn reserve_scoped(
         &self,
         revision: i64,
         mut conversation: Conversation,
         turn: ChatTurn,
         workdir: String,
-        steps: Vec<JobKind>,
-        bindings: Vec<Binding>,
+        (steps, bindings): (Vec<JobKind>, Vec<Binding>),
+        project: Option<String>,
     ) -> Result<ChatTurn, String> {
         self.run(move |mut conn| {
             let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
@@ -275,6 +296,9 @@ impl ChatStore {
             }
             insert_turn(&tx, revision, &mut conversation, &turn, id)?;
             if !bindings.is_empty() {
+                if let Some(project) = project.as_deref() {
+                    super::workspace_research::bind_task(&tx, id, project, "job")?;
+                }
                 let hosts = bindings.iter().map(|b| &b.host).collect::<Vec<_>>();
                 tx.execute("INSERT INTO workflow_contracts(id,hosts,step_count) VALUES (?1,?2,?3)",
                     params![id,serde_json::to_string(&hosts).map_err(|e| e.to_string())?,steps.len()]).map_err(db_error)?;

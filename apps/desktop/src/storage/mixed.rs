@@ -131,6 +131,7 @@ impl ChatStore {
                 "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",
                 params![id, topic, project, goal],
             ).map_err(db_error)?;
+            super::workspace_research::bind_task(&tx, id, &project, "plan")?;
             tx.execute(
                 "INSERT INTO mixed_steps(plan_id,ordinal,kind,workdir) VALUES (?1,1,'literature',?2)",
                 params![id, project],

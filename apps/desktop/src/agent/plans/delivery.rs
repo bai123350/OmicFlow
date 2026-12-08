@@ -162,11 +162,18 @@ pub(super) async fn export(
     id: &str,
     project: String,
 ) -> Result<ReportFile, String> {
+    let _session = store.session_gate.read().await;
     let plan = read(store, id).await?.ok_or("未找到该跨节点研究计划。")?;
     if plan.project != project {
         return Err("请在该研究计划所属的项目中导出报告。".into());
     }
-    projects.deliver(project, markdown(&plan)?).await
+    let body = markdown(&plan)?;
+    let size = body.len() as u64;
+    let file = projects.deliver(project.clone(), body).await?;
+    store
+        .record_workspace_report(id.into(), project, file.sha256.clone(), size)
+        .await?;
+    Ok(file)
 }
 
 pub(in crate::agent) async fn export_chat(

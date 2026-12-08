@@ -142,6 +142,18 @@
     if (following) log.scrollTop = log.scrollHeight;
   }
 
+  function publishResearchRun() {
+    const detail = active?.id ? {
+      id:active.id,
+      title:active.title,
+      sessionId:active.sessionId,
+      projectPath:active.projectPath,
+      message:active.view.message.textContent,
+      steps:(active.trace?.steps ?? active.progressSteps).slice(-12).map(({id, label, state, result}) => ({id, label, state, result})),
+    } : null;
+    document.dispatchEvent(new CustomEvent("kagent:research-live", {detail}));
+  }
+
   function traceEvent({payload}) {
     if (!active?.id || payload?.request_id !== active.id || !Array.isArray(payload.steps)) return;
     if (active.trace && payload.elapsed_ms < active.trace.elapsed_ms) return;
@@ -152,6 +164,7 @@
     }
     update(active.view, payload.steps, true);
     note(active.view, payload.omitted_steps ? "较早的步骤已省略" : "");
+    publishResearchRun();
     document.dispatchEvent(new Event("kagent:console-updated"));
   }
 
@@ -173,6 +186,7 @@
       }
       note(view, previous ? "正在整理结果" : "正在分析请求");
     }
+    publishResearchRun();
   }
 
   function subscribe(name, callback) {
@@ -219,15 +233,19 @@
       active = {view, started, id:null, trace:null, progressSteps:[]};
       active.timer = setInterval(() => showTime(view, performance.now() - active.started), 1000);
     },
-    begin(id, projectPath) {
+    begin(id, projectPath, sessionId, title) {
       active.id = id;
       active.projectPath = projectPath;
+      active.sessionId = sessionId;
+      active.title = title;
+      publishResearchRun();
       return listen();
     },
     end() {
       if (active) clearInterval(active.timer);
       active = null;
       syncControl();
+      publishResearchRun();
     },
     fail(reason) {
       if (!active) return;

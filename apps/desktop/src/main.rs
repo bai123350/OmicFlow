@@ -472,6 +472,7 @@ fn main() {
             projects::project_list,
             workspace_files::workspace_list_files,
             workspace_files::workspace_preview_file,
+            storage::workspace_research::workspace_research_overview,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,
             projects::extensions::packages::preview_skill_package,

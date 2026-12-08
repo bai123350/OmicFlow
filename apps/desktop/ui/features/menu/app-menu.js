@@ -90,7 +90,7 @@
   function syncToolsMenu() {
     const {open, tab} = tools.state();
     byAction.get("toggle-tools").setAttribute("aria-checked", String(open));
-    for (const name of ["files", "terminals"]) {
+    for (const name of ["files", "terminals", "research"]) {
       byAction.get(`toggle-${name}`).setAttribute("aria-checked", String(open && name === tab));
     }
   }
@@ -103,7 +103,7 @@
     back.disabled = !navigation.canGoBack();
     forward.disabled = !navigation.canGoForward();
     byAction.get("open-folder").disabled = choosingFolder;
-    for (const name of ["project-home", "toggle-sidebar", "toggle-tools", "toggle-files", "toggle-terminals", "task-history"]) byAction.get(name).disabled = !inWorkspace;
+    for (const name of ["project-home", "toggle-sidebar", "toggle-tools", "toggle-files", "toggle-terminals", "toggle-research", "task-history"]) byAction.get(name).disabled = !inWorkspace;
     byAction.get("toggle-sidebar").setAttribute("aria-checked", String(inWorkspace && !collapsed));
     syncToolsMenu();
     const editor = editorFor(editContext);
@@ -236,6 +236,7 @@
     "toggle-tools": () => tools.toggle(),
     "toggle-files": () => tools.toggle("files"),
     "toggle-terminals": () => tools.toggle("terminals"),
+    "toggle-research": () => tools.toggle("research"),
     "task-history": () => get("open-task-history").click(),
     guide: () => help.showModal(),
     updates: () => window.KagentSettings.open("updates"),

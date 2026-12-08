@@ -6,12 +6,14 @@
   const toggle = get("app-tools-toggle");
   const hostSelect = get("tools-host");
   const health = get("tools-host-health");
+  const location = get("tools-location");
   const sidebar = get("workspace-sidebar");
   const chat = get("chat-dock");
   const log = get("chat-log");
   const resizeHandle = get("tools-resize");
-  const tabs = {files:get("tools-tab-files"), terminals:get("tools-tab-terminals")};
-  const panels = {files:get("files-pane"), terminals:get("fleet-workspace")};
+  const tabs = {files:get("tools-tab-files"), terminals:get("tools-tab-terminals"), research:get("tools-tab-research")};
+  const panels = {files:get("files-pane"), terminals:get("fleet-workspace"), research:get("research-pane")};
+  const tabOrder = Object.keys(tabs);
   const fleet = window.KagentFleet;
   const locale = window.KagentLocale;
   const compact = matchMedia("(max-width: 999px)");
@@ -54,6 +56,7 @@
       button.tabIndex = name === tab ? 0 : -1;
       panels[name].hidden = pane.hidden || name !== tab;
     }
+    location.hidden = tab === "research";
     hostSelect.value = host;
     layout(following);
     updateHealth();
@@ -151,10 +154,11 @@
   for (const [name, button] of Object.entries(tabs)) button.addEventListener("click", () => open(name));
   pane.querySelector('[role="tablist"]').addEventListener("keydown", event => {
     if (!Object.values(tabs).includes(event.target)) return;
+    const index = tabOrder.indexOf(tab);
     const next = {
-      ArrowLeft:tab === "files" ? "terminals" : "files",
-      ArrowRight:tab === "files" ? "terminals" : "files",
-      Home:"files", End:"terminals",
+      ArrowLeft:tabOrder[(index + tabOrder.length - 1) % tabOrder.length],
+      ArrowRight:tabOrder[(index + 1) % tabOrder.length],
+      Home:tabOrder[0], End:tabOrder.at(-1),
     }[event.key];
     if (typeof next !== "string") return;
     event.preventDefault();
