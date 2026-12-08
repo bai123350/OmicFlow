@@ -1381,6 +1381,12 @@ async function checkResearchAnswerLayout() {
   }
   const first = locate();
   const ref = verify(first);
+  const rail = first.getBoundingClientRect();
+  const composer = input.form.getBoundingClientRect();
+  const log = first.parentElement;
+  check(Math.abs(rail.left - composer.left) <= 1 && Math.abs(rail.right - composer.right) <= 1 &&
+    log.scrollWidth <= log.clientWidth + 1,
+    "a long answer shares the composer's centered column without making the transcript scroll sideways");
   for (const btn of ref.querySelectorAll(".doi-source")) btn.click();
   await tick();
   check(window.openedDois.at(-1) === doi && window.openedPmids.at(-1) === pmid, "the verified bibliography passes each exact identifier to its native opener");
