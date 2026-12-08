@@ -41,17 +41,20 @@ pub(crate) fn validate_helper(helper: &str) -> Result<(), String> {
     Ok(())
 }
 
+// OpenSSH passes a single command through the remote login shell.
+pub(crate) fn quote_shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn helper_command(helper: &str, action: &'static str, args: &[&str]) -> Result<String, String> {
     validate_helper(helper)?;
-    // OpenSSH passes a single command through the remote login shell.
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let mut command = format!("python3 -B -- {} {action}", quote(helper));
+    let mut command = format!("python3 -B -- {} {action}", quote_shell_arg(helper));
     for value in args {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
             return Err("远端作业参数无效".into());
         }
         command.push(' ');
-        command.push_str(&quote(value));
+        command.push_str(&quote_shell_arg(value));
     }
     Ok(command)
 }
@@ -94,7 +97,7 @@ async fn collect(stream: impl AsyncRead + Unpin, limit: usize) -> io::Result<Vec
     Ok(bytes)
 }
 
-async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut cmd = crate::model_credentials::command_without_model_keys("ssh");
     cmd.args(ssh_args(host, command)?)
         .stdin(Stdio::null())

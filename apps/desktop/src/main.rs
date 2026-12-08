@@ -20,6 +20,7 @@ mod storage_settings;
 mod token_usage;
 mod updates;
 mod user_habits;
+mod workspace_files;
 
 use agent::{
     dispatcher::{self, Dispatcher},
@@ -469,6 +470,8 @@ fn main() {
             projects::defaults::save_project_directory_default,
             projects::project_open,
             projects::project_list,
+            workspace_files::workspace_list_files,
+            workspace_files::workspace_preview_file,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,
             projects::extensions::packages::preview_skill_package,

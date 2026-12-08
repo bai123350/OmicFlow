@@ -158,11 +158,16 @@ async function readResources(panel) {
   const active = () => panels.get(panel.host) === panel;
   try {
     if (panel.watchId == null) {
-      const id = panel.local
-        ? await window.__TAURI__.core.invoke("watch_local_resources")
-        : await window.__TAURI__.core.invoke("watch_resources", {host: panel.host, helper: panel.helper});
-      if (!active()) { release(id); return; }
-      panel.watchId = id;
+      panel.pendingWatch = panel.local
+        ? window.__TAURI__.core.invoke("watch_local_resources")
+        : window.__TAURI__.core.invoke("watch_resources", {host: panel.host, helper: panel.helper});
+      try {
+        const id = await panel.pendingWatch;
+        if (!active()) { release(id); return; }
+        panel.watchId = id;
+      } finally {
+        panel.pendingWatch = null;
+      }
     }
     const sample = await window.__TAURI__.core.invoke("resource_snapshot", {id: panel.watchId});
     if (!active()) return;
@@ -274,7 +279,7 @@ function monitorNode(host, root, terminal) {
   const samples = restoreSamples(host);
   const panel = {
     host, local: host === localHost, root, ...terminal,
-    watchId: null, resourceTimer: null,
+    watchId: null, pendingWatch: null, resourceTimer: null,
     samples, awaitingSample: samples.last !== null, gap: find(".resource-gap"),
     cpu: find(".cpu"), cpuMeter: find(".cpu-meter"), mem: find(".mem"),
     memTotal: find(".mem-total"), load: find(".load"), lastSuccess: find(".resource-stamp time"),
@@ -342,6 +347,16 @@ function connectHost(host, helper) {
 
 window.KagentFleet = {
   connectHost, removeHost,
+  async prepareFileHost(host) {
+    const panel = panels.get(host);
+    if (!panel || panel.local) return false;
+    if (panel.watchId == null && !panel.pendingWatch) {
+      clearTimeout(panel.resourceTimer);
+      void readResources(panel);
+    }
+    if (panel.pendingWatch) await panel.pendingWatch;
+    return panels.get(host) === panel && panel.watchId != null;
+  },
   nodes() {
     return Array.from(panels.values(), panel => ({
       host:panel.host, local:panel.local, helper:panel.helper, health:panel.root.dataset.health,

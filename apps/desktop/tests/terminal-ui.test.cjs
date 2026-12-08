@@ -3624,6 +3624,10 @@ test("sidebar searches all conversations, creates a session and groups the tools
   runConsoleRegression("1200,820", require("./sidebar-layout.cjs")));
 test("compact sidebar can search and create conversations from the session dialog", () =>
   runConsoleRegression("560,440", require("./sidebar-layout.cjs")));
+test("wide file pane browses local and SSH folders and inserts a file reference into the draft", () =>
+  runConsoleRegression("1200,820", require("./files-pane.cjs")));
+test("compact file drawer keeps the chat width and returns focus on Escape", () =>
+  runConsoleRegression("560,440", require("./files-pane.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>
