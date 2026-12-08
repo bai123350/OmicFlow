@@ -125,6 +125,8 @@ pub struct Conversation {
     paper_source: Option<PaperSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     literature_cursor: Option<LiteratureCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    literature_excerpts: Option<LiteratureCursor>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -298,6 +300,13 @@ impl Conversation {
                 .chain(self.latest_task.iter())
                 .any(|turn| turn.request_id.as_ref() == Some(id))
         });
+        if self
+            .literature_excerpts
+            .as_ref()
+            .is_some_and(|saved| !self.review_bindings.contains_key(&saved.request_id))
+        {
+            self.literature_excerpts = None;
+        }
         turn
     }
     pub fn history(&self) -> &[ChatTurn] {
@@ -447,6 +456,31 @@ impl Conversation {
             && (self.last_literature_request() == Some(cursor.request_id.as_str())
                 || self.current_pubmed_bibliography_id() == Some(cursor.request_id.as_str())))
         .then_some(&cursor.payload)
+    }
+
+    pub fn literature_cursor_for_receipt(&self, project: Option<&str>, id: &str) -> Option<&Value> {
+        self.literature_cursor(project).filter(|_| {
+            self.literature_cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.request_id == id)
+        })
+    }
+
+    /// A bounded set of host excerpts may outlive paging, including after an
+    /// exhausted search. Keep only the latest, bound to its original receipt.
+    pub fn remember_literature_excerpts(&mut self, project: Option<&str>, id: &str, rows: Value) {
+        if self.last_literature_request() == Some(id) && self.review_binding(id).is_some() {
+            self.literature_excerpts = Some(LiteratureCursor {
+                project: project.map(str::to_owned),
+                request_id: id.to_owned(),
+                payload: rows,
+            });
+        }
+    }
+
+    pub fn literature_excerpts(&self, project: Option<&str>, id: &str) -> Option<&Value> {
+        let saved = self.literature_excerpts.as_ref()?;
+        (saved.project.as_deref() == project && saved.request_id == id).then_some(&saved.payload)
     }
 
     pub(crate) fn paper_comment(

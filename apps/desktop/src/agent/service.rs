@@ -107,6 +107,9 @@ impl AgentServices for DesktopAgent<'_> {
         if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
             return Ok(Some(turn));
         }
+        if let Some(turn) = Box::pin(automatic::try_summarize(self, question, request_id)).await? {
+            return Ok(Some(turn));
+        }
         let explicit = research::paper_command(question);
         let is_explicit = explicit.is_some();
         if let Some(command) = explicit.or_else(|| research::natural_paper_command(question)) {

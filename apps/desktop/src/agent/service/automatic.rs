@@ -25,8 +25,11 @@ use serde_json::{json, Value};
 mod citations;
 mod comparison;
 mod continuation;
+mod followup;
+mod followup_intent;
 use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
+pub(super) use followup::try_summarize;
 mod retrieval;
 mod retrieval_progress;
 mod synthesis_evidence;
@@ -739,6 +742,7 @@ async fn synthesize(
 enum Delivery {
     Model(String),
     Bibliography,
+    SavedBibliography,
 }
 
 fn outcome(
@@ -770,6 +774,13 @@ fn outcome(
     match answer {
         Ok(Delivery::Bibliography) => {
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
+        }
+        Ok(Delivery::SavedBibliography) => {
+            text.push_str(&format!(
+                "已按原编号整理 {} 条已保存的文献来源。",
+                evidence.len()
+            ));
+            excerpt_slots = 3;
         }
         Ok(Delivery::Model(answer)) if evidence.is_empty() => text.push_str(&answer),
         Ok(Delivery::Model(answer)) => match validate_synthesis(&answer, &visible, checks) {
@@ -1382,12 +1393,16 @@ pub(super) async fn execute(
             .search
             .pubmed_bibliography(agent.console.project, &state.collected.evidence);
     }
+    let excerpts = followup::excerpts(&state.collected.evidence);
     let turn = chat.record_paper_reading(
         id,
         binding,
         question,
         outcome(run, answer, state.collected, skill_label, visible, checks),
     );
+    if excerpts.as_array().is_some_and(|rows| !rows.is_empty()) {
+        chat.remember_literature_excerpts(agent.console.project, id, excerpts);
+    }
     if let Some(checkpoint) = checkpoint {
         chat.remember_literature_cursor(agent.console.project, id, checkpoint);
     }

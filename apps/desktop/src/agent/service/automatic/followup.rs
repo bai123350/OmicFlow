@@ -1,0 +1,365 @@
+use super::*;
+use crate::projects::literature_summary::{belongs_to_project, sources_for_turn, SummarySource};
+use kagent_core::chat::{Action, Conversation};
+
+fn excerpt_address(row: &Evidence) -> Option<&str> {
+    row.urls.first().map(String::as_str).or_else(|| {
+        row.providers
+            .iter()
+            .any(|provider| provider == "wisp-study")
+            .then_some(row.locator.as_str())
+    })
+}
+
+// The ordinary synthesis window already bounds the amount of source text sent
+// to a model. Keep at most one such window of excerpts after pagination ends.
+pub(super) fn excerpts(rows: &[Evidence]) -> Value {
+    let mut bytes = models::MAX_REQUEST_BYTES;
+    let mut saved = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !matches!(row.level.as_str(), "摘要" | "全文节选") {
+            continue;
+        }
+        let Some((raw, address)) = row.text.as_deref().zip(excerpt_address(row)) else {
+            continue;
+        };
+        let text = source_excerpt(raw, &row.level, MAX_SOURCE_TEXT);
+        let item = json!({"id":index+1,"address":address,"level":row.level,"text":text,
+            "truncated":text.len()<raw.len() || text.contains(pubmed::ABSTRACT_GAP)});
+        let Some(left) = bytes.checked_sub(item.to_string().len() + 1) else {
+            break;
+        };
+        saved.push(item);
+        bytes = left;
+    }
+    Value::Array(saved)
+}
+
+fn original<'a>(
+    chat: &'a Conversation,
+    project: Option<&str>,
+) -> Option<(&'a str, Retrieved, Vec<usize>)> {
+    for turn in chat.history().iter().rev().chain(chat.latest_task()) {
+        let Some(id) = turn.request_id.as_deref() else {
+            continue;
+        };
+        let binding: Option<Value> = chat
+            .review_binding(id)
+            .and_then(|s| serde_json::from_str(s).ok());
+        if binding
+            .as_ref()
+            .is_some_and(|v| v[0] == "literature-summary")
+        {
+            continue;
+        }
+        let Some(sources) = sources_for_turn(chat, turn, project) else {
+            // An explicitly empty or damaged latest search must not resolve
+            // "these papers" against an earlier, unrelated topic.
+            let literature_search = turn.action == Action::LiteratureSearch
+                || turn.answer.starts_with("PubMed 文献检索")
+                || turn.research_tool.as_ref().is_some_and(|tool| {
+                    tool.pubmed_bibliography.is_some()
+                        || matches!(
+                            tool.label.as_str(),
+                            "PubMed MCP · 查题录"
+                                | "Crossref"
+                                | "OpenAlex"
+                                | "arXiv"
+                                | "Open Library"
+                                | "DOAJ"
+                                | "NASA NTRS"
+                                | "WispStudy MCP · 查文献库"
+                        )
+                });
+            if literature_search && belongs_to_project(chat, turn, project) {
+                return None;
+            }
+            continue;
+        };
+        let mut activity = turn.research_tool.clone()?;
+        activity.can_continue = false;
+        activity.continuation_project = None;
+        activity.synthesis_sources = None;
+        let mut evidence = Vec::with_capacity(sources.len());
+        // The citation numbers in a follow-up must retain their original meaning.
+        let mut truncated = Vec::new();
+        for source in sources {
+            let SummarySource {
+                id: number,
+                title,
+                urls,
+                level,
+                excerpt,
+                details,
+            } = source;
+            if number != evidence.len() + 1 {
+                return None;
+            }
+            let providers = activity
+                .source_providers
+                .iter()
+                .find(|s| s.id == number)
+                .map(|s| s.providers.clone())
+                .unwrap_or_default();
+            if urls.is_empty() && !providers.iter().any(|p| p == "wisp-study") {
+                return None;
+            }
+            let (level, text) = if let Some(excerpt) = excerpt {
+                truncated.push(number);
+                (level, Some(excerpt))
+            } else {
+                (
+                    "题录".into(),
+                    (!details.is_empty()).then(|| details.clone()),
+                )
+            };
+            evidence.push(Evidence {
+                pmid: urls
+                    .iter()
+                    .find_map(|u| pubmed::id_from_url(u))
+                    .map(str::to_owned),
+                title,
+                locator: if details.is_empty() {
+                    "已保存的书目记录".into()
+                } else {
+                    details
+                },
+                urls,
+                text,
+                level,
+                bibliography: Default::default(),
+                identity_urls: Vec::new(),
+                providers,
+            });
+        }
+        // A numbered abstract read may have enriched a live checkpoint since
+        // the search receipt was written. Old versions only retained that form.
+        let live = chat
+            .literature_cursor_for_receipt(project, id)
+            .and_then(|cursor| Checkpoint::deserialize(cursor).ok())
+            .map(|c| excerpts(&c.state.collected.evidence));
+        let saved = live
+            .as_ref()
+            .or_else(|| chat.literature_excerpts(project, id));
+        for item in saved.and_then(Value::as_array).into_iter().flatten() {
+            let Some(index) = item["id"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+            else {
+                continue;
+            };
+            let Some(row) = evidence.get_mut(index) else {
+                continue;
+            };
+            let (Some(address), Some(level), Some(text)) = (
+                item["address"].as_str(),
+                item["level"].as_str(),
+                item["text"].as_str(),
+            ) else {
+                continue;
+            };
+            if matches!(level, "摘要" | "全文节选")
+                && (row.urls.iter().any(|u| u == address) || excerpt_address(row) == Some(address))
+                && !text.trim().is_empty()
+            {
+                row.level = level.to_owned();
+                row.text = Some(text.to_owned());
+                truncated.retain(|n| *n != index + 1);
+                if item["truncated"] == true {
+                    truncated.push(index + 1);
+                }
+            }
+        }
+        return Some((
+            id,
+            Retrieved {
+                evidence,
+                research_tool: Some(activity),
+                ..Default::default()
+            },
+            truncated,
+        ));
+    }
+    None
+}
+
+pub(in crate::agent::service) async fn try_summarize(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+) -> Result<Option<ChatTurn>, String> {
+    if !super::followup_intent::requested(question) {
+        return Ok(None);
+    }
+    if models::contains_provider_key(question) {
+        return Err("输入包含模型凭据，请移除后再发送。".into());
+    }
+    let id = request_id.ok_or("整理文献需要有效的请求编号，请重新发送。")?;
+    let running = agent.store.start_review(id)?;
+    agent.store.verify_session(agent.session_id).await?;
+    let (revision, mut chat) = agent.store.load().await?;
+    let project = agent.console.project;
+    let model = agent.store.model_for_turn(agent.model_selection).await?;
+    let binding = |source: &str| {
+        json!([
+            "literature-summary",
+            project,
+            source,
+            model,
+            agent.max_iterations
+        ])
+        .to_string()
+    };
+    if let Some(previous) = chat.review_binding(id) {
+        let original: Value =
+            serde_json::from_str(previous).map_err(|_| "无法核对已保存的文献请求。")?;
+        let source = original.get(2).and_then(Value::as_str).unwrap_or("");
+        return chat.cached_review(id, &binding(source), question);
+    }
+    let (source, mut fetched, truncated) = original(&chat, project)
+        .ok_or("当前项目和会话没有可核对的文献检索结果。请先检索文献，或粘贴要总结的材料。")?;
+    let binding = binding(source);
+    if let Some(prior) = chat.cached_review(id, &binding, question)? {
+        return Ok(Some(prior));
+    }
+    let settings = agent.run_settings().await?;
+    let mut run = AgentRun {
+        iterations: 0,
+        max_context_sources: settings.max_context_sources,
+        ..AgentRun::single_decision(settings)
+    };
+    let mut window = observations(
+        &fetched.evidence,
+        run.max_context_sources,
+        question,
+        None,
+        ObservationWindow::Synthesis(&[]),
+        fetched.relations(),
+    );
+    for row in &mut window {
+        if row["id"]
+            .as_u64()
+            .is_some_and(|id| truncated.contains(&(id as usize)))
+        {
+            row["text_truncated"] = true.into();
+        }
+    }
+    let visible = window
+        .iter()
+        .map(SynthesisSource::deserialize)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "已保存的来源字段无效。")?;
+    let readable: Vec<_> = visible
+        .iter()
+        .filter(|s| matches!(s.level.as_str(), "摘要" | "全文节选"))
+        .collect();
+    let checks = SynthesisChecks {
+        require_readable_citation: !readable.is_empty(),
+        progress: None,
+    };
+    let result = if model.provider == models::catalog::ModelProvider::Local {
+        run.stop_reason = StopReason::LocalOnly;
+        Ok(Delivery::SavedBibliography)
+    } else {
+        let context = json!({"observations":window,"source_count":fetched.evidence.len(),
+            "require_readable_citation":checks.require_readable_citation});
+        let result = crate::agent::research_stop::until_stopped(
+            running.allow_stop(),
+            synthesize(agent, question, context, &model, &mut run, &visible, checks),
+        )
+        .await;
+        match (result, running.finish_stop()) {
+            (Some(answer), false) => answer.map(Delivery::Model),
+            _ => {
+                run.stop_reason = StopReason::UserStopped;
+                Err("已停止整理文献。".into())
+            }
+        }
+    };
+    if readable.is_empty() {
+        fetched.append_note(
+            "当前可见的资料只有题录，可核对研究主题和书目信息。研究发现仍需摘要或原文支持。",
+        );
+    }
+    let turn = chat.record_paper_reading(
+        id,
+        binding,
+        question,
+        outcome(run, result, fetched, Some("已保存的文献"), visible, checks),
+    );
+    agent.store.save(revision, chat).await?;
+    Ok(Some(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kagent_core::agent::research_loop::AgentSettings;
+
+    #[test]
+    fn followup_recovers_local_library_excerpt_only_at_its_saved_paper_and_page() {
+        let receipt = "00000000-0000-4000-8000-000000000501";
+        let project = Some("reading group");
+        let evidence = vec![Evidence {
+            providers: vec!["wisp-study".into()],
+            bibliography: Default::default(),
+            identity_urls: vec![],
+            pmid: None,
+            locator: "WispStudy · graph-1 · 第 4 页".into(),
+            level: "全文节选".into(),
+            title: "Graph evaluation".into(),
+            text: Some("A held-out graph is used to evaluate transfer.".into()),
+            urls: vec![],
+        }];
+        let mut snippets = excerpts(&evidence);
+        let run = AgentRun::single_decision(AgentSettings::default());
+        let activity = ResearchToolActivity {
+            label: "WispStudy MCP · 查文献库".into(),
+            status: ResearchToolStatus::Succeeded,
+            source_providers: vec![SourceProviders::single(1, "wisp-study")],
+            pubmed_bibliography: None,
+            pubmed_read: None,
+            can_continue: false,
+            continuation_project: None,
+            source_relations: vec![],
+            synthesis_sources: None,
+        };
+        let mut chat = Conversation::default();
+        chat.record_paper_reading(
+            receipt,
+            json!(["automatic-research", project, ModelSelection::local(), null]).to_string(),
+            "查项目文献库中的图泛化论文",
+            outcome(
+                run,
+                Ok(Delivery::Bibliography),
+                Retrieved {
+                    evidence,
+                    research_tool: Some(activity),
+                    ..Default::default()
+                },
+                None,
+                vec![],
+                Default::default(),
+            ),
+        );
+        chat.remember_literature_excerpts(project, receipt, snippets.clone());
+        let (_, saved, _) = original(&chat, project).unwrap();
+        assert_eq!(saved.evidence[0].level, "全文节选");
+        assert!(saved.evidence[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("held-out"));
+        assert!(original(&chat, Some("other")).is_none());
+        snippets[0]["address"] = "WispStudy · graph-1 · 第 5 页".into();
+        chat.remember_literature_excerpts(project, receipt, snippets);
+        let (_, saved, _) = original(&chat, project).unwrap();
+        assert_eq!(saved.evidence[0].level, "题录");
+        assert!(!saved.evidence[0]
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .contains("held-out"));
+    }
+}
