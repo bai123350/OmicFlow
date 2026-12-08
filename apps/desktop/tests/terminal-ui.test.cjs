@@ -2814,6 +2814,44 @@ async function exerciseChat() {
   window.jobChecks.shift().resolve([task, peer, followup]);
   await settle();
   const jobs = sel("#chat-jobs");
+  const jobsToggle = sel("#chat-jobs-toggle");
+  if (innerWidth <= 720) {
+    const availableHeight = log.clientHeight;
+    check(jobsToggle?.offsetHeight > 0 && jobsToggle.textContent.includes("3") &&
+      jobsToggle.getAttribute("aria-expanded") === "false" && !jobs.offsetHeight,
+      "narrow windows keep receipts collapsed and show the receipt count");
+    const composerBottom = form.getBoundingClientRect().bottom;
+    jobsToggle.click();
+    check(jobsToggle.getAttribute("aria-expanded") === "true" && document.activeElement === jobs &&
+      jobs.offsetHeight > 0 && jobs.getBoundingClientRect().bottom <= log.getBoundingClientRect().top + 1 &&
+      Math.abs(form.getBoundingClientRect().bottom - composerBottom) <= 1,
+      "opening narrow receipts shows a separate row above the transcript without moving the composer");
+    const sendError = sel("#chat-error");
+    type("请核对项目结果。\n".repeat(20));
+    sendError.textContent = "模型请求超时，请检查连接并重试。".repeat(16);
+    sendError.hidden = false;
+    const stressedBottom = form.getBoundingClientRect().bottom;
+    check(stressedBottom <= innerHeight + 1 && log.clientHeight >= 20,
+      `expanded terminals and receipts keep a long draft visible (${stressedBottom}px of ${innerHeight}px, log ${log.clientHeight}px)`);
+    sendError.hidden = true;
+    sendError.textContent = "";
+    type("");
+    jobs.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+    check(!jobs.offsetHeight && jobsToggle.getAttribute("aria-expanded") === "false" &&
+      document.activeElement === jobsToggle && log.clientHeight === availableHeight,
+      "Escape restores the transcript height and returns focus to the receipt toggle");
+    jobsToggle.click();
+  } else {
+    check(jobsToggle && !jobsToggle.offsetHeight && jobs.getBoundingClientRect().left >= form.getBoundingClientRect().right,
+      "wide windows show receipts alongside the conversation");
+    const dock = sel("#chat-dock");
+    jobs.focus();
+    dock.style.width = "500px";
+    check(jobsToggle.offsetHeight > 0 && jobsToggle.getAttribute("aria-expanded") === "true" &&
+      jobs.offsetHeight > 0 && document.activeElement === jobs,
+      "narrowing the workspace keeps an actively focused receipt panel open");
+    dock.style.removeProperty("width");
+  }
   checkWorkspace("conversation with receipts");
   const compactModel = modelToggle.getBoundingClientRect();
   const compactSend = send.getBoundingClientRect();

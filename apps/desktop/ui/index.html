@@ -741,6 +741,7 @@
       <header class="chat-bar">
         <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>科研对话</h2>
         <span id="chat-status" role="status"></span>
+        <button id="chat-jobs-toggle" type="button" aria-controls="chat-jobs" aria-expanded="false" hidden>任务回执</button>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
       </header>
       <div id="selection-actions" role="group" aria-label="所选文字的快捷动作" hidden></div>
@@ -809,7 +810,7 @@
             </div>
           </form>
         </div>
-        <section id="chat-jobs" aria-labelledby="jobs-heading" hidden>
+        <section id="chat-jobs" aria-labelledby="jobs-heading" tabindex="-1" hidden>
           <h3 id="jobs-heading">任务回执 <span id="job-count"></span></h3>
           <p id="job-error" role="status" hidden></p>
           <div id="job-list" tabindex="0" aria-label="已分配任务"></div>

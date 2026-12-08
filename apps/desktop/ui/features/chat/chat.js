@@ -37,6 +37,7 @@
   const cancelClear = dock.querySelector("#chat-cancel-clear");
   const doClear = dock.querySelector("#chat-do-clear");
   const jobsPane = dock.querySelector("#chat-jobs");
+  const jobsToggle = dock.querySelector("#chat-jobs-toggle");
   const jobCount = dock.querySelector("#job-count");
   const jobList = dock.querySelector("#job-list");
   const jobError = dock.querySelector("#job-error");
@@ -113,7 +114,32 @@
     }
   }
 
+  function setJobsOpen(open) {
+    const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
+    jobsPane.toggleAttribute("data-open", open);
+    jobsToggle.setAttribute("aria-expanded", String(open));
+    if (following) log.scrollTop = log.scrollHeight;
+  }
+
+  jobsToggle.addEventListener("click", () => {
+    const open = !jobsPane.hasAttribute("data-open");
+    setJobsOpen(open);
+    if (open) jobsPane.focus({preventScroll:true});
+  });
+  jobsPane.addEventListener("focusin", () => {
+    if (!jobsPane.hasAttribute("data-open")) setJobsOpen(true);
+  });
+  function dismissJobs(event) {
+    if (event.key !== "Escape" || !jobsPane.hasAttribute("data-open") || !jobsToggle.offsetWidth) return;
+    event.preventDefault();
+    setJobsOpen(false);
+    jobsToggle.focus({preventScroll:true});
+  }
+  jobsToggle.addEventListener("keydown", dismissJobs);
+  jobsPane.addEventListener("keydown", dismissJobs);
+
   function renderReceipts() {
+    const hadFocus = jobsToggle === document.activeElement || jobsPane.contains(document.activeElement);
     const groups = new Map();
     for (const job of receipts) {
       const key = job.parent_plan_id || job.request_id || job.operation;
@@ -191,7 +217,15 @@
     }
     for (const node of existing.values()) node.remove();
     text(jobCount, String(receipts.length));
-    jobsPane.hidden = !receipts.length && jobError.hidden;
+    const hasError = !jobError.hidden;
+    const noJobs = !receipts.length && !hasError;
+    jobsPane.hidden = jobsToggle.hidden = noJobs;
+    jobsToggle.toggleAttribute("data-error", hasError);
+    text(jobsToggle, hasError ? "任务回执 · 更新失败" : `任务回执（${receipts.length}）`);
+    if (noJobs) {
+      if (jobsPane.hasAttribute("data-open")) setJobsOpen(false);
+      if (hadFocus) question.focus({preventScroll:true});
+    }
     clear.hidden = !historyFailed && !log.querySelector(".chat-turn") && (multipleSessions || !receipts.some(finished));
   }
 
