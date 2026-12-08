@@ -46,11 +46,12 @@
 
   function editorFor(context) {
     const editor = context?.editor;
-    return editor?.isConnected && !editor.matches(":disabled") ? editor : null;
+    return editor?.isConnected && editor.getClientRects().length && !editor.matches(":disabled") ? editor : null;
   }
 
   function rangeFor(context) {
-    return context?.range?.startContainer.isConnected ? context.range : null;
+    const range = context?.range;
+    return range?.startContainer.isConnected && range.getClientRects().length ? range : null;
   }
 
   function selectionText(context) {
@@ -294,6 +295,8 @@
     captureEditContext();
     refreshControls();
   });
-  help.addEventListener("close", () => focusTrigger(get("app-menu-help")));
+  help.addEventListener("close", () => {
+    if (!triggerOpen && !document.querySelector("dialog[open]")) focusTrigger(get("app-menu-help"));
+  });
   refreshControls();
 })();

@@ -90,6 +90,10 @@ module.exports = async function checkAppMenu() {
     use("help", "guide");
     assert(get("app-help-dialog").open, "Help opens the local usage guide");
     get("app-help-close").click();
+    menu("file").click();
+    await tick();
+    assert(document.activeElement === action("new-project"), "closing Help does not steal focus from a newly opened menu");
+    menu("file").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
     use("help", "updates");
     assert(get("workspace-settings").open && !document.querySelector('[data-settings-section="updates"]').hidden,
       "Help routes to the real updates page");
@@ -108,7 +112,12 @@ module.exports = async function checkAppMenu() {
       assert(menu("file").textContent === "文件" && get("app-help-title").textContent === "OmicFlow 使用指南",
         "switching back to Chinese restores the menu and Help guide");
     }
-    get("settings-back").click();
+    get("settings-search").focus();
+    get("workspace-settings").close();
+    menu("edit").click();
+    assert(action("paste").disabled && action("undo").disabled && action("select-all").disabled,
+      "Edit ignores a search field whose settings dialog was closed");
+    menu("edit").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
     menu("file").focus();
     menu("file").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
     assert(document.activeElement === action("new-project"), "Arrow Down opens the menu and focuses its first action");
