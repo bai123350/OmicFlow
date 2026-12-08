@@ -28,7 +28,9 @@
     retry.hidden = true;
     try {
       if (action === "browse") {
-        const picked = await invoke("select_project_folder", input.value ? {initialDirectory:input.value} : undefined);
+        const picked = await invoke("select_project_folder", {
+          initialDirectory:input.value || undefined, language:window.KagentLocale.language,
+        });
         if (picked) {
           input.value = picked;
           status.textContent = "保存后应用此位置。";

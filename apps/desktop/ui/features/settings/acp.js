@@ -84,6 +84,7 @@
       card.dataset.acpProfile = profile.id;
       const name = document.createElement("h4");
       name.textContent = profile.name;
+      name.translate = false;
       const command = document.createElement("p");
       command.className = "settings-path";
       command.textContent = [profile.command, ...profile.args].join("\n");

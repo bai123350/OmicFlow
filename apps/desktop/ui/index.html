@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OmicFlow · 项目首页</title>
+  <script src="features/locale/catalog-static.js"></script>
+  <script src="features/locale/catalog-dynamic.js"></script>
+  <script src="features/locale/locale.js"></script>
   <script src="features/settings/theme.js"></script>
   <script src="features/settings/appearance.js" defer></script>
   <link rel="stylesheet" href="features/settings/pet.css">
@@ -333,6 +336,12 @@
         <button type="button" id="agent-reset">恢复默认运行设置</button>
         <div id="session-context-controls"></div>
         <h3>调研工具</h3>
+        <div class="setting-row">
+          <div><label for="settings-language" data-en="Interface language">界面语言</label>
+            <p id="settings-language-status" role="status" data-en="Unable to save the interface language." hidden>无法保存界面语言。</p>
+          </div>
+          <select id="settings-language"><option value="zh-CN" lang="zh-CN" translate="no">简体中文</option><option value="en" lang="en" translate="no">English</option></select>
+        </div>
         <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
           <button type="button" data-settings-open="models">配置模型</button></div>
         <div class="setting-row"><div><strong>Crossref 书目</strong><p>按检索条数、年份和文献类型筛选每页结果。</p></div>

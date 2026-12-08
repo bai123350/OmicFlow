@@ -24,6 +24,14 @@ function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
 
+function showResourceStatus(panel, status, error = "") {
+  panel.resourceStatus = status;
+  panel.resourceFailure = error;
+  text(panel.resourceState, status);
+  text(panel.resourceError, error);
+  panel.resourceError.hidden = !error;
+}
+
 function rememberTerminalScroll(screen) {
   if (!screen.getClientRects().length) return;
   const top = screen.scrollTop;
@@ -136,11 +144,9 @@ function renderResources(panel, sample) {
     if (sample.stale && last) state += " · 样本陈旧";
   }
   panel.root.dataset.health = health;
-  text(panel.resourceState, state);
-  panel.resourceError.hidden = !sample.error;
   const failures = sample.consecutive_failures;
   const prefix = failures > 0 ? `连续 ${failures} 次失败 · ` : "";
-  text(panel.resourceError, sample.error ? prefix + sample.error : "");
+  showResourceStatus(panel, state, sample.error ? prefix + sample.error : "");
   updateLayout();
 }
 
@@ -169,9 +175,7 @@ async function readResources(panel) {
     if (!active()) return;
     renderSampleTimes(panel, null);
     panel.root.dataset.health = "error";
-    text(panel.resourceState, "读取巡查状态失败");
-    text(panel.resourceError, String(error));
-    panel.resourceError.hidden = false;
+    showResourceStatus(panel, "读取巡查状态失败", String(error));
     updateLayout();
   } finally {
     if (active()) panel.resourceTimer = setTimeout(() => readResources(panel), resourceReadDelay);
@@ -207,6 +211,7 @@ function renderScreen(panel, job) {
 
 function renderJobs(panel, jobs) {
   const select = panel.select;
+  const previousJobs = panel.jobs;
   panel.jobs = jobs;
   if (!jobs.length) {
     // The most recent successful screen remains readable after tmux exits.
@@ -221,9 +226,10 @@ function renderJobs(panel, jobs) {
   if (!selected) panel.selectedId = null;
   const active = selected || jobs.find(job => !Number.isInteger(job.exit_code)) || jobs[0];
   const label = job => Number.isInteger(job.exit_code) ? `${job.session} · 退出 ${job.exit_code}` : job.session;
-  const changed = select.options.length !== jobs.length || jobs.some((job, i) =>
-    select.options[i]?.value !== job.operation_id || select.options[i]?.text !== label(job)
-  );
+  const changed = select.options.length !== jobs.length || jobs.some((job, i) => {
+    const previous = previousJobs[i];
+    return !previous || previous.operation_id !== job.operation_id || label(previous) !== label(job);
+  });
   if (changed) {
     select.replaceChildren(...jobs.map(job => new Option(label(job), job.operation_id)));
   }
@@ -273,6 +279,7 @@ function monitorNode(host, root, terminal) {
     cpu: find(".cpu"), cpuMeter: find(".cpu-meter"), mem: find(".mem"),
     memTotal: find(".mem-total"), load: find(".load"), lastSuccess: find(".resource-stamp time"),
     resourceError: find(".resource-error"), resourceState: find(".resource-state"),
+    resourceStatus: "待采样", resourceFailure: "",
   };
   panels.set(host, panel);
   renderSampleTimes(panel, null);
@@ -338,7 +345,7 @@ window.KagentFleet = {
   nodes() {
     return Array.from(panels.values(), panel => ({
       host:panel.host, local:panel.local, helper:panel.helper, health:panel.root.dataset.health,
-      status:panel.resourceState.textContent, error:panel.resourceError.hidden ? "" : panel.resourceError.textContent,
+      status:panel.resourceStatus, error:panel.resourceFailure,
       cpu:panel.cpu.textContent, memory:panel.mem.textContent, load:panel.load.textContent,
       sampled:panel.samples.last === null ? "" : panel.lastSuccess.title,
     }));

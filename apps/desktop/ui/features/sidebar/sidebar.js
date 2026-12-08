@@ -31,9 +31,12 @@
   }
 
   function sessionButton(session) {
-    const el = button(session.title, () => select(session.id));
+    const el = button("", () => select(session.id));
+    const title = node("span", session.title);
+    title.translate = session.title === "新会话";
+    title.title = session.title;
+    el.append(title);
     el.dataset.sessionId = session.id;
-    el.title = session.title;
     if (session.active) el.setAttribute("aria-current", "true");
     return el;
   }
@@ -138,6 +141,7 @@
         }
       });
       jump.dataset.turnIndex = index;
+      jump.translate = false;
       body.append(jump);
     });
   }

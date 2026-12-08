@@ -43,6 +43,7 @@
       const description = document.createElement("p");
       description.className = "project-skill-description";
       description.textContent = detail.description;
+      description.translate = false;
       row.append(description);
     }
     const source = document.createElement("code");

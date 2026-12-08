@@ -72,6 +72,7 @@
       row.className = "setting-row";
       const text = document.createElement("p");
       text.textContent = entry.masked ? "内容含已保存的凭据，已隐藏。可替换或删除。" : entry.text;
+      text.translate = entry.masked;
       const buttons = document.createElement("div");
       buttons.className = "settings-actions";
       const edit = action("编辑", () => editor(entry));

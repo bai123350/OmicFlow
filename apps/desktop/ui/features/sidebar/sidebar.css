@@ -1,4 +1,5 @@
 :root { --sidebar-width: clamp(180px, 17vw, 240px); }
+:lang(en) .sidebar-label small { display: none; }
 #workspace-sidebar {
   display: flex;
   flex-direction: column;

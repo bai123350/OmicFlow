@@ -7,7 +7,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "OmicFlow · 科研工作台", "width": 1200, "height": 780, "minWidth": 560, "minHeight": 440 }
+      { "title": "OmicFlow", "width": 1200, "height": 780, "minWidth": 560, "minHeight": 440 }
     ],
     "security": {
       "capabilities": [{

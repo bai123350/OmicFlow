@@ -64,6 +64,7 @@
       const details = document.createElement("div");
       const title = document.createElement("strong");
       title.textContent = item.name;
+      title.translate = false;
       const badge = document.createElement("small");
       badge.textContent = item.stored ? "已保存" : item.from_env ? "来自环境变量" : "未设置";
       const line = document.createElement("p");

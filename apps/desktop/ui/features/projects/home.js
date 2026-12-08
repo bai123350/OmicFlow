@@ -140,7 +140,7 @@
         initial = path.value.trim();
         if (!initial && !parentEdited) initial = await formDefault;
       }
-      const directory = await invoke("select_project_folder", initial ? {initialDirectory:initial} : undefined);
+      const directory = await invoke("select_project_folder", {initialDirectory:initial, language:window.KagentLocale.language});
       if (!directory) return;
       if (inForm) path.value = directory;
       else enter(await invoke("project_open", {path:directory}));

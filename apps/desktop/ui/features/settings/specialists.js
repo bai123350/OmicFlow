@@ -25,6 +25,7 @@
     render();
     status("");
     get("editor-title").textContent = profile ? profile.name : "新建专家";
+    get("editor-title").translate = !profile || profile.builtin;
     get("name").value = profile?.name || "";
     get("instructions").value = profile?.instructions || "";
     get("name").readOnly = get("instructions").readOnly = Boolean(profile?.builtin);
@@ -50,12 +51,14 @@
       const header = document.createElement("header");
       const name = document.createElement("strong");
       name.textContent = profile.name;
+      name.translate = profile.builtin;
       const kind = document.createElement("small");
       kind.textContent = profile.builtin ? "内置" : "自定义";
       header.append(name, kind);
       const excerpt = document.createElement("p");
       const chars = [...profile.instructions];
       excerpt.textContent = chars.length > 110 ? chars.slice(0,110).join("") + "…" : profile.instructions;
+      excerpt.translate = false;
       const buttons = document.createElement("div");
       buttons.className = "specialists-actions";
       buttons.append(action("使用专家", () => {

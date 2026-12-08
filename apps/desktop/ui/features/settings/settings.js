@@ -11,6 +11,7 @@
   const resultsPage = get("settings-search-page");
   const categories = dialog.querySelector(".settings-rail nav");
   const sections = [...dialog.querySelectorAll("[data-settings-section]")];
+  const languageControl = get("settings-language");
   const root = document.documentElement;
   const providerSelect = get("settings-provider");
   const modelInput = get("settings-model-id");
@@ -25,6 +26,18 @@
   let keyRequest = 0;
   let busy = false;
   let keyStatus;
+
+  languageControl.value = window.KagentLocale.language;
+  languageControl.addEventListener("change", () => {
+    const notice = get("settings-language-status");
+    try {
+      window.KagentLocale.setLanguage(languageControl.value);
+      notice.hidden = true;
+    } catch {
+      languageControl.value = window.KagentLocale.language;
+      notice.hidden = false;
+    }
+  });
 
   function message(id, text) {
     get(id).textContent = text;
@@ -131,7 +144,8 @@
       }
     } catch {
       if (request !== keyRequest) return;
-      hint.textContent = entry.custom_endpoint ? "请检查基础 URL，确认后可读取此地址的凭据状态。" : hint.textContent + " · 无法读取系统凭据状态";
+      hint.textContent = entry.custom_endpoint ? "请检查基础 URL，确认后可读取此地址的凭据状态。" :
+        credentialsDescription(entry) + " · 无法读取系统凭据状态";
     }
     updateControls();
   }
@@ -404,6 +418,8 @@
     if (tab === "general") {
       const project = history.state?.project;
       get("settings-current-model").textContent = get("chat-model-name").textContent;
+      get("settings-project-name").toggleAttribute("data-no-translate", Boolean(project?.name));
+      get("settings-project-path").toggleAttribute("data-no-translate", Boolean(project?.path));
       get("settings-project-name").textContent = project?.name || "当前项目";
       get("settings-project-path").textContent = project?.path || "尚未选择项目目录";
       updateControls();
@@ -436,26 +452,26 @@
     link.addEventListener("click", () => open(link.dataset.settingsOpen));
   }
 
-  // Build the index from static labels before any provider or project data is loaded.
-  const searchIndex = [];
-  for (const section of sections) {
-    const tab = section.dataset.settingsSection;
-    const heading = section.querySelector("h2");
-    const category = heading.textContent;
-    const route = tabButtons.find(button => button.dataset.settingsTab === tab);
-    const group = route?.closest('[role="group"]')?.querySelector("h3")?.textContent || "";
-    searchIndex.push({tab, category, title:category, target:heading,
-      text:[section.dataset.searchTerms, route?.textContent, route?.dataset.aliases, group].join(" ")});
-    for (const label of section.querySelectorAll("label[for]")) {
-      const control = get(label.htmlFor);
-      if (!control) continue;
-      const title = (label.querySelector("strong") || label).textContent.trim();
-      const selectOptions = control.tagName === "SELECT" ? control.textContent : "";
-      const description = label.closest(".setting-row")?.querySelector("p")?.textContent || "";
-      searchIndex.push({tab, category, title, target:control, text:description + " " + selectOptions});
-    }
-    for (const control of section.querySelectorAll("input[aria-label]")) {
-      searchIndex.push({tab, category, title:control.getAttribute("aria-label"), target:control, text:""});
+  function* searchEntries() {
+    for (const section of sections) {
+      const tab = section.dataset.settingsSection;
+      const heading = section.querySelector("h2");
+      const category = heading.textContent;
+      const route = tabButtons.find(button => button.dataset.settingsTab === tab);
+      const group = route?.closest('[role="group"]')?.querySelector("h3")?.textContent || "";
+      yield {tab, category, title:category, target:heading,
+        text:[section.dataset.searchTerms, route?.textContent, route?.dataset.aliases, group].join(" ")};
+      for (const label of section.querySelectorAll("label[for]")) {
+        const control = get(label.htmlFor);
+        if (!control) continue;
+        const title = (label.querySelector("strong") || label).textContent.trim();
+        const selectOptions = control.tagName === "SELECT" ? control.textContent : "";
+        const description = label.closest(".setting-row")?.querySelector("p")?.textContent || "";
+        yield {tab, category, title, target:control, text:description + " " + selectOptions};
+      }
+      for (const control of section.querySelectorAll("input[aria-label]")) {
+        yield {tab, category, title:control.getAttribute("aria-label"), target:control, text:""};
+      }
     }
   }
   function renderSearch() {
@@ -469,7 +485,7 @@
     const results = get("settings-search-results");
     results.replaceChildren();
     const words = query.split(/\s+/);
-    for (const entry of searchIndex) {
+    for (const entry of searchEntries()) {
       const haystack = [entry.title, entry.category, entry.text].join(" ").toLocaleLowerCase();
       if (!words.every(word => haystack.includes(word))) continue;
       const button = document.createElement("button");
@@ -495,6 +511,13 @@
     }
     get("settings-search-count").textContent = results.childElementCount ? `找到 ${results.childElementCount} 项设置。` : "未找到匹配项，可尝试其他关键词。";
   }
+  window.addEventListener("kagent:localechange", () => {
+    languageControl.value = window.KagentLocale.language;
+    if (dialog.open && currentTab === "general") {
+      get("settings-current-model").textContent = get("chat-model-name").textContent;
+    }
+    if (search.value) renderSearch();
+  });
   search.addEventListener("input", renderSearch);
   search.addEventListener("keydown", event => {
     if (event.isComposing) return;

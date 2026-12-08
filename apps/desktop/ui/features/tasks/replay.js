@@ -35,11 +35,18 @@
       const button = element("button", "");
       button.type = "button";
       button.className = "task-list-item";
-      button.append(element("strong", run.topic || run.workdir || "多个工作目录"), element("code", run.id));
+      const title = element("strong", run.topic || run.workdir || "多个工作目录");
+      title.translate = !run.topic && !run.workdir;
+      button.append(title, element("code", run.id));
       const counts = [`${run.host_count} 台服务器`, `${run.step_count} 步`, `成功 ${run.succeeded} / ${run.operation_count}`];
       if (run.failed) counts.push(`失败或受阻 ${run.failed}`);
       if (run.uncertain) counts.push(`待核对 ${run.uncertain}`);
-      button.append(element("small", counts.join(" · ")));
+      const caption = element("small", "");
+      counts.forEach((count, index) => {
+        if (index) caption.append(" · ");
+        caption.append(count);
+      });
+      button.append(caption);
       button.addEventListener("click", () => openTask(run.id, Boolean(run.topic)));
       items.append(button);
     }
@@ -67,7 +74,10 @@
   }
 
   function showPlan(data) {
-    summary.textContent = [data.goal || data.topic, data.phase + " · " + data.task_id, data.project].join("\n");
+    const goal = element("span", data.goal || data.topic);
+    const project = element("span", data.project);
+    goal.translate = project.translate = false;
+    summary.replaceChildren(goal, "\n", data.phase, " · ", element("code", data.task_id), "\n", project);
     window.OmicFlowDecisions.show(data, () => load(true));
     window.OmicFlowIntervention.show(data, () => load(true));
     window.OmicFlowProvenance.show(data);

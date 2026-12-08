@@ -3599,6 +3599,8 @@ test("minimum window keeps conversation, task receipts and composer in view", ()
 test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
+test("desktop language updates settings and home, preserves drafts and survives reload", () =>
+  runConsoleRegression("960,720", require("./locale.cjs")));
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>
   runConsoleRegression("560,440", checkRemoteAccess));

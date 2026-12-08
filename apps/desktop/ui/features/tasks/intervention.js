@@ -83,6 +83,7 @@
       if (entry.text) {
         const description = document.createElement("p");
         description.textContent = entry.text;
+        description.translate = false;
         row.append(description);
       }
       return row;

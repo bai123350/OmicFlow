@@ -40,6 +40,7 @@
       const report = card.report;
       if (!report || panel.hidden || !row.isConnected) return;
       heading.textContent = report.title;
+      heading.translate = false;
       const markdown = report.markdown.replace(/^# [^\r\n]+\r?\n+/u, "");
       body.replaceChildren(window.KagentAnswerMarkup.render(markdown));
       body.scrollTop = 0;
@@ -77,6 +78,7 @@
         card.panel.hidden = !report;
         if (!report) return;
         card.title.textContent = report.title;
+        card.title.translate = false;
         card.button.hidden = false;
         card.status.textContent = report.file_error ? "项目副本未写入，可打开本机文档。" : "";
       } catch {
