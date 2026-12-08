@@ -46,7 +46,7 @@
   }
 
   function render(entries) {
-    const atBottom = output.scrollTop + output.clientHeight >= output.scrollHeight - 4;
+    rememberTerminalScroll(output);
     const visibleIds = new Set();
     entries.forEach((entry, index) => {
       visibleIds.add(entry.id);
@@ -68,7 +68,7 @@
       view.operations.delete(id);
     }
     empty.hidden = entries.length > 0;
-    if (atBottom) output.scrollTop = output.scrollHeight;
+    restoreTerminalScroll(output);
 
     const running = entries.some(entry => entry.state === "running");
     const idleState = entries.at(-1)?.state === "failed" ? "操作失败" : "就绪";
@@ -135,6 +135,7 @@
     view = {path:event.detail?.path ?? null, revision:0, initial:true, operations:new Map()};
     directory.textContent = view.path ?? "程序启动目录";
     directory.title = directory.textContent;
+    resetTerminalScroll(output);
     output.replaceChildren(empty);
     empty.hidden = false;
     setStatus("读取中");

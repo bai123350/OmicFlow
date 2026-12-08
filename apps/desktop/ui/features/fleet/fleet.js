@@ -8,6 +8,7 @@ const maxSampleAge = 45000; // FleetMonitor marks samples stale after 45 seconds
 const defaultHelper = "remote/kagent_tmux.py";
 const localHost = "本机";
 const panels = new Map();
+const terminalScrollPositions = new WeakMap();
 const grid = document.querySelector("#panels");
 const template = document.querySelector("#panel-template");
 const connection = document.querySelector("#connection");
@@ -21,6 +22,24 @@ const formatDateTime = new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", tim
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
+}
+
+function rememberTerminalScroll(screen) {
+  if (!screen.getClientRects().length) return;
+  const top = screen.scrollTop;
+  const following = screen.scrollHeight - screen.clientHeight - top < 8;
+  terminalScrollPositions.set(screen, {top, left:screen.scrollLeft, following});
+}
+
+function resetTerminalScroll(screen) {
+  terminalScrollPositions.delete(screen);
+}
+
+function restoreTerminalScroll(screen) {
+  if (!screen.getClientRects().length) return;
+  const position = terminalScrollPositions.get(screen);
+  screen.scrollTop = position?.following === false ? position.top : screen.scrollHeight;
+  screen.scrollLeft = position?.left ?? 0;
 }
 
 function updateLayout() {
@@ -177,12 +196,10 @@ function renderScreen(panel, job) {
   command.title = job.command;
   const body = job.screen || (finished ? "作业没有输出。" : "等待终端输出…");
   if (changedJob || screen.textContent !== body) {
-    const followBottom = changedJob || screen.scrollHeight - screen.clientHeight - screen.scrollTop < 8;
-    const top = screen.scrollTop;
-    const left = screen.scrollLeft;
+    if (changedJob) resetTerminalScroll(screen);
+    else rememberTerminalScroll(screen);
     text(screen, body);
-    screen.scrollTop = followBottom ? screen.scrollHeight : top;
-    screen.scrollLeft = changedJob ? 0 : left;
+    restoreTerminalScroll(screen);
   }
   panel.shownId = job.operation_id;
   panel.info.hidden = false;
@@ -337,9 +354,22 @@ window.KagentFleet = {
 };
 
 function showTerminals(open) {
+  if (open === !fleetWorkspace.hidden) return;
+  const chatLog = document.querySelector("#chat-log");
+  const followingChat = chatLog.scrollTop + chatLog.clientHeight >= chatLog.scrollHeight - 3;
+  if (!open) grid.querySelectorAll(".screen").forEach(rememberTerminalScroll);
   fleetWorkspace.hidden = !open;
   terminalsToggle.setAttribute("aria-expanded", String(open));
+  if (open) grid.querySelectorAll(".screen").forEach(restoreTerminalScroll);
+  if (followingChat) chatLog.scrollTop = chatLog.scrollHeight;
 }
+
+grid.addEventListener("scroll", event => {
+  if (event.target.matches(".screen")) rememberTerminalScroll(event.target);
+}, {capture:true, passive:true});
+document.addEventListener("kagent:project-opened", () => {
+  if (!fleetWorkspace.hidden) grid.querySelectorAll(".screen").forEach(restoreTerminalScroll);
+});
 
 function showConnection(open) {
   if (open) showTerminals(true);

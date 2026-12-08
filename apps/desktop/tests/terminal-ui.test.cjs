@@ -3491,6 +3491,52 @@ async function checkExtensionStartup() {
   }
 }
 
+async function checkCollapsedTerminalScroll() {
+  const check = (condition, message) => { if (!condition) throw Error(message); };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const atEnd = screen => screen.scrollTop > 0 && screen.scrollHeight - screen.clientHeight - screen.scrollTop <= 2;
+  const host = "scroll-fixture";
+  const path = "C:\\Research\\Terminal";
+  const output = (count, label) => Array.from({length:count}, (_, index) => `${label} ${index + 1}`).join("\n");
+  async function deliver(id, count) {
+    const index = window.requests.findIndex(item => item.host === host);
+    check(index >= 0, "the host has a pending terminal snapshot");
+    window.requests.splice(index, 1)[0].resolve([{operation_id:id, session:id, workdir:"/work", command:"test", screen:output(count, id)}]);
+    await settle();
+  }
+  try {
+    window.setLocalConsoleEntry(path, {id:1, source:"powershell", command:"test", state:"succeeded", output:output(180, "local")});
+    window.turns.push({user:"输出研究记录", answer:output(180, "结果"), mode:"local", evidence:[]});
+    window.KagentNavigation.openWorkspace({name:"Terminal", path});
+    document.querySelector("#chat-reload").click();
+    check(!window.KagentFleet.connectHost(host, "/work/helper.py"), "connect the fixture host");
+    await deliver("first-job", 180);
+    const toggle = document.querySelector("#terminals-toggle");
+    const remote = document.querySelector(`[aria-label="${host}"] .screen`);
+    const local = document.querySelector("#local-output");
+    const log = document.querySelector("#chat-log");
+    log.scrollTop = log.scrollHeight;
+    check(atEnd(log), "the long conversation starts scrolled to the end");
+    check(!remote.getClientRects().length && remote.textContent.includes("first-job 180"),
+      "the collapsed terminal receives output before its first reveal");
+    toggle.click();
+    check(atEnd(remote) && atEnd(local), "opening either terminal follows the newest hidden output");
+    check(atEnd(log), "opening terminals keeps the latest message visible when the transcript was already at the end");
+    remote.scrollTop = 36;
+    toggle.click();
+    refresh(panels.get(host));
+    await deliver("first-job", 200);
+    toggle.click();
+    check(remote.scrollTop === 36, "reopening the same job restores the user's manual scroll position");
+    toggle.click();
+    refresh(panels.get(host));
+    await deliver("second-job", 220);
+    window.KagentFleet.showTerminal(host);
+    check(atEnd(remote) && document.activeElement === remote, "the terminal shortcut reveals and follows a new job");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) { await fetch("/report", {method:"POST", body:String(error.stack || error)}); }
+}
+
 async function runConsoleRegression(windowSize, scenario = exercise) {
   const ui = path.join(__dirname, "../ui");
   const exe = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
@@ -3550,6 +3596,8 @@ test("narrow console keeps equal terminal columns and the Agent composer accessi
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
+  runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>
