@@ -13,12 +13,14 @@ const grid = document.querySelector("#panels");
 const template = document.querySelector("#panel-template");
 const connection = document.querySelector("#connection");
 const add = document.querySelector("#add");
-const fleetWorkspace = document.querySelector("#fleet-workspace");
-const terminalsToggle = document.querySelector("#terminals-toggle");
+const overviewButton = document.querySelector("#terminal-overview");
+const hostSelect = document.querySelector("#tools-host");
+const localTerminal = document.querySelector("#local-terminal");
 const localNode = document.querySelector("#local-node");
 const form = document.querySelector("#connect-form");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 const formatDateTime = new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", timeStyle: "medium", hour12: false});
+let terminalView = {open:false, host:localHost, overview:false};
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
@@ -54,6 +56,7 @@ function updateLayout() {
   const health = Array.from(panels.values()).filter(node => !node.local)
     .map(node => node.root.dataset.health);
   document.querySelector("#empty").hidden = health.length > 0;
+  overviewButton.disabled = health.length === 0 && !terminalView.overview;
   text(document.querySelector("#total"), String(health.length));
   text(document.querySelector("#healthy"), String(health.filter(state => state === "ok").length));
   const count = health.filter(state => state === "error" || state === "stale").length;
@@ -297,7 +300,7 @@ function addHost(host, helper) {
   const root = template.content.firstElementChild.cloneNode(true);
   const find = selector => root.querySelector(selector);
   const panel = monitorNode(host, root, {
-    helper, timer: null, busy: false, jobs: [], shownId: null,
+    card: root, helper, timer: null, busy: false, jobs: [], shownId: null,
     screen: find(".screen"), state: find(".state"), failure: find(".failure"),
     time: find(".sample-time"), picker: find(".jobs"), select: find("select"),
     info: find(".command"), directory: find(".directory"), command: find(".command code"),
@@ -316,6 +319,7 @@ function addHost(host, helper) {
     if (job) renderScreen(panel, job);
   };
   find(".remove").onclick = () => removeHost(host);
+  syncTerminalCard(panel);
   grid.append(root);
   updateLayout();
   refresh(panel);
@@ -324,6 +328,7 @@ function addHost(host, helper) {
 function removeHost(host) {
   const panel = panels.get(host);
   if (!panel || panel.local) return;
+  const restoreFocus = panel.card.contains(document.activeElement);
   clearTimeout(panel.timer);
   clearTimeout(panel.resourceTimer);
   panels.delete(host);
@@ -332,6 +337,7 @@ function removeHost(host) {
   panel.root.remove();
   saveHosts();
   updateLayout();
+  if (restoreFocus) hostSelect.focus({preventScroll:true});
 }
 
 function connectHost(host, helper) {
@@ -366,35 +372,50 @@ window.KagentFleet = {
     }));
   },
   showTerminal(host) {
-    const panel = panels.get(host);
-    const screen = panel?.local ? document.getElementById("local-output") : panel?.screen;
-    if (!screen) return;
-    showTerminals(true);
-    screen.scrollIntoView({block:"nearest", inline:"nearest"});
-    screen.focus({preventScroll:true});
+    const panel = panels.get(host || localHost);
+    if (!panel) return;
+    window.KagentWorkspaceTools.open("terminals", {host:panel.local ? "" : panel.host, focus:false});
+    panel.screen.scrollIntoView({block:"nearest", inline:"nearest"});
+    panel.screen.focus({preventScroll:true});
   },
 };
 
-function showTerminals(open) {
-  if (open === !fleetWorkspace.hidden) return;
-  const chatLog = document.querySelector("#chat-log");
-  const followingChat = chatLog.scrollTop + chatLog.clientHeight >= chatLog.scrollHeight - 3;
-  if (!open) grid.querySelectorAll(".screen").forEach(rememberTerminalScroll);
-  fleetWorkspace.hidden = !open;
-  terminalsToggle.setAttribute("aria-expanded", String(open));
-  if (open) grid.querySelectorAll(".screen").forEach(restoreTerminalScroll);
-  if (followingChat) chatLog.scrollTop = chatLog.scrollHeight;
+function syncTerminalCard(panel) {
+  panel.card.hidden = !terminalView.overview && panel.host !== terminalView.host;
 }
+
+function restoreVisibleScreens() {
+  if (!terminalView.open) return;
+  for (const panel of panels.values()) restoreTerminalScroll(panel.screen);
+}
+
+document.addEventListener("kagent:tools-changing", () => {
+  for (const panel of panels.values()) rememberTerminalScroll(panel.screen);
+});
+document.addEventListener("kagent:tools-updated", event => {
+  const next = {
+    open: event.detail.open && event.detail.tab === "terminals",
+    host: event.detail.host || localHost,
+    overview: event.detail.overview,
+  };
+  if (next.open === terminalView.open && next.host === terminalView.host &&
+      next.overview === terminalView.overview) return;
+  terminalView = next;
+  grid.toggleAttribute("data-overview", terminalView.overview);
+  overviewButton.setAttribute("aria-pressed", String(terminalView.overview));
+  overviewButton.disabled = panels.size <= 1 && !terminalView.overview;
+  for (const panel of panels.values()) syncTerminalCard(panel);
+  if (!terminalView.open && !connection.hidden) showConnection(false, false);
+  restoreVisibleScreens();
+});
 
 grid.addEventListener("scroll", event => {
   if (event.target.matches(".screen")) rememberTerminalScroll(event.target);
 }, {capture:true, passive:true});
-document.addEventListener("kagent:project-opened", () => {
-  if (!fleetWorkspace.hidden) grid.querySelectorAll(".screen").forEach(restoreTerminalScroll);
-});
+document.addEventListener("kagent:project-opened", restoreVisibleScreens);
 
-function showConnection(open) {
-  if (open) showTerminals(true);
+function showConnection(open, restoreFocus = true) {
+  if (open) window.KagentWorkspaceTools.open("terminals", {focus:false});
   if (open && connection.hidden) {
     form.reset();
     text(document.querySelector("#form-error"), "");
@@ -403,28 +424,31 @@ function showConnection(open) {
   add.setAttribute("aria-expanded", String(open));
   if (open) localNode.open = false;
   if (open) form.elements.host.focus();
-  else add.focus();
+  else if (restoreFocus) add.focus();
 }
 
-add.onclick = () => showConnection(true);
-terminalsToggle.onclick = () => {
-  if (!connection.hidden) {
-    showConnection(false);
-    terminalsToggle.focus();
-  }
-  showTerminals(fleetWorkspace.hidden);
-};
+add.onclick = () => showConnection(connection.hidden);
+overviewButton.onclick = () => window.KagentWorkspaceTools.setOverview(!terminalView.overview);
 document.addEventListener("pointerdown", event => {
   if (localNode.open && !localNode.contains(event.target)) localNode.open = false;
 });
 localNode.onkeydown = event => {
   if (event.key === "Escape" && localNode.open) {
+    event.preventDefault();
+    event.stopPropagation();
     localNode.open = false;
     localNode.querySelector("summary").focus();
   }
 };
 document.querySelector("#cancel").onclick = () => showConnection(false);
-form.onkeydown = event => { if (event.key === "Escape") showConnection(false); };
+function cancelConnection(event) {
+  if (event.key !== "Escape" || connection.hidden) return;
+  event.preventDefault();
+  event.stopPropagation();
+  showConnection(false);
+}
+form.onkeydown = cancelConnection;
+add.onkeydown = cancelConnection;
 form.onsubmit = event => {
   event.preventDefault();
   const host = form.elements.host.value.trim();
@@ -434,10 +458,12 @@ form.onsubmit = event => {
     text(document.querySelector("#form-error"), error);
     return;
   }
-  showConnection(false);
+  showConnection(false, false);
+  window.KagentWorkspaceTools.selectHost(host);
+  hostSelect.focus({preventScroll:true});
 };
 
-monitorNode(localHost, localNode);
+monitorNode(localHost, localNode, {card:localTerminal, screen:document.querySelector("#local-output")});
 try {
   const stored = JSON.parse(localStorage.getItem(settingsKey) || "[]");
   if (Array.isArray(stored)) {

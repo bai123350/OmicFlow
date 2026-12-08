@@ -3,8 +3,6 @@
 (() => {
   const get = name => document.getElementById(`files-${name}`);
   const pane = get("pane");
-  const toggle = get("toggle");
-  const hostSelect = get("host");
   const pathInput = get("path");
   const parent = get("parent");
   const filter = get("filter");
@@ -12,12 +10,11 @@
   const preview = get("preview");
   const previewName = get("preview-name");
   const previewContent = get("preview-content");
-  const chat = document.getElementById("chat-log");
   const question = document.getElementById("chat-question");
   const locale = window.KagentLocale;
   const fleet = window.KagentFleet;
+  const tools = window.KagentWorkspaceTools;
   const invoke = (command, args) => window.KagentNavigation.invoke(command, args);
-  const compact = matchMedia("(max-width: 999px)");
   const directories = new Map();
   let project = history.state?.project?.path ?? null;
   let host = "";
@@ -52,22 +49,15 @@
     notice("copy-status");
   }
 
-  function syncHosts() {
-    const hosts = fleet.nodes().filter(node => !node.local).map(node => node.host);
-    if (hosts.length !== hostSelect.options.length - 1 || hosts.some((alias, i) => alias !== hostSelect.options[i + 1].value)) {
-      for (const [alias] of directories) {
-        if (alias && !hosts.includes(alias)) directories.delete(alias);
-      }
-      hostSelect.replaceChildren(hostSelect.options[0], ...hosts.map(alias => {
-        const option = new Option(alias, alias);
-        option.translate = false;
-        return option;
-      }));
-    }
-    if (hostSelect.value !== host) hostSelect.value = host;
-    if (hostSelect.selectedIndex >= 0) return;
-    host = hostSelect.value = "";
-    void browse();
+  function resetLocation() {
+    listingRequest++;
+    directory = null;
+    clearPreview();
+    list.removeAttribute("aria-busy");
+    list.replaceChildren();
+    pathInput.value = "";
+    parent.disabled = true;
+    notice("status");
   }
 
   function metadata(entry, formatDate, formatNumber) {
@@ -134,7 +124,7 @@
   async function browse(path = directories.get(host) ?? (host ? null : project)) {
     const requestedHost = host;
     const request = ++listingRequest;
-    const current = () => request === listingRequest && !pane.hidden;
+    const current = () => request === listingRequest;
     directory = null;
     clearPreview();
     if (list.contains(document.activeElement)) pathInput.focus({preventScroll:true});
@@ -210,34 +200,10 @@
     }
   }
 
-  function showPane(open, restoreFocus = true) {
-    if (open === !pane.hidden) return;
-    const following = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 4;
-    pane.hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-    if (open) {
-      syncHosts();
-      hostSelect.focus({preventScroll:true});
-      if (list.getAttribute("aria-busy") !== "true") void browse();
-    } else {
-      listingRequest++;
-      list.removeAttribute("aria-busy");
-      clearPreview();
-      if (restoreFocus) toggle.focus({preventScroll:true});
-    }
-    if (following) chat.scrollTop = chat.scrollHeight;
-  }
-
-  toggle.addEventListener("click", () => showPane(pane.hidden));
-  get("close").addEventListener("click", () => showPane(false));
   get("preview-close").addEventListener("click", () => {
     const button = list.querySelector('[aria-pressed="true"]');
     clearPreview();
     (button ?? filter).focus({preventScroll:true});
-  });
-  hostSelect.addEventListener("change", () => {
-    host = hostSelect.value;
-    void browse();
   });
   get("path-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -293,27 +259,31 @@
     const separator = question.value.length ? (question.value.endsWith("\n") ? "\n" : "\n\n") : "";
     question.setRangeText(`${separator}${label}\n${selected.path}`, question.value.length, question.value.length, "end");
     question.dispatchEvent(new Event("input", {bubbles:true}));
-    if (compact.matches) showPane(false, false);
+    if (tools.compact) tools.close({restoreFocus:false});
     question.focus({preventScroll:true});
   });
-  document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || pane.hidden || document.querySelector("dialog[open]")) return;
-    if (!pane.contains(event.target) && event.target !== toggle && event.target !== document.body) return;
-    event.preventDefault();
-    showPane(false);
+  document.addEventListener("kagent:tools-updated", event => {
+    if (host !== event.detail.host) {
+      host = event.detail.host;
+      resetLocation();
+    }
+    if (!pane.hidden && !directory && !list.hasAttribute("aria-busy")) void browse();
   });
-  document.addEventListener("kagent:fleet-updated", () => { if (!pane.hidden) syncHosts(); });
-  document.addEventListener("kagent:workspace-left", () => showPane(false, false));
+  document.addEventListener("kagent:fleet-updated", () => {
+    const aliases = new Set(fleet.nodes().filter(node => !node.local).map(node => node.host));
+    for (const alias of directories.keys()) {
+      if (alias && !aliases.has(alias)) directories.delete(alias);
+    }
+  });
   document.addEventListener("kagent:project-opened", event => {
     const next = event.detail?.path ?? null;
     if (project === next) return;
     project = next;
     directories.delete("");
-    host = "";
-    showPane(false, false);
+    if (!host) resetLocation();
   });
   window.addEventListener("kagent:localechange", () => {
-    if (!pane.hidden) renderEntries();
+    renderEntries();
     for (const [id, message] of notices) paintNotice(id, message);
   });
 })();

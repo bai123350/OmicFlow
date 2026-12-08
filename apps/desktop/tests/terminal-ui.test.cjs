@@ -335,7 +335,7 @@ async function projectDocument() {
 function checkWorkspace(stage) {
   const bounds = selector => document.querySelector(selector).getBoundingClientRect();
   const dock = bounds("#chat-dock");
-  const hosts = bounds("#fleet-workspace");
+  const tools = bounds("#workspace-tools");
   const input = bounds("#chat-question");
   const commandBar = bounds("#app-command-bar");
   const help = bounds("#app-menu-help");
@@ -349,11 +349,23 @@ function checkWorkspace(stage) {
       attention.right > local.left && attention.left < local.right) {
     throw new Error(`${stage}: remote status count overlaps the local node control`);
   }
-  if (dock.height < innerHeight * .6 - 1 || Math.abs(dock.bottom - innerHeight) > 1 ||
-      hosts.bottom > dock.top + 1 || input.bottom > dock.bottom + 1 || input.top < dock.top ||
-      bounds("#chat-log").height <= 0) {
-    throw new Error(`${stage}: chat ${dock.height}px of ${innerHeight}px, hosts end at ${hosts.bottom}, chat starts at ${dock.top}, composer ends at ${input.bottom}`);
+  if (document.querySelector("#chat-dock").inert) {
+    if (tools.width < innerWidth - 1 || tools.top < commandBar.bottom - 1 || tools.bottom > innerHeight + 1) {
+      throw new Error(`${stage}: full-width tools should stay below the titlebar and inside the viewport`);
+    }
+    return;
   }
+  if (dock.height < innerHeight * .6 - 1 || Math.abs(dock.bottom - innerHeight) > 1 ||
+      (tools.width && tools.left < dock.right - 1) || input.bottom > dock.bottom + 1 || input.top < dock.top ||
+      bounds("#chat-log").height <= 0) {
+    throw new Error(`${stage}: chat ${dock.width}×${dock.height}px in ${innerWidth}×${innerHeight}px, tools start at ${tools.left}, composer ends at ${input.bottom}`);
+  }
+}
+
+function openTerminalTools() {
+  const get = id => document.getElementById(id);
+  if (get("workspace-tools").hidden) get("app-tools-toggle").click();
+  if (get("fleet-workspace").hidden) get("tools-tab-terminals").click();
 }
 
 async function exercise() {
@@ -442,30 +454,31 @@ async function exercise() {
     const b = panel("node-b");
     const local = document.querySelector("#local-node");
     checkWorkspace("empty conversation with restored hosts");
-    const terminalToggle = document.querySelector("#terminals-toggle");
-    const fleet = document.querySelector("#fleet-workspace");
-    const collapsedHeight = document.querySelector("#chat-log").clientHeight;
-    check(terminalToggle && fleet.hidden && terminalToggle.getAttribute("aria-expanded") === "false",
-      "the workspace opens on the conversation with terminals collapsed");
-    terminalToggle.click();
-    check(!fleet.hidden && terminalToggle.getAttribute("aria-expanded") === "true" &&
-      document.querySelector("#chat-log").clientHeight < collapsedHeight,
-      "the terminal toggle reveals the existing host cards and resizes the chat");
-    terminalToggle.click();
-    check(fleet.hidden && document.querySelector("#chat-log").clientHeight === collapsedHeight,
-      "closing the terminal panel restores the conversation height");
-    terminalToggle.click();
-    const equalCards = cards => {
-      const boxes = cards.map(card => card.getBoundingClientRect());
-      for (const box of boxes) {
-        check(Math.abs(box.width - boxes[0].width) <= 1 && Math.abs(box.height - boxes[0].height) <= 1,
-          "every registered host should receive an equal-sized card");
-      }
+    const toolsToggle = document.querySelector("#app-tools-toggle");
+    const tools = document.querySelector("#workspace-tools");
+    const hostPicker = document.querySelector("#tools-host");
+    const overview = document.querySelector("#terminal-overview");
+    const chooseHost = host => {
+      hostPicker.value = host;
+      hostPicker.dispatchEvent(new Event("change", {bubbles:true}));
     };
+    const showing = card => card.getClientRects().length > 0;
     const workstation = document.querySelector("#local-terminal");
+    const collapsedWidth = document.querySelector("#chat-log").clientWidth;
+    check(tools.hidden && toolsToggle.getAttribute("aria-expanded") === "false",
+      "the workspace starts on the conversation with the tools closed");
+    openTerminalTools();
+    check(!tools.hidden && toolsToggle.getAttribute("aria-expanded") === "true" &&
+      showing(workstation) && !showing(a) && !showing(b), "the Terminals tab initially shows the local terminal alone");
+    checkWorkspace("terminals open");
+    toolsToggle.click();
+    check(tools.hidden && document.querySelector("#chat-log").clientWidth === collapsedWidth,
+      "closing tools restores the conversation width");
+    openTerminalTools();
+    overview.click();
+    check([workstation, a, b].every(showing), "overview exposes the local and both remote terminals");
     check(workstation === document.querySelector("#panels").firstElementChild &&
       workstation.querySelector("#local-output"), "local command output is pinned before remote terminals");
-    equalCards([workstation, a, b]);
     check(!panel("本机") && window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
       !local.querySelector(".remove") && document.querySelector("#total").textContent === "2",
       "old duplicate opt-in records produce one pinned local node, distinct from the two SSH servers");
@@ -531,6 +544,7 @@ async function exercise() {
       "a remote observation received on the separate home page updates the original subscription");
     activeHome.getElementById("workspace-tab").click();
     check(panel("node-b") === b && document.body.dataset.view === "workspace", "return reuses the same terminal panel");
+    openTerminalTools();
     const restoredRecord = JSON.parse(localStorage.getItem("kagent.monitor.times.v1:node-b"));
     check(restoredRecord.gap.from === window.previousSample && restoredRecord.gap.to === sample.last_success_ms &&
       b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
@@ -541,27 +555,21 @@ async function exercise() {
       "convert memory bytes to GiB and preserve missing field");
     check(document.querySelector("#healthy").textContent === "1" && a.querySelector(".cpu").textContent === "—",
       "summary and pending host");
-    const boxA = a.getBoundingClientRect();
-    const boxB = b.getBoundingClientRect();
-    equalCards([workstation, a, b]);
-    const localBox = workstation.getBoundingClientRect();
-    check(Math.abs(localBox.top - boxA.top) <= 1 && localBox.right <= boxA.left &&
-      Math.abs(boxA.top - boxB.top) <= 1 && boxA.right <= boxB.left &&
-      boxA.left >= 0 && boxB.right <= innerWidth + 1,
-      "local and two remote terminals share a visible row even at the minimum window width");
     const longCommand = {...job("x", "<strong>literal log</strong>"), command: "ls -la " + "very-long-project-name/".repeat(12)};
     const completed = {...job("finished", "calculation failed"), exit_code:3};
     next("node-b").resolve([longCommand, job("y", "job two"), completed]);
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "<strong>literal log</strong>" && !b.querySelector(".screen strong"), "untrusted terminal text");
     for (const host of [a, b]) {
+      chooseHost(host.getAttribute("aria-label"));
+      check(showing(host) && !showing(workstation) && !showing(host === a ? b : a), "host selection shows just its named terminal");
       const screen = host.querySelector(".screen");
       const rect = screen.getBoundingClientRect();
       const style = getComputedStyle(screen);
       const innerTop = rect.top + screen.clientTop;
       let top = innerTop + parseFloat(style.paddingTop);
       let bottom = Math.min(innerTop + screen.clientHeight - parseFloat(style.paddingBottom),
-        document.querySelector("#chat-dock").getBoundingClientRect().top);
+        tools.getBoundingClientRect().bottom);
       for (let el = screen.parentElement; el; el = el.parentElement) {
         if (getComputedStyle(el).overflowY !== "visible") {
           const clip = el.getBoundingClientRect();
@@ -571,6 +579,14 @@ async function exercise() {
       }
       check(bottom - top + 1 >= parseFloat(style.lineHeight),
         `each SSH card should expose a terminal line (${bottom-top}px visible on ${host.getAttribute("aria-label")}, viewport ${innerWidth}×${innerHeight}, screen top=${rect.top} height=${rect.height} client=${screen.clientHeight} scroll=${screen.scrollWidth}×${screen.scrollHeight}, terminal bottom=${host.getBoundingClientRect().bottom}, chat top=${document.querySelector("#chat-dock").getBoundingClientRect().top})`);
+    }
+    const resize = document.querySelector("#tools-resize");
+    if (showing(resize)) {
+      resize.dispatchEvent(new KeyboardEvent("keydown", {key:"Home", bubbles:true, cancelable:true}));
+      const memory = b.querySelector(".mem").closest(".metric");
+      check(tools.getBoundingClientRect().width === 300 &&
+        memory.querySelector(".metric-value").getBoundingClientRect().right <= memory.getBoundingClientRect().right + 1,
+        "the dock's minimum width still shows the remote memory value and unit in full");
     }
     const details = b.querySelector(".resources");
     const context = b.querySelector(".terminal-context");
@@ -599,18 +615,21 @@ async function exercise() {
     next("node-b").resolve([]);
     await Promise.resolve();
     check(b.querySelector(".screen").textContent === "job two" && b.dataset.state === "idle", "show last screen on exit");
+    chooseHost("node-a");
     a.querySelector(".remove").click();
-    equalCards([workstation, b]);
-    check(b.getBoundingClientRect().width > boxB.width * 1.45, "local and the last server expand equally when a peer is removed");
+    check(!Array.from(hostPicker.options).some(option => option.value === "node-a") && hostPicker.value === "" && showing(workstation),
+      "removing the selected host returns to the local terminal");
     document.querySelector("#add").click();
+    check(document.activeElement === document.querySelector("#host"), "adding a host focuses SSH setup");
     const composer = document.querySelector("#chat-question");
-    composer.focus();
-    check(document.activeElement === composer && document.querySelector("#chat-log").offsetHeight > 0,
-      "adding a host must keep history visible and allow typing in the composer");
+    if (!document.querySelector("#chat-dock").inert) {
+      composer.focus();
+      check(document.activeElement === composer && document.querySelector("#chat-log").offsetHeight > 0,
+        "SSH setup in the dock leaves the conversation visible and the composer usable");
+    }
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
-    equalCards([panel("node-a"), b]);
-    check(Math.abs(b.getBoundingClientRect().width - boxB.width) <= 1, "adding the peer restores its equal share");
+    check(Array.from(hostPicker.options).some(option => option.value === "node-a"), "adding a host restores it to the shared selector");
     next("node-a").resolve([job("new", "latest generation")]);
     await Promise.resolve();
     oldRequest.resolve([job("old", "stale generation")]);
@@ -656,6 +675,7 @@ async function exercise() {
     check(latestGap.from === sample.last_success_ms && latestGap.to === recovered &&
       b.dataset.health === "ok" && b.querySelector(".resource-gap").textContent.includes("最近监测空档"),
       "resume normal health and remember the last interruption without reusing the old gap");
+    if (!tools.hidden) toolsToggle.click();
     await exerciseChat();
     for (const card of document.querySelectorAll("#panels .host-panel")) card.querySelector(".remove").click();
     check(!document.querySelector("#empty").hidden && local.isConnected && !window.released.includes(31),
@@ -773,7 +793,7 @@ async function checkProjectHome() {
   check(!sel("project-dialog").open && document.body.dataset.view === "workspace" &&
     workspace("workspace-project-name").title === folder && workspace("chat-question").value === "保留科研草稿",
     "creating a project enters the workspace without replacing the draft");
-  if (workspace("fleet-workspace").hidden) workspace("terminals-toggle").click();
+  openTerminalTools();
   const terminal = workspace("local-output");
   check(workspace("local-directory").textContent === folder &&
     terminal.textContent.includes("Get-Location") && terminal.textContent.includes(folder),
@@ -884,9 +904,8 @@ async function checkFirstRun() {
   const sel = selector => document.querySelector(selector);
   await new Promise(resolve => setTimeout(resolve, 0));
   checkWorkspace("first launch");
-  if (sel("#fleet-workspace").hidden) sel("#terminals-toggle").click();
-  check(!sel("#empty").hidden && !sel("#chat-empty").hidden && !sel(".host-panel") && !sel(".chat-turn"),
-    "first launch shows both empty states without inventing hosts or conversation history");
+  openTerminalTools();
+  check(sel("#empty").getClientRects().length && !sel(".host-panel"), "first launch reports no connected SSH hosts");
   const local = sel("#local-node");
   check(local && !sel("#add-local") && !local.querySelector(".remove") &&
     window.resourceCalls.filter(q => q.name === "watch_local_resources").length === 1 &&
@@ -894,6 +913,8 @@ async function checkFirstRun() {
     "the local workstation subscribes automatically before adding any SSH hosts");
   check(!sel("#empty img") && ["::before","::after"].every(pseudo => !getComputedStyle(sel("#empty"), pseudo).backgroundImage.includes("url(")),
     "the empty remote section presents its connection status without a hardware illustration");
+  sel("#tools-close").click();
+  check(!sel("#chat-empty").hidden && !sel(".chat-turn"), "first launch presents an empty conversation when tools close");
 
   const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
   const templates = [...document.querySelectorAll("#chat-templates button[data-draft]:not([data-follow-up])")];
@@ -922,13 +943,14 @@ async function checkFirstRun() {
   }
 
   const draft = input.value;
-  sel("#terminals-toggle").click();
+  openTerminalTools();
   sel("#add").click();
   check(!sel("#fleet-workspace").hidden && !sel("#connection").hidden && document.activeElement === sel("#host"),
     "adding a server reveals the collapsed terminal panel and opens SSH setup");
   sel("#cancel").click();
-  check(sel("#connection").hidden && input.value === draft && !window.chatRequests.length,
-    "cancelling first host setup preserves the chat draft");
+  check(sel("#connection").hidden, "cancelling first host setup hides the form");
+  sel("#tools-close").click();
+  check(input.value === draft && !window.chatRequests.length, "returning to the conversation preserves the chat draft");
 
   const publicSearch = starters.find(button => button.dataset.draft === "检索文献：graph neural networks");
   input.select();
@@ -2642,7 +2664,6 @@ async function exerciseChat() {
     shell = shell.parentElement;
   }
   check(form.contains(shell), "the textarea and submit button share one rounded input container");
-  const hostsHeight = sel("main").getBoundingClientRect().height;
   const modelToggle = sel("#chat-model-toggle");
   const modelPicker = sel("#chat-model-picker");
   const cloudOption = () => modelPicker.querySelector('[data-provider="anthropic"][data-model="claude-sonnet-fixture"]');
@@ -2694,8 +2715,7 @@ async function exerciseChat() {
   const box = shell.getBoundingClientRect();
   const arrow = send.getBoundingClientRect();
   checkWorkspace("multiline composer");
-  check(Math.abs(hostsHeight - sel("main").getBoundingClientRect().height) <= 1 &&
-    box.left >= 0 && box.right <= innerWidth + 1 && arrow.width > 0 && arrow.height > 0 &&
+  check(box.left >= 0 && box.right <= innerWidth + 1 && arrow.width > 0 && arrow.height > 0 &&
     arrow.left >= box.left && arrow.right <= box.right + 1 && arrow.top >= box.top && arrow.bottom <= box.bottom + 1 &&
     input.scrollHeight > input.clientHeight, "long multiline drafts scroll inside the composer and preserve the send control");
   const templates = sel("#chat-templates");
@@ -2783,11 +2803,10 @@ async function exerciseChat() {
   check(window.sessionSelections.length === selections && input.readOnly && input.value === "哪台内存最多？",
     "a pending answer cannot be moved to a newly selected session");
   if (sel("#workspace-library").open) sel("#library-close").click();
-  const gridArea = sel("main");
-  gridArea.scrollTop = gridArea.scrollHeight;
-  check(sel("#chat-dock").getBoundingClientRect().bottom <= innerHeight + 1 &&
-    sel("#chat-dock").getBoundingClientRect().top >= gridArea.getBoundingClientRect().bottom - 1,
-    "composer remains visible and does not overlay the scrolling hosts");
+  const pendingSend = send.getBoundingClientRect();
+  check(pendingSend.bottom <= innerHeight + 1 && send.contains(document.elementFromPoint(
+    pendingSend.x + pendingSend.width / 2, pendingSend.y + pendingSend.height / 2)),
+    "the pending send remains visible after visiting the session list");
   const first = window.chatRequests.shift();
   check(first.modelSelection.provider === "anthropic" && first.modelSelection.model === "claude-sonnet-fixture",
     "send the confirmed provider and model with the turn");
@@ -2850,7 +2869,7 @@ async function exerciseChat() {
     sendError.hidden = false;
     const stressedBottom = form.getBoundingClientRect().bottom;
     check(stressedBottom <= innerHeight + 1 && log.clientHeight >= 20,
-      `expanded terminals and receipts keep a long draft visible (${stressedBottom}px of ${innerHeight}px, log ${log.clientHeight}px)`);
+      `expanded receipts keep a long draft visible (${stressedBottom}px of ${innerHeight}px, log ${log.clientHeight}px)`);
     sendError.hidden = true;
     sendError.textContent = "";
     type("");
@@ -3529,7 +3548,7 @@ async function checkCollapsedTerminalScroll() {
     document.querySelector("#chat-reload").click();
     check(!window.KagentFleet.connectHost(host, "/work/helper.py"), "connect the fixture host");
     await deliver("first-job", 180);
-    const toggle = document.querySelector("#terminals-toggle");
+    const toggle = document.querySelector("#app-tools-toggle");
     const remote = document.querySelector(`[aria-label="${host}"] .screen`);
     const local = document.querySelector("#local-output");
     const log = document.querySelector("#chat-log");
@@ -3537,8 +3556,11 @@ async function checkCollapsedTerminalScroll() {
     check(atEnd(log), "the long conversation starts scrolled to the end");
     check(!remote.getClientRects().length && remote.textContent.includes("first-job 180"),
       "the collapsed terminal receives output before its first reveal");
-    toggle.click();
-    check(atEnd(remote) && atEnd(local), "opening either terminal follows the newest hidden output");
+    openTerminalTools();
+    check(atEnd(local), "opening the local terminal follows the newest hidden output");
+    window.KagentFleet.showTerminal(host);
+    await settle();
+    check(atEnd(remote), "opening the remote terminal follows the newest hidden output");
     check(atEnd(log), "opening terminals keeps the latest message visible when the transcript was already at the end");
     remote.scrollTop = 36;
     toggle.click();
@@ -3569,7 +3591,7 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
-      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${checkResearchAnswerLayout}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
+      res.end(html.replace("<head>", `<head><script>(${mockTransport})(${scenario === checkExtensionStartup}); ${projectDocument}; ${checkWorkspace}; ${openTerminalTools}; ${checkProjectHome}; ${checkFirstRun}; ${checkSidebar}; ${checkResearchSettings}; ${checkSoftwareUpdates}; ${checkModelSettings}; ${checkReopenedPubmedRetry}; ${checkResearchAnswerLayout}; ${exerciseChat}; document.addEventListener('DOMContentLoaded',${scenario});</script>`));
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);
@@ -3609,8 +3631,8 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
   }
 }
 
-test("desktop console keeps simultaneous terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
-test("narrow console keeps equal terminal columns and the Agent composer accessible", () => runConsoleRegression("580,720"));
+test("desktop console keeps docked terminals and Agent chat interactive", () => runConsoleRegression("1200,820"));
+test("narrow console switches between full-width terminals and the Agent composer", () => runConsoleRegression("580,720"));
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
@@ -3624,9 +3646,9 @@ test("sidebar searches all conversations, creates a session and groups the tools
   runConsoleRegression("1200,820", require("./sidebar-layout.cjs")));
 test("compact sidebar can search and create conversations from the session dialog", () =>
   runConsoleRegression("560,440", require("./sidebar-layout.cjs")));
-test("wide file pane browses local and SSH folders and inserts a file reference into the draft", () =>
+test("wide tools share a host across tabs and insert file references into the draft", () =>
   runConsoleRegression("1200,820", require("./files-pane.cjs")));
-test("compact file drawer keeps the chat width and returns focus on Escape", () =>
+test("compact tools fill the content area and restore the chat on Escape", () =>
   runConsoleRegression("560,440", require("./files-pane.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));

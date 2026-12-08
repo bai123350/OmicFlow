@@ -12,7 +12,6 @@
   --mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
   --gutter: clamp(14px, 2.3vw, 38px);
   --app-command-height: 36px;
-  --chat-with-terminals: 62%;
   font: 15px/1.5 Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -48,17 +47,10 @@ button:disabled { cursor: default; color: #9594a3; }
 @media (max-height: 570px) {
   :root { --app-command-height: 30px; }
 }
-@media (max-width: 720px) and (max-height: 670px) {
-  :root { --chat-with-terminals: 61%; }
-}
-
 body[data-view="workspace"] {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-  grid-template-rows: var(--app-command-height) auto 0 minmax(0, 1fr);
-  grid-template-areas: "commands commands" "sidebar toolbar" "sidebar fleet" "sidebar chat";
-}
-body[data-view="workspace"]:has(> #fleet-workspace:not([hidden])) {
-  grid-template-rows: var(--app-command-height) auto minmax(0, 1fr) var(--chat-with-terminals);
+  grid-template-rows: var(--app-command-height) minmax(0, 1fr);
+  grid-template-areas: "commands commands" "sidebar chat";
 }
 body[data-view="workspace"][data-sidebar="collapsed"] { --sidebar-width: 0px; }
 body[data-view="workspace"][data-sidebar="collapsed"] #workspace-sidebar { display: none; }
@@ -68,10 +60,8 @@ body[data-view="home"] {
 }
 #app-command-bar { grid-area: commands; }
 #workspace-sidebar { grid-area: sidebar; }
-.appbar { grid-area: toolbar; }
-#fleet-workspace { grid-area: fleet; }
 #chat-dock { grid-area: chat; }
-body[data-view="home"] > :is(#workspace-sidebar, .appbar, #fleet-workspace, #chat-dock) { display: none; }
+body[data-view="home"] > :is(#workspace-sidebar, #workspace-tools, #chat-dock) { display: none; }
 #project-page {
   position: fixed;
   inset: var(--app-command-height) 0 0;
@@ -82,14 +72,12 @@ body[data-view="home"] > :is(#workspace-sidebar, .appbar, #fleet-workspace, #cha
 }
 #workspace-project-name {
   min-width: 0;
+  max-width: 34%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dim);
   font-size: 12px;
-}
-@media (max-width: 640px) {
-  #local-node summary { white-space: nowrap; }
 }
 @media (max-height: 420px) {
   #workspace-project-name { display: none; }

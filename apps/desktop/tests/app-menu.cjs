@@ -97,9 +97,20 @@ module.exports = async function checkAppMenu() {
     get("app-sidebar-toggle").click();
     assert(get("workspace-sidebar").getClientRects().length > 0, "the toolbar sidebar button restores it");
     use("view", "toggle-terminals");
-    assert(!get("fleet-workspace").hidden, "View toggles the real terminal panel");
+    const tools = get("workspace-tools");
+    assert(!tools.hidden && !get("fleet-workspace").hidden && get("files-pane").hidden &&
+      action("toggle-terminals").getAttribute("aria-checked") === "true", "View opens Terminals inside the shared tools dock");
+    use("view", "toggle-files");
+    assert(!tools.hidden && !get("files-pane").hidden && get("fleet-workspace").hidden &&
+      action("toggle-files").getAttribute("aria-checked") === "true" && action("toggle-terminals").getAttribute("aria-checked") === "false",
+      "View switches the open dock to Files and reports the active tab");
+    use("view", "toggle-tools");
+    assert(tools.hidden && action("toggle-tools").getAttribute("aria-checked") === "false", "View closes the shared tools dock");
+    use("view", "toggle-tools");
+    assert(!tools.hidden && !get("files-pane").hidden, "View reopens the last tools tab");
     use("view", "toggle-terminals");
-    assert(get("fleet-workspace").hidden, "selecting Terminals again closes the panel");
+    use("view", "toggle-terminals");
+    assert(tools.hidden, "selecting the active Terminals tab again closes the dock");
     use("view", "task-history");
     assert(get("task-history").open && get("task-history").getBoundingClientRect().top >= bar.getBoundingClientRect().bottom,
       "View opens the real task history with its header below the command bar");
@@ -147,8 +158,10 @@ module.exports = async function checkAppMenu() {
     get("app-go-forward").click();
     await until(() => document.body.dataset.view === "workspace", "Forward returns to the workspace");
     assert(composer.value === "menu draft", "navigation preserves the conversation draft");
+    use("view", "toggle-files");
     use("file", "project-home");
-    assert(document.body.dataset.view === "home", "File opens the project home");
+    assert(document.body.dataset.view === "home" && tools.hidden && get("app-tools-toggle").hidden && action("toggle-tools").disabled,
+      "project home closes the workspace tools and removes their controls from use");
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) { await fetch("/report", {method:"POST", body:String(error.stack || error)}); }
 };

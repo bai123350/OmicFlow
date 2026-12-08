@@ -60,10 +60,12 @@ module.exports = async function checkFilesPane() {
   try {
     window.KagentNavigation.openWorkspace({name:"文件测试", path:project});
     window.KagentFleet.connectHost(remoteHost, "remote/kagent_tmux.py");
-    const pane = get("files-pane");
-    const toggle = get("files-toggle");
+    const pane = get("workspace-tools");
+    const toggle = get("app-tools-toggle");
+    const filesTab = get("tools-tab-files");
+    const terminalsTab = get("tools-tab-terminals");
     const path = get("files-path");
-    const host = get("files-host");
+    const host = get("tools-host");
     const draft = get("chat-question");
     const rect = id => get(id).getBoundingClientRect();
     const visible = node => node && node.getClientRects().length;
@@ -77,33 +79,53 @@ module.exports = async function checkFilesPane() {
       await waitFor(() => path.value === folder && row(name), `${name} appears in ${folder}`);
     };
 
-    check(toggle && pane && !visible(pane) && !listCalls.length, "workspace starts with file browsing collapsed and idle");
+    check(toggle && pane && !visible(pane) && !listCalls.length && !get("files-toggle") && !get("terminals-toggle"),
+      "workspace starts with one tools toggle and the sidebar collapsed and idle");
     const closedChat = rect("chat-dock");
+    setField(draft, "保留的草稿");
     toggle.click();
     await show("notes", project);
-    const paneRect = rect("files-pane");
+    const paneRect = rect("workspace-tools");
     const openChat = rect("chat-dock");
-    check(visible(pane) && toggle.getAttribute("aria-expanded") === "true" && paneRect.right <= innerWidth + 1,
-      "file toggle opens the in-window pane");
+    check(visible(pane) && toggle.getAttribute("aria-expanded") === "true" && paneRect.right <= innerWidth + 1 &&
+      filesTab.getAttribute("aria-selected") === "true" && !visible(get("fleet-workspace")),
+      "the single title toggle starts on Files and shows only its tab panel");
+    const selectWithKey = (tab, key) => {
+      tab.focus();
+      tab.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true}));
+    };
+    selectWithKey(filesTab, "ArrowRight");
+    check(document.activeElement === terminalsTab && terminalsTab.getAttribute("aria-selected") === "true" &&
+      visible(get("fleet-workspace")) && !visible(get("files-pane")) && visible(get("local-terminal")),
+      "Arrow Right switches to the Terminals tab and shows the local machine by default");
+    selectWithKey(terminalsTab, "ArrowLeft");
+    check(document.activeElement === filesTab && filesTab.getAttribute("aria-selected") === "true", "Arrow Left returns focus and selection to Files");
+    await show("notes", project);
 
-    setField(draft, "保留的草稿");
     if (innerWidth < 1000) {
-      check(Math.abs(closedChat.width - openChat.width) <= 1 && document.documentElement.scrollWidth <= innerWidth,
-        "compact file drawer keeps the chat width and avoids horizontal overflow");
+      check(Math.abs(paneRect.width - innerWidth) <= 1 && getComputedStyle(get("chat-dock")).visibility === "hidden" &&
+        get("chat-dock").inert && document.documentElement.scrollWidth <= innerWidth,
+        "compact tools fill the content area without exposing offscreen chat controls or scrolling horizontally");
       path.focus();
       path.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
       await waitFor(() => !visible(pane) && document.activeElement === toggle, "Escape closes the compact drawer and restores focus");
-      check(draft.value === "保留的草稿", "closing file browsing preserves the unsent message");
+      check(draft.value === "保留的草稿" && !get("chat-dock").inert && visible(draft),
+        "closing tools restores the chat and preserves the unsent message");
+      toggle.click();
+      selectWithKey(filesTab, "F10");
+      const menu = get("app-menu-file");
+      check(document.activeElement === menu, "the compact tools keep the titlebar accessible");
+      menu.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+      check(!visible(pane) && document.activeElement === toggle, "Escape also closes compact tools from a titlebar trigger");
     } else {
       check(openChat.right <= paneRect.left + 1 && openChat.width < closedChat.width && rect("chat-send").bottom <= innerHeight + 1,
         "wide file pane docks beside the chat and leaves the send button inside the viewport");
-      const terminals = get("terminals-toggle");
-      terminals.click();
-      const fleetRect = rect("fleet-workspace");
-      check(fleetRect.height > 0 && fleetRect.bottom <= rect("chat-dock").top + 1 && fleetRect.right <= rect("files-pane").left + 1 &&
-        rect("chat-send").bottom <= innerHeight + 1,
-        "the wide file pane and terminals can stay open without overlapping each other or the composer");
-      terminals.click();
+      const resize = get("tools-resize");
+      selectWithKey(resize, "ArrowLeft");
+      check(rect("workspace-tools").width > paneRect.width && rect("chat-dock").right <= rect("workspace-tools").left + 1,
+        "the keyboard resizer widens the dock without covering the chat");
+      selectWithKey(resize, "ArrowRight");
+      check(Math.abs(rect("workspace-tools").width - paneRect.width) <= 1, "reversing the keyboard resize restores the prior width");
       const filter = get("files-filter");
       const readsBeforeFilter = listCalls.length;
       setField(filter, "readme");
@@ -136,6 +158,11 @@ module.exports = async function checkFilesPane() {
       await show("archive.csv", pickerFolder);
       setField(host, remoteHost, "change");
       await show("结果.txt", remoteFolder);
+      terminalsTab.click();
+      check(host.value === remoteHost && visible(document.querySelector(`[aria-label="${remoteHost}"] .screen`)) && !visible(get("local-terminal")),
+        "switching to Terminals uses the same selected SSH host and shows only its terminal");
+      filesTab.click();
+      await show("结果.txt", remoteFolder);
       row("结果.txt").click();
       const content = get("files-preview-content");
       await waitFor(() => visible(get("files-preview")) && content.textContent.includes(previewText),
@@ -155,8 +182,12 @@ module.exports = async function checkFilesPane() {
       get("files-insert").click();
       check(draft.value === `保留的草稿\n\n文件路径（${remoteHost}）\n${remoteFile}` && !window.chatRequests.length,
         "inserting the reference preserves the draft and waits for the user to send it");
-      get("files-close").click();
+      terminalsTab.click();
+      get("tools-close").click();
       check(!visible(pane) && document.activeElement === toggle, "closing the wide pane restores focus to its toggle");
+      toggle.click();
+      check(terminalsTab.getAttribute("aria-selected") === "true" && host.value === remoteHost,
+        "the titlebar toggle reopens the last tab and selected host");
     }
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) {

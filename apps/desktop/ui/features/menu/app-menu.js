@@ -9,7 +9,7 @@
   const back = get("app-go-back");
   const forward = get("app-go-forward");
   const help = get("app-help-dialog");
-  const terminals = get("terminals-toggle");
+  const tools = window.KagentWorkspaceTools;
   const navigation = window.KagentNavigation;
   const triggers = [...bar.querySelectorAll(".app-menu-trigger")];
   const byAction = new Map([...bar.querySelectorAll("[data-menu-action]")].map(item => [item.dataset.menuAction, item]));
@@ -87,6 +87,14 @@
     return rangeFor(context)?.toString() || "";
   }
 
+  function syncToolsMenu() {
+    const {open, tab} = tools.state();
+    byAction.get("toggle-tools").setAttribute("aria-checked", String(open));
+    for (const name of ["files", "terminals"]) {
+      byAction.get(`toggle-${name}`).setAttribute("aria-checked", String(open && name === tab));
+    }
+  }
+
   function refreshControls() {
     const inWorkspace = document.body.dataset.view === "workspace";
     document.body.dataset.sidebar = collapsed ? "collapsed" : "expanded";
@@ -95,9 +103,9 @@
     back.disabled = !navigation.canGoBack();
     forward.disabled = !navigation.canGoForward();
     byAction.get("open-folder").disabled = choosingFolder;
-    for (const name of ["project-home", "toggle-sidebar", "toggle-terminals", "task-history"]) byAction.get(name).disabled = !inWorkspace;
+    for (const name of ["project-home", "toggle-sidebar", "toggle-tools", "toggle-files", "toggle-terminals", "task-history"]) byAction.get(name).disabled = !inWorkspace;
     byAction.get("toggle-sidebar").setAttribute("aria-checked", String(inWorkspace && !collapsed));
-    byAction.get("toggle-terminals").setAttribute("aria-checked", String(inWorkspace && terminals.getAttribute("aria-expanded") === "true"));
+    syncToolsMenu();
     const editor = editorFor(editContext);
     const canEdit = Boolean(editor && !editor.readOnly);
     for (const name of ["undo", "redo", "paste"]) byAction.get(name).disabled = !canEdit;
@@ -225,7 +233,9 @@
     paste: () => edit("paste"),
     "select-all": () => edit("selectAll"),
     "toggle-sidebar": toggleSidebar,
-    "toggle-terminals": () => terminals.click(),
+    "toggle-tools": () => tools.toggle(),
+    "toggle-files": () => tools.toggle("files"),
+    "toggle-terminals": () => tools.toggle("terminals"),
     "task-history": () => get("open-task-history").click(),
     guide: () => help.showModal(),
     updates: () => window.KagentSettings.open("updates"),
@@ -321,6 +331,7 @@
     captureEditContext();
     refreshControls();
   });
+  document.addEventListener("kagent:tools-updated", syncToolsMenu);
   help.addEventListener("close", () => {
     if (!triggerOpen && !document.querySelector("dialog[open]")) focusTrigger(get("app-menu-help"));
   });

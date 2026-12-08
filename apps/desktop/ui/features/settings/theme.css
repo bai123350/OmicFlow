@@ -18,9 +18,9 @@
   #home-settings, #workspace-tab, .project-action small, #project-manual, #project-dialog label { color: var(--dim); }
   #project-error, #project-form-error { color: #a63739; }
   .action-icon, #job-count, #total { background: #e8e4ee; color: var(--accent); }
-  .appbar, .settings-rail { background: #f1f0f4; }
-  .appbar, main { --mint: #247051; }
-  .appbar h1, .wordmark, #settings-back, [data-settings-tab] { color: var(--text); }
+  .settings-rail { background: #f1f0f4; }
+  #fleet-workspace { --mint: #247051; }
+  .wordmark, #settings-back, [data-settings-tab] { color: var(--text); }
   .sidebar-icon, .task-icon, .settings-content h3, .model-empty { color: var(--dim); }
   #fleet-workspace, #chat-jobs, .receipt-output, .evidence-lines { background: var(--bg); }
   #chat-dock, #workspace-settings, #chat-form, #workspace-library,

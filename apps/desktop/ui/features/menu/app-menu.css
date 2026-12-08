@@ -145,18 +145,6 @@ body #task-history {
   .app-menu-popover { position: fixed; inset-block-start: var(--app-command-height); inset-inline-start: auto; inset-inline-end: 7px; }
 }
 
-@media (min-height: 671px) {
-  #fleet-workspace { padding-block: 7px; gap: 5px; }
-}
-
-@media (max-height: 420px) {
-  :root { --chat-with-terminals: 60%; }
-  body[data-view="workspace"] .appbar { min-height: 26px; padding-block: 0; }
-  #fleet-workspace .fleet-heading { height: 26px; }
-  #fleet-workspace .resources summary { padding-block: 0; }
-  #fleet-workspace .terminal-context { line-height: 1.15; }
-}
-
 @media (max-width: 900px) and (max-height: 420px) {
   :root { --app-command-height: 27px; }
 }

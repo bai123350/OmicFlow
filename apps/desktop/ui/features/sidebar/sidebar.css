@@ -267,6 +267,3 @@
   .sidebar-brand { min-height: 29px; }
   .sidebar-link, .sidebar-utilities .sidebar-link { min-height: 34px; padding-block: 2px; }
 }
-@media (max-height: 420px) {
-  #fleet-workspace .fleet-heading { left: var(--gutter); }
-}

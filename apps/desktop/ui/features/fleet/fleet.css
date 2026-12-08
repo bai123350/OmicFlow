@@ -1,16 +1,3 @@
-/* Shared workspace and host telemetry. Each registered host owns one equal column. */
-.appbar, main {
-  --mint: #94daba;
-}
-.appbar {
-  display: flex;
-  align-items: center;
-  min-height: 56px;
-  padding: 6px var(--gutter);
-  gap: 14px;
-  background: #151519;
-  border-bottom: 1px solid var(--line);
-}
 .wordmark {
   display: inline-flex;
   align-items: center;
@@ -32,10 +19,7 @@
   background: linear-gradient(145deg, #dacdfc, #b5a0e8);
   box-shadow: inset 0 0 0 1px #ffffff47;
 }
-.appbar-divider { color: #58565f; font-size: 18px; font-weight: 300; }
-.appbar h1 { color: #c3c0cb; font-size: 13px; font-weight: 520; margin: 0; }
-.host-actions { display: flex; margin-left: auto; align-items: center; gap: 8px; }
-.host-actions button, .connect-actions button {
+.connect-actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -47,15 +31,14 @@
   padding: 7px 12px;
   border-radius: 7px;
 }
-#local-node { position: relative; }
+#local-node { flex: none; border-top: 1px solid #2b2a30; }
 #local-node summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 9px;
-  border-radius: 6px;
+  padding: 6px var(--inset);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
   list-style: none;
 }
@@ -71,20 +54,12 @@
 }
 #local-node[open] summary::after { transform: rotate(225deg); margin-top: 3px; }
 .local-details {
-  position: absolute;
-  z-index: 9;
-  right: 0;
-  top: calc(100% + 6px);
-  width: 275px;
-  max-height: 65dvh;
+  max-height: min(36dvh, 200px);
   overflow: auto;
-  padding: 14px 16px;
-  border: 1px solid #4c4655;
-  border-radius: 10px;
-  background: #232228;
-  box-shadow: 0 8px 24px #0005;
+  padding: 0 var(--inset) 8px;
   color: var(--dim);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .local-details h2 { font-size: 14px; font-weight: 600; color: var(--text); }
 .local-details p { margin-top: 4px; }
@@ -93,47 +68,33 @@
 .local-details progress { width: 42px; height: 4px; accent-color: var(--accent); }
 .local-details .mem-total { color: var(--dim); font-size: 11px; }
 .local-details .resource-gap { color: var(--amber); }
-.host-actions .primary, .connect-actions .primary {
+.connect-actions .primary {
   color: #211b2f;
   background: #c6b4ef;
   border: 1px solid #d6c7f6;
 }
-.host-actions .primary:hover, .connect-actions .primary:hover { background: #dbccfb; }
-#terminals-toggle[aria-expanded="true"] { color: var(--accent); border-color: currentColor; }
-#add span { font: 19px/12px "Segoe UI", sans-serif; margin-left: -2px; }
-main {
+.connect-actions .primary:hover { background: #dbccfb; }
+#fleet-workspace {
+  --mint: #94daba;
   position: relative;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px var(--gutter) 14px;
-  background: #111115;
+  padding: 8px 12px 12px;
 }
-.fleet-heading, .fleet-heading h2, .overview, .overview > span { display: flex; align-items: center; }
-.fleet-heading { flex: none; min-height: 22px; justify-content: space-between; gap: 8px; }
-.fleet-heading h2 { gap: 8px; color: var(--text); font-size: 14px; font-weight: 620; margin: 0; }
-.fleet-icon {
-  display: inline-block;
-  width: 15px;
-  height: 6px;
-  position: relative;
-  margin-bottom: 8px;
-  color: #aaa6b9;
-  border: 1.4px solid currentColor;
-  border-radius: 2px;
+.fleet-heading, .overview, .overview > span { display: flex; align-items: center; }
+.fleet-heading { flex: none; flex-wrap: wrap; min-height: 28px; gap: 5px 8px; }
+#terminal-overview {
+  order: 1;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  line-height: 1.35;
+  white-space: nowrap;
 }
-.fleet-icon::after {
-  content: "";
-  position: absolute;
-  top: 6px;
-  inset-inline: -1.4px;
-  height: 4px;
-  border: inherit;
-  border-radius: inherit;
-  box-sizing: content-box;
-}
+#terminal-overview[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
 #total {
   min-width: 19px;
   padding-inline: 4px;
@@ -143,7 +104,8 @@ main {
   text-align: center;
   font: 500 11px/18px var(--mono);
 }
-.overview { margin-left: auto; gap: 16px; font-size: 12px; color: var(--dim); }
+.overview { flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--dim); }
+.fleet-heading:has(#empty:not([hidden])) .overview { display: none; }
 .overview > span { gap: 5px; white-space: nowrap; }
 .overview b { color: var(--text); font: 550 12px/1 var(--mono); }
 .overview > span::before, .status-dot {
@@ -163,12 +125,16 @@ main {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(min(222px, (100% - 30px) / 4), 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 10px;
-  overflow-x: auto;
+  gap: 8px;
+  overflow: auto;
   scrollbar-width: thin;
+}
+#panels[data-overview] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 1fr));
+  grid-template-rows: none;
+  grid-auto-rows: minmax(200px, 1fr);
 }
 .host-panel, #local-terminal {
   container: host / inline-size;
@@ -258,8 +224,8 @@ main {
 }
 .resources[open] summary::after { transform: rotate(225deg); }
 .metric { display: flex; align-items: baseline; gap: 4px; min-width: 0; line-height: 1.35; overflow: hidden; }
-.metric-label { color: #ada8b7; font-size: 11px; white-space: nowrap; }
-.metric-value { display: flex; align-items: baseline; gap: 3px; color: #ece9f1; font: 500 15px/1.3 var(--mono); white-space: nowrap; }
+.metric-label { overflow: hidden; text-overflow: ellipsis; color: #ada8b7; font-size: 11px; white-space: nowrap; }
+.metric-value { display: flex; align-items: baseline; flex: none; gap: 3px; color: #ece9f1; font: 500 15px/1.3 var(--mono); white-space: nowrap; }
 .metric-value b { font-weight: 550; }
 .metric-value small { color: #aaa6b3; font-size: 10px; }
 .resource-details { padding: 4px var(--inset) 8px; overflow-wrap: anywhere; }
@@ -368,12 +334,13 @@ main {
   font-size: 12px;
 }
 #connection {
+  container: connection / inline-size;
   position: absolute;
   z-index: 8;
   top: 4px;
-  right: var(--gutter);
-  width: min(460px, calc(100% - 2 * var(--gutter)));
-  max-height: calc(100dvh - 160px);
+  inset-inline-end: 12px;
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100% - 8px);
   overflow: auto;
   padding: 16px 18px;
   border: 1px solid #504a59;
@@ -383,6 +350,9 @@ main {
 }
 #connection h2 { font-size: 16px; font-weight: 610; }
 .connect-fields { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 10px; margin-top: 11px; }
+@container connection (max-width: 340px) {
+  .connect-fields { grid-template-columns: minmax(0, 1fr); }
+}
 #connection label { display: grid; gap: 4px; color: #c8c4d1; font-size: 12px; }
 #connection input { min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid #4c4853; border-radius: 5px; color: var(--text); background: #17161a; font-size: 13px; }
 .hint { margin: 6px 0 0; color: var(--dim); font-size: 12px; }
@@ -390,14 +360,15 @@ main {
 #form-error:empty { display: none; }
 .connect-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 12px; }
 @container host (max-width: 310px) {
-  .panel-header, .terminal-bar, .terminal-context, #local-directory, .screen, .resource-details, .resources summary { --inset: 7px; }
+  .panel-header, .terminal-bar, .terminal-context, #local-directory, #local-node summary, .local-details, .screen, .resource-details, .resources summary { --inset: 7px; }
   .identity, .terminal-bar { gap: 5px; }
   .tools { gap: 0; }
   .jobs { max-width: 28%; }
+  .metric { gap: 3px; }
+  .metric-long { display: none; }
+  .metric-value { gap: 1px; font-size: 11px; }
+  .metric-value small { font-size: 9px; }
   .screen { white-space: pre-wrap; overflow-wrap: anywhere; }
-}
-@media (max-width: 720px) {
-  #panels { gap: 6px; grid-auto-columns: minmax(min(165px, (100% - 18px) / 4),1fr); }
 }
 @container host (max-width: 185px) {
   .local-actions { gap: 2px; }
@@ -408,62 +379,23 @@ main {
   .screen { padding-block: 2px; }
 }
 @media (max-height: 670px) {
-  .appbar { min-height: 44px; }
-  main { padding-block: 6px 8px; gap: 5px; }
+  #fleet-workspace { gap: 5px; }
   .panel-header { min-height: 30px; }
   .resources summary { padding-block: 4px; }
 }
 @media (max-height: 540px) {
-  .appbar { min-height: 32px; padding-block: 3px; gap: 9px; }
+  #fleet-workspace { padding-block: 5px 8px; }
   .wordmark { font-size: 17px; gap: 6px; }
   .brand-icon { width: 21px; border-radius: 6px; }
-  .host-actions button { padding: 2px 8px; font-size: 12px; }
-  main { padding-block: 3px; gap: 3px; }
-  .fleet-heading { min-height: 17px; line-height: 1; }
-  .fleet-heading h2 { font-size: 12px; gap: 6px; }
   #total { font-size: 10px; line-height: 15px; }
   .overview { font-size: 11px; }
   .host-panel, #local-terminal { border-radius: 6px; }
   .panel-header { min-height: 20px; padding-block: 0; }
   .tools button { width: 20px; height: 18px; }
   .resources summary { gap: 3px; padding-block: 1px; }
-  .metric { display: flex; align-items: baseline; gap: 3px; }
-  .metric-label { overflow: hidden; text-overflow: ellipsis; }
-  .metric-long { display: none; }
-  .metric-value { gap: 1px; font-size: 11px; }
-  .metric-value small { font-size: 9px; }
   .terminal-bar { min-height: 18px; padding-block: 0; }
   .screen { padding-block: 0; font-size: 11px; }
   #local-node summary { padding: 2px 5px; }
-}
-/* At the shortest window height the fleet summary uses the centre of the
-   toolbar. Reserve the full remaining host row for metrics and tmux output. */
-@media (max-height: 420px) {
-  .appbar-divider, .appbar h1 { display: none; }
-  .fleet-heading {
-    position: absolute;
-    bottom: 100%;
-    left: calc(var(--gutter) + 92px);
-    right: calc(var(--gutter) + 268px);
-    height: 32px;
-    justify-content: center;
-    gap: 12px;
-  }
-  .fleet-heading h2 { white-space: nowrap; }
-  .overview { margin-left: 0; gap: 8px; }
-  #empty { display: none; }
-  .screen { min-height: 2.6em; }
-}
-@media (max-height: 420px) and (max-width: 720px) {
-  .fleet-heading { justify-content: flex-start; gap: 7px; }
-  .fleet-heading .fleet-long { display: none; }
-  .fleet-heading h2 { position: absolute; clip-path: inset(50%); }
-  .overview, .overview > span { gap: 4px; }
-  #local-node summary .resource-state { max-width: 6em; }
-}
-@media (max-width: 720px) and (max-height: 670px) {
-  #fleet-workspace { padding-block: 0; }
-  .terminal-context, #local-directory { padding-block: 0; line-height: 1.3; }
 }
 .runtime-section-heading, .runtime-card header, .runtime-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
