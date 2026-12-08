@@ -1,0 +1,138 @@
+#app-command-bar {
+  position: relative;
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-inline: clamp(6px, 1.3vw, 18px);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--dim);
+  min-width: 0;
+}
+
+.app-command-icon, .app-menu-trigger {
+  height: calc(var(--app-command-height) - 6px);
+  border: 0;
+  padding: 0 9px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.app-command-icon { display: grid; place-items: center; width: 29px; padding: 0; }
+#app-command-bar button:disabled { opacity: .42; color: inherit; }
+#app-command-bar button:focus-visible { outline-offset: -2px; }
+#app-command-bar button:hover:enabled, .app-menu-trigger[aria-expanded="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.app-icon-sidebar {
+  width: 16px;
+  height: 14px;
+  border: 1.4px solid currentColor;
+  border-radius: 3px;
+  background: linear-gradient(to right, transparent 4px, currentColor 4px 5px, transparent 5px);
+}
+
+.app-icon-chevron {
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 0 1.5px 1.5px;
+  transform: rotate(45deg);
+  margin-left: 3px;
+}
+
+#app-go-forward .app-icon-chevron { transform: rotate(225deg); margin-left: -3px; }
+.app-menu-groups { display: flex; align-items: center; gap: 2px; margin-left: 5px; }
+.app-menu-group { position: relative; }
+.app-menu-popover {
+  position: absolute;
+  inset-block-start: calc(100% + 3px);
+  inset-inline-start: 0;
+  display: grid;
+  min-width: 174px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--app-command-height) - 8px);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px #0004;
+}
+
+.app-menu-popover button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  border: 0;
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: start;
+}
+
+.app-menu-popover button::before { content: ""; width: 12px; }
+.app-menu-popover button[aria-checked="true"]::before { content: "✓"; color: var(--accent); }
+.app-menu-popover hr { width: calc(100% - 10px); margin: 4px 5px; border: 0; border-top: 1px solid var(--line); }
+#app-command-status { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--amber); }
+
+body #task-history {
+  top: calc(var(--app-command-height) + 10px);
+  max-height: min(680px, calc(var(--task-composer-top, 100dvh - 110px) - var(--app-command-height) - 20px));
+}
+
+#app-help-dialog {
+  width: min(550px, calc(100vw - 30px));
+  max-height: calc(100dvh - 28px);
+  padding: clamp(14px, 3vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 15px 42px #0005;
+}
+
+#app-help-dialog::backdrop { background: #09090db0; }
+#app-help-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#app-help-title { font-size: 18px; }
+#app-help-dialog dl { display: grid; gap: 3px; margin-top: 10px; }
+#app-help-dialog dt { margin-top: 8px; font-weight: 600; }
+#app-help-dialog dd { color: var(--dim); font-size: 13px; }
+
+@media (max-width: 470px) {
+  .app-menu-popover { position: fixed; inset-block-start: var(--app-command-height); inset-inline-start: auto; inset-inline-end: 7px; }
+}
+
+@media (min-height: 671px) {
+  #fleet-workspace { padding-block: 7px; gap: 5px; }
+}
+
+@media (max-height: 420px) {
+  :root { --chat-with-terminals: 60%; }
+  body[data-view="workspace"] .appbar { min-height: 26px; padding-block: 0; }
+  #fleet-workspace .fleet-heading { height: 26px; }
+  #fleet-workspace .resources summary { padding-block: 0; }
+  #fleet-workspace .terminal-context { line-height: 1.15; }
+}
+
+@media (max-width: 900px) and (max-height: 420px) {
+  :root { --app-command-height: 27px; }
+  #workspace-sidebar .sidebar-brand { min-height: 28px; }
+  #workspace-sidebar .sidebar-main, #workspace-sidebar .sidebar-bottom { padding-block: 3px; }
+  #workspace-sidebar .sidebar-link { padding-block: 2px; }
+  #workspace-sidebar .sidebar-extensions .sidebar-link {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    gap: 1px 3px;
+  }
+  #workspace-sidebar .sidebar-extensions .sidebar-icon { grid-column: 1 / -1; justify-self: center; }
+}

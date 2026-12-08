@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="features/settings/storage-tools.css">
   <script src="features/settings/storage-tools.js" defer></script>
   <link rel="stylesheet" href="styles/workspace.css">
+  <link rel="stylesheet" href="features/menu/app-menu.css">
   <link rel="stylesheet" href="features/chat/chat.css">
   <link rel="stylesheet" href="features/fleet/fleet.css">
   <link rel="stylesheet" href="features/sidebar/sidebar.css">
@@ -78,8 +79,68 @@
   <link rel="stylesheet" href="features/settings/workflows.css">
   <script src="features/settings/workflows.js" defer></script>
   <script src="navigation.js" defer></script>
+  <script src="features/menu/app-menu.js" defer></script>
 </head>
 <body data-view="home">
+  <nav id="app-command-bar" aria-label="应用菜单" data-en-aria-label="Application menu">
+    <button id="app-sidebar-toggle" class="app-command-icon" type="button" aria-controls="workspace-sidebar" aria-pressed="false" aria-label="切换侧栏" title="切换侧栏" data-en-aria-label="Toggle sidebar" data-en-title="Toggle sidebar"><span class="app-icon-sidebar" aria-hidden="true"></span></button>
+    <button id="app-go-back" class="app-command-icon" type="button" aria-label="后退" title="后退 (Alt+←)" data-en-aria-label="Back" data-en-title="Back (Alt+Left)"><span class="app-icon-chevron" aria-hidden="true"></span></button>
+    <button id="app-go-forward" class="app-command-icon" type="button" aria-label="前进" title="前进 (Alt+→)" data-en-aria-label="Forward" data-en-title="Forward (Alt+Right)"><span class="app-icon-chevron" aria-hidden="true"></span></button>
+    <div class="app-menu-groups" role="menubar" aria-label="应用命令" data-en-aria-label="Application commands">
+      <div class="app-menu-group" role="none">
+        <button id="app-menu-file" class="app-menu-trigger" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu-file-items" data-en="File">文件</button>
+        <div id="app-menu-file-items" class="app-menu-popover" role="menu" aria-labelledby="app-menu-file" hidden>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="new-project" data-en="New Project…">新建项目…</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="open-folder" data-en="Open Folder…">打开文件夹…</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="project-home" data-en="Project Home">项目首页</button>
+          <hr role="separator">
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="settings" data-en="Settings…">设置…</button>
+        </div>
+      </div>
+      <div class="app-menu-group" role="none">
+        <button id="app-menu-edit" class="app-menu-trigger" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu-edit-items" data-en="Edit">编辑</button>
+        <div id="app-menu-edit-items" class="app-menu-popover" role="menu" aria-labelledby="app-menu-edit" hidden>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="undo" data-en="Undo">撤销</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="redo" data-en="Redo">重做</button>
+          <hr role="separator">
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="cut" data-en="Cut">剪切</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="copy" data-en="Copy">复制</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="paste" data-en="Paste">粘贴</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="select-all" data-en="Select All">全选</button>
+        </div>
+      </div>
+      <div class="app-menu-group" role="none">
+        <button id="app-menu-view" class="app-menu-trigger" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu-view-items" data-en="View">视图</button>
+        <div id="app-menu-view-items" class="app-menu-popover" role="menu" aria-labelledby="app-menu-view" hidden>
+          <button type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" data-menu-action="toggle-sidebar" data-en="Sidebar">侧栏</button>
+          <button type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" data-menu-action="toggle-terminals" data-en="Terminals">终端</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="task-history" data-en="Task History">任务记录</button>
+        </div>
+      </div>
+      <div class="app-menu-group" role="none">
+        <button id="app-menu-help" class="app-menu-trigger" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu-help-items" data-en="Help">帮助</button>
+        <div id="app-menu-help-items" class="app-menu-popover" role="menu" aria-labelledby="app-menu-help" hidden>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="guide" data-en="User Guide">使用指南</button>
+          <button type="button" role="menuitem" tabindex="-1" data-menu-action="updates" data-en="Software Updates">软件更新</button>
+        </div>
+      </div>
+    </div>
+    <span id="app-command-status" role="status"></span>
+  </nav>
+  <dialog id="app-help-dialog" aria-labelledby="app-help-title">
+    <header>
+      <h2 id="app-help-title" data-en="OmicFlow User Guide">OmicFlow 使用指南</h2>
+      <form method="dialog"><button id="app-help-close" type="submit" aria-label="关闭指南" data-en-aria-label="Close guide" autofocus>×</button></form>
+    </header>
+    <dl>
+      <dt data-en="Open a research project">打开科研项目</dt>
+      <dd data-en="Use File to create a project or choose an existing folder. Back and Forward move between recently visited pages.">在「文件」中新建项目或打开已有文件夹。使用后退和前进在已访问页面间切换。</dd>
+      <dt data-en="Work with conversations and terminals">使用对话与终端</dt>
+      <dd data-en="Enter a research request in the workspace. Use View to show the sidebar or terminals, or open the task history.">在工作台中输入科研需求。通过「视图」展开侧栏或终端，或查看任务记录。</dd>
+      <dt data-en="Change language and check for updates">切换语言与检查更新</dt>
+      <dd data-en="Open File → Settings to change the display language. Open Help → Software Updates to see the current version and available updates.">在「文件 → 设置」中切换显示语言。在「帮助 → 软件更新」中查看当前版本和可用更新。</dd>
+    </dl>
+  </dialog>
   <iframe id="project-page" title="项目首页"></iframe>
   <nav id="workspace-sidebar" aria-label="项目工作台导航">
     <div class="sidebar-brand">
@@ -276,6 +337,12 @@
         <h2 id="general-title">常规</h2>
         <div class="settings-card-grid"><div class="settings-card"><h3>工作区与交互</h3>
         <div class="setting-row">
+          <div><label for="settings-language" data-en="Interface language">界面语言</label>
+            <p id="settings-language-status" role="status" data-en="Unable to save the interface language." hidden>无法保存界面语言。</p>
+          </div>
+          <select id="settings-language"><option value="zh-CN" lang="zh-CN" translate="no">简体中文</option><option value="en" lang="en" translate="no">English</option></select>
+        </div>
+        <div class="setting-row">
           <div><label for="settings-send-key">发送消息</label><p>选择对话框的发送快捷键。</p></div>
           <select id="settings-send-key"><option value="enter">Enter 发送</option><option value="ctrl-enter">Ctrl + Enter 发送</option></select>
         </div>
@@ -336,12 +403,6 @@
         <button type="button" id="agent-reset">恢复默认运行设置</button>
         <div id="session-context-controls"></div>
         <h3>调研工具</h3>
-        <div class="setting-row">
-          <div><label for="settings-language" data-en="Interface language">界面语言</label>
-            <p id="settings-language-status" role="status" data-en="Unable to save the interface language." hidden>无法保存界面语言。</p>
-          </div>
-          <select id="settings-language"><option value="zh-CN" lang="zh-CN" translate="no">简体中文</option><option value="en" lang="en" translate="no">English</option></select>
-        </div>
         <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
           <button type="button" data-settings-open="models">配置模型</button></div>
         <div class="setting-row"><div><strong>Crossref 书目</strong><p>按检索条数、年份和文献类型筛选每页结果。</p></div>

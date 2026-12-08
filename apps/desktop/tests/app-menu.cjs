@@ -1,0 +1,127 @@
+module.exports = async function checkAppMenu() {
+  const get = id => document.getElementById(id);
+  const menu = id => get(`app-menu-${id}`);
+  const action = id => document.querySelector(`[data-menu-action="${id}"]`);
+  const assert = (value, message) => { if (!value) throw Error(message); };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 15));
+  async function until(check, label) {
+    const end = Date.now() + 3000;
+    while (Date.now() < end) {
+      if (check()) return;
+      await tick();
+    }
+    throw Error(label);
+  }
+  function use(group, command) {
+    menu(group).click();
+    assert(!action(command).disabled && !action(command).parentElement.hidden, `usable ${command}`);
+    action(command).click();
+  }
+  try {
+    const frame = get("project-page");
+    const bar = get("app-command-bar");
+    assert(bar && get("app-sidebar-toggle").disabled, "the Home command bar has no active workspace sidebar");
+    assert(get("app-go-back").disabled && get("app-go-forward").disabled, "first opening has no back or forward route");
+    await until(() => frame.contentDocument?.getElementById("project-new"), "Home controls loaded");
+    const home = frame.contentDocument;
+    assert(Math.abs(frame.getBoundingClientRect().top - bar.getBoundingClientRect().bottom) < 1,
+      "the Home iframe starts below the menu");
+    use("file", "new-project");
+    await until(() => home.getElementById("project-dialog").open, "New Project opens the actual project form even during startup");
+    home.getElementById("project-cancel").click();
+    window.chosenFolder = "C:\\Research\\Menu";
+    use("file", "open-folder");
+    await until(() => document.body.dataset.view === "workspace", "Open Folder opens the real project workspace");
+    assert(history.state.project.path === window.chosenFolder, "the opened project comes from the folder picker");
+    assert(!get("app-go-back").disabled && get("app-go-forward").disabled, "the workspace entry enables Back");
+    const composer = get("chat-question");
+    composer.focus();
+    document.execCommand("insertText", false, "menu draft");
+    window.chosenFolder = null;
+    const previousStep = history.state.workspaceStep;
+    const previousPath = history.state.project.path;
+    use("file", "open-folder");
+    await until(() => !action("open-folder").disabled, "the cancelled picker finishes");
+    assert(document.body.dataset.view === "workspace" && history.state.workspaceStep === previousStep &&
+      history.state.project.path === previousPath && composer.value === "menu draft",
+      "cancelling Open Folder in a workspace preserves the project, history and draft");
+    use("edit", "undo");
+    assert(composer.value === "", "Undo acts on the previously focused composer");
+    use("edit", "redo");
+    assert(composer.value === "menu draft", "Redo restores the edit");
+    use("edit", "select-all");
+    assert(composer.selectionStart === 0 && composer.selectionEnd === composer.value.length,
+      "Select All selects the text in the composer");
+    let copied = "";
+    const nativeEdit = document.execCommand.bind(document);
+    document.execCommand = (command, ...args) => ["cut", "copy"].includes(command) ? false : nativeEdit(command, ...args);
+    Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+      writeText: async value => { copied = value; }, readText: async () => copied,
+    }});
+    use("edit", "copy");
+    await until(() => copied === "menu draft", "Copy sends the selection to the clipboard API");
+    use("edit", "cut");
+    await until(() => composer.value === "", "Cut writes and removes the selection");
+    use("edit", "paste");
+    await until(() => composer.value === "menu draft", "Paste inserts clipboard text as a normal editor action");
+    const secret = document.createElement("input");
+    secret.type = "password";
+    secret.value = "fixture credential";
+    get("chat-form").before(secret);
+    secret.focus();
+    secret.select();
+    menu("edit").click();
+    assert(action("cut").disabled && action("copy").disabled && !action("paste").disabled,
+      "the edit menu accepts paste in password fields without copying out credentials");
+    menu("edit").click();
+    secret.remove();
+    use("view", "toggle-sidebar");
+    assert(!get("workspace-sidebar").getClientRects().length, "View hides the sidebar");
+    get("app-sidebar-toggle").click();
+    assert(get("workspace-sidebar").getClientRects().length > 0, "the toolbar sidebar button restores it");
+    use("view", "toggle-terminals");
+    assert(!get("fleet-workspace").hidden, "View toggles the real terminal panel");
+    use("view", "toggle-terminals");
+    assert(get("fleet-workspace").hidden, "selecting Terminals again closes the panel");
+    use("view", "task-history");
+    assert(get("task-history").open && get("task-history").getBoundingClientRect().top >= bar.getBoundingClientRect().bottom,
+      "View opens the real task history with its header below the command bar");
+    get("task-history-close").click();
+    use("help", "guide");
+    assert(get("app-help-dialog").open, "Help opens the local usage guide");
+    get("app-help-close").click();
+    use("help", "updates");
+    assert(get("workspace-settings").open && !document.querySelector('[data-settings-section="updates"]').hidden,
+      "Help routes to the real updates page");
+    get("settings-back").click();
+    use("file", "settings");
+    assert(get("workspace-settings").open, "File opens settings");
+    const language = get("settings-language");
+    if (language) {
+      language.value = "en";
+      language.dispatchEvent(new Event("change"));
+      assert(menu("file").textContent === "File" && menu("help").textContent === "Help" &&
+        action("open-folder").textContent === "Open Folder…" && get("app-help-title").textContent === "OmicFlow User Guide",
+        "switching to English translates the toolbar, menu actions and Help guide");
+      language.value = "zh-CN";
+      language.dispatchEvent(new Event("change"));
+      assert(menu("file").textContent === "文件" && get("app-help-title").textContent === "OmicFlow 使用指南",
+        "switching back to Chinese restores the menu and Help guide");
+    }
+    get("settings-back").click();
+    menu("file").focus();
+    menu("file").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+    assert(document.activeElement === action("new-project"), "Arrow Down opens the menu and focuses its first action");
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+    assert(action("new-project").parentElement.hidden && document.activeElement === menu("file"), "Escape closes the menu and returns focus");
+    get("app-go-back").click();
+    await until(() => document.body.dataset.view === "home", "Back returns to the project home");
+    assert(get("app-go-back").disabled && !get("app-go-forward").disabled, "Back updates history boundaries");
+    get("app-go-forward").click();
+    await until(() => document.body.dataset.view === "workspace", "Forward returns to the workspace");
+    assert(composer.value === "menu draft", "navigation preserves the conversation draft");
+    use("file", "project-home");
+    assert(document.body.dataset.view === "home", "File opens the project home");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) { await fetch("/report", {method:"POST", body:String(error.stack || error)}); }
+};

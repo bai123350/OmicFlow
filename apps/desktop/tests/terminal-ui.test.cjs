@@ -665,14 +665,15 @@ async function checkProjectHome() {
     home = await projectDocument();
   }
   const frameBox = workspace("project-page").getBoundingClientRect();
+  const commandBar = workspace("app-command-bar").getBoundingClientRect();
   check(document.body.dataset.view === "home" && !sel("project-empty").hidden &&
     !document.getElementById("project-new") && !home.getElementById("chat-dock") &&
-    frameBox.x <= 1 && frameBox.y <= 1 && Math.abs(frameBox.width - innerWidth) <= 1 &&
-    Math.abs(frameBox.height - innerHeight) <= 1 &&
+    frameBox.x <= 1 && Math.abs(frameBox.top - commandBar.bottom) <= 1 && Math.abs(frameBox.width - innerWidth) <= 1 &&
+    Math.abs(frameBox.bottom - innerHeight) <= 1 &&
     !workspace("chat-dock").getClientRects().length && !workspace("fleet-workspace").getClientRects().length &&
     !workspace("projects-back").getClientRects().length &&
     window.resourceCalls.some(call => call.name === "watch_local_resources"),
-    "projects.html occupies the entire window on launch while monitoring continues in the background");
+    "projects.html occupies the window below the command bar while monitoring continues in the background");
   for (const id of ["project-new", "project-open", "project-manual", "workspace-tab", "home-settings"]) {
     const button = sel(id);
     button.scrollIntoView({block:"nearest"});
@@ -3598,9 +3599,11 @@ test("custom quick action attaches the bound workflow and selected text to a nor
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
-test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
 test("desktop language updates settings and home, preserves drafts and survives reload", () =>
   runConsoleRegression("960,720", require("./locale.cjs")));
+test("desktop command menus carry out file, edit, view, help and history actions", () =>
+  runConsoleRegression("1200,820", require("./app-menu.cjs")));
+test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>
   runConsoleRegression("560,440", checkRemoteAccess));
