@@ -134,7 +134,6 @@
     <div class="app-titlebar-space" data-tauri-drag-region>
       <span id="app-command-status" role="status" data-tauri-drag-region></span>
     </div>
-    <button id="app-tools-toggle" class="app-command-icon" type="button" aria-controls="workspace-tools" aria-expanded="false" aria-label="切换右侧栏" title="切换右侧栏" data-en-aria-label="Toggle right sidebar" data-en-title="Toggle right sidebar" hidden><span class="app-icon-sidebar" aria-hidden="true"></span></button>
     <div id="app-window-controls" role="group" aria-label="窗口控制" data-en-aria-label="Window controls" hidden>
       <button id="app-window-minimize" class="app-window-button" type="button" aria-label="最小化" title="最小化" data-en-aria-label="Minimize" data-en-title="Minimize"><span class="app-window-glyph" aria-hidden="true"></span></button>
       <button id="app-window-maximize" class="app-window-button" type="button" aria-label="最大化" title="最大化" data-en-aria-label="Maximize" data-en-title="Maximize"><span class="app-window-glyph" aria-hidden="true"></span></button>
@@ -150,7 +149,7 @@
       <dt data-en="Open a research project">打开科研项目</dt>
       <dd data-en="Use File to create a project or choose an existing folder. Back and Forward move between recently visited pages.">在「文件」中新建项目或打开已有文件夹。使用后退和前进在已访问页面间切换。</dd>
       <dt data-en="Work with conversations, files and terminals">使用对话、文件和终端</dt>
-      <dd data-en="Enter a research request in the workspace. Use the button next to the window controls to open the right sidebar and switch between files and terminals.">在工作台中输入科研需求。用窗口控制按钮旁的图标展开右侧栏，在文件与终端间切换。</dd>
+      <dd data-en="Enter a research request in the workspace. Use the button on the right side of the conversation header to open the sidebar and switch between files and terminals.">在工作台中输入科研需求。用科研对话标题右侧的图标展开侧栏，在文件与终端间切换。</dd>
       <dt data-en="Change language and check for updates">切换语言与检查更新</dt>
       <dd data-en="Open File → Settings to change the display language. Open Help → Software Updates to see the current version and available updates.">在「文件 → 设置」中切换显示语言。在「帮助 → 软件更新」中查看当前版本和可用更新。</dd>
     </dl>
@@ -875,6 +874,7 @@
         <span id="chat-status" role="status"></span>
         <button id="chat-jobs-toggle" type="button" aria-controls="chat-jobs" aria-expanded="false" hidden>任务回执</button>
         <button id="chat-clear" type="button" aria-controls="chat-confirm" hidden>清空记录</button>
+        <button id="app-tools-toggle" class="app-command-icon" type="button" aria-controls="workspace-tools" aria-expanded="false" aria-label="切换右侧栏" title="切换右侧栏" data-en-aria-label="Toggle right sidebar" data-en-title="Toggle right sidebar" hidden><span class="app-icon-sidebar" aria-hidden="true"></span></button>
       </header>
       <div id="selection-actions" role="group" aria-label="所选文字的快捷动作" hidden></div>
       <div id="chat-confirm" hidden>

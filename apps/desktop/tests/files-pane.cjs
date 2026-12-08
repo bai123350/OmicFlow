@@ -78,9 +78,21 @@ module.exports = async function checkFilesPane() {
     const show = async (name, folder) => {
       await waitFor(() => path.value === folder && row(name), `${name} appears in ${folder}`);
     };
+    const checkTogglePlacement = () => {
+      const titlebar = rect("app-command-bar");
+      const heading = rect("chat-heading");
+      const header = get("chat-heading").closest(".chat-bar").getBoundingClientRect();
+      const button = toggle.getBoundingClientRect();
+      const center = box => box.top + box.height / 2;
+      check(button.height > 0 && button.top >= titlebar.bottom - 1 && Math.abs(center(button) - center(heading)) <= 2 &&
+        button.left >= heading.right && button.right >= header.right - 16 && button.right <= header.right + 1 &&
+        toggle.contains(document.elementFromPoint(button.left + button.width / 2, center(button))),
+        "the sidebar toggle is clickable at the right edge of the research discussion header, below the titlebar");
+    };
 
     check(toggle && pane && !visible(pane) && !listCalls.length && !get("files-toggle") && !get("terminals-toggle"),
       "workspace starts with one tools toggle and the sidebar collapsed and idle");
+    checkTogglePlacement();
     const closedChat = rect("chat-dock");
     setField(draft, "保留的草稿");
     toggle.click();
@@ -89,7 +101,7 @@ module.exports = async function checkFilesPane() {
     const openChat = rect("chat-dock");
     check(visible(pane) && toggle.getAttribute("aria-expanded") === "true" && paneRect.right <= innerWidth + 1 &&
       filesTab.getAttribute("aria-selected") === "true" && !visible(get("fleet-workspace")),
-      "the single title toggle starts on Files and shows only its tab panel");
+      "the research discussion header toggle starts on Files and shows only its tab panel");
     const selectWithKey = (tab, key) => {
       tab.focus();
       tab.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true}));
@@ -108,7 +120,9 @@ module.exports = async function checkFilesPane() {
         "compact tools fill the content area without exposing offscreen chat controls or scrolling horizontally");
       path.focus();
       path.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
-      await waitFor(() => !visible(pane) && document.activeElement === toggle, "Escape closes the compact drawer and restores focus");
+      await waitFor(() => !visible(pane) && document.activeElement === toggle,
+        "Escape closes compact tools and restores focus to the discussion header toggle");
+      checkTogglePlacement();
       check(draft.value === "保留的草稿" && !get("chat-dock").inert && visible(draft),
         "closing tools restores the chat and preserves the unsent message");
       toggle.click();
@@ -116,8 +130,12 @@ module.exports = async function checkFilesPane() {
       const menu = get("app-menu-file");
       check(document.activeElement === menu, "the compact tools keep the titlebar accessible");
       menu.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
-      check(!visible(pane) && document.activeElement === toggle, "Escape also closes compact tools from a titlebar trigger");
+      check(!visible(pane) && document.activeElement === toggle, "Escape from a titlebar menu returns focus to the discussion header toggle");
+      toggle.click();
+      get("tools-close").click();
+      check(!visible(pane) && document.activeElement === toggle, "the compact close button returns focus to the discussion header toggle");
     } else {
+      checkTogglePlacement();
       check(openChat.right <= paneRect.left + 1 && openChat.width < closedChat.width && rect("chat-send").bottom <= innerHeight + 1,
         "wide file pane docks beside the chat and leaves the send button inside the viewport");
       const resize = get("tools-resize");
@@ -187,7 +205,7 @@ module.exports = async function checkFilesPane() {
       check(!visible(pane) && document.activeElement === toggle, "closing the wide pane restores focus to its toggle");
       toggle.click();
       check(terminalsTab.getAttribute("aria-selected") === "true" && host.value === remoteHost,
-        "the titlebar toggle reopens the last tab and selected host");
+        "the discussion header toggle reopens the last tab and selected host");
     }
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) {

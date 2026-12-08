@@ -17,9 +17,10 @@ body[data-view="workspace"][data-tools-mode="docked"] {
 body[data-tools-mode="full"] :is(#workspace-sidebar, #chat-dock) { visibility: hidden; }
 body[data-tools-mode="full"] #workspace-tools { grid-area: 2 / 1 / -1 / -1; border-inline-start: 0; }
 
-#app-tools-toggle { flex: none; margin-inline: 2px 7px; }
+#app-tools-toggle { flex: none; color: var(--dim); }
 #app-tools-toggle .app-icon-sidebar { transform: scaleX(-1); }
-#app-command-bar #app-tools-toggle[aria-expanded="true"] { color: var(--accent); background: var(--raised); }
+#app-tools-toggle:hover { color: var(--text); background: var(--raised); }
+#app-tools-toggle[aria-expanded="true"] { color: var(--accent); background: var(--raised); }
 .tools-heading, .tools-location { display: flex; flex: none; align-items: center; gap: 8px; padding-inline: 12px; }
 .tools-heading { min-height: 42px; border-bottom: 1px solid var(--line); }
 .tools-tabs { display: flex; align-self: stretch; flex: 1; gap: 12px; }
