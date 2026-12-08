@@ -425,6 +425,19 @@ async function exercise() {
     const b = panel("node-b");
     const local = document.querySelector("#local-node");
     checkWorkspace("empty conversation with restored hosts");
+    const terminalToggle = document.querySelector("#terminals-toggle");
+    const fleet = document.querySelector("#fleet-workspace");
+    const collapsedHeight = document.querySelector("#chat-log").clientHeight;
+    check(terminalToggle && fleet.hidden && terminalToggle.getAttribute("aria-expanded") === "false",
+      "the workspace opens on the conversation with terminals collapsed");
+    terminalToggle.click();
+    check(!fleet.hidden && terminalToggle.getAttribute("aria-expanded") === "true" &&
+      document.querySelector("#chat-log").clientHeight < collapsedHeight,
+      "the terminal toggle reveals the existing host cards and resizes the chat");
+    terminalToggle.click();
+    check(fleet.hidden && document.querySelector("#chat-log").clientHeight === collapsedHeight,
+      "closing the terminal panel restores the conversation height");
+    terminalToggle.click();
     const equalCards = cards => {
       const boxes = cards.map(card => card.getBoundingClientRect());
       for (const box of boxes) {
@@ -742,6 +755,7 @@ async function checkProjectHome() {
   check(!sel("project-dialog").open && document.body.dataset.view === "workspace" &&
     workspace("workspace-project-name").title === folder && workspace("chat-question").value === "保留科研草稿",
     "creating a project enters the workspace without replacing the draft");
+  if (workspace("fleet-workspace").hidden) workspace("terminals-toggle").click();
   const terminal = workspace("local-output");
   check(workspace("local-directory").textContent === folder &&
     terminal.textContent.includes("Get-Location") && terminal.textContent.includes(folder),
@@ -852,6 +866,7 @@ async function checkFirstRun() {
   const sel = selector => document.querySelector(selector);
   await new Promise(resolve => setTimeout(resolve, 0));
   checkWorkspace("first launch");
+  if (sel("#fleet-workspace").hidden) sel("#terminals-toggle").click();
   check(!sel("#empty").hidden && !sel("#chat-empty").hidden && !sel(".host-panel") && !sel(".chat-turn"),
     "first launch shows both empty states without inventing hosts or conversation history");
   const local = sel("#local-node");
@@ -889,8 +904,10 @@ async function checkFirstRun() {
   }
 
   const draft = input.value;
+  sel("#terminals-toggle").click();
   sel("#add").click();
-  check(!sel("#connection").hidden && document.activeElement === sel("#host"), "the empty fleet opens SSH setup");
+  check(!sel("#fleet-workspace").hidden && !sel("#connection").hidden && document.activeElement === sel("#host"),
+    "adding a server reveals the collapsed terminal panel and opens SSH setup");
   sel("#cancel").click();
   check(sel("#connection").hidden && input.value === draft && !window.chatRequests.length,
     "cancelling first host setup preserves the chat draft");
@@ -1800,7 +1817,7 @@ async function checkSidebar() {
     check(dialog.open && select("#library-heading").textContent.trim(), "sidebar opens the " + section + " panel");
   };
   const close = () => { if (dialog.open) select("#library-close").click(); };
-  const left = Math.min(...["#fleet-workspace", "#chat-dock"].map(s => select(s).getBoundingClientRect().left));
+  const left = select("#chat-dock").getBoundingClientRect().left;
   for (const control of [button("sessions"), button("mcp"), button("skills"), button("settings"), select("#projects-back")]) {
     check(control, "all sidebar destinations exist");
     const box = control.getBoundingClientRect();

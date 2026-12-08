@@ -11,6 +11,7 @@
   --amber: #eebe85;
   --mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
   --gutter: clamp(14px, 2.3vw, 38px);
+  --chat-with-terminals: 64%;
   font: 15px/1.5 Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -23,7 +24,6 @@ body {
   height: 100vh;
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) 64%;
   overflow: hidden;
 }
 h1,h2,h3,h4,p,pre,dl,dd { margin: 0; }
@@ -45,15 +45,19 @@ button:disabled { cursor: default; color: #9594a3; }
   :root { --gutter: 10px; }
 }
 @media (max-height: 570px) {
-  body { grid-template-rows: auto minmax(0, 1fr) 62%; }
+  :root { --chat-with-terminals: 62%; }
 }
 @media (max-width: 720px) and (max-height: 670px) {
-  body { grid-template-rows: auto minmax(0, 1fr) 61%; }
+  :root { --chat-with-terminals: 61%; }
 }
 
 body[data-view="workspace"] {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: auto 0 minmax(0, 1fr);
   grid-template-areas: "sidebar toolbar" "sidebar fleet" "sidebar chat";
+}
+body[data-view="workspace"]:has(> #fleet-workspace:not([hidden])) {
+  grid-template-rows: auto minmax(0, 1fr) var(--chat-with-terminals);
 }
 #workspace-sidebar { grid-area: sidebar; }
 .appbar { grid-area: toolbar; }

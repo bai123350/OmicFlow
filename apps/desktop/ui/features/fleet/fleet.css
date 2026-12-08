@@ -99,6 +99,7 @@
   border: 1px solid #d6c7f6;
 }
 .host-actions .primary:hover, .connect-actions .primary:hover { background: #dbccfb; }
+#terminals-toggle[aria-expanded="true"] { color: var(--accent); border-color: currentColor; }
 #add span { font: 19px/12px "Segoe UI", sans-serif; margin-left: -2px; }
 main {
   position: relative;
@@ -443,7 +444,7 @@ main {
     position: absolute;
     bottom: 100%;
     left: calc(var(--gutter) + 92px);
-    right: calc(var(--gutter) + 218px);
+    right: calc(var(--gutter) + 268px);
     height: 32px;
     justify-content: center;
     gap: 12px;

@@ -12,6 +12,8 @@ const grid = document.querySelector("#panels");
 const template = document.querySelector("#panel-template");
 const connection = document.querySelector("#connection");
 const add = document.querySelector("#add");
+const fleetWorkspace = document.querySelector("#fleet-workspace");
+const terminalsToggle = document.querySelector("#terminals-toggle");
 const localNode = document.querySelector("#local-node");
 const form = document.querySelector("#connect-form");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
@@ -328,12 +330,19 @@ window.KagentFleet = {
     const panel = panels.get(host);
     const screen = panel?.local ? document.getElementById("local-output") : panel?.screen;
     if (!screen) return;
+    showTerminals(true);
     screen.scrollIntoView({block:"nearest", inline:"nearest"});
     screen.focus({preventScroll:true});
   },
 };
 
+function showTerminals(open) {
+  fleetWorkspace.hidden = !open;
+  terminalsToggle.setAttribute("aria-expanded", String(open));
+}
+
 function showConnection(open) {
+  if (open) showTerminals(true);
   if (open && connection.hidden) {
     form.reset();
     text(document.querySelector("#form-error"), "");
@@ -346,6 +355,13 @@ function showConnection(open) {
 }
 
 add.onclick = () => showConnection(true);
+terminalsToggle.onclick = () => {
+  if (!connection.hidden) {
+    showConnection(false);
+    terminalsToggle.focus();
+  }
+  showTerminals(fleetWorkspace.hidden);
+};
 document.addEventListener("pointerdown", event => {
   if (localNode.open && !localNode.contains(event.target)) localNode.open = false;
 });

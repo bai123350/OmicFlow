@@ -113,6 +113,7 @@
     <h1>科研工作台</h1>
     <span id="workspace-project-name" hidden></span>
     <div class="host-actions">
+      <button id="terminals-toggle" type="button" aria-controls="fleet-workspace" aria-expanded="false">终端</button>
       <details id="local-node" aria-label="Windows 本机">
         <summary title="查看本机资源和调研用途">
           <span class="status-dot" aria-hidden="true"></span>
@@ -682,7 +683,7 @@
       <p id="settings-preference-error" role="alert" hidden></p>
     </div>
   </dialog>
-  <main id="fleet-workspace" aria-label="本机和服务器终端">
+  <main id="fleet-workspace" aria-label="本机和服务器终端" hidden>
     <header class="fleet-heading">
       <h2><span class="fleet-icon" aria-hidden="true"></span>节点终端</h2>
       <p id="empty">尚未连接远端服务器</p>
