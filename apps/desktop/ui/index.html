@@ -125,7 +125,14 @@
         </div>
       </div>
     </div>
-    <span id="app-command-status" role="status"></span>
+    <div class="app-titlebar-space" data-tauri-drag-region>
+      <span id="app-command-status" role="status" data-tauri-drag-region></span>
+    </div>
+    <div id="app-window-controls" role="group" aria-label="窗口控制" data-en-aria-label="Window controls" hidden>
+      <button id="app-window-minimize" class="app-window-button" type="button" aria-label="最小化" title="最小化" data-en-aria-label="Minimize" data-en-title="Minimize"><span class="app-window-glyph" aria-hidden="true"></span></button>
+      <button id="app-window-maximize" class="app-window-button" type="button" aria-label="最大化" title="最大化" data-en-aria-label="Maximize" data-en-title="Maximize"><span class="app-window-glyph" aria-hidden="true"></span></button>
+      <button id="app-window-close" class="app-window-button" type="button" aria-label="关闭窗口" title="关闭窗口" data-en-aria-label="Close Window" data-en-title="Close Window"><span aria-hidden="true">×</span></button>
+    </div>
   </nav>
   <dialog id="app-help-dialog" aria-labelledby="app-help-title">
     <header>

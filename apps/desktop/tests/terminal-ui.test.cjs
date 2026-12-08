@@ -106,7 +106,18 @@ function mockTransport(deferExtensionPreferences) {
   window.emitAgentControl = payload => eventHandlers.get("agent-run-control")?.({payload});
   window.stopRequests = [];
   window.emitAgentTrace = payload => eventHandlers.get("agent-run-trace")?.({payload});
-  window.__TAURI__ = {event: {async listen(name, callback) {
+  let maximized = false;
+  window.windowActions = [];
+  const mainWindow = {
+    async isMaximized() { return maximized; },
+    async minimize() { window.windowActions.push("minimize"); },
+    async toggleMaximize() {
+      maximized = !maximized;
+      window.windowActions.push("toggleMaximize");
+    },
+    async close() { window.windowActions.push("close"); },
+  };
+  window.__TAURI__ = {window:{getCurrentWindow:() => mainWindow}, event: {async listen(name, callback) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
   }}, core: {invoke(name, args) {
@@ -326,6 +337,12 @@ function checkWorkspace(stage) {
   const dock = bounds("#chat-dock");
   const hosts = bounds("#fleet-workspace");
   const input = bounds("#chat-question");
+  const commandBar = bounds("#app-command-bar");
+  const help = bounds("#app-menu-help");
+  const caption = bounds("#app-window-controls");
+  if (help.right > caption.left || caption.height <= 0 || caption.bottom > commandBar.bottom + 1) {
+    throw new Error(`${stage}: window controls and app menus should share one row without overlapping`);
+  }
   const local = bounds("#local-node summary");
   const attention = bounds("#attention");
   if (attention.top < local.bottom && attention.bottom > local.top &&

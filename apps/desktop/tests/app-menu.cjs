@@ -21,6 +21,23 @@ module.exports = async function checkAppMenu() {
     const frame = get("project-page");
     const bar = get("app-command-bar");
     assert(bar && get("app-sidebar-toggle").disabled, "the Home command bar has no active workspace sidebar");
+    const caption = get("app-window-controls");
+    const maximize = get("app-window-maximize");
+    const dragRegion = bar.querySelector(".app-titlebar-space[data-tauri-drag-region]");
+    assert(caption && bar.contains(caption) && !caption.hidden && !bar.textContent.includes("OmicFlow") &&
+      dragRegion, "one titlebar contains the app menu, drag region and native controls without a caption");
+    for (const control of [dragRegion, maximize, get("app-window-close")]) {
+      const rect = control.getBoundingClientRect();
+      assert(rect.width > 0 && control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        "the drag region and window buttons have unobstructed hit targets");
+    }
+    get("app-window-minimize").click();
+    maximize.click();
+    await until(() => maximize.title === "还原窗口", "maximizing exposes a restore control");
+    maximize.click();
+    await until(() => maximize.title === "最大化", "restoring exposes a maximize control");
+    get("app-window-close").click();
+    assert(window.windowActions.join(",") === "minimize,toggleMaximize,toggleMaximize,close", "each control invokes its native window action");
     assert(get("app-go-back").disabled && get("app-go-forward").disabled, "first opening has no back or forward route");
     await until(() => frame.contentDocument?.getElementById("project-new"), "Home controls loaded");
     const home = frame.contentDocument;
@@ -105,8 +122,9 @@ module.exports = async function checkAppMenu() {
       language.value = "en";
       language.dispatchEvent(new Event("change"));
       assert(menu("file").textContent === "File" && menu("help").textContent === "Help" &&
-        action("open-folder").textContent === "Open Folder…" && get("app-help-title").textContent === "OmicFlow User Guide",
-        "switching to English translates the toolbar, menu actions and Help guide");
+        action("open-folder").textContent === "Open Folder…" && get("app-help-title").textContent === "OmicFlow User Guide" &&
+        maximize.title === "Maximize" && get("app-window-close").title === "Close Window",
+        "switching to English translates the toolbar, window controls, menu actions and Help guide");
       language.value = "zh-CN";
       language.dispatchEvent(new Event("change"));
       assert(menu("file").textContent === "文件" && get("app-help-title").textContent === "OmicFlow 使用指南",

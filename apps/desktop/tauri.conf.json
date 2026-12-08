@@ -7,13 +7,21 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "OmicFlow", "width": 1200, "height": 780, "minWidth": 560, "minHeight": 440 }
+      { "title": "OmicFlow", "decorations": false, "width": 1200, "height": 780, "minWidth": 560, "minHeight": 440 }
     ],
     "security": {
       "capabilities": [{
         "identifier": "research-progress",
         "windows": ["main"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }, {
+        "identifier": "main-titlebar",
+        "windows": ["main"],
+        "permissions": [
+          "core:window:allow-minimize", "core:window:allow-close", "core:window:allow-is-maximized",
+          "core:window:allow-toggle-maximize", "core:window:allow-start-dragging",
+          "core:window:allow-internal-toggle-maximize"
+        ]
       }],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'"
     }

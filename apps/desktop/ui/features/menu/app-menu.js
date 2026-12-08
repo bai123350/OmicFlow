@@ -33,6 +33,32 @@
     }, 6500);
   }
 
+  const nativeWindow = window.__TAURI__?.window?.getCurrentWindow();
+  if (nativeWindow) {
+    const maximize = get("app-window-maximize");
+    const reportWindowError = () => showStatus("无法执行窗口操作。", "Could not perform the window action.");
+    let resizeTimer;
+    async function syncMaximized() {
+      const maximized = await nativeWindow.isMaximized();
+      if (maximize.dataset.maximized === String(maximized)) return;
+      maximize.dataset.maximized = String(maximized);
+      const zh = maximized ? "还原窗口" : "最大化";
+      const en = maximized ? "Restore Window" : "Maximize";
+      maximize.dataset.enTitle = maximize.dataset.enAriaLabel = en;
+      maximize.title = zh;
+      maximize.setAttribute("aria-label", zh);
+    }
+    get("app-window-minimize").addEventListener("click", () => nativeWindow.minimize().catch(reportWindowError));
+    get("app-window-close").addEventListener("click", () => nativeWindow.close().catch(reportWindowError));
+    maximize.addEventListener("click", () => nativeWindow.toggleMaximize().then(syncMaximized).catch(reportWindowError));
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => syncMaximized().catch(reportWindowError), 80);
+    });
+    get("app-window-controls").hidden = false;
+    syncMaximized().catch(reportWindowError);
+  }
+
   function captureEditContext() {
     const surface = frame.hidden ? document : frame.contentDocument;
     const active = surface?.activeElement;
