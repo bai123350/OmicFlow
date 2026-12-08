@@ -5,14 +5,24 @@
   const sidebar = get("workspace-sidebar");
   const dialog = get("workspace-library");
   const body = get("library-body");
+  const list = get("sidebar-session-list");
+  const search = get("sidebar-session-search");
+  const newSession = get("sidebar-new-session");
+  const librarySearch = document.createElement("input");
+  librarySearch.type = "search";
+  librarySearch.id = "library-session-search";
+  librarySearch.placeholder = "搜索会话";
+  librarySearch.setAttribute("aria-label", "搜索会话");
+  const librarySessions = document.createElement("div");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
-  const titles = {sessions:"会话 · Sessions", mcp:"MCP 服务", skills:"Skills"};
+  const titles = {sessions:"会话", mcp:"MCP 服务", skills:"技能"};
   let project;
   let section;
   let sessions = [];
   let sessionsError = "";
   let inventory;
   let sessionVersion = 0;
+  let reading = false;
   let selecting = false;
   let selectionError = "";
 
@@ -41,14 +51,57 @@
     return el;
   }
 
-  function renderSidebarSessions() {
-    const list = get("sidebar-session-list");
-    list.replaceChildren(...sessions.slice(0, 8).map(sessionButton));
-    if (sessionsError) list.append(node("span", "会话读取失败", "library-summary"));
+  function findSessions(query) {
+    const term = query.trim().normalize("NFKC").toLocaleLowerCase();
+    if (!term) return sessions;
+    return sessions.filter(session => {
+      const title = session.title.normalize("NFKC").toLocaleLowerCase();
+      const localized = session.title === "新会话" && window.KagentLocale?.text(session.title);
+      return title.includes(term) || Boolean(localized && localized.toLocaleLowerCase().includes(term));
+    });
+  }
+
+  function canSelect() {
+    return !reading && !selecting && !sessionsError && sessions.some(session => session.active);
+  }
+
+  function updateSessionControls() {
+    const disabled = !canSelect();
+    newSession.disabled = disabled;
+    const libraryNew = get("library-new-session");
+    if (libraryNew) libraryNew.disabled = disabled;
+    for (const container of [list, librarySessions]) {
+      for (const row of container.querySelectorAll("[data-session-id]")) row.disabled = disabled;
+    }
+  }
+
+  function renderSessionList(container, query, inLibrary = false) {
+    const matches = findSessions(query);
+    container.replaceChildren(...matches.map(session => {
+      const item = sessionButton(session);
+      if (inLibrary && session.active) item.append(" · 当前");
+      return item;
+    }));
+    const emptyStatus = reading ? "正在读取会话…" : query.trim() ? "没有匹配的会话。" : "暂无会话。";
+    const status = selectionError || (sessionsError && (inLibrary ? sessionsError : "会话读取失败")) ||
+      (!matches.length && emptyStatus);
+    if (status) {
+      const message = node("span", status, inLibrary ? "library-summary" : "sidebar-session-status");
+      message.setAttribute("role", "status");
+      container.append(message);
+      if (sessionsError && inLibrary) container.append(button("重新读取会话", readSessions));
+    }
+    updateSessionControls();
   }
 
   async function readSessions() {
     const version = ++sessionVersion;
+    reading = true;
+    if (sessions.length) updateSessionControls();
+    else {
+      renderSessionList(list, search.value);
+      if (dialog.open && section === "sessions") renderSessionList(librarySessions, librarySearch.value, true);
+    }
     try {
       const entries = await invoke("chat_sessions");
       if (version !== sessionVersion) return;
@@ -61,7 +114,8 @@
       if (version !== sessionVersion) return;
       sessionsError = String(err);
     }
-    renderSidebarSessions();
+    reading = false;
+    renderSessionList(list, search.value);
     if (dialog.open && section === "sessions") render();
   }
 
@@ -88,7 +142,7 @@
 
   async function select(id) {
     const active = sessions.find(item => item.active);
-    if (selecting || !active) return;
+    if (!canSelect()) return;
     if (id === active.id) {
       if (dialog.open) dialog.close();
       get("chat-question").focus();
@@ -96,18 +150,21 @@
     }
     selecting = true;
     selectionError = "";
+    updateSessionControls();
     try {
       await window.KagentChat.selectSession(id, active.id);
+      if (id === null) {
+        search.value = librarySearch.value = "";
+        list.scrollTop = 0;
+      }
       await readSessions();
-      if (dialog.open) dialog.close();
+      if (dialog.open && section === "sessions") dialog.close();
       if (document.body.dataset.view === "workspace") get("chat-question").focus();
     } catch (err) {
-      if (document.body.dataset.view === "workspace") {
-        selectionError = String(err);
-        if (!dialog.open) open("sessions");
-      }
+      if (document.body.dataset.view === "workspace") selectionError = err instanceof Error ? err.message : String(err);
     } finally {
       selecting = false;
+      renderSessionList(list, search.value);
       if (dialog.open && section === "sessions") render();
     }
   }
@@ -115,18 +172,9 @@
   function showSessions() {
     const create = button("新建会话", () => select(null), "library-action");
     create.id = "library-new-session";
-    create.disabled = !sessions.length || selecting;
-    body.append(create);
-    if (selectionError) body.append(node("p", selectionError, "library-summary"));
-    if (sessionsError) {
-      body.append(node("p", sessionsError, "library-summary"), button("重新读取会话", readSessions));
-      return;
-    }
-    for (const session of sessions) {
-      const item = sessionButton(session);
-      if (session.active) item.append(" · 当前");
-      body.append(item);
-    }
+    body.append(create, librarySearch, librarySessions);
+    renderSessionList(librarySessions, librarySearch.value, true);
+    if (sessionsError) return;
     const turns = Array.from(get("chat-log").querySelectorAll(".chat-turn"));
     if (turns.length) body.append(node("h3", "当前会话的消息"));
     turns.map((turn, index) => ({turn, index})).reverse().forEach(({turn, index}) => {
@@ -223,8 +271,12 @@
   }
 
   function render() {
+    const focusedSearch = document.activeElement === librarySearch;
     body.replaceChildren();
-    if (section === "sessions") showSessions();
+    if (section === "sessions") {
+      showSessions();
+      if (focusedSearch) librarySearch.focus({preventScroll:true});
+    }
     else showExtensions(section);
   }
 
@@ -241,8 +293,22 @@
   }
 
   for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) {
-    el.addEventListener("click", () => { selectionError = ""; open(el.dataset.library); });
+    el.addEventListener("click", () => { selectionError = ""; librarySearch.value = ""; open(el.dataset.library); });
   }
+  search.addEventListener("input", () => {
+    selectionError = "";
+    list.scrollTop = 0;
+    renderSessionList(list, search.value);
+  });
+  librarySearch.addEventListener("input", () => {
+    selectionError = "";
+    renderSessionList(librarySessions, librarySearch.value, true);
+  });
+  window.addEventListener("kagent:localechange", () => {
+    if (search.value) renderSessionList(list, search.value);
+    if (dialog.open && section === "sessions" && librarySearch.value) renderSessionList(librarySessions, librarySearch.value, true);
+  });
+  newSession.addEventListener("click", () => select(null));
   get("library-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     for (const el of sidebar.querySelectorAll('[aria-controls="workspace-library"]')) el.setAttribute("aria-expanded", "false");
@@ -258,6 +324,7 @@
   });
   document.addEventListener("kagent:workspace-left", () => {
     sessionVersion++;
+    reading = false;
     if (dialog.open) dialog.close();
   });
 })();

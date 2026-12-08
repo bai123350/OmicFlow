@@ -1859,8 +1859,8 @@ async function checkSidebar() {
       const bounds = count.getBoundingClientRect();
       return control.parentElement === sidebarExtensions && bounds.width > 0 && bounds.height > 0 &&
         getComputedStyle(count).visibility === "visible" &&
-        control.textContent.trim() === (section === "mcp" ? "MCP" : "Skills") + count.textContent;
-    }), "MCP and Skills navigation shows only each label and its visible count at this window size");
+        control.textContent.replace(/\s/g, "") === (section === "mcp" ? "MCP" : "技能") + count.textContent;
+    }), "MCP and Skills show each localized label and its visible count in the tools group");
   for (const [section, entry] of [["skills", "paper-review"], ["mcp", "lab-index"]]) {
     await open(section);
     check(body.textContent.includes(entry) && window.extensionQueries.at(-1) === projectPath,
@@ -3620,6 +3620,10 @@ test("desktop language updates settings and home, preserves drafts and survives 
   runConsoleRegression("960,720", require("./locale.cjs")));
 test("desktop command menus carry out file, edit, view, help and history actions", () =>
   runConsoleRegression("1200,820", require("./app-menu.cjs")));
+test("sidebar searches all conversations, creates a session and groups the tools below the list", () =>
+  runConsoleRegression("1200,820", require("./sidebar-layout.cjs")));
+test("compact sidebar can search and create conversations from the session dialog", () =>
+  runConsoleRegression("560,440", require("./sidebar-layout.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>
   runConsoleRegression("1200,820", checkExtensionStartup));
 test("remote browser access binds an explicit session and rotates or revokes its pairing link", () =>

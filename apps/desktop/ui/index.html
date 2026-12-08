@@ -151,33 +151,44 @@
   <iframe id="project-page" title="项目首页"></iframe>
   <nav id="workspace-sidebar" aria-label="项目工作台导航">
     <div class="sidebar-brand">
-      <span class="wordmark" aria-label="OmicFlow"><span class="brand-icon" aria-hidden="true">O</span><span class="brand-name">OmicFlow</span></span>
+      <span class="wordmark" aria-label="OmicFlow"><span class="brand-icon" aria-hidden="true">O</span></span>
     </div>
     <div class="sidebar-main">
-      <button class="sidebar-link" type="button" data-library="sessions" aria-haspopup="dialog" aria-controls="workspace-library" title="会话 · Sessions">
-        <i class="sidebar-icon nav-conversations" aria-hidden="true"></i>
-        <span class="sidebar-label">会话 <small>Sessions</small></span>
-      </button>
-      <div id="sidebar-session-list" role="group" aria-label="会话列表"></div>
-      <button class="sidebar-link" type="button" id="open-task-history" aria-haspopup="dialog" aria-controls="task-history" title="科研计划与远端任务记录">
-        <i class="sidebar-icon nav-conversations" aria-hidden="true"></i><span class="sidebar-label">任务 <small>Tasks</small></span>
-      </button>
-      <div class="sidebar-extensions">
-        <button class="sidebar-link" type="button" data-library="mcp" aria-haspopup="dialog" aria-controls="workspace-library" title="MCP">
-          <i class="sidebar-icon nav-connections" aria-hidden="true"></i><span class="sidebar-label">MCP</span><span class="sidebar-count" id="sidebar-mcp-count">—</span>
+      <div class="sidebar-session-tools">
+        <button class="sidebar-link sidebar-session-title" type="button" data-library="sessions" aria-haspopup="dialog" aria-controls="workspace-library" title="查看会话列表" data-en-title="Browse conversations">
+          <i class="sidebar-icon nav-conversations" aria-hidden="true"></i><span class="sidebar-label" data-en="Sessions">会话</span>
         </button>
-        <button class="sidebar-link" type="button" data-library="skills" aria-haspopup="dialog" aria-controls="workspace-library" title="Skills">
-          <i class="sidebar-icon nav-skills" aria-hidden="true"></i><span class="sidebar-label">Skills</span><span class="sidebar-count" id="sidebar-skills-count">—</span>
+        <button id="sidebar-new-session" class="sidebar-new-session" type="button" disabled aria-label="新建会话" title="新建会话" data-en-aria-label="New conversation" data-en-title="New conversation">
+          <span class="sidebar-new-icon" aria-hidden="true"></span><span data-en="New">新建</span>
         </button>
       </div>
+      <label class="sidebar-search">
+        <input id="sidebar-session-search" type="search" aria-label="搜索会话" placeholder="搜索会话" data-en-aria-label="Search conversations" data-en-placeholder="Search conversations" autocomplete="off" spellcheck="false">
+      </label>
+      <div id="sidebar-session-list" role="group" aria-label="会话列表"></div>
     </div>
     <div class="sidebar-bottom">
-      <button class="sidebar-link" type="button" data-library="settings" aria-haspopup="dialog" aria-controls="workspace-settings" title="设置 (Ctrl+,)">
-        <span class="sidebar-icon nav-settings" aria-hidden="true">⚙︎</span><span class="sidebar-label">设置</span>
-      </button>
-      <a class="sidebar-link" id="projects-back" href="#/projects" aria-label="返回项目首页" title="返回项目首页">
-        <span class="sidebar-icon nav-back" aria-hidden="true">←</span><span class="sidebar-label"><span class="back-prefix">返回项目</span>首页</span>
-      </a>
+      <div class="sidebar-utilities">
+        <button class="sidebar-link" type="button" id="open-task-history" aria-haspopup="dialog" aria-controls="task-history" title="科研计划与远端任务记录">
+          <i class="sidebar-icon nav-tasks" aria-hidden="true"></i><span class="sidebar-label" data-en="Tasks">任务</span>
+        </button>
+        <div class="sidebar-extensions">
+          <button class="sidebar-link" type="button" data-library="mcp" aria-haspopup="dialog" aria-controls="workspace-library" title="MCP">
+            <i class="sidebar-icon nav-connections" aria-hidden="true"></i><span class="sidebar-label">MCP</span><span class="sidebar-count" id="sidebar-mcp-count">—</span>
+          </button>
+          <button class="sidebar-link" type="button" data-library="skills" aria-haspopup="dialog" aria-controls="workspace-library" title="技能" data-en-title="Skills">
+            <i class="sidebar-icon nav-skills" aria-hidden="true"></i><span class="sidebar-label" data-en="Skills">技能</span><span class="sidebar-count" id="sidebar-skills-count">—</span>
+          </button>
+        </div>
+      </div>
+      <div class="sidebar-destinations">
+        <button class="sidebar-link" type="button" data-library="settings" aria-haspopup="dialog" aria-controls="workspace-settings" title="设置 (Ctrl+,)">
+          <span class="sidebar-icon nav-settings" aria-hidden="true">⚙︎</span><span class="sidebar-label">设置</span>
+        </button>
+        <a class="sidebar-link" id="projects-back" href="#/projects" aria-label="返回项目首页" title="返回项目首页">
+          <span class="sidebar-icon nav-back" aria-hidden="true">←</span><span class="sidebar-label"><span class="back-prefix" data-en="">项目</span><span data-en="Home">首页</span></span>
+        </a>
+      </div>
     </div>
   </nav>
   <header class="appbar">

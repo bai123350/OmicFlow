@@ -159,14 +159,4 @@ body #task-history {
 
 @media (max-width: 900px) and (max-height: 420px) {
   :root { --app-command-height: 27px; }
-  #workspace-sidebar .sidebar-brand { min-height: 28px; }
-  #workspace-sidebar .sidebar-main, #workspace-sidebar .sidebar-bottom { padding-block: 3px; }
-  #workspace-sidebar .sidebar-link { padding-block: 2px; }
-  #workspace-sidebar .sidebar-extensions .sidebar-link {
-    display: grid;
-    grid-template-columns: auto auto;
-    justify-content: center;
-    gap: 1px 3px;
-  }
-  #workspace-sidebar .sidebar-extensions .sidebar-icon { grid-column: 1 / -1; justify-self: center; }
 }
