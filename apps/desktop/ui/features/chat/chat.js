@@ -54,6 +54,9 @@
   let draftRequest;
   let attachment;
   let attachmentProject;
+  let fileReferences = [];
+  let trackedDraft = question.value;
+  let lastDraftContext;
   let failedAttempt;
   const renderedTurns = new WeakMap();
   let continuation = null;
@@ -73,6 +76,73 @@
   let discoveredModels = false;
   let nextCatalog = 0;
   let selectionVersion = 0;
+
+  function updateFileReferences() {
+    const previous = trackedDraft;
+    const current = question.value;
+    trackedDraft = current;
+    if (previous === current || !fileReferences.length) return;
+    let start = 0;
+    while (start < previous.length && start < current.length && previous[start] === current[start]) start++;
+    let previousEnd = previous.length;
+    let currentEnd = current.length;
+    while (previousEnd > start && currentEnd > start && previous[previousEnd - 1] === current[currentEnd - 1]) {
+      previousEnd--;
+      currentEnd--;
+    }
+    // Keep the registered ranges that survived the edit, shifting any that came after it.
+    fileReferences = fileReferences.flatMap(reference => {
+      let position = reference.start;
+      if (position + reference.marker.length > start) {
+        if (position < previousEnd) return [];
+        position += currentEnd - previousEnd;
+      }
+      const end = position + reference.marker.length;
+      if ((end < current.length && current[end] !== "\n") || current.slice(position, end) !== reference.marker) return [];
+      return [{...reference, start:position}];
+    });
+  }
+
+  function recordDraftFile({host, path, start, marker}) {
+    if (!Number.isInteger(start) || start < 0 || !marker || !path ||
+        question.value.slice(start, start + marker.length) !== marker) return;
+    updateFileReferences();
+    const projectPath = history.state?.project?.path ?? null;
+    fileReferences = [...fileReferences, {host, path, start, marker, projectPath}];
+  }
+
+  function draftContext() {
+    updateFileReferences();
+    if (document.body.dataset.view !== "workspace") {
+      return {projectPath:null, sessionId:null, model:null, assistant:null, files:[]};
+    }
+    const projectPath = history.state?.project?.path ?? null;
+    const assistant = attachment && attachmentProject === projectPath
+      ? {kind:attachment.kind, title:attachment.title} : null;
+    let model = null;
+    if (!loadingInitialModel && !switching && !savingModel && assistant?.kind !== "acp") {
+      const selection = selectedModel ?? {provider:"local", model:null};
+      const option = modelOptions.find(item => sameModel(item, selectedModel));
+      model = {provider:selection.provider, model:selection.model ?? null, label:option?.label || selection.model || "本地模式"};
+    }
+    const files = [];
+    const seen = new Set();
+    for (const {host, path, projectPath:origin} of fileReferences) {
+      const key = JSON.stringify([host, path]);
+      if (origin !== projectPath || seen.has(key)) continue;
+      seen.add(key);
+      files.push({host, path});
+    }
+    return {projectPath, sessionId:activeSession, model, assistant, files};
+  }
+
+  function publishDraftContext() {
+    const detail = draftContext();
+    const signature = JSON.stringify(detail);
+    if (signature === lastDraftContext) return;
+    lastDraftContext = signature;
+    document.dispatchEvent(new CustomEvent("kagent:chat-context-updated", {detail}));
+  }
 
   function element(tag, className, content) {
     const node = document.createElement(tag);
@@ -318,6 +388,7 @@
     reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
     question.readOnly = sending || switching;
     status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
+    publishDraftContext();
   }
   let budgetRequest = 0;
   async function refreshDefault(projectPath) {
@@ -673,12 +744,14 @@
     const previousSession = activeSession;
     if (previousSession !== event.detail.active) window.KagentLiteratureSummary.close();
     activeSession = event.detail.active;
+    if (previousSession != null && previousSession !== activeSession) fileReferences = [];
     refreshLiteratureSummaries();
     syncResearchSidebar();
     publishSessionChange(previousSession);
     const changed = multipleSessions !== event.detail.multiple;
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
+    publishDraftContext();
   });
   function clearAssistant() {
     attachment = undefined;
@@ -691,6 +764,8 @@
   window.KagentChat = {
     literatureAnswer,
     get sessionId() { return activeSession; },
+    draftContext,
+    recordDraftFile,
     clearAssistant,
     attachAssistant(profile, material = "") {
       if (templateToggle.disabled || document.body.dataset.view !== "workspace") throw Error("请先进入可编辑的对话。");
@@ -712,15 +787,20 @@
         const previousSession = activeSession;
         const next = await invoke("chat_select_session", {id, expectedId});
         if (next !== expectedId) {
+          updateFileReferences();
           if (question.value || draftRequest || attachment) drafts.set(expectedId, {
             text:question.value, limit:reviewLimit.value, request:draftRequest, attachment, project:attachmentProject,
+            files:fileReferences,
           });
           else drafts.delete(expectedId);
-          question.value = drafts.get(next)?.text ?? "";
-          reviewLimit.value = drafts.get(next)?.limit ?? "";
-          draftRequest = drafts.get(next)?.request;
+          const saved = drafts.get(next);
+          question.value = saved?.text ?? "";
+          trackedDraft = question.value;
+          fileReferences = saved?.files ?? [];
+          reviewLimit.value = saved?.limit ?? "";
+          draftRequest = saved?.request;
           attachmentProject = history.state?.project?.path ?? null;
-          attachment = drafts.get(next)?.project === attachmentProject ? drafts.get(next)?.attachment : undefined;
+          attachment = saved?.project === attachmentProject ? saved.attachment : undefined;
         }
         activeSession = next;
         window.KagentLiteratureSummary.close();
@@ -830,6 +910,7 @@
       if (version === selectionVersion && !savingModel) selectedModel = catalog.selected;
       modelMessage(modelNotices, catalog.notices.join("\n"));
       renderModelList();
+      publishDraftContext();
     } catch (reason) {
       if (sequence === nextCatalog) modelMessage(modelError, `读取模型列表失败 · ${reason}`);
     } finally {
@@ -1054,7 +1135,10 @@
       if (sourceAction) sourceAction.request = request;
       const subscription = runView.begin(request.requestId, projectPath, sessionId, draft);
       if (subscription) await subscription;
-      const turn = await invoke("chat_send", {...request, ...sourceAction?.binding, modelSelection, projectPath, sessionId});
+      const turn = await invoke("chat_send", {...request, ...sourceAction?.binding, modelSelection, projectPath, sessionId})
+        .finally(() => {
+          if (projectPath) document.dispatchEvent(new CustomEvent("kagent:project-context-updated", {detail:{projectPath, sessionId}}));
+        });
       if (sourceAction) sourceAction.request = undefined;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
@@ -1103,6 +1187,7 @@
       window.KagentLiteratureSummary.close();
       refreshLiteratureSummaries();
       syncResearchSidebar();
+      publishDraftContext();
     });
   }
   loadHistory();

@@ -268,7 +268,9 @@
     const location = host || locale.text("本机", "This computer");
     const label = locale.text(`文件路径（${location}）`, `File path (${location})`);
     const separator = question.value.length ? (question.value.endsWith("\n") ? "\n" : "\n\n") : "";
+    const start = question.value.length + separator.length;
     question.setRangeText(`${separator}${label}\n${selected.path}`, question.value.length, question.value.length, "end");
+    window.KagentChat?.recordDraftFile?.({host:host || null, path:selected.path, start, marker:question.value.slice(start)});
     question.dispatchEvent(new Event("input", {bubbles:true}));
     if (tools.compact) tools.close({restoreFocus:false});
     question.focus({preventScroll:true});

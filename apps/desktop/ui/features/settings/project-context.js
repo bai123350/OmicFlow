@@ -62,6 +62,13 @@
       : `会话 ${state.session_id} 正在使用版本 ${state.session_revision}。项目当前为版本 ${state.revision}。`;
     resetPreview();
   }
+  function saved(data, feedback) {
+    display(data);
+    message(feedback);
+    document.dispatchEvent(new CustomEvent("kagent:project-context-updated", {
+      detail:{projectPath:project.path, sessionId:data.session_id},
+    }));
+  }
   async function request(command, args, onSuccess) {
     if (!project || busy) return;
     const ticket = generation;
@@ -106,7 +113,7 @@
     event.preventDefault();
     if (!state) return;
     request("save_project_context", {revision:state.revision, source, text:get("draft").value},
-      data => { display(data); message("指令已保存。"); });
+      data => saved(data, "指令已保存。"));
   });
   get("file").addEventListener("change", resetPreview);
   get("preview").addEventListener("click", () => {
@@ -127,7 +134,7 @@
   get("reload").addEventListener("click", () => {
     if (!state) return;
     request("reload_project_context", {revision:state.revision, sessionId:state.session_id},
-      data => { display(data); message("当前会话下轮将使用此版本。"); });
+      data => saved(data, "当前会话下轮将使用此版本。"));
   });
   document.addEventListener("kagent:settings-tab", event => {
     active = event.detail === "project-context";

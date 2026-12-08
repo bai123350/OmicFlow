@@ -1,0 +1,23 @@
+#research-context .research-section-content { gap: 6px; }
+.research-context-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: baseline;
+  gap: 3px 8px;
+  margin: 0;
+  padding-inline: 4px;
+}
+.research-context-facts dt { color: var(--dim); }
+.research-context-facts :is(dt, dd), .research-context-files code { overflow-wrap: anywhere; }
+.research-context-label { padding-inline: 4px; font-size: 12px; font-weight: 600; }
+.research-context-files { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.research-context-files li:not(.research-muted) {
+  display: grid;
+  gap: 2px;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+}
+.research-context-files code { font: 11px/1.5 var(--mono); }
+#research-context .research-actions:not(:has(button:not([hidden]))) { display: none; }
