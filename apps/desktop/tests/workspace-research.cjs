@@ -152,7 +152,11 @@ module.exports = async function checkWorkspaceResearch() {
 
     tab.click();
     await window.KagentChat.selectSession(null, 1);
-    await waitFor(() => visible(pane) && progress()?.textContent.includes(secondSessionTitle), "switch the open Research panel to the second session");
+    await waitFor(() => get("workspace-tools").hidden && get("tools-tab-files").getAttribute("aria-selected") === "true",
+      "the new conversation starts with the right dock closed on Files");
+    get("app-tools-toggle").click();
+    tab.click();
+    await waitFor(() => visible(pane) && progress()?.textContent.includes(secondSessionTitle), "open Research in the second session");
     check(!pane.textContent.includes(planTitle) && !pane.textContent.includes(chosenPaper) && !pane.textContent.includes(reportTitle),
       "the second session exposes none of the first session's research records");
     const projectPaper = "第一项目绑定的证据";

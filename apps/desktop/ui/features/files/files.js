@@ -15,9 +15,10 @@
   const fleet = window.KagentFleet;
   const tools = window.KagentWorkspaceTools;
   const invoke = (command, args) => window.KagentNavigation.invoke(command, args);
-  const directories = new Map();
-  let project = history.state?.project?.path ?? null;
-  let host = "";
+  const directoryScopes = new Map();
+  const scopeKey = (projectPath, sessionId) => JSON.stringify([projectPath, sessionId]);
+  let {projectPath:project = history.state?.project?.path ?? null, sessionId = null, host = ""} = tools.state();
+  let scope = scopeKey(project, sessionId);
   let directory = null;
   let selected = null;
   let listingRequest = 0;
@@ -57,6 +58,7 @@
     list.removeAttribute("aria-busy");
     list.replaceChildren();
     pathInput.value = "";
+    filter.value = "";
     parent.disabled = true;
     notice("status");
   }
@@ -122,7 +124,8 @@
     else notice("status");
   }
 
-  async function browse(path = directories.get(host) ?? (host ? null : project), file = null) {
+  async function browse(path = directoryScopes.get(scope)?.get(host) ?? (host ? null : project), file = null) {
+    const requestedScope = scope;
     const requestedHost = host;
     const request = ++listingRequest;
     const current = () => request === listingRequest;
@@ -142,7 +145,8 @@
       const result = await invoke("workspace_list_files", {host:requestedHost || null, path});
       if (!current()) return;
       directory = result;
-      directories.set(requestedHost, result.path);
+      if (!directoryScopes.has(requestedScope)) directoryScopes.set(requestedScope, new Map());
+      directoryScopes.get(requestedScope).set(requestedHost, result.path);
       if (pathInput.value === (path ?? "")) pathInput.value = result.path;
       parent.disabled = !result.parent;
       renderEntries();
@@ -274,7 +278,7 @@
     targetHost ??= "";
     if (document.body.dataset.view !== "workspace" || typeof path !== "string" || !path ||
         (targetHost && !fleet.nodes().some(node => !node.local && node.host === targetHost))) return false;
-    targetLocation = {path, host:targetHost, file};
+    targetLocation = {scope, path, host:targetHost, file};
     tools.open("files", {host:targetHost});
     return true;
   }
@@ -291,10 +295,15 @@
     },
   };
   document.addEventListener("kagent:tools-updated", event => {
-    if (host !== event.detail.host) {
-      host = event.detail.host;
+    const {projectPath = null, sessionId = null, host:selectedHost} = event.detail;
+    const nextScope = scopeKey(projectPath, sessionId);
+    if (scope !== nextScope || host !== selectedHost) {
+      project = projectPath;
+      scope = nextScope;
+      host = selectedHost;
       resetLocation();
     }
+    if (targetLocation && targetLocation.scope !== scope) targetLocation = null;
     if (pane.hidden) return;
     const target = targetLocation;
     targetLocation = null;
@@ -303,16 +312,11 @@
   });
   document.addEventListener("kagent:fleet-updated", () => {
     const aliases = new Set(fleet.nodes().filter(node => !node.local).map(node => node.host));
-    for (const alias of directories.keys()) {
-      if (alias && !aliases.has(alias)) directories.delete(alias);
+    for (const locations of directoryScopes.values()) {
+      for (const alias of locations.keys()) {
+        if (alias && !aliases.has(alias)) locations.delete(alias);
+      }
     }
-  });
-  document.addEventListener("kagent:project-opened", event => {
-    const next = event.detail?.path ?? null;
-    if (project === next) return;
-    project = next;
-    directories.delete("");
-    if (!host) resetLocation();
   });
   window.addEventListener("kagent:localechange", () => {
     renderEntries();

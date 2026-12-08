@@ -579,6 +579,12 @@
     });
   }
 
+  function publishSessionChange(previousSession) {
+    if (previousSession !== activeSession) {
+      document.dispatchEvent(new CustomEvent("kagent:chat-session-changed", {detail:{sessionId:activeSession}}));
+    }
+  }
+
   // A history refresh immediately follows a successful reply. Reuse the same
   // turn when its saved data matches, including its disclosure and focus state.
   function renderHistory(turns) {
@@ -664,10 +670,12 @@
     }
   };
   document.addEventListener("kagent:sessions-listed", event => {
-    if (activeSession !== event.detail.active) window.KagentLiteratureSummary.close();
+    const previousSession = activeSession;
+    if (previousSession !== event.detail.active) window.KagentLiteratureSummary.close();
     activeSession = event.detail.active;
     refreshLiteratureSummaries();
     syncResearchSidebar();
+    publishSessionChange(previousSession);
     const changed = multipleSessions !== event.detail.multiple;
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
@@ -701,6 +709,7 @@
       switching = true;
       controls();
       try {
+        const previousSession = activeSession;
         const next = await invoke("chat_select_session", {id, expectedId});
         if (next !== expectedId) {
           if (question.value || draftRequest || attachment) drafts.set(expectedId, {
@@ -718,6 +727,7 @@
         turnsByRequest.clear();
         log.replaceChildren(empty);
         syncResearchSidebar();
+        publishSessionChange(previousSession);
         bindContinuation();
         empty.hidden = false;
         renderReceipts();

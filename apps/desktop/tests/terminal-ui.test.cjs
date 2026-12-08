@@ -3659,6 +3659,8 @@ test("wide tools share a host across tabs and insert file references into the dr
   runConsoleRegression("1200,820", require("./files-pane.cjs")));
 test("compact tools fill the content area and restore the chat on Escape", () =>
   runConsoleRegression("560,440", require("./files-pane.cjs")));
+test("workspace tools remember each conversation and project, and restore terminal state after reload", () =>
+  runConsoleRegression("1200,820", require("./workspace-tools-memory.cjs")));
 test("workspace Research follows citations, failed terminals and report files in the active scope", () =>
   runConsoleRegression("1200,820", require("./workspace-research.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>

@@ -19,15 +19,23 @@
   const compact = matchMedia("(max-width: 999px)");
   const minWidth = 300;
   const minChatWidth = 460;
+  const storagePrefix = "kagent.workspace-tools.view.v1:";
+  const unsavedViews = new Map();
+  const savedViews = new Map();
   let tab = "files";
   let host = "";
   let overview = false;
   let preferredWidth = 360;
   let overviewWidth = 580;
   let drag;
-  let project = history.state?.project?.path ?? null;
+  let projectPath = history.state?.project?.path ?? null;
+  let sessionId = null;
+  let inWorkspace = false;
 
-  const state = () => ({open:!pane.hidden, tab, host, overview});
+  const currentView = () => ({open:!pane.hidden, tab, host, overview});
+  const state = () => ({...currentView(), projectPath, sessionId});
+  const viewKey = () => JSON.stringify([projectPath, sessionId]);
+  const knownHost = alias => Array.from(hostSelect.options).some(option => option.value === alias);
   const isOverview = () => tab === "terminals" && overview;
   const maxWidth = () => Math.max(minWidth, Math.floor(document.body.clientWidth - sidebar.offsetWidth - minChatWidth));
   const clampWidth = value => Math.min(maxWidth(), Math.max(minWidth, Math.round(value)));
@@ -49,7 +57,26 @@
     if (!full && following) log.scrollTop = log.scrollHeight;
   }
 
-  function publish(following) {
+  function rememberView(view) {
+    if (sessionId === null) {
+      unsavedViews.set(projectPath, view);
+      return;
+    }
+    const key = viewKey();
+    savedViews.set(key, view);
+    try { localStorage.setItem(storagePrefix + key, JSON.stringify(view)); }
+    catch { /* The view can still be restored while the window is running. */ }
+  }
+
+  function recalledView() {
+    if (sessionId === null) return unsavedViews.get(projectPath);
+    const key = viewKey();
+    if (savedViews.has(key)) return savedViews.get(key);
+    try { return JSON.parse(localStorage.getItem(storagePrefix + key) ?? "null"); }
+    catch { return null; }
+  }
+
+  function publish(following, {remember = false} = {}) {
     toggle.setAttribute("aria-expanded", String(!pane.hidden));
     for (const [name, button] of Object.entries(tabs)) {
       button.setAttribute("aria-selected", String(name === tab));
@@ -60,6 +87,7 @@
     hostSelect.value = host;
     layout(following);
     updateHealth();
+    if (remember && inWorkspace) rememberView(currentView());
     document.dispatchEvent(new CustomEvent("kagent:tools-updated", {detail:state()}));
   }
 
@@ -90,7 +118,7 @@
       if (host && !aliases.includes(host)) {
         beforeChange();
         host = "";
-        publish();
+        publish(undefined, {remember:true});
       } else hostSelect.value = host;
     }
     updateHealth(nodes);
@@ -101,13 +129,13 @@
     const following = log.scrollHeight - log.clientHeight - log.scrollTop < 4;
     beforeChange();
     syncHosts();
-    if (selectedHost !== undefined && Array.from(hostSelect.options).some(option => option.value === selectedHost)) {
+    if (selectedHost !== undefined && knownHost(selectedHost)) {
       host = selectedHost;
       overview = false;
     }
     tab = nextTab;
     pane.hidden = false;
-    publish(following);
+    publish(following, {remember:true});
     if (focus) tabs[tab].focus({preventScroll:true});
   }
 
@@ -116,7 +144,7 @@
     const following = log.scrollHeight - log.clientHeight - log.scrollTop < 4;
     beforeChange();
     pane.hidden = true;
-    publish(following);
+    publish(following, {remember:true});
     if (restoreFocus) toggle.focus({preventScroll:true});
   }
 
@@ -126,19 +154,43 @@
   }
 
   function selectHost(next) {
-    if (!Array.from(hostSelect.options).some(option => option.value === next)) return;
+    if (!knownHost(next)) return;
     if (next === host && !overview) return;
     beforeChange();
     host = next;
     overview = false;
-    publish();
+    publish(undefined, {remember:true});
   }
 
   function setOverview(open) {
     if (overview === open) return;
     beforeChange();
     overview = open;
-    publish();
+    publish(undefined, {remember:true});
+  }
+
+  function restoreScope(nextSession = sessionId) {
+    const nextProject = history.state?.project?.path ?? null;
+    const visible = document.body.dataset.view === "workspace";
+    if (sessionId === nextSession && projectPath === nextProject && inWorkspace === visible) return;
+    const heldFocus = pane.contains(document.activeElement);
+    const following = log.scrollHeight - log.clientHeight - log.scrollTop < 4;
+    const initialView = sessionId === null && nextSession !== null && projectPath === nextProject
+      ? unsavedViews.get(projectPath) : null;
+    if (initialView) unsavedViews.delete(projectPath);
+    beforeChange();
+    projectPath = nextProject;
+    sessionId = nextSession;
+    inWorkspace = visible;
+    const view = initialView ?? recalledView();
+    tab = Object.hasOwn(tabs, view?.tab) ? view.tab : "files";
+    host = knownHost(view?.host) ? view.host : "";
+    overview = view?.overview === true && hostSelect.options.length > 1;
+    pane.hidden = !visible || view?.open !== true;
+    if (initialView) rememberView({...currentView(), open:initialView.open});
+    publish(following);
+    if (!pane.hidden && (compact.matches || heldFocus)) tabs[tab].focus({preventScroll:true});
+    else if (visible && heldFocus) toggle.focus({preventScroll:true});
   }
 
   function setWidth(next) {
@@ -195,17 +247,14 @@
     close();
   });
   document.addEventListener("kagent:fleet-updated", syncHosts);
-  document.addEventListener("kagent:workspace-left", () => close({restoreFocus:false}));
-  document.addEventListener("kagent:project-opened", event => {
-    const next = event.detail?.path ?? null;
-    if (project === next) return;
-    project = next;
-    host = "";
-    overview = false;
-    close({restoreFocus:false});
-    hostSelect.value = host;
+  document.addEventListener("kagent:chat-session-changed", event => {
+    const id = event.detail.sessionId;
+    restoreScope(Number.isSafeInteger(id) && id > 0 ? id : null);
   });
-  document.addEventListener("kagent:navigation-updated", () => { toggle.hidden = document.body.dataset.view !== "workspace"; });
+  document.addEventListener("kagent:navigation-updated", () => {
+    toggle.hidden = document.body.dataset.view !== "workspace";
+    restoreScope();
+  });
   window.addEventListener("resize", () => { if (!pane.hidden) layout(); });
   window.addEventListener("kagent:localechange", () => updateHealth());
   new ResizeObserver(() => { if (!pane.hidden) layout(); }).observe(sidebar);
