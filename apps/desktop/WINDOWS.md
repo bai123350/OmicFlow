@@ -368,7 +368,7 @@ s02,cat,dog
 
 如果要确保操作针对刚看到的任务状态，可以在编号后加上面板中的控制修订号，例如 `暂停任务 <任务编号> 2`。研究计划里会记录每次干预。重开后可以继续看报告中某个数值来自哪台主机和哪个步骤，关键日志可定位到原输出流中的字节区间。
 
-请把本版 `remote/` 中的四个脚本一起更新到每台测试或计算节点。已自然结束的作业保留实际退出码。通过 0.3 辅助程序启动且仍在运行的作业会等待原作业自然结束，再核对其回执。节点不可达、辅助程序仍为旧版或原回执缺失时，面板会保留待确认的具体步骤。
+请把本版 `remote/` 中的脚本一起更新到每台测试或计算节点。已自然结束的作业保留实际退出码。通过 0.3 辅助程序启动且仍在运行的作业会等待原作业自然结束，再核对其回执。节点不可达、辅助程序仍为旧版或原回执缺失时，面板会保留待确认的具体步骤。
 
 ## 从源码构建便携包
 
@@ -379,4 +379,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展及 `remote/` 中的四个辅助脚本。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展、`remote/` 中的 Linux 辅助脚本，以及 `examples/station-trend/` 中可直接登记运行的站点示例。
