@@ -591,7 +591,7 @@
       } : null;
     const body = window.KagentAnswerView.render(turn, hasBibliography
       ? (line, notice) => sourceControl(line, verified, pubmed || researchSources, notice)
-      : null, readAbstract);
+      : null, readAbstract, historyProject());
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
@@ -651,7 +651,7 @@
       meta.append(sources);
     }
     if (meta.hasChildNodes()) row.append(meta);
-    renderedTurns.set(row, {key:JSON.stringify(turn), turn});
+    renderedTurns.set(row, {key:JSON.stringify(turn), turn, projectPath:historyProject()});
     return row;
   }
 
@@ -1348,6 +1348,15 @@
   for (const event of ["kagent:project-opened", "kagent:workspace-left"]) {
     document.addEventListener(event, () => {
       window.KagentLiteratureSummary.close();
+      // Project history loads asynchronously. Drop the previous project's
+      // passages immediately, including when the next history read fails.
+      for (const row of log.children) {
+        const saved = renderedTurns.get(row);
+        if (!saved?.turn.research_tool?.source_evidence?.claims?.length || saved.projectPath === historyProject()) continue;
+        row.querySelector(".claim-review")?.remove();
+        for (const jump of row.querySelectorAll(".claim-jump")) jump.replaceWith(jump.textContent);
+        saved.key = null;
+      }
       refreshLiteratureSummaries();
       syncResearchSidebar();
       publishDraftContext();

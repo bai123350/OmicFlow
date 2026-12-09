@@ -267,6 +267,34 @@ pub struct SourceEvidence {
 pub struct CitationEvidence {
     pub project: Option<String>,
     pub sources: Vec<SourceEvidence>,
+    /// Interpretations from this answer, with quotes matched to the stored sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<ClaimReview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimReview {
+    pub text: String,
+    #[serde(default)]
+    pub conditions: String,
+    pub evidence: Vec<ClaimQuote>,
+    pub missing_source_ids: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimQuote {
+    pub source_id: usize,
+    pub relation: ClaimRelation,
+    pub quote: String,
+    #[serde(default)]
+    pub condition: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimRelation {
+    Supports,
+    Contradicts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

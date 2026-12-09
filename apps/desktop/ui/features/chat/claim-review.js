@@ -1,0 +1,139 @@
+"use strict";
+
+(() => {
+  function node(tag, text, english) {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    if (english) item.dataset.en = english;
+    else item.translate = false;
+    return item;
+  }
+
+  // A recorded sentence can span citation buttons and inline emphasis. Match
+  // it within one rendered paragraph, then make its text portions clickable
+  // while preserving source links, formatting, and a single keyboard stop.
+  function linkSentence(prose, text, details) {
+    const rendered = window.KagentAnswerMarkup.render(text).textContent.trim();
+    if (!rendered) return;
+    const blocks = [...prose.querySelectorAll("p,li,td,th,h1,h2,h3,h4,h5,h6")].filter(block =>
+      !block.querySelector("li,p") && block.textContent.includes(rendered));
+    if (blocks.length !== 1) return;
+    const block = blocks[0];
+    const offset = block.textContent.indexOf(rendered);
+    if (block.textContent.lastIndexOf(rendered) !== offset) return;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let position = 0;
+    while (walker.nextNode()) {
+      const part = walker.currentNode;
+      const start = Math.max(0, offset - position);
+      const end = Math.min(part.length, offset + rendered.length - position);
+      if (end > start && !part.parentElement.closest("a,button,code") && /[\p{L}\p{N}]/u.test(part.data.slice(start, end))) {
+        parts.push({part, start, end});
+      }
+      position += part.length;
+    }
+    for (const [index, {part, start, end}] of parts.entries()) {
+      const jump = node("button", part.data.slice(start, end));
+      jump.className = "claim-jump";
+      jump.type = "button";
+      jump.tabIndex = index === 0 ? 0 : -1;
+      jump.title = window.KagentLocale.text("查看结论依据", "Review claim evidence");
+      jump.setAttribute("aria-label", jump.title + " · " + rendered);
+      jump.onclick = () => {
+        details.open = true;
+        details.querySelector("summary").focus();
+      };
+      part.replaceWith(part.data.slice(0, start), jump, part.data.slice(end));
+    }
+  }
+
+  function sourceCard(source, entry, sourceLink) {
+    const {relation, quote, condition} = entry;
+    const support = relation === "supports";
+    const card = document.createElement("section");
+    card.className = "claim-source";
+    card.append(support ? node("strong", "支持证据", "Supporting evidence") : node("strong", "相反证据", "Contrary evidence"), sourceLink);
+    const abstract = source.level === "abstract";
+    const meta = document.createElement("div");
+    meta.className = "claim-source-meta";
+    meta.append(abstract ? node("span", "摘要", "Abstract") : node("span", "全文节选", "Full-text excerpt"));
+    if (source.truncated) meta.append(node("span", "已截短", "Truncated"));
+    if (Number.isSafeInteger(source.page) && source.page > 0) {
+      meta.append(node("span", `第 ${source.page} 页`, `Page ${source.page}`));
+    }
+    const applicable = document.createElement("p");
+    applicable.className = "claim-conditions";
+    applicable.append(node("strong", "来源条件", "Source conditions"), " ",
+      typeof condition === "string" && condition.trim() && source.text.includes(condition)
+        ? node("span", condition) : node("span", "未提取", "Not available"));
+    card.append(meta, node("blockquote", quote), applicable);
+    return card;
+  }
+
+  function render(turn, projectPath, bib, prose, citation) {
+    const tool = turn.research_tool;
+    const receipt = tool?.source_evidence;
+    if (turn.action !== "research" || !Array.isArray(receipt?.claims) || receipt.project !== projectPath ||
+        !Array.isArray(receipt.sources) || !bib) return null;
+    if ((tool.pubmed_bibliography && tool.pubmed_bibliography.project !== projectPath) ||
+        (typeof tool.continuation_project === "string" && tool.continuation_project !== projectPath)) return null;
+
+    const records = new Map();
+    for (const record of bib.records) records.set(record.number, records.has(record.number) ? null : record);
+    const sources = new Map();
+    for (const source of receipt.sources) {
+      if (Number.isSafeInteger(source?.id)) sources.set(source.id, sources.has(source.id) ? null : source);
+    }
+    const reference = id => {
+      const label = `[${id}] ${records.get(id).title}`;
+      return citation?.(id, label) ?? node("span", label);
+    };
+    const review = document.createElement("section");
+    review.className = "claim-review";
+    review.append(node("h4", "逐条核对结论", "Review conclusions"));
+    for (const claim of receipt.claims) {
+      if (typeof claim?.text !== "string" || !claim.text.trim()) continue;
+      const details = document.createElement("details");
+      details.append(node("summary", claim.text));
+      const conditions = document.createElement("p");
+      conditions.className = "claim-conditions";
+      conditions.append(node("strong", "适用条件", "Conditions"), " ",
+        typeof claim.conditions === "string" && claim.conditions.trim()
+          ? node("span", claim.conditions) : node("span", "未记录", "Unspecified"));
+      details.append(conditions);
+      const grid = document.createElement("div");
+      grid.className = "claim-sources";
+      const gaps = new Set(Array.isArray(claim.missing_source_ids) ? claim.missing_source_ids : []);
+      for (const entry of Array.isArray(claim.evidence) ? claim.evidence : []) {
+        const id = entry?.source_id;
+        const source = sources.get(id);
+        if (!records.get(id) || !["supports", "contradicts"].includes(entry?.relation)) continue;
+        if (!source || !["abstract", "fulltext_excerpt"].includes(source.level) ||
+            typeof entry.quote !== "string" || !entry.quote.trim() || typeof source.text !== "string" || !source.text.includes(entry.quote)) {
+          gaps.add(id);
+          continue;
+        }
+        grid.append(sourceCard(source, entry, reference(id)));
+      }
+      if (grid.childElementCount) details.append(grid);
+      else details.append(node("p", "缺少可核对的原文依据。", "No verifiable source passage is available."));
+      for (const id of gaps) {
+        const record = records.get(id);
+        if (!record) continue;
+        const gap = document.createElement("p");
+        gap.className = "claim-gap";
+        gap.append(reference(id), " ",
+          sources.get(id)?.level === "bibliography"
+            ? node("span", "仅有题录，缺少结果证据。", "Bibliographic record only. No evidence of results.")
+            : node("span", "缺少可核对的原文。", "No passage to verify."));
+        details.append(gap);
+      }
+      review.append(details);
+      linkSentence(prose, claim.text, details);
+    }
+    return review.querySelector("details") ? review : null;
+  }
+
+  window.KagentClaimReview = {render};
+})();

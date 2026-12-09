@@ -80,6 +80,7 @@ pub(crate) fn receipt(
     (!saved.is_empty()).then(|| CitationEvidence {
         project: project.map(str::to_owned),
         sources: saved,
+        claims: Vec::new(),
     })
 }
 

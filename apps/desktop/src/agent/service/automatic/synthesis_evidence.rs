@@ -325,7 +325,8 @@ impl Depth {
                 })
             }
             Self::Findings(None) if !has_content(window) => Some(if has_bibliography {
-                "已取得可核对的书目。当前证据只有题录或目录信息，研究结果尚无法核对。".into()
+                "已取得可核对的书目。当前只有题录或目录信息，缺少结果证据，研究结果尚无法核对。"
+                    .into()
             } else {
                 "本次未取得可用于核对研究结果的资料。".into()
             }),

@@ -38,7 +38,12 @@ module.exports = async function literatureSummary() {
       answer:"科研回答 · PubMed\n\n基准评测需要明确数据划分。[1]\n\n来源\n\n[1] Graph classification · 摘要\n数据划分说明\nDOI：https://doi.org/10.1234/graphs",
       source_urls:["https://doi.org/10.1234/graphs"],
       research_tool:{label:"PubMed", status:"succeeded", can_continue:true, continuation_project:project.path,
-        synthesis_sources:[{id:1,level:"摘要",text_truncated:false}]},
+        synthesis_sources:[{id:1,level:"摘要",text_truncated:false}],
+        source_evidence:{project:project.path,sources:[
+          {id:1,title:"Graph classification",level:"abstract",text:"固定划分下，两种评测结果相近。"},
+        ],claims:[{text:"基准评测需要明确数据划分。[1]",conditions:"",evidence:[
+          {source_id:1,relation:"supports",quote:"两种评测结果相近。",condition:"固定划分下"},
+        ]}]}},
     });
     await waitFor(() => finishRead, "the finished result should load its standalone summary");
     check(reads[0].requestId === request.requestId && reads[0].sessionId === 1 && reads[0].projectPath === project.path,
@@ -57,6 +62,13 @@ module.exports = async function literatureSummary() {
     check(dialog.open && dialog.textContent.includes("数据划分会影响评测结果") && dialog.textContent.includes("材料来自摘要") &&
       dialog.textContent.includes(summary.path) && !dialog.querySelector("[data-unsafe]"),
       "the document displays substantive summary, limitations and its saved location safely");
+    const sourceReview = dialog.querySelector(".claim-review details");
+    check(sourceReview?.querySelector("summary").textContent.includes("基准评测需要明确数据划分"),
+      "the saved summary opens the claim review for the same research receipt");
+    sourceReview.querySelector("summary").click();
+    check(sourceReview.open && sourceReview.querySelector("blockquote").textContent === "两种评测结果相近。" &&
+      sourceReview.querySelector(".claim-source .claim-conditions").textContent.includes("固定划分下"),
+      "original supporting text and its conditions can be inspected inside the summary document");
     find("#literature-summary-close").click();
     check(!window.chatRequests.length, "reading or closing the document cannot start another research round");
     window.KagentNavigation.openWorkspace(other);

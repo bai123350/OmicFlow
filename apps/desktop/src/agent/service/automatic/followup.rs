@@ -82,6 +82,9 @@ fn original<'a>(
         activity.can_continue = false;
         activity.continuation_project = None;
         activity.synthesis_sources = None;
+        if let Some(receipt) = &mut activity.source_evidence {
+            receipt.claims.clear();
+        }
         let mut evidence = Vec::with_capacity(sources.len());
         // The citation numbers in a follow-up must retain their original meaning.
         let mut truncated = Vec::new();
@@ -273,7 +276,7 @@ pub(in crate::agent::service) async fn try_summarize(
         )
         .await;
         match (result, running.finish_stop()) {
-            (Some(answer), false) => answer.map(Delivery::Model),
+            (Some(answer), false) => answer,
             _ => {
                 run.stop_reason = StopReason::UserStopped;
                 Err("已停止整理文献。".into())

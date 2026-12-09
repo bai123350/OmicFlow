@@ -194,7 +194,7 @@
     });
   }
 
-  function render(turn, sourceControl, readAbstract) {
+  function render(turn, sourceControl, readAbstract, projectPath) {
     const body = element("div", "chat-body answer-content");
     const lines = turn.answer.replace(/\r\n?/gu, "\n").split("\n");
     if (turn.action === "research" && /^科研回答(?: · |$)/u.test(lines[0])) {
@@ -233,6 +233,12 @@
       prose.append(window.KagentAnswerMarkup.render(text, link, citation));
     }
     if (prose.hasChildNodes()) body.append(prose);
+    const review = window.KagentClaimReview.render(turn, projectPath, bib, prose, (id, label) => {
+      const control = sources.citation(id, label, undefined, (number, button) => openCitation(turn, number, button));
+      if (control) cited.add(id);
+      return control;
+    });
+    if (review) body.append(review);
     if (sources) body.append(sources.section);
     if (link) body.append(notice);
     return body;

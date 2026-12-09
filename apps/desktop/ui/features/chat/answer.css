@@ -105,10 +105,44 @@
 }
 .answer-prose th { background: var(--raised); font-weight: 600; }
 
-.answer-prose + .answer-sources {
+.answer-prose + .answer-sources, .claim-review + .answer-sources, .claim-review {
   margin-top: 1.15rem;
   padding-top: .8rem;
   border-top: 1px solid var(--line);
+}
+.claim-review h4 { margin: 0 0 .4rem; font-size: .95rem; }
+.claim-review details { padding-block: .45rem; border-bottom: 1px solid var(--line); }
+.claim-review summary { cursor: pointer; font-weight: 550; }
+.claim-review details[open] > summary { color: var(--accent); }
+.claim-conditions, .claim-gap { margin: .4em 0; font-size: .87rem; }
+.claim-conditions strong { color: var(--dim); }
+.claim-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .5rem; }
+.claim-source {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .3em;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: .6rem .75rem;
+  font-size: .9rem;
+}
+.claim-source-meta { display: flex; flex-wrap: wrap; gap: .5em; font-size: .8rem; color: var(--dim); }
+.claim-source blockquote { margin: .2em 0; white-space: pre-wrap; }
+.answer-prose .claim-jump {
+  display: inline;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: .23em;
+  cursor: pointer;
 }
 .answer-sources h4 { font-size: .95rem; font-weight: 650; }
 .answer-sources .synthesis-summary {

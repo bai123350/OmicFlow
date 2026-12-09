@@ -242,6 +242,7 @@ async fn findings_without_readable_abstracts_return_evidence_limits_without_mode
             .unwrap();
         assert_eq!(turn.source_urls.len(), 7);
         assert!(turn.answer.contains("研究结果尚无法核对"));
+        assert!(turn.answer.contains("缺少结果证据"));
         assert_eq!(turn.answer.contains("补充摘要读取未完成"), lookup_failed);
         assert!(turn.answer.contains("[7] Article 107"));
         assert!(turn

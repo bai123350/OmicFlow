@@ -43,6 +43,8 @@
       heading.translate = false;
       const markdown = report.markdown.replace(/^# [^\r\n]+\r?\n+/u, "");
       body.replaceChildren(window.KagentAnswerMarkup.render(markdown));
+      const review = window.KagentClaimReview.render(turn, card.scope.projectPath, window.KagentAnswerView.sources(turn), body);
+      if (review) body.append(review);
       body.scrollTop = 0;
       location.textContent = report.path ? `已保存到 ${report.path}` : report.file_error || "已保存在本机会话中。";
       if (!dialog.open) dialog.showModal();

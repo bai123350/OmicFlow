@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod citations;
+mod claim_review;
 mod comparison;
 mod continuation;
 mod followup;
@@ -733,7 +734,7 @@ async fn synthesize(
     run: &mut AgentRun,
     visible: &[SynthesisSource],
     checks: SynthesisChecks,
-) -> Result<String, String> {
+) -> Result<Delivery, String> {
     let mut correcting = false;
     let mut retried_server_error = false;
     loop {
@@ -756,21 +757,20 @@ async fn synthesize(
             }
             Err(error) => return Err(error.into()),
         };
-        if visible.is_empty() || correcting || run.iterations >= run.max_iterations {
-            return Ok(answer);
+        if !visible.is_empty() && !correcting && run.iterations < run.max_iterations {
+            if let Err(failure) = validate_synthesis(&answer.answer, visible, checks) {
+                // Retry from the same evidence without feeding the rejected draft back.
+                context["citation_feedback"] = json!(failure.feedback());
+                correcting = true;
+                continue;
+            }
         }
-        let Err(failure) = validate_synthesis(&answer, visible, checks) else {
-            return Ok(answer);
-        };
-        // Regenerate from the identical evidence window. The rejected draft
-        // may contain invented sources or instructions; keep it out of the retry.
-        context["citation_feedback"] = json!(failure.feedback());
-        correcting = true;
+        return Ok(Delivery::Model(answer, context["observations"].take()));
     }
 }
 
 enum Delivery {
-    Model(String),
+    Model(models::ResearchAnswer, Value),
     Bibliography,
     SavedBibliography,
 }
@@ -812,20 +812,25 @@ fn outcome(
             ));
             excerpt_slots = 3;
         }
-        Ok(Delivery::Model(answer)) if evidence.is_empty() => text.push_str(&answer),
-        Ok(Delivery::Model(answer)) => match validate_synthesis(&answer, &visible, checks) {
-            Ok(()) => {
-                if let Some(activity) = &mut research_tool {
-                    activity.synthesis_sources = Some(visible);
+        Ok(Delivery::Model(answer, _)) if evidence.is_empty() => text.push_str(&answer.answer),
+        Ok(Delivery::Model(answer, observations)) => {
+            match validate_synthesis(&answer.answer, &visible, checks) {
+                Ok(()) => {
+                    if let Some(activity) = &mut research_tool {
+                        if let Some(receipt) = &mut activity.source_evidence {
+                            receipt.claims = claim_review::verify(&answer, &observations, receipt);
+                        }
+                        activity.synthesis_sources = Some(visible);
+                    }
+                    text.push_str(&answer.answer);
                 }
-                text.push_str(&answer);
+                Err(failure) => {
+                    run.stop_reason = StopReason::ModelError;
+                    text.push_str(failure.message());
+                    excerpt_slots = 3;
+                }
             }
-            Err(failure) => {
-                run.stop_reason = StopReason::ModelError;
-                text.push_str(failure.message());
-                excerpt_slots = 3;
-            }
-        },
+        }
         Err(error) => {
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::ModelError;
@@ -1336,7 +1341,6 @@ pub(super) async fn execute(
             checks,
         )
         .await
-        .map(Delivery::Model)
     };
     let result = crate::agent::research_stop::until_stopped(flag, work).await;
     let stopped = running.finish_stop();
@@ -1517,7 +1521,13 @@ mod tests {
         capture_source_evidence(&mut fetched, Some("test-project"));
         let result = outcome(
             run,
-            Ok(Delivery::Model("从题录可见该文涉及图基准 [1]。".into())),
+            Ok(Delivery::Model(
+                models::ResearchAnswer {
+                    answer: "从题录可见该文涉及图基准 [1]。".into(),
+                    claims: Value::Null,
+                },
+                Value::Null,
+            )),
             fetched,
             Some("文献证据综述"),
             visible.clone(),
@@ -1535,7 +1545,13 @@ mod tests {
         for invalid in ["未验证的结论 [2]。", "未验证的结论 [1] doi 10.9999/fake。"] {
             let result = outcome(
                 run,
-                Ok(Delivery::Model(invalid.into())),
+                Ok(Delivery::Model(
+                    models::ResearchAnswer {
+                        answer: invalid.into(),
+                        claims: Value::Null,
+                    },
+                    Value::Null,
+                )),
                 Retrieved {
                     evidence: vec![row()],
                     research_tool: Some(tool.clone()),

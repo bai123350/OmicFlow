@@ -47,7 +47,7 @@ module.exports = async function checkWorkspaceCitationEvidence() {
   function turn(request_id, user, type) {
     const source_urls = titles.map((_,index) => `https://doi.org/10.1234/${type}-${index + 1}`);
     return {user,request_id,mode:"model",action:"research",source_urls,evidence:[],
-      answer:["科研回答 · 资料核验", "目录见 [1]。正文见 [2]。摘要见 [3]。", "来源",
+      answer:["科研回答 · 资料核验", "仅限已列出的条目，研究对象的范围可能不同 [2][3]。仅有题录的观察待核实 [1]。", "来源",
         ...titles.flatMap((title,index) => [`[${index + 1}] ${title}`, `DOI：${source_urls[index]}`, ...(index === 0 ? [metadata] : [])])].join("\n"),
       research_tool:{label:"WispStudy",status:"succeeded",source_providers:providers,continuation_project:project.path,
         synthesis_sources:[{id:1,level:"题录",text_truncated:false},{id:2,level:"全文节选",text_truncated:true},
@@ -62,17 +62,47 @@ module.exports = async function checkWorkspaceCitationEvidence() {
       {id:1,title:titles[0],level:"bibliography"},
       {id:2,title:titles[1],level:"fulltext_excerpt",text,truncated:true,page:7,wisp_study:{library_id:"L-approved-library",paper_id:"approved-paper",page:7}},
       {id:3,title:titles[2],level:"abstract",text:abstract},
+    ],claims:[
+      {text:"仅限已列出的条目，研究对象的范围可能不同 [2][3]。",conditions:"仅限已列出的条目",evidence:[
+        {source_id:2,relation:"supports",quote:"<strong>标签是引文的一部分</strong>",condition:"明确列出的条目"},
+        {source_id:3,relation:"contradicts",quote:abstract,condition:"此次记录的对象范围"},
+      ]},
+      {text:"仅有题录的观察待核实 [1]。",evidence:[],missing_source_ids:[1]},
     ]};
     const obsolete = turn(wrongId, wrongTitle, "obsolete");
     obsolete.research_tool.source_evidence = {project:otherProject.path,sources:[{
       id:2,title:titles[1],level:"fulltext_excerpt",text:unauthorized,page:19,wisp_study:{library_id:"L-unrelated-library",paper_id:"other-paper",page:19},
-    }]};
+    }],claims:[{text:"题外的结论",evidence:[{source_id:2,relation:"supports",quote:unauthorized}]}]};
     window.turns.push(modern, turn(legacyId, oldTitle, "legacy"), obsolete);
     await waitFor(() => historyReads.includes(project.path) && !get("chat-model-toggle").disabled,
       "the first history read finishes in the open project");
     await window.KagentChat.selectSession(1, 1);
     check(historyReads.includes(project.path), "history requests the citation records for the open project");
     const selected = () => get("research-evidence").querySelector(".research-citation[data-selected]");
+    const reply = title => [...get("chat-log").querySelectorAll(".chat-turn")]
+      .find(row => row.querySelector(".chat-user")?.textContent === title);
+    const review = reply(requestTitle).querySelector(".claim-review");
+    check(review && !reply(oldTitle).querySelector(".claim-review") && !reply(wrongTitle).querySelector(".claim-review"),
+      "only the current project's structured synthesis receipt creates a claim review");
+    const details = review.querySelectorAll("details");
+    check(details.length === 2 && !details[0].open && details[0].querySelector("summary").textContent.includes("研究对象的范围"),
+      "each reported conclusion is a separately expandable claim");
+    reply(requestTitle).querySelector(".answer-prose .claim-jump").click();
+    check(details[0].open && details[0].querySelector("summary") === document.activeElement,
+      "clicking a conclusion in ordinary answer prose focuses its evidence review");
+    const cards = details[0].querySelectorAll(".claim-source");
+    check(cards.length === 2 && cards[0].textContent.includes("支持") && cards[0].textContent.includes("第 7 页") &&
+      cards[0].textContent.includes("全文节选") && cards[0].textContent.includes("已截短") &&
+      cards[0].querySelector("blockquote").textContent === "<strong>标签是引文的一部分</strong>" &&
+      !cards[0].querySelector("blockquote strong") && cards[1].textContent.includes("相反") &&
+      cards[1].textContent.includes("摘要") && cards[1].querySelector("blockquote").textContent === abstract &&
+      cards[0].querySelector(".claim-conditions").textContent.includes("明确列出的条目") &&
+      cards[1].querySelector(".claim-conditions").textContent.includes("此次记录的对象范围") &&
+      details[0].textContent.includes("仅限已列出的条目"), "each conclusion shows conditions and comparable, literal support and counterevidence");
+    details[1].querySelector("summary").click();
+    check(details[1].open && details[1].textContent.includes("缺少可核对的原文依据") &&
+      details[1].textContent.includes("主目录记录") && details[1].textContent.includes("缺少结果证据") && !details[1].querySelector("blockquote"),
+      "bibliography-only claims expose the missing text without fabricating excerpts");
     const rowText = selector => selected()?.querySelector(selector)?.textContent ?? "";
     const wisp = () => selected()?.querySelector('[data-research-focus^="open-wisp-source:"]');
     const copyPage = () => selected()?.querySelector('[data-research-focus^="copy-source-page:"]');
@@ -145,6 +175,8 @@ module.exports = async function checkWorkspaceCitationEvidence() {
     bibliography.querySelector(".citation-return").click();
     check(document.activeElement === unrelated, "the fallback bibliography can return to the exact citation too");
     window.KagentNavigation.openWorkspace(otherProject);
+    check(!get("chat-log").querySelector(".claim-review") && !get("chat-log").querySelector(".claim-jump"),
+      "project switching immediately clears saved passages and claim controls, before history returns");
     await waitFor(() => historyReads.includes(otherProject.path) && !get("chat-model-toggle").disabled,
       "switching project reloads conversation evidence under its new project binding");
     await window.KagentChat.selectSession(null, 1);

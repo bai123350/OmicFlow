@@ -4,6 +4,58 @@ const QUESTION: &str = "请调研两篇肝癌论文并总结主要发现。";
 const TITLE_ONLY: &str = r#"{"answer":"未经核实的结果 [2]。另有字面编号 `[1]`。"}"#;
 
 #[tokio::test]
+async fn opposing_passages_and_their_conditions_survive_reopening_the_research_turn() {
+    let review = Review::configured().await;
+    let conclusion = "评分可能得到改善 [1] [2]。";
+    let response = json!({
+        "answer": conclusion,
+        "claims": [{"text": conclusion, "conditions": "", "evidence": [
+            {"source_id":1,"relation":"supports","quote":"Scores improved.","condition":"Small samples."},
+            {"source_id":2,"relation":"contradicts","quote":"Scores fell.","condition":"Large samples."}
+        ]}]
+    });
+    let model = review.model(vec![SELECT.to_owned(), response.to_string()]);
+    let connector = review.connector.try_clone().unwrap();
+    let pubmed = thread::spawn(move || {
+        serve_pubmed_pages(
+            connector,
+            vec![(0, 2, false)],
+            None,
+            2,
+            "liver cancer",
+            |id| {
+                Some(
+                    if id == "101" {
+                        "Small samples. Scores improved."
+                    } else {
+                        "Large samples. Scores fell."
+                    }
+                    .into(),
+                )
+            },
+        );
+    });
+    let turn = review.send(QUESTION, FIRST, None).await.unwrap();
+    pubmed.join().unwrap();
+    assert_eq!(model.join().unwrap().len(), 2);
+    let (_, chat) = ChatStore::new(review.directory.path().into())
+        .load()
+        .await
+        .unwrap();
+    let saved = chat
+        .history()
+        .iter()
+        .find(|t| t.request_id.as_deref() == Some(FIRST))
+        .unwrap();
+    for receipt in [&turn, saved] {
+        let activity = serde_json::to_value(&receipt.research_tool).unwrap();
+        let claims = &activity["source_evidence"]["claims"];
+        assert_eq!(claims[0]["text"], conclusion);
+        assert_eq!(claims[0]["evidence"], response["claims"][0]["evidence"]);
+    }
+}
+
+#[tokio::test]
 async fn failed_synthesis_delivers_a_bounded_excerpt_under_its_verified_source() {
     let review = Review::configured().await;
     let model = review.model(vec![SELECT, r#"{"unexpected":"unusable draft"}"#]);
