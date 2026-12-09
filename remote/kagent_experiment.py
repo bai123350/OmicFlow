@@ -1,0 +1,435 @@
+"""Run a registered Python or R experiment in its own directory on Linux."""
+import base64
+import csv
+import ctypes
+import fcntl
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import ExitStack
+
+
+HELPER = os.path.abspath(__file__)
+RUNS = ".omicflow-runs"
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+ARTIFACTS = {".csv", ".png", ".svg", ".pdf", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+CHUNK = 1024 * 1024
+MAX_REPLY_BYTES = 256 * 1024
+
+
+def object_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def clean_string(value, limit):
+    return (isinstance(value, str) and len(value.encode()) <= limit
+            and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value))
+
+
+def path_parts(value, absolute=False):
+    if not clean_string(value, 4096) or "\\" in value or value.startswith("/") != absolute:
+        raise ValueError("invalid project path")
+    parts = value[1:].split("/") if absolute else value.split("/")
+    if any(p in ("", ".", "..") for p in parts) or (not absolute and parts[0] == RUNS):
+        raise ValueError("invalid project path component")
+    return parts
+
+
+def check_script(path):
+    path_parts(path)
+    if Path(path).suffix.lower() not in (".py", ".r"):
+        raise ValueError("script must be a .py or .R file")
+
+
+def request(command, token):
+    if len(token) > 120000 or not re.fullmatch(r"[a-zA-Z0-9_-]+", token):
+        raise ValueError("invalid request encoding")
+    raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
+    fields = {"root", "script"} if command == "inspect" else {"root", "run_id", "spec"}
+    if not isinstance(obj, dict) or set(obj) != fields:
+        raise ValueError("unexpected request fields")
+    path_parts(obj["root"], absolute=True)
+    if command == "inspect":
+        check_script(obj["script"])
+        return obj
+    run_id = obj["run_id"]
+    if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
+        raise ValueError("invalid run ID")
+    spec = obj["spec"]
+    required = {"script", "script_sha256", "input", "params", "timeout_seconds"}
+    if (not isinstance(spec, dict) or not required.issubset(spec)
+            or set(spec) - required - {"expected_input_sha256"}):
+        raise ValueError("unexpected experiment fields")
+    check_script(spec["script"])
+    path_parts(spec["input"])
+    if not isinstance(spec["script_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", spec["script_sha256"]):
+        raise ValueError("invalid script SHA-256")
+    if "expected_input_sha256" in spec:
+        expected = spec["expected_input_sha256"]
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("invalid expected input SHA-256")
+    params = spec["params"]
+    if not isinstance(params, dict) or len(params) > 64 or any(
+        not k or not clean_string(k, 80) or not clean_string(v, 4096) for k, v in params.items()
+    ):
+        raise ValueError("invalid experiment parameters")
+    if type(spec["timeout_seconds"]) is not int or not 1 <= spec["timeout_seconds"] <= 86400:
+        raise ValueError("timeout must be an integer between 1 and 86400 seconds")
+    return obj
+
+
+def directories(stack, parent, parts):
+    for part in parts:
+        parent = os.open(part, DIRECTORY, dir_fd=parent)
+        stack.callback(os.close, parent)
+    return parent
+
+
+def private_directory(stack, parent, name, create):
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+            os.fsync(parent)
+        except FileExistsError:
+            pass
+    fd = directories(stack, parent, [name])
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("run directories must be private and owned by the current user")
+    return fd
+
+
+def deadline_check(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("experiment exceeded its time limit")
+
+
+def snapshot(directory, relative, output=None, deadline=None):
+    """Hash the exact bytes copied, opening every ancestor relative to its pinned fd."""
+    with ExitStack() as opened:
+        parts = relative.split("/")
+        parent = directories(opened, directory, parts[:-1])
+        fd = os.open(parts[-1], READ, dir_fd=parent)
+        data = opened.enter_context(os.fdopen(fd, "rb"))
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("expected a regular file")
+        dest = opened.enter_context(open(output, "xb")) if output else None
+        digest = hashlib.sha256()
+        while True:
+            deadline_check(deadline)
+            block = data.read(CHUNK)
+            if not block:
+                break
+            digest.update(block)
+            if dest:
+                dest.write(block)
+        after = os.fstat(fd)
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("file changed during capture")
+        if dest:
+            dest.flush()
+            os.fsync(dest.fileno())
+        return digest.hexdigest()
+
+
+def write_json(name, value):
+    temporary = "." + uuid.uuid4().hex + ".tmp"
+    try:
+        with os.fdopen(os.open(temporary, NEW, 0o600), "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, name)
+        fd = os.open(".", DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def read_json(name):
+    with os.fdopen(os.open(name, READ), encoding="utf-8") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("invalid state file")
+        return json.load(stream)
+
+
+def log_tail(name):
+    try:
+        with os.fdopen(os.open(name, READ), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return ""
+            stream.seek(max(0, info.st_size - 4096))
+            return stream.read(4096).decode("utf-8", errors="replace").encode()[-4096:].decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def with_logs(receipt):
+    return dict(receipt, stdout_tail=log_tail("stdout.log"), stderr_tail=log_tail("stderr.log"))
+
+
+def wire_json(value):
+    return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def collect_outputs(deadline):
+    # Parse only the checked, bounded copy. Its digest and parsed values refer to
+    # the same bytes even if somebody later edits the run's files.
+    with os.fdopen(os.open("metrics.csv", READ), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CHUNK:
+            raise ValueError("metrics.csv must be a regular file no larger than 1 MiB")
+        raw = stream.read(CHUNK + 1)
+    if len(raw) > CHUNK:
+        raise ValueError("metrics.csv exceeds 1 MiB")
+    try:
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True))
+        if len(rows) != 2 or not 1 <= len(rows[0]) <= 128 or len(rows[1]) != len(rows[0]):
+            raise ValueError()
+        names = rows[0]
+        if len(set(names)) != len(names) or any(not n.strip() or not clean_string(n, 128) for n in names):
+            raise ValueError()
+        metrics = {name:float(value) for name, value in zip(names, rows[1])}
+        if not all(math.isfinite(x) for x in metrics.values()):
+            raise ValueError()
+    except (ValueError, csv.Error) as e:
+        raise ValueError("metrics.csv must have a unique header and one row of finite numeric values") from e
+    artifacts = [{"name":"metrics.csv", "sha256":hashlib.sha256(raw).hexdigest()}]
+    for base, dirs, files, fd in os.fwalk(".", follow_symlinks=False):
+        deadline_check(deadline)
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            path = (Path(base) / name).as_posix()
+            if path == "metrics.csv" or name.startswith(".") or Path(name).suffix.lower() not in ARTIFACTS:
+                continue
+            if not clean_string(path, 4096) or len(artifacts) >= 64:
+                raise ValueError("too many artifacts or invalid artifact name")
+            artifacts.append({"name":path, "sha256":snapshot(fd, name, deadline=deadline)})
+    return metrics, artifacts
+
+
+def children(pid):
+    try:
+        text = Path(f"/proc/{pid}/task/{pid}/children").read_text()
+    except FileNotFoundError:
+        return []
+    return [int(s) for s in text.split()]
+
+
+def stop_children():
+    # Linux adopts orphaned grandchildren into this worker. This also handles a
+    # normal tool that starts its own session or returns before a subprocess exits.
+    while True:
+        offspring = children(os.getpid())
+        if not offspring:
+            break
+        for pid in offspring:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.waitpid(-1, 0)
+        except ChildProcessError:
+            break
+
+
+def become_subreaper():
+    # PR_SET_CHILD_SUBREAPER: descendants whose parent exits are reparented here.
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError("could not supervise experiment descendants")
+    return prctl
+
+
+def execute(root, spec, receipt, deadline):
+    os.mkdir(".inputs", 0o700)
+    py = Path(spec["script"]).suffix.lower() == ".py"
+    entry = Path(".inputs") / ("program.py" if py else "program.R")
+    input_dir = Path(".inputs/input")
+    input_dir.mkdir(mode=0o700)
+    inputs = input_dir / Path(spec["input"]).name
+    receipt["script_sha256"] = snapshot(root, spec["script"], entry, deadline)
+    if receipt["script_sha256"] != spec["script_sha256"]:
+        raise ValueError("registered script SHA-256 no longer matches")
+    receipt["input_sha256"] = snapshot(root, spec["input"], inputs, deadline)
+    if "expected_input_sha256" in spec and receipt["input_sha256"] != spec["expected_input_sha256"]:
+        raise ValueError("input SHA-256 differs from the baseline; script was not started")
+    entry.chmod(0o400)
+    inputs.chmod(0o400)
+    write_json("params.json", spec["params"])
+    os.chmod("params.json", 0o400)
+    write_json(".receipt.json", receipt)
+    binary = sys.executable if py else shutil.which("Rscript")
+    if not binary:
+        raise ValueError("Rscript was not found on the node")
+    prctl = become_subreaper()
+    owner = os.getpid()
+
+    def bind_to_worker():
+        # PR_SET_PDEATHSIG: close the launch window if the supervisor crashes.
+        if prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != owner:
+            os._exit(125)
+
+    with open("stdout.log", "xb") as out, open("stderr.log", "xb") as err:
+        deadline_check(deadline)
+        process = subprocess.Popen([binary, str(entry.absolute()), str(inputs.absolute()),
+                                    str(Path("params.json").absolute())], stdin=subprocess.DEVNULL,
+                                   stdout=out, stderr=err, start_new_session=True, preexec_fn=bind_to_worker)
+        try:
+            try:
+                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as e:
+                raise TimeoutError("experiment exceeded its time limit") from e
+        finally:
+            stop_children()
+            process.wait()
+    if code:
+        raise ValueError(f"registered script exited with code {code}")
+    receipt["metrics"], receipt["artifacts"] = collect_outputs(deadline)
+
+
+def worker(root, lease):
+    # Holding the inherited flock until exit fences duplicate starts and lets
+    # future clients distinguish a dead worker from a temporary SSH disconnect.
+    receipt = read_json(".receipt.json")
+    spec = read_json(".request.json")["spec"]
+    try:
+        execute(root, spec, receipt, time.monotonic() + spec["timeout_seconds"])
+        receipt["status"] = "succeeded"
+    except Exception as e:
+        receipt["status"] = "timed_out" if isinstance(e, TimeoutError) else "failed"
+        receipt["error"] = str(e)[:512] or type(e).__name__
+    final = with_logs(receipt)
+    # Match the SSH client's byte limit, including the trailing stdout newline.
+    # JSON escapes can make Unicode file names much longer than their paths on disk.
+    if len(wire_json(final)) + 1 > MAX_REPLY_BYTES:
+        final.update(status="failed", metrics={}, artifacts=[],
+                     error="experiment results exceed the 256 KiB SSH receipt limit; see the run directory")
+    write_json(".receipt.json", final)
+    os.close(lease)
+
+
+def guard_worker(root, lease):
+    # If the worker itself is killed, its script's descendants can outlive both
+    # their original parent and their process group. An independent subreaper
+    # holds the same run lease and collects them before sealing a failed receipt.
+    become_subreaper()
+    pid = os.fork()
+    if pid == 0:
+        worker(root, lease)
+        return
+    os.waitpid(pid, 0)
+    stop_children()
+    receipt = read_json(".receipt.json")
+    if receipt["status"] == "running":
+        write_json(".receipt.json", with_logs(dict(receipt, status="failed",
+                                                  error="experiment worker was interrupted")))
+
+
+def start_or_status(command, obj, root, stack):
+    create = command == "start"
+    runs = private_directory(stack, root, RUNS, create)
+    job = private_directory(stack, runs, obj["run_id"], create)
+    os.fchdir(job)
+    lock = os.open(".start.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    stack.callback(os.close, lock)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    lease = os.open(".worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    stack.callback(os.close, lease)
+    try:
+        prior = read_json(".request.json")
+    except FileNotFoundError:
+        prior = None
+    if prior is not None:
+        if prior != obj:
+            raise ValueError("run ID already belongs to a different specification")
+        try:
+            receipt = read_json(".receipt.json")
+        except FileNotFoundError:
+            receipt = None
+        if receipt is not None:
+            if receipt["status"] == "running":
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return with_logs(receipt)
+                # The worker might have written its final receipt between our
+                # first read and taking its lock. Always reread under the lease.
+                receipt = read_json(".receipt.json")
+                if receipt["status"] == "running":
+                    receipt = with_logs(dict(receipt, status="failed", error="experiment worker was interrupted"))
+                    write_json(".receipt.json", receipt)
+            return receipt
+    if not create:
+        raise ValueError("no run receipt exists")
+    if prior is None:
+        write_json(".request.json", obj)
+    fcntl.flock(lease, fcntl.LOCK_EX)
+    receipt = {"run_id":obj["run_id"], "status":"running", "run_dir":os.getcwd(),
+               "metrics":{}, "artifacts":[], "stdout_tail":"", "stderr_tail":""}
+    write_json(".receipt.json", receipt)
+    try:
+        subprocess.Popen([sys.executable, "-B", HELPER, "_worker", str(root), str(lease)],
+                         pass_fds=(root, lease), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        receipt.update(status="failed", error=f"could not start worker: {e}")
+        write_json(".receipt.json", receipt)
+    return receipt
+
+
+def main(args):
+    if len(args) == 3 and args[0] == "_worker":
+        guard_worker(int(args[1]), int(args[2]))
+        return
+    if len(args) != 2 or args[0] not in ("inspect", "start", "status"):
+        raise ValueError("expected inspect, start or status and one encoded request")
+    command, token = args
+    obj = request(command, token)
+    os.umask(0o077)
+    with ExitStack() as stack:
+        base = os.open("/", DIRECTORY)
+        stack.callback(os.close, base)
+        root = directories(stack, base, path_parts(obj["root"], absolute=True))
+        if command == "inspect":
+            result = {"script_sha256": snapshot(root, obj["script"])}
+        else:
+            result = start_or_status(command, obj, root, stack)
+    print(wire_json(result))
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        print(str(exc)[:512], file=sys.stderr)
+        sys.exit(1)

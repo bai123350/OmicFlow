@@ -1,0 +1,262 @@
+use super::{advance, catalog, records, start, Choice, Run};
+use crate::{agent::service::DesktopAgent, models};
+use kagent_core::chat::ChatTurn;
+use serde_json::{json, Value};
+
+const SAME_DATA: &str = "用同一批数据再跑一次对照";
+const PLAN: &str = "用户在项目中明确请求运行一个科学计算实验。选择一项已登记的脚本、输入别名、每个参数的一个已登记选项和合适的整数秒预算。只做一项与问题相符的计算。previous 是同会话上次运行的选择，可供同数据对照使用。禁止提供代码、命令、路径、自创新参数或输入。用途或参数不清楚时返回 {\"clarify\":\"具体问题\"}。否则只返回 {\"name\":\"...\",\"input\":\"...\",\"params\":{},\"timeout_seconds\":60}。";
+
+fn launch_request(question: &str) -> Option<&str> {
+    for prefix in ["运行实验", "计算实验"] {
+        if let Some(rest) = question
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix(['：', ':']))
+        {
+            return Some(rest.trim());
+        }
+    }
+    (question.trim_end_matches(['。', '！', '!']) == SAME_DATA).then_some(question)
+}
+
+fn unique_control(base: &Run, recipe: &catalog::Recipe) -> Option<Choice> {
+    let mut choices = recipe.parameters.iter().flat_map(|(key, values)| {
+        values
+            .iter()
+            .filter(move |value| base.params.get(key) != Some(*value))
+            .map(move |v| (key, v))
+    });
+    let (key, value) = choices.next()?;
+    if choices.next().is_some() {
+        return None;
+    }
+    let mut params = base.params.clone();
+    params.insert(key.clone(), value.clone());
+    Some(Choice {
+        name: recipe.name.clone(),
+        input: base.input.clone(),
+        params,
+        timeout_seconds: base.timeout_seconds.min(recipe.max_seconds),
+    })
+}
+
+fn summary(run: &Run) -> String {
+    let mut answer = format!(
+        "实验 {} · {}\n输入：{}\n参数：{}\n耗时上限：{} 秒\n运行编号：{}",
+        run.recipe.name,
+        run.recipe.host,
+        run.input,
+        json!(run.params),
+        run.timeout_seconds,
+        run.run_id
+    );
+    if let Some(r) = &run.receipt {
+        let status = match r["status"].as_str() {
+            Some("succeeded") => "已完成",
+            Some("failed") => "失败",
+            Some("timed_out") => "超时",
+            _ => "运行中",
+        };
+        answer.push_str(&format!("\n状态：{status}"));
+        if r["status"] == "succeeded" {
+            if let Some(metrics) = r["metrics"].as_object() {
+                for (name, value) in metrics {
+                    answer.push_str(&format!("\n{name} = {value}"));
+                }
+            }
+        }
+        if let Some(error) = r["error"].as_str() {
+            answer.push_str(&format!("\n{error}"));
+        }
+        if let Some(path) = r["run_dir"].as_str() {
+            answer.push_str(&format!("\n结果目录：{path}"));
+        }
+    }
+    if let Some(base) = &run.baseline_id {
+        answer.push_str(&format!("\n对照基线：{base}"));
+    }
+    answer.push_str("\n在「研究 → 运行项目实验」查看日志、文件和运行记录。");
+    answer
+}
+
+async fn report(agent: &DesktopAgent<'_>, run: &Run) -> String {
+    let mut answer = summary(run);
+    let (Some(id), Some(r)) = (&run.baseline_id, &run.receipt) else {
+        return answer;
+    };
+    if r["status"] != "succeeded" {
+        return answer;
+    }
+    let Ok(base) = records::get(agent.store, &run.project, run.session_id, id).await else {
+        return answer;
+    };
+    let (Some(old), Some(metrics)) = (base.receipt, r["metrics"].as_object()) else {
+        return answer;
+    };
+    if old["input_sha256"] != r["input_sha256"] || old["script_sha256"] != r["script_sha256"] {
+        return answer;
+    }
+    for (name, value) in metrics {
+        let (Some(a), Some(b)) = (old["metrics"][name].as_f64(), value.as_f64()) else {
+            continue;
+        };
+        let difference = b - a;
+        if difference.is_finite() {
+            answer.push_str(&format!(
+                "\n{name}：基线 {a}，对照 {b}，差值 {difference:+}"
+            ));
+        }
+    }
+    answer
+}
+
+async fn reply(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    answer: String,
+) -> Result<Option<ChatTurn>, String> {
+    let (revision, mut transcript) = agent.store.load().await?;
+    let turn = transcript.record_job_report(question, answer);
+    agent.store.save(revision, transcript).await?;
+    Ok(Some(turn))
+}
+
+async fn submitted(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    run: &Run,
+) -> Result<Option<ChatTurn>, String> {
+    let (revision, mut transcript) = agent.store.load().await?;
+    let turn = transcript.record_experiment_run(&run.run_id, question, summary(run))?;
+    agent.store.save(revision, transcript).await?;
+    Ok(Some(turn))
+}
+
+pub(in crate::agent) async fn chat(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+) -> Result<Option<ChatTurn>, String> {
+    let request = launch_request(question);
+    let lookup = question.strip_prefix("实验结果 ");
+    if request.is_none() && lookup.is_none() {
+        return Ok(None);
+    }
+    let project = agent.console.project.ok_or("请先打开已登记的科研项目。")?;
+    agent.projects.registered_name(project.to_owned()).await?;
+    let session = agent.session_id.ok_or("请在当前项目会话中发起实验。")?;
+    agent.store.verify_session(Some(session)).await?;
+    if let Some(id) = lookup {
+        let run = records::get(agent.store, project, session, id.trim()).await?;
+        let run = advance(agent.store, run).await?;
+        return reply(agent, question, report(agent, &run).await).await;
+    }
+    let id = request_id.ok_or("运行实验需要有效的请求编号。")?;
+    if let Some(bound) = records::find(agent.store, project, session, id).await? {
+        if bound.question.as_deref() != Some(question) {
+            return Err("该编号已用于其他实验请求。".into());
+        }
+        let run = advance(agent.store, bound).await?;
+        return submitted(agent, question, &run).await;
+    }
+    let request = request.unwrap_or_default();
+    let choices = catalog::recipes(agent.store, project).await?;
+    if choices.is_empty() {
+        return reply(agent,question,"当前项目还没有登记计算脚本。请打开「研究 → 运行项目实验」登记一个 Python 或 R 脚本及其输入。".into()).await;
+    }
+    let same_data = request
+        .trim_end_matches(['。', '！', '!'])
+        .starts_with(SAME_DATA);
+    let mut baseline = None;
+    let mut automatic_control = None;
+    if same_data {
+        let previous = records::list(agent.store, project, session)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("此会话还没有可用的基线实验。")?;
+        let previous = if previous
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r["status"] == "running")
+        {
+            advance(agent.store, previous).await?
+        } else {
+            previous
+        };
+        if !previous
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r["status"] == "succeeded")
+        {
+            return Err("最近一次实验尚无成功回执，请先在研究面板核对基线。".into());
+        }
+        let recipe = choices
+            .iter()
+            .find(|r| r.name == previous.recipe.name)
+            .ok_or("基线脚本已不在项目登记表中。")?;
+        if request.trim_end_matches(['。', '！', '!']) == SAME_DATA {
+            automatic_control = unique_control(&previous, recipe);
+        }
+        baseline = Some(previous);
+    }
+    let choice: Choice = if let Some(simple) = automatic_control {
+        simple
+    } else if request.starts_with('{') {
+        serde_json::from_str(request)
+            .map_err(|_| "请提供 name、input、params、timeout_seconds 四个实验参数。")?
+    } else {
+        if request.is_empty() {
+            return Err("请描述要运行的研究计算，或在「运行项目实验」中选择脚本和参数。".into());
+        }
+        let model = agent
+            .store
+            .model_for_session(Some(session), agent.model_selection)
+            .await?;
+        if model.provider == models::catalog::ModelProvider::Local {
+            return reply(agent,question,"用自然语言选择实验需要先选一个对话模型。也可直接在「研究 → 运行项目实验」选择脚本、输入与参数运行。".into()).await;
+        }
+        if models::contains_provider_key(request) {
+            return Err("研究问题包含凭据，请移除后重试。".into());
+        }
+        let catalog:Vec<_>=choices.iter().map(|r|json!({"name":r.name,"inputs":r.inputs.keys().collect::<Vec<_>>(),"parameters":r.parameters,"max_seconds":r.max_seconds})).collect();
+        let previous=baseline.as_ref().map(|r|json!({"name":r.recipe.name,"input":r.input,"params":r.params,"timeout_seconds":r.timeout_seconds}));
+        let fields = json!({"question":request,"experiments":catalog,"previous":previous});
+        if models::contains_provider_key(&fields.to_string()) {
+            return Err("实验名称或参数选项包含凭据，请在项目中更正登记内容。".into());
+        }
+        let text =
+            models::scoped_response(&model, "运行已登记实验", "选择实验输入和参数", PLAN, fields)
+                .await?;
+        let value: Value = serde_json::from_str(&text).map_err(|_| "模型未返回有效的实验选择。")?;
+        if let Some(clarify) = value
+            .get("clarify")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return reply(
+                agent,
+                question,
+                format!("{clarify}\n请用「运行实验：」带上补充条件，或在实验面板选择参数。"),
+            )
+            .await;
+        }
+        serde_json::from_value(value).map_err(|_| "模型返回的实验参数格式无效。")?
+    };
+    let expected = choices
+        .iter()
+        .find(|r| r.name == choice.name)
+        .ok_or("请求的脚本未登记在当前项目。")?;
+    let run = start(
+        agent.store,
+        agent.routes,
+        project,
+        session,
+        id,
+        &choice,
+        Some(question),
+        baseline.as_ref().map(|r| r.run_id.as_str()),
+        Some(expected),
+    )
+    .await?;
+    submitted(agent, question, &run).await
+}

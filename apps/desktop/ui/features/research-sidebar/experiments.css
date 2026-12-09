@@ -1,0 +1,31 @@
+#open-registered-experiments { margin: 8px 4px 2px; }
+#registered-experiments {
+  width: min(42rem, calc(100vw - 24px)); max-height: calc(100dvh - 32px);
+  padding: 0; border: 1px solid var(--line); border-radius: 10px;
+  color: var(--text); background: var(--panel);
+}
+#registered-experiments[open] { display: flex; flex-direction: column; }
+#registered-experiments .library-header { flex: none; }
+.experiment-content { overflow: auto; padding: 12px 18px; display: grid; gap: 14px; font-size: 13px; }
+.experiment-content section, #experiment-registration, #experiment-runs article {
+  display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px;
+}
+#experiment-registration[hidden] { display: none; }
+.experiment-content h3, .experiment-content h4, .experiment-content p, .experiment-content dl, .experiment-content dd { margin: 0; }
+.experiment-content p, .experiment-content dd, .experiment-content code { overflow-wrap: anywhere; }
+.experiment-content button { justify-self: start; }
+.experiment-content label, #experiment-run-form fieldset, #experiment-runs { display: grid; gap: 5px; min-width: 0; }
+.experiment-content input, .experiment-content select, .experiment-content textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.experiment-content textarea { min-height: 3em; resize: vertical; font-family: var(--mono); }
+.experiment-content .experiment-baseline-label { display: flex; align-items: center; }
+.experiment-baseline-label input { width: auto; }
+#experiment-baseline-note { color: var(--dim); }
+.experiment-content [role=status]:empty { display: none; }
+.experiment-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: 8px; }
+.experiment-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+#experiment-run-form fieldset { border: 0; margin: 0; padding: 0; gap: 9px; }
+#experiment-description, .experiment-content dt { color: var(--dim); }
+#experiment-runs dl { display: grid; grid-template-columns: minmax(4em, auto) 1fr; gap: 3px 10px; }
+#experiment-runs pre { margin: 4px 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#experiment-runs article { padding-bottom: 8px; }
+.experiment-error { color: var(--amber); }

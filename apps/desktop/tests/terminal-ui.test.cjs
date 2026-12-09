@@ -3756,6 +3756,8 @@ test("research artifact provenance returns to the originating task, reply and me
   runConsoleRegression("1200,820", require("./workspace-artifact-provenance.cjs")));
 test("completed experiments derive scoped variants and compare historical outcomes", () =>
   runConsoleRegression("800,800", require("./plan-variants.cjs")));
+test("registered scientific experiments run with verified scripts and scoped results", () =>
+  runConsoleRegression("800,800", require("./registered-experiments.cjs")));
 test("research citation evidence preserves exact text and safe source fallback", () =>
   runConsoleRegression("1200,820", require("./workspace-citation-evidence.cjs")));
 test("claim checks bind a single conclusion, recover history and isolate late results", () =>

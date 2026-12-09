@@ -101,6 +101,9 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
+        if let Some(turn) = Box::pin(super::experiments::chat(self, question, request_id)).await? {
+            return Ok(Some(turn));
+        }
         if let Some(turn) = numbered::try_read(self, question, request_id, None).await? {
             return Ok(Some(turn));
         }

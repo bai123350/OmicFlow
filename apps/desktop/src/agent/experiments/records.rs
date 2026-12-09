@@ -1,0 +1,328 @@
+use super::catalog::{self, db, Recipe};
+use crate::{
+    servers::ssh,
+    storage::{chat::ChatStore, sessions},
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Run {
+    pub(crate) run_id: String,
+    pub(crate) project: String,
+    pub(crate) session_id: i64,
+    pub(crate) recipe: Recipe,
+    pub(crate) input: String,
+    pub(crate) params: BTreeMap<String, String>,
+    pub(crate) timeout_seconds: u32,
+    pub(crate) helper: String,
+    pub(crate) question: Option<String>,
+    #[serde(default)]
+    pub(crate) baseline_id: Option<String>,
+    #[serde(default)]
+    pub(crate) expected_input_sha256: Option<String>,
+    pub(crate) receipt: Option<Value>,
+}
+
+fn initialize(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS desktop_experiment_runs(
+        run_id TEXT PRIMARY KEY, project TEXT NOT NULL, session_id INTEGER NOT NULL,
+        spec TEXT NOT NULL, receipt TEXT);
+        CREATE INDEX IF NOT EXISTS desktop_experiment_runs_scope
+        ON desktop_experiment_runs(project,session_id);
+        CREATE TABLE IF NOT EXISTS desktop_experiment_retired_ids(run_id TEXT PRIMARY KEY);",
+    )
+    .map_err(db)
+}
+
+pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    initialize(transaction)?;
+    // A cleared ID can never authorize another execution. Keep the UUID alone:
+    // questions, project paths, immutable recipes, hashes, and logs are removed.
+    transaction
+        .execute_batch(
+            "INSERT OR IGNORE INTO desktop_experiment_retired_ids(run_id)
+         SELECT run_id FROM desktop_experiment_runs WHERE
+             session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
+             AND json_extract(receipt,'$.status') IN ('succeeded','failed','timed_out');
+         DELETE FROM desktop_experiment_runs WHERE
+             session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
+             AND run_id IN (SELECT run_id FROM desktop_experiment_retired_ids);",
+        )
+        .map_err(db)
+}
+
+fn check_id(id: &str) -> Result<(), String> {
+    if uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id) {
+        Ok(())
+    } else {
+        Err("实验运行编号须为规范的小写 UUID。".into())
+    }
+}
+
+fn check_active(conn: &Connection, session_id: i64) -> Result<(), String> {
+    sessions::initialize(conn).map_err(db)?;
+    let active: i64 = conn
+        .query_row(
+            "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if active != session_id {
+        return Err("科研会话已切换，请重新打开实验。".into());
+    }
+    Ok(())
+}
+
+fn decode(spec: &str, receipt: Option<String>) -> Result<Run, String> {
+    let mut run: Run = serde_json::from_str(spec).map_err(|_| "实验启动记录无法读取。")?;
+    run.receipt = receipt
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| "实验回执无法读取。")?;
+    Ok(run)
+}
+
+fn lookup(
+    conn: &Connection,
+    project: &str,
+    session_id: i64,
+    id: &str,
+) -> Result<Option<Run>, String> {
+    let result: Option<(bool, String, Option<String>)> = conn.query_row(
+        "SELECT project=?1 AND session_id=?2,spec,receipt FROM desktop_experiment_runs WHERE run_id=?3",
+        params![project, session_id, id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional().map_err(db)?;
+    match result {
+        None => {
+            let retired: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM desktop_experiment_retired_ids WHERE run_id=?1)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            if retired {
+                Err("该运行编号不可用，请创建新的实验运行。".into())
+            } else {
+                Ok(None)
+            }
+        }
+        Some((true, spec, receipt)) => decode(&spec, receipt).map(Some),
+        Some((false, _, _)) => Err("该运行编号不能用于当前项目或会话。".into()),
+    }
+}
+
+fn baseline_input(
+    baseline: &Run,
+    recipe: &Recipe,
+    input: &str,
+    params: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let receipt = baseline
+        .receipt
+        .as_ref()
+        .filter(|r| r["status"].as_str() == Some("succeeded"))
+        .ok_or("对照实验需要已经成功完成的基线。")?;
+    let previous = &baseline.recipe;
+    if previous.name != recipe.name
+        || previous.host != recipe.host
+        || previous.root != recipe.root
+        || previous.script != recipe.script
+        || previous.script_sha256 != recipe.script_sha256
+        || baseline.input != input
+        || previous.inputs.get(input) != recipe.inputs.get(input)
+    {
+        return Err("对照实验必须使用基线的脚本版本、主机、目录和登记输入。".into());
+    }
+    if &baseline.params == params {
+        return Err("请选择至少一个不同于基线的实验参数。".into());
+    }
+    receipt["input_sha256"]
+        .as_str()
+        .filter(|digest| super::transport::digest(digest))
+        .map(str::to_owned)
+        .ok_or_else(|| "基线回执缺少有效的输入文件 SHA-256。".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn reserve(
+    store: &ChatStore,
+    project: &str,
+    session_id: i64,
+    run_id: &str,
+    name: &str,
+    input: &str,
+    params: &BTreeMap<String, String>,
+    timeout_seconds: u32,
+    helper: &str,
+    question: Option<&str>,
+    baseline_id: Option<&str>,
+    expected: &Recipe,
+) -> Result<Run, String> {
+    check_id(run_id)?;
+    if let Some(id) = baseline_id {
+        check_id(id)?;
+    }
+    let project = catalog::project_key(project)?;
+    if question.is_some_and(|q| q.trim().is_empty() || q.len() > 8192 || q.contains('\0')) {
+        return Err("实验请求正文为空或超过 8 KiB。".into());
+    }
+    let (run_id, name, input, helper) = (
+        run_id.to_owned(),
+        name.to_owned(),
+        input.to_owned(),
+        helper.to_owned(),
+    );
+    let (params, question, expected) = (
+        params.clone(),
+        question.map(str::to_owned),
+        expected.clone(),
+    );
+    let baseline_id = baseline_id.map(str::to_owned);
+    store.run(move |mut conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        initialize(&tx)?;
+        check_active(&tx, session_id)?;
+        // A retry compares the caller's request to its original selection. A later
+        // registration or host setting cannot redirect that run to a different script.
+        if let Some(original) = lookup(&tx, &project, session_id, &run_id)? {
+            if original.recipe.name != name || original.input != input || original.params != params
+                || original.timeout_seconds != timeout_seconds || original.question != question
+                || original.baseline_id != baseline_id
+            {
+                return Err("该运行编号已绑定不同的实验请求。".into());
+            }
+            tx.commit().map_err(db)?;
+            return Ok(original);
+        }
+        let recipe = catalog::lookup(&tx, &project, &name)?;
+        if recipe != expected {
+            return Err("实验配方已更新，请重新检查后启动。".into());
+        }
+        recipe.validate()?;
+        recipe.check_selection(&input, &params, timeout_seconds)?;
+        ssh::validate_helper(&helper)?;
+        let expected_input_sha256 = if let Some(id) = &baseline_id {
+            let baseline = lookup(&tx, &project, session_id, id)?.ok_or("未找到当前项目和会话的实验基线。")?;
+            Some(baseline_input(&baseline, &recipe, &input, &params)?)
+        } else { None };
+        let run = Run {
+            run_id, project, session_id, recipe, input, params, timeout_seconds, helper, question,
+            baseline_id, expected_input_sha256, receipt: None,
+        };
+        let spec = serde_json::to_string(&run).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO desktop_experiment_runs(run_id,project,session_id,spec) VALUES(?1,?2,?3,?4)",
+            params![run.run_id, run.project, run.session_id, spec],
+        ).map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(run)
+    }).await
+}
+
+pub(super) async fn find(
+    store: &ChatStore,
+    project: &str,
+    session_id: i64,
+    id: &str,
+) -> Result<Option<Run>, String> {
+    check_id(id)?;
+    let project = catalog::project_key(project)?;
+    let id = id.to_owned();
+    store
+        .run(move |conn| {
+            initialize(&conn)?;
+            lookup(&conn, &project, session_id, &id)
+        })
+        .await
+}
+
+pub(super) async fn get(
+    store: &ChatStore,
+    project: &str,
+    session_id: i64,
+    id: &str,
+) -> Result<Run, String> {
+    find(store, project, session_id, id)
+        .await?
+        .ok_or_else(|| "未找到本次实验运行。".into())
+}
+
+pub(super) async fn list(
+    store: &ChatStore,
+    project: &str,
+    session_id: i64,
+) -> Result<Vec<Run>, String> {
+    let project = catalog::project_key(project)?;
+    store
+        .run(move |conn| {
+            initialize(&conn)?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT spec,receipt FROM desktop_experiment_runs
+            WHERE project=?1 AND session_id=?2 ORDER BY rowid DESC",
+                )
+                .map_err(db)?;
+            let rows = stmt
+                .query_map(params![project, session_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .map_err(db)?;
+            rows.map(|row| {
+                let (spec, receipt) = row.map_err(db)?;
+                decode(&spec, receipt)
+            })
+            .collect()
+        })
+        .await
+}
+
+fn terminal(status: &str) -> bool {
+    matches!(status, "succeeded" | "failed" | "timed_out")
+}
+
+pub(super) async fn update(store: &ChatStore, run: &Run, receipt: Value) -> Result<Run, String> {
+    let status = receipt
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or("缺少实验回执状态。")?;
+    let is_terminal = terminal(status);
+    if receipt.get("run_id").and_then(Value::as_str) != Some(&run.run_id)
+        || !(status == "running" || is_terminal)
+    {
+        return Err("实验回执的运行编号或状态无效。".into());
+    }
+    let encoded = serde_json::to_string(&receipt).map_err(|e| e.to_string())?;
+    if encoded.len() > 256 * 1024 {
+        return Err("实验回执超过 256 KiB。".into());
+    }
+    let prior = run.clone();
+    store.run(move |mut conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        initialize(&tx)?;
+        let mut saved = lookup(&tx, &prior.project, prior.session_id, &prior.run_id)?
+            .ok_or("原实验运行已不存在。")?;
+        // Completions are independent of the current UI session. A slow poll may
+        // arrive after finalization, or after a newer nonterminal observation.
+        let finished = saved.receipt.as_ref().and_then(|r| r["status"].as_str()).is_some_and(terminal);
+        if !finished && (is_terminal || saved.receipt == prior.receipt) {
+            tx.execute(
+                "UPDATE desktop_experiment_runs SET receipt=?1 WHERE run_id=?2 AND project=?3 AND session_id=?4",
+                params![encoded, prior.run_id, prior.project, prior.session_id],
+            ).map_err(db)?;
+            saved.receipt = Some(receipt);
+        }
+        tx.commit().map_err(db)?;
+        Ok(saved)
+    }).await
+}
+
+#[cfg(test)]
+mod tests;

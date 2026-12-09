@@ -250,7 +250,7 @@ async fn ask(
 ) -> Result<String, String> {
     tokio::time::timeout(
         Duration::from_secs(22),
-        models::claim_check_response(model, purpose, prompt, fields),
+        models::scoped_response(model, "补查选中结论", purpose, prompt, fields),
     )
     .await
     .map_err(|_| "模型请求超时。".to_owned())?

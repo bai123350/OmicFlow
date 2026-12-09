@@ -52,7 +52,7 @@ impl From<Value> for ModelContext {
 }
 
 impl ModelContext {
-    pub(super) fn claim_check(fields: Value) -> Self {
+    pub(super) fn scoped(fields: Value) -> Self {
         Self {
             include_background: false,
             ..Self::from(fields)

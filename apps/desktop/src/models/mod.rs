@@ -625,15 +625,16 @@ pub(crate) fn contains_paper_quote(material: &str, quote: &str) -> bool {
     material[start..].contains(quote)
 }
 
-pub(crate) async fn claim_check_response(
+pub(crate) async fn scoped_response(
     selected: &ModelSelection,
+    command: &str,
     purpose: &str,
     prompt: &str,
     fields: Value,
 ) -> Result<String, String> {
     let text = model_call(
-        "补查选中结论",
-        ModelContext::claim_check(fields),
+        command,
+        ModelContext::scoped(fields),
         selected,
         purpose,
         prompt,
@@ -641,7 +642,7 @@ pub(crate) async fn claim_check_response(
         || {},
     )
     .await?
-    .ok_or("未选择可用于补查的模型。")?;
+    .ok_or("请为本次请求选择已配置的模型。")?;
     if contains_provider_key(&text) {
         return Err("模型输出含凭据，已丢弃。".into());
     }
@@ -802,6 +803,8 @@ async fn model_call<T: ModelOutput>(
     result.map(Some)
 }
 
+#[cfg(test)]
+pub(crate) use tests::mock_exchange;
 #[cfg(test)]
 mod tests {
     mod automatic_pagination;
@@ -1231,7 +1234,7 @@ mod tests {
         (endpoint, handle)
     }
 
-    fn mock_exchange(
+    pub(crate) fn mock_exchange(
         server: &TcpListener,
         status: &str,
         reply: impl FnOnce(&str, &Value) -> String,

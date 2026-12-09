@@ -3,6 +3,7 @@ pub(crate) mod claim_checks;
 pub(crate) mod decision;
 mod diagnosis;
 pub(crate) mod dispatcher;
+pub(crate) mod experiments;
 #[cfg(test)]
 mod loop_tests;
 pub(crate) mod memory;

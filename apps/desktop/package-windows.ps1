@@ -34,8 +34,11 @@ $files = [ordered]@{
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {
     $files["extensions/.agents/skills/$($skill.Name)/SKILL.md"] = Join-Path $skill.FullName 'SKILL.md'
 }
-foreach ($scriptName in 'kagent_tmux.py','kagent_follow.py','kagent_metrics.py','kagent_terminal.py') {
+foreach ($scriptName in 'kagent_tmux.py','kagent_follow.py','kagent_metrics.py','kagent_terminal.py','kagent_experiment.py') {
     $files["remote/$scriptName"] = Join-Path $repo "remote/$scriptName"
+}
+foreach ($sample in 'station.py','observations.csv') {
+    $files["examples/station-trend/$sample"] = Join-Path $repo "examples/station-trend/$sample"
 }
 [IO.Directory]::CreateDirectory($target) | Out-Null
 $destination = Join-Path $target "OmicFlow-$version-windows-x64.zip"

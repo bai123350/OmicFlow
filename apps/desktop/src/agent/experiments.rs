@@ -1,0 +1,277 @@
+//! Run a versioned, project-registered scientific script on its enrolled Linux host.
+mod catalog;
+mod dialogue;
+mod records;
+pub(crate) use records::clear_finished;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+use super::dispatcher::Dispatcher;
+use crate::{projects::ProjectStore, storage::chat::ChatStore};
+use catalog::Recipe;
+pub(super) use dialogue::chat;
+use records::Run;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+use tauri::State;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    name: String,
+    input: String,
+    params: BTreeMap<String, String>,
+    timeout_seconds: u32,
+}
+
+fn helper(routes: &Dispatcher, host: &str) -> Result<String, String> {
+    let configured = routes
+        .helpers()
+        .remove(host)
+        .ok_or("请先在工作台添加实验使用的 Linux 服务器。")?;
+    crate::servers::ssh::validate_helper(&configured)?;
+    let directory = configured.rsplit_once('/').map(|(dir, _)| dir);
+    Ok(match directory {
+        Some(dir) => format!("{dir}/kagent_experiment.py"),
+        None => "kagent_experiment.py".into(),
+    })
+}
+
+async fn inspect(
+    routes: &Dispatcher,
+    host: &str,
+    root: &str,
+    script: &str,
+) -> Result<String, String> {
+    crate::servers::ssh::validate_host(host)?;
+    catalog::validate_script(root, script)?;
+    let packet = transport::call(
+        host,
+        &helper(routes, host)?,
+        "inspect",
+        json!({ "root":root,"script":script }),
+    )
+    .await?;
+    packet["script_sha256"]
+        .as_str()
+        .filter(|s| transport::digest(s))
+        .map(str::to_owned)
+        .ok_or_else(|| "服务器没有返回有效的脚本 SHA-256，请检查远端辅助程序。".into())
+}
+
+#[tauri::command]
+pub(crate) async fn inspect_experiment_script(
+    project_path: String,
+    host: String,
+    root: String,
+    script: String,
+    projects: State<'_, ProjectStore>,
+    routes: State<'_, Dispatcher>,
+) -> Result<String, String> {
+    projects.registered_name(project_path).await?;
+    inspect(&routes, &host, &root, &script).await
+}
+
+#[tauri::command]
+pub(crate) async fn experiment_recipes(
+    project_path: String,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+) -> Result<Vec<Recipe>, String> {
+    projects.registered_name(project_path.clone()).await?;
+    catalog::recipes(&store, &project_path).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_experiment_recipe(
+    project_path: String,
+    recipe: Recipe,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+    routes: State<'_, Dispatcher>,
+) -> Result<(), String> {
+    projects.registered_name(project_path.clone()).await?;
+    recipe.validate()?;
+    if inspect(&routes, &recipe.host, &recipe.root, &recipe.script).await? != recipe.script_sha256 {
+        return Err("脚本自预览后已更改，请重新读取并登记当前版本。".into());
+    }
+    catalog::save_recipe(&store, &project_path, recipe).await
+}
+
+fn request_packet(
+    recipe: &Recipe,
+    id: &str,
+    input: &str,
+    params: &BTreeMap<String, String>,
+    seconds: u32,
+) -> Result<serde_json::Value, String> {
+    let source = recipe.inputs.get(input).ok_or("所选输入未登记。")?;
+    Ok(json!({ "root":recipe.root,"run_id":id,
+        "spec":{"script":recipe.script,"script_sha256":recipe.script_sha256,"input":source,
+                "params":params,"timeout_seconds":seconds} }))
+}
+
+async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {
+    let action = match run.receipt.as_ref().and_then(|v| v["status"].as_str()) {
+        Some("running") => "status",
+        Some("succeeded" | "failed" | "timed_out") => return Ok(run),
+        None => "start",
+        _ => return Err("已保存的实验状态格式无效。".into()),
+    };
+    let mut packet = request_packet(
+        &run.recipe,
+        &run.run_id,
+        &run.input,
+        &run.params,
+        run.timeout_seconds,
+    )?;
+    if let Some(hash) = &run.expected_input_sha256 {
+        packet["spec"]["expected_input_sha256"] = json!(hash);
+    }
+    let value = transport::call(&run.recipe.host, &run.helper, action, packet)
+        .await
+        .map_err(|e| {
+            format!(
+                "实验 {} 尚未取得远端回执。可刷新同一运行以核对。\n{e}",
+                run.run_id
+            )
+        })?;
+    let receipt = transport::validated_receipt(&run, value)?;
+    records::update(store, &run, receipt).await
+}
+
+async fn start(
+    store: &ChatStore,
+    routes: &Dispatcher,
+    project: &str,
+    session: i64,
+    id: &str,
+    choice: &Choice,
+    question: Option<&str>,
+    baseline_id: Option<&str>,
+    expected: Option<&Recipe>,
+) -> Result<Run, String> {
+    store.verify_session(Some(session)).await?;
+    if let Some(existing) = records::find(store, project, session, id).await? {
+        if existing.recipe.name != choice.name
+            || existing.input != choice.input
+            || existing.params != choice.params
+            || existing.timeout_seconds != choice.timeout_seconds
+            || existing.question.as_deref() != question
+            || existing.baseline_id.as_deref() != baseline_id
+        {
+            return Err("该请求编号已绑定其他实验参数。".into());
+        }
+        return advance(store, existing).await;
+    }
+    let recipe = match expected {
+        Some(recipe) if recipe.name == choice.name => recipe.clone(),
+        Some(_) => return Err("所选实验与已登记的脚本不一致。".into()),
+        None => catalog::recipes(store, project)
+            .await?
+            .into_iter()
+            .find(|r| r.name == choice.name)
+            .ok_or("本项目没有这个已登记的实验，请先登记脚本。")?,
+    };
+    let path = helper(routes, &recipe.host)?;
+    let mut packet = request_packet(
+        &recipe,
+        id,
+        &choice.input,
+        &choice.params,
+        choice.timeout_seconds,
+    )?;
+    if let Some(id) = baseline_id {
+        let base = records::get(store, project, session, id).await?;
+        let sha = base
+            .receipt
+            .as_ref()
+            .and_then(|r| r["input_sha256"].as_str())
+            .filter(|s| transport::digest(s))
+            .ok_or("基线运行缺少已核验的输入哈希。")?;
+        packet["spec"]["expected_input_sha256"] = json!(sha);
+    }
+    transport::command(&recipe.host, &path, "start", &packet)?;
+    let run = records::reserve(
+        store,
+        project,
+        session,
+        id,
+        &choice.name,
+        &choice.input,
+        &choice.params,
+        choice.timeout_seconds,
+        &path,
+        question,
+        baseline_id,
+        &recipe,
+    )
+    .await?;
+    advance(store, run).await
+}
+
+#[tauri::command]
+pub(crate) async fn start_registered_experiment(
+    project_path: String,
+    session_id: i64,
+    request_id: String,
+    name: String,
+    input: String,
+    params: BTreeMap<String, String>,
+    timeout_seconds: u32,
+    baseline_id: Option<String>,
+    expected_recipe: Option<Recipe>,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+    routes: State<'_, Dispatcher>,
+) -> Result<Run, String> {
+    projects.registered_name(project_path.clone()).await?;
+    start(
+        &store,
+        &routes,
+        &project_path,
+        session_id,
+        &request_id,
+        &Choice {
+            name,
+            input,
+            params,
+            timeout_seconds,
+        },
+        None,
+        baseline_id.as_deref(),
+        expected_recipe.as_ref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn registered_experiment_runs(
+    project_path: String,
+    session_id: i64,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+) -> Result<Vec<Run>, String> {
+    projects.registered_name(project_path.clone()).await?;
+    store.verify_session(Some(session_id)).await?;
+    records::list(&store, &project_path, session_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_registered_experiment(
+    project_path: String,
+    session_id: i64,
+    request_id: String,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+) -> Result<Run, String> {
+    projects.registered_name(project_path.clone()).await?;
+    store.verify_session(Some(session_id)).await?;
+    advance(
+        &store,
+        records::get(&store, &project_path, session_id, &request_id).await?,
+    )
+    .await
+}

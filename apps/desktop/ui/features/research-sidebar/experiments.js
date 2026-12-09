@@ -1,0 +1,390 @@
+"use strict";
+
+(() => {
+  const get = id => document.getElementById("experiment-" + id);
+  const dialog = document.getElementById("registered-experiments");
+  const entry = document.getElementById("open-registered-experiments");
+  const invoke = (name, args) => window.KagentNavigation.invoke(name, args);
+  const tr = (zh, en) => window.KagentLocale.text(zh, en);
+  const unconfirmed = new Map();
+  let active = null;
+  let inspection = 0;
+  let verified = null;
+  let poll;
+
+  function node(tag, value, literal = false) {
+    const el = document.createElement(tag);
+    el.textContent = value;
+    if (literal) el.translate = false;
+    return el;
+  }
+  function options(select, values) {
+    select.replaceChildren(...values.map(value => {
+      const option = new Option(value, value);
+      option.translate = false;
+      return option;
+    }));
+  }
+  function status(id, value = "", error = false) {
+    const el = get(id);
+    el.textContent = value;
+    el.classList.toggle("experiment-error", error);
+  }
+  function scope() {
+    return {projectPath:document.body.dataset.view === "workspace" && history.state?.project?.path,
+      sessionId:window.KagentChat?.sessionId};
+  }
+  function current(view) {
+    const here = scope();
+    return active === view && dialog.open && here.projectPath === view.scope.projectPath && here.sessionId === view.scope.sessionId;
+  }
+  function sync() {
+    const here = scope();
+    entry.hidden = !(here.projectPath && Number.isSafeInteger(here.sessionId));
+    if (active && !current(active)) {
+      active = null;
+      clearTimeout(poll);
+      if (dialog.open) dialog.close();
+      get("runs").replaceChildren();
+      get("recipe").replaceChildren();
+      get("registration").reset();
+      invalidateHash();
+    }
+  }
+  function refreshHosts() {
+    const selected = get("host").value;
+    const hosts = window.KagentFleet.nodes().filter(host => !host.local).map(host => host.host);
+    if (hosts.length === get("host").length && hosts.every((host, i) => get("host").options[i].value === host)) return;
+    options(get("host"), hosts);
+    if (hosts.includes(selected)) get("host").value = selected;
+    if (selected !== get("host").value) invalidateHash();
+  }
+  function clearForm() {
+    get("registration").reset();
+    get("registration").hidden = true;
+    get("register-toggle").setAttribute("aria-expanded", "false");
+    get("run-form").hidden = true;
+    get("run-form").querySelector("fieldset").disabled = false;
+    get("catalog-status").textContent = "";
+    get("run-status").textContent = "";
+    get("description").textContent = "";
+    for (const id of ["recipe","input","parameters-run","runs"]) get(id).replaceChildren();
+    invalidateHash();
+  }
+  async function load(view) {
+    get("register-toggle").disabled = true;
+    get("reload").hidden = true;
+    status("catalog-status", tr("正在读取实验…", "Loading experiments…"));
+    try {
+      const [recipes, runs] = await Promise.all([
+        invoke("experiment_recipes", {projectPath:view.scope.projectPath}),
+        invoke("registered_experiment_runs", view.scope),
+      ]);
+      if (!current(view)) return;
+      view.recipes = recipes;
+      view.runs = runs.filter(run => run.project === view.scope.projectPath && run.session_id === view.scope.sessionId);
+      const confirmed = new Set(view.runs.map(run => run.run_id));
+      for (const [key,id] of unconfirmed) if (confirmed.has(id)) unconfirmed.delete(key);
+      get("register-toggle").disabled = false;
+      renderRecipes();
+      renderRuns(view);
+      schedule(view);
+    } catch (error) {
+      if (!current(view)) return;
+      status("catalog-status", String(error), true);
+      get("reload").hidden = false;
+    }
+  }
+  function invalidateHash() {
+    inspection++;
+    verified = null;
+    get("save").disabled = true;
+    get("inspect").disabled = false;
+    status("registration-status");
+  }
+  const script = () => ({host:get("host").value, root:get("root").value.trim(), script:get("script").value.trim()});
+  async function inspect() {
+    const view = active;
+    if (!view || !current(view)) return;
+    const paths = script();
+    if (!paths.host) {
+      status("registration-status", tr("请先在设置中添加 SSH 服务器。", "Add an SSH server in Settings first."), true);
+      return;
+    }
+    if (!get("root").reportValidity() || !get("script").reportValidity()) return;
+    invalidateHash();
+    const ticket = inspection;
+    get("inspect").disabled = true;
+    status("registration-status", tr("正在读取远端脚本…", "Reading the remote script…"));
+    try {
+      const hash = await invoke("inspect_experiment_script", {projectPath:view.scope.projectPath, ...paths});
+      if (!current(view) || ticket !== inspection) return;
+      if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) throw Error(tr("未收到有效的脚本摘要。", "The server returned an invalid script digest."));
+      verified = {paths, hash};
+      status("registration-status", "SHA-256 · " + hash);
+      get("save").disabled = false;
+    } catch (error) {
+      if (current(view) && ticket === inspection) status("registration-status", String(error), true);
+    } finally {
+      if (current(view) && ticket === inspection) get("inspect").disabled = false;
+    }
+  }
+  function mapping(text, enumerated) {
+    const pairs = new Map();
+    for (const line of text.split(/\r?\n/).map(s => s.trim()).filter(Boolean)) {
+      const split = line.indexOf("=");
+      const key = line.slice(0, split).trim();
+      const value = line.slice(split + 1).trim();
+      const values = enumerated ? value.split(",").map(s => s.trim()) : [value];
+      if (split < 1 || !key || pairs.has(key) || values.some(s => !s) || new Set(values).size !== values.length) {
+        throw Error(tr("请检查这一行的名称、格式与重复值：", "Check the name, format and duplicate values on this line: ") + line);
+      }
+      pairs.set(key, enumerated ? values : value);
+    }
+    return Object.fromEntries(pairs);
+  }
+  async function save(event) {
+    event.preventDefault();
+    const view = active;
+    if (!view || !current(view) || !verified || get("save").disabled) return;
+    get("save").disabled = true;
+    const verification = verified;
+    try {
+      const recipe = {name:get("name").value.trim(), ...verification.paths, script_sha256:verification.hash,
+        inputs:mapping(get("inputs").value, false), parameters:mapping(get("parameters").value, true), max_seconds:get("maximum").valueAsNumber};
+      await invoke("save_experiment_recipe", {projectPath:view.scope.projectPath, recipe});
+      if (!current(view)) return;
+      view.recipes = [...view.recipes.filter(item => item.name !== recipe.name), recipe];
+      renderRecipes(recipe.name);
+      if (verified === verification) {
+        get("registration").hidden = true;
+        get("register-toggle").setAttribute("aria-expanded", "false");
+      }
+      status("run-status", tr("已注册脚本。", "Script registered."));
+      get("recipe").focus();
+    } catch (error) {
+      if (current(view) && verified === verification) status("registration-status", String(error), true);
+    } finally {
+      if (current(view) && verified === verification) get("save").disabled = false;
+    }
+  }
+  function renderRecipes(name) {
+    const select = get("recipe");
+    options(select, active.recipes.map(item => item.name));
+    if (name) select.value = name;
+    get("run-form").hidden = !select.length;
+    status("catalog-status", select.length ? "" : tr("项目尚无已注册脚本。", "This project has no registered scripts."));
+    if (select.length) chooseRecipe();
+  }
+  function chooseRecipe(previous = null) {
+    const recipe = active.recipes.find(item => item.name === get("recipe").value);
+    if (!recipe) return;
+    get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
+    options(get("input"), Object.keys(recipe.inputs));
+    for (const option of get("input").options) option.textContent = option.value + " · " + recipe.inputs[option.value];
+    if (previous && Object.hasOwn(recipe.inputs, previous.input)) get("input").value = previous.input;
+    get("parameters-run").replaceChildren();
+    for (const [name, values] of Object.entries(recipe.parameters)) {
+      const label = node("label","");
+      const select = node("select","");
+      select.dataset.parameter = name;
+      options(select, values);
+      if (previous && values.includes(previous.params[name])) select.value = previous.params[name];
+      label.append(node("span", name, true), select);
+      get("parameters-run").append(label);
+    }
+    get("timeout").max = recipe.max_seconds;
+    get("timeout").value = Math.min(previous?.timeout_seconds ?? recipe.max_seconds, recipe.max_seconds);
+    active.baseline = previous?.receipt?.status === "succeeded" ? previous : null;
+    showBaseline(true);
+    status("run-status");
+  }
+  function showBaseline(setDefault = false) {
+    const base = active.baseline;
+    const control = get("baseline");
+    get("baseline-box").hidden = !base;
+    if (!base) { control.checked = false; return; }
+    const recipe = active.recipes.find(item => item.name === get("recipe").value);
+    const input = get("input").value;
+    const same = ["host","root","script","script_sha256"].every(k => recipe[k] === base.recipe[k]) &&
+      base.input === input && recipe.inputs[input] === base.recipe.inputs[input] && /^[a-f0-9]{64}$/.test(base.receipt.input_sha256);
+    control.disabled = !same;
+    if (setDefault || !same) control.checked = same;
+    get("baseline-note").textContent = (control.checked
+      ? tr("请更改参数。远端将核对输入与此基线的一致性。", "Change a parameter. The server will verify that the input matches this baseline.")
+      : same ? tr("将作为独立实验运行。", "This will be an independent run.")
+        : tr("脚本版本或输入与基线不匹配，只能独立运行。", "The script or input differs from the verified baseline. Only an independent run is available.")) +
+      " · " + base.run_id;
+  }
+  async function start(event) {
+    event.preventDefault();
+    const view = active;
+    const fields = get("run-form").querySelector("fieldset");
+    if (!view || !current(view) || fields.disabled) return;
+    const params = Object.fromEntries(Array.from(get("parameters-run").querySelectorAll("select"), el => [el.dataset.parameter, el.value]));
+    const args = {...view.scope,name:get("recipe").value,input:get("input").value,params,timeoutSeconds:get("timeout").valueAsNumber};
+    args.expectedRecipe = view.recipes.find(item => item.name === args.name);
+    if (view.baseline && get("baseline").checked && !get("baseline").disabled) {
+      const old = view.baseline.params;
+      if (Object.keys(old).length === Object.keys(params).length && Object.entries(params).every(([key,value]) => old[key] === value)) {
+        status("run-status", tr("请更改至少一个参数，或取消基线对照以独立运行。", "Change at least one parameter, or clear the baseline option for an independent run."), true);
+        return;
+      }
+      args.baselineId = view.baseline.run_id;
+    }
+    const recipe = args.expectedRecipe;
+    const key = JSON.stringify([args.projectPath,args.sessionId,args.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
+      args.input,recipe.inputs[args.input],Object.keys(params).sort().map(name => [name,params[name]]),args.timeoutSeconds,args.baselineId]);
+    const requestId = unconfirmed.get(key) || crypto.randomUUID();
+    unconfirmed.set(key, requestId);
+    fields.disabled = true;
+    status("run-status", tr("正在提交实验…", "Submitting experiment…"));
+    try {
+      const run = await invoke("start_registered_experiment", {...args, requestId});
+      if (run.run_id !== requestId || run.project !== args.projectPath || run.session_id !== args.sessionId) throw Error(tr("实验回执与请求不符。", "The receipt did not match the submitted run."));
+      if (unconfirmed.get(key) === requestId) unconfirmed.delete(key);
+      if (!current(view)) return;
+      view.runs = [run, ...view.runs.filter(item => item.run_id !== run.run_id)];
+      status("run-status", tr("实验已登记。", "Run recorded."));
+      renderRuns(view);
+      schedule(view);
+    } catch (error) {
+      if (current(view)) {
+        status("run-status", tr("可用相同参数重试 · ", "Retry with the same settings · ") + error, true);
+        get("reload").hidden = false;
+      }
+    } finally {
+      if (current(view)) fields.disabled = false;
+    }
+  }
+  const states = {running:["运行中","Running"],succeeded:["已完成","Succeeded"],failed:["失败","Failed"],timed_out:["已超时","Timed out"]};
+  const pending = run => !run.receipt || run.receipt.status === "running";
+  function action(css, zh, en, click) {
+    const button = node("button", tr(zh, en));
+    button.type = "button";
+    button.className = css;
+    button.onclick = click;
+    return button;
+  }
+  function dataRow(list, label, value) {
+    const dd = node("dd", value, true);
+    list.append(node("dt", label), dd);
+    return dd;
+  }
+  function renderRuns(view) {
+    const rows = view.runs.map(run => {
+      const row = node("article", "");
+      row.dataset.runId = run.run_id;
+      const recipe = run.recipe, receipt = run.receipt;
+      const state = states[receipt?.status] || ["等待远端回执", "Awaiting remote receipt"];
+      row.append(node("h4", recipe.name + " · " + tr(...state)));
+      const data = node("dl", "");
+      dataRow(data, tr("运行编号","Run ID"), run.run_id);
+      if (run.baseline_id) dataRow(data, tr("对照基线编号","Baseline run ID"), run.baseline_id);
+      if (run.expected_input_sha256) dataRow(data,tr("基线输入 SHA-256","Baseline input SHA-256"),run.expected_input_sha256);
+      dataRow(data, tr("脚本","Script"), recipe.host + " · " + recipe.root + "/" + recipe.script);
+      dataRow(data, tr("输入","Input"), run.input + " · " + recipe.inputs[run.input]);
+      for (const [key,val] of Object.entries(run.params)) dataRow(data,key,val);
+      dataRow(data,tr("超时（秒）","Timeout (s)"),run.timeout_seconds);
+      if (receipt?.run_dir) dataRow(data,tr("输出目录","Run directory"),receipt.run_dir);
+      dataRow(data,tr("注册脚本 SHA-256","Registered script SHA-256"),recipe.script_sha256);
+      if (receipt?.script_sha256) dataRow(data,tr("实测脚本 SHA-256","Measured script SHA-256"),receipt.script_sha256);
+      if (receipt?.input_sha256) dataRow(data,tr("输入 SHA-256","Input SHA-256"),receipt.input_sha256);
+      row.append(data);
+      if (receipt && Object.keys(receipt.metrics || {}).length) {
+        row.append(node("strong",tr("实测指标","Measured metrics")));
+        const metrics = node("dl","");
+        for (const [key,value] of Object.entries(receipt.metrics)) dataRow(metrics,key,value).dataset.metric = key;
+        row.append(metrics);
+      }
+      if (receipt?.artifacts?.length) {
+        row.append(node("strong",tr("产物及 SHA-256","Artifacts and SHA-256")));
+        for (const file of receipt.artifacts) {
+          const safe = receipt.run_dir?.startsWith("/") && file.name?.split("/").every(part => part && part !== "." && part !== "..");
+          const path = safe ? receipt.run_dir.replace(/\/$/,"") + "/" + file.name : file.name;
+          const fileRow = node("div","");
+          fileRow.className = "experiment-actions";
+          fileRow.append(node("code",path + " · " + file.sha256,true));
+          if (safe && window.KagentFleet.nodes().some(host => !host.local && host.host === recipe.host)) {
+            fileRow.append(action("experiment-file","在文件中查看","View in Files",() => {
+              if (current(view) && window.KagentFiles.openFile(path,recipe.host)) dialog.close();
+            }));
+          }
+          row.append(fileRow);
+        }
+      }
+      for (const [label,value] of [[tr("stdout 末尾","stdout tail"),receipt?.stdout_tail],[tr("stderr 末尾","stderr tail"),receipt?.stderr_tail]]) {
+        if (value) row.append(node("strong",label,true),node("pre",value,true));
+      }
+      if (receipt?.error || view.errors.has(run.run_id)) row.append(node("pre",[receipt?.error,view.errors.get(run.run_id)].filter(Boolean).join("\n"),true));
+      const actions = node("div","");
+      actions.className = "experiment-actions";
+      if (pending(run)) {
+        const refresh = action("experiment-refresh","刷新运行状态","Refresh run status",() => refreshRun(view,run.run_id));
+        refresh.disabled = view.refreshing.has(run.run_id);
+        actions.append(refresh);
+      }
+      const registered = view.recipes.find(item => item.name === recipe.name);
+      if (registered) actions.append(action("experiment-repeat","调整参数再运行","Adjust settings and rerun",() => {
+        get("recipe").value = recipe.name;
+        chooseRecipe(run);
+        get("recipe").focus();
+      }));
+      row.append(actions);
+      return row;
+    });
+    if (!rows.length) rows.push(node("p",tr("本会话尚无实验运行。","No runs in this chat.")));
+    get("runs").replaceChildren(...rows);
+  }
+  async function refreshRun(view, id) {
+    if (!current(view) || view.refreshing.has(id)) return;
+    view.refreshing.add(id);
+    view.errors.delete(id);
+    renderRuns(view);
+    try {
+      const run = await invoke("refresh_registered_experiment", {...view.scope, requestId:id});
+      if (!current(view)) return;
+      if (run.run_id !== id || run.project !== view.scope.projectPath || run.session_id !== view.scope.sessionId) throw Error(tr("实验回执与请求不符。","The receipt did not match the requested run."));
+      view.runs = view.runs.map(item => item.run_id === id ? run : item);
+    } catch (error) {
+      if (current(view)) view.errors.set(id,String(error));
+    } finally {
+      view.refreshing.delete(id);
+      if (current(view)) { renderRuns(view); schedule(view); }
+    }
+  }
+  function schedule(view) {
+    clearTimeout(poll);
+    const next = view.runs.filter(run => run.receipt?.status === "running" && !view.errors.has(run.run_id));
+    if (next.length) poll = setTimeout(() => { for (const run of next) void refreshRun(view,run.run_id); }, 5000);
+  }
+  entry.onclick = () => {
+    sync();
+    if (entry.hidden) return;
+    clearForm();
+    active = {scope:scope(),recipes:[],runs:[],errors:new Map(),refreshing:new Set()};
+    refreshHosts();
+    dialog.showModal();
+    void load(active);
+  };
+  get("register-toggle").onclick = () => {
+    const form = get("registration");
+    form.hidden = !form.hidden;
+    get("register-toggle").setAttribute("aria-expanded", String(!form.hidden));
+    if (!form.hidden) get("name").focus();
+  };
+  for (const id of ["host","root","script"]) get(id).addEventListener("input", invalidateHash);
+  get("inspect").onclick = inspect;
+  get("registration").onsubmit = save;
+  get("run-form").onsubmit = start;
+  get("recipe").onchange = () => chooseRecipe();
+  get("baseline").onchange = () => showBaseline();
+  get("input").onchange = () => showBaseline();
+  get("reload").onclick = () => { if (active) void load(active); };
+  dialog.addEventListener("close", sync);
+  for (const event of ["kagent:chat-session-changed","kagent:project-opened","kagent:workspace-left","kagent:chat-context-updated"]) {
+    document.addEventListener(event, sync);
+  }
+  document.addEventListener("kagent:fleet-updated", () => { if (dialog.open) refreshHosts(); });
+  sync();
+})();

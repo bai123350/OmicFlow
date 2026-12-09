@@ -523,6 +523,36 @@ impl Conversation {
         self.local_turn(Action::JobReport, question, answer)
     }
 
+    pub fn record_experiment_run(
+        &mut self,
+        id: &str,
+        question: &str,
+        answer: String,
+    ) -> Result<ChatTurn, String> {
+        if let Some(existing) = self
+            .history()
+            .iter()
+            .find(|turn| turn.request_id.as_deref() == Some(id))
+        {
+            if existing.mode != "registered_experiment" || existing.user != question {
+                return Err("请求编号已用于其他会话操作。".into());
+            }
+            return Ok(existing.clone());
+        }
+        Ok(self.remember(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Research,
+            user: question.into(),
+            answer,
+            mode: "registered_experiment".into(),
+            source_urls: Vec::new(),
+            evidence: Vec::new(),
+            agent_run: None,
+            execution_trace: None,
+            research_tool: None,
+        }))
+    }
+
     pub fn record_research_plan(&mut self, id: &str, question: &str, answer: String) -> ChatTurn {
         self.focus = None;
         self.remember(ChatTurn {

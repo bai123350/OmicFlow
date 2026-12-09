@@ -1,0 +1,167 @@
+module.exports = async function registeredExperiments() {
+  const get = id => document.getElementById(id);
+  const check = (value, message) => { if (!value) throw Error(message); };
+  const wait = async (probe, message) => {
+    for (let n = 0; n < 150; n++) {
+      const value = probe();
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error(message);
+  };
+  const change = (id, value) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event("input", {bubbles:true}));
+    get(id).dispatchEvent(new Event("change", {bubbles:true}));
+  };
+  const project = {name:"测站研究",path:"C:\\Research\\Stations"};
+  const other = {name:"独立项目",path:"C:\\Research\\Other"};
+  const digest = "a".repeat(64), artifactHash = "b".repeat(64);
+  const recipes = [], runs = [], starts = [], inspections = [];
+  let hold = false, finishList;
+  const invoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === "watch_resources" && args.host === "node-a") return 42;
+    if (cmd === "experiment_recipes") return args.projectPath === project.path ? [...recipes] : [];
+    if (cmd === "registered_experiment_runs") {
+      if (hold && args.projectPath === project.path) {
+        hold = false;
+        return new Promise(resolve => { finishList = resolve; });
+      }
+      return runs.filter(run => run.project === args.projectPath && run.session_id === args.sessionId);
+    }
+    if (cmd === "inspect_experiment_script") {
+      inspections.push(args);
+      if (inspections.length === 1) throw Error("SSH connection lost");
+      return digest;
+    }
+    if (cmd === "save_experiment_recipe") { recipes.push(args.recipe); return; }
+    if (cmd === "start_registered_experiment") {
+      starts.push(args);
+      const found = runs.find(row => row.run_id === args.requestId);
+      if (found) return found;
+      const run = {run_id:args.requestId, project:args.projectPath, session_id:args.sessionId, recipe:recipes[0],baseline_id:args.baselineId || null,
+        input:args.input, params:args.params, timeout_seconds:args.timeoutSeconds, helper:"/opt/probe.py",
+        receipt:{status:"running",run_dir:"/srv/stations/out/" + args.requestId,metrics:{},artifacts:[],stdout_tail:"",stderr_tail:""}};
+      runs.unshift(run);
+      if (starts.length === 1) throw Error("reply lost");
+      return run;
+    }
+    if (cmd === "refresh_registered_experiment") {
+      const run = runs.find(row => row.run_id === args.requestId);
+      const failed = run.params.subset === "paired";
+      run.receipt = {...run.receipt,status:failed ? "failed" : "succeeded", metrics:failed ? {} : {rmse:0},
+        artifacts:failed ? [] : [{name:"plots/residuals.csv",sha256:artifactHash}],stdout_tail:"computed twelve pairs",stderr_tail:failed ? "missing pairs" : "",
+        error:failed ? "invalid subset" : null,input_sha256:"c".repeat(64),script_sha256:digest};
+      return run;
+    }
+    if (cmd === "workspace_list_files" && args.host === "node-a" && args.path?.endsWith("/plots")) {
+      return {path:args.path,parent:null,truncated:false,entries:[{kind:"file",name:"residuals.csv",path:args.path + "/residuals.csv",size:24,modified:null}]};
+    }
+    if (cmd === "workspace_preview_file" && args.host === "node-a" && args.path.endsWith("/plots/residuals.csv")) {
+      return {kind:"text",content:"actual,residual\n12,0",truncated:false};
+    }
+    return invoke(cmd, args);
+  };
+  async function open() {
+    if (get("workspace-tools").hidden) get("app-tools-toggle").click();
+    get("tools-tab-research").click();
+    const entry = get("open-registered-experiments");
+    check(entry?.getClientRects().length && !entry.disabled, "project Research offers a reachable registered-experiments entry");
+    entry.click();
+    await wait(() => get("registered-experiments")?.open, "registered experiment dialog opened");
+  }
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(project);
+    check(!window.KagentFleet.connectHost("node-a", "/opt/probe.py"), "register the SSH fixture");
+    await wait(() => window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled, "project session");
+    await open();
+    await wait(() => !get("experiment-register-toggle").disabled, "registration available");
+    get("experiment-register-toggle").click();
+    for (const [id,value] of Object.entries({name:"station",host:"node-a",root:"/srv/stations",script:"analyze.py",
+      inputs:"observations=data/stations.csv",parameters:"subset=all,paired",maximum:"90"})) change("experiment-" + id, value);
+    get("experiment-inspect").click();
+    await wait(() => get("experiment-registration-status").textContent.includes("SSH connection lost"), "inspection failure displayed");
+    check(get("experiment-save").disabled, "unverified recipe cannot be saved");
+    get("experiment-inspect").click();
+    await wait(() => get("experiment-registration-status").textContent.includes(digest) && !get("experiment-save").disabled, "verified hash displayed and save enabled");
+    change("experiment-script", "edited.py");
+    check(get("experiment-save").disabled && !get("experiment-registration-status").textContent.includes(digest), "changing the script invalidates inspection");
+    change("experiment-script", "analyze.py");
+    get("experiment-inspect").click();
+    await wait(() => !get("experiment-save").disabled, "reinspect the restored path");
+    get("experiment-save").click();
+    await wait(() => get("experiment-recipe").value === "station", "saved recipe selected");
+    const recipe = recipes[0];
+    check(inspections.at(-1).host === "node-a" && inspections.at(-1).projectPath === project.path && recipe.script_sha256 === digest &&
+      recipe.inputs.observations === "data/stations.csv" && recipe.parameters.subset.join() === "all,paired", "save the verified recipe with declared inputs and parameter choices");
+    change("experiment-timeout","60");
+    get("experiment-start").click();
+    await wait(() => get("experiment-run-status").textContent.includes("reply lost"), "lost run acknowledgement is actionable");
+    get("experiment-start").click();
+    const history = get("experiment-runs");
+    let first = await wait(() => history.querySelector("article"), "start retry restores existing run");
+    check(starts.length === 2 && starts[0].requestId === starts[1].requestId && starts[0].sessionId === 1 &&
+      starts[0].timeoutSeconds === 60 && starts[0].input === "observations" && starts[0].params.subset === "all" &&
+      starts[0].expectedRecipe?.script_sha256 === digest && !starts[0].baselineId, "idempotent independent start carries the shown recipe snapshot, chosen inputs and timeout");
+    first.querySelector(".experiment-refresh").click();
+    await wait(() => history.textContent.includes("residuals.csv"), "refresh reads scientific results");
+    check(history.textContent.includes(artifactHash) && history.textContent.includes("computed twelve pairs") &&
+      history.textContent.includes("/srv/stations/out/") && history.querySelector("dd[data-metric=rmse]")?.textContent === "0", "actual numeric zero, log, path and artifact digest remain visible");
+    first = history.querySelector("article");
+    first.querySelector(".experiment-repeat").click();
+    check(get("experiment-baseline").checked && !get("experiment-baseline").disabled &&
+      get("experiment-baseline-note").textContent.includes(starts[0].requestId), "a successful run offers an explicit control pinned to its input");
+    get("experiment-start").click();
+    check(starts.length === 2, "unchanged parameters cannot be submitted as a control");
+    const param = get("experiment-parameters-run").querySelector("select");
+    param.value = "paired";
+    param.dispatchEvent(new Event("change",{bubbles:true}));
+    get("experiment-start").click();
+    await wait(() => history.querySelectorAll("article").length === 2, "new parameters create a separate run");
+    const second = [...history.querySelectorAll("article")].find(el => el.dataset.runId === starts[2].requestId);
+    second.querySelector(".experiment-refresh").click();
+    await wait(() => history.textContent.includes("invalid subset"), "failed control result and stderr are available");
+    check(starts[2].requestId !== starts[0].requestId && starts[2].baselineId === starts[0].requestId &&
+      second.textContent.includes(starts[0].requestId) && history.textContent.includes("missing pairs") && history.textContent.includes("residuals.csv"), "failed control and successful baseline retained");
+    history.querySelector(".experiment-file").click();
+    await wait(() => !get("registered-experiments").open && get("tools-host").value === "node-a" &&
+      get("files-pane").textContent.includes("actual,residual") && get("files-path").value.endsWith("/" + starts[0].requestId + "/plots"),
+    "nested result opens the correct remote directory and file preview");
+    await open();
+    await wait(() => get("experiment-runs").querySelectorAll("article").length === 2, "reopening rehydrates both runs");
+    get("experiment-close").click();
+    recipes[0] = {...recipe,script_sha256:"e".repeat(64)};
+    await open();
+    const historical = await wait(() => [...get("experiment-runs").querySelectorAll("article")].find(el => el.dataset.runId === starts[0].requestId), "reopen an older script version");
+    historical.querySelector(".experiment-repeat").click();
+    check(!get("experiment-baseline").checked && get("experiment-baseline").disabled,
+      "a replacement registered under the same name cannot be compared as the same script");
+    get("experiment-start").click();
+    await wait(() => starts.length === 4 && !get("experiment-run-form").querySelector("fieldset").disabled, "an independent rerun of the new script is available");
+    check(!starts[3].baselineId && starts[3].expectedRecipe.script_sha256 === recipes[0].script_sha256,
+      "the independent rerun uses the shown current script snapshot");
+    get("experiment-close").click();
+    hold = true;
+    await open();
+    await wait(() => finishList, "hold a read in the first conversation");
+    await window.KagentChat.selectSession(null, 1);
+    await wait(() => !get("registered-experiments").open, "session change closes the prior scope");
+    await open();
+    finishList(runs);
+    finishList = null;
+    await wait(() => get("experiment-recipe").value === "station" && !get("experiment-runs").querySelector("article"), "shared project recipes, separate session runs");
+    get("experiment-close").click();
+    hold = true;
+    await open();
+    await wait(() => finishList, "delayed project read");
+    window.KagentNavigation.openWorkspace(other);
+    await wait(() => !get("registered-experiments").open, "project switch closes prior results");
+    await open();
+    finishList(runs);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    check(!get("experiment-runs").textContent.includes("residuals.csv") && !get("experiment-recipe").value, "late results do not appear in a new project");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (e) { await fetch("/report", {method:"POST",body:String(e.stack || e)}); }
+};

@@ -1,0 +1,154 @@
+use super::*;
+
+fn sample_recipe(root: &str, hash: &str) -> Recipe {
+    Recipe {
+        name: "station".into(),
+        host: "node-a".into(),
+        root: root.into(),
+        script: "station.py".into(),
+        script_sha256: hash.into(),
+        inputs: BTreeMap::from([("observations".into(), "observations.csv".into())]),
+        parameters: BTreeMap::from([("subset".into(), vec!["all".into(), "paired".into()])]),
+        max_seconds: 60,
+    }
+}
+
+#[test]
+fn completed_measures_require_matching_inputs_and_named_artifacts() {
+    let recipe = sample_recipe("/srv/stations", &"a".repeat(64));
+    let mut run = Run {
+        run_id: "4c00e50f-9fbf-483b-b7e0-d91ff8cf0137".into(),
+        project: "project".into(),
+        session_id: 1,
+        recipe,
+        input: "observations".into(),
+        params: BTreeMap::new(),
+        timeout_seconds: 20,
+        helper: "remote/worker".into(),
+        question: None,
+        baseline_id: None,
+        expected_input_sha256: None,
+        receipt: None,
+    };
+    let mut receipt = json!({"run_id":run.run_id,"run_dir":format!("/srv/stations/.omicflow-runs/{}",run.run_id),
+        "status":"succeeded","metrics":{"change":1.0},"artifacts":[{"name":"metrics.csv","sha256":"c".repeat(64)},
+        {"name":"figures/result.svg","sha256":"d".repeat(64)}],"stdout_tail":"","stderr_tail":"",
+        "input_sha256":"b".repeat(64),"script_sha256":run.recipe.script_sha256});
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_ok());
+    run.expected_input_sha256 = Some("0".repeat(64));
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    run.expected_input_sha256 = None;
+    receipt["artifacts"][1]["name"] = "../unrelated.svg".into();
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    receipt["artifacts"].as_array_mut().unwrap().pop();
+    receipt["script_sha256"] = "e".repeat(64).into();
+    assert!(transport::validated_receipt(&run, receipt).is_err());
+}
+
+// Use a real Linux filesystem for the detached worker. The fixture owns its
+// private directory and cleans it on stdin EOF, including when an assertion fails.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires KAGENT_TEST_WSL_DISTRO with Python 3"]
+async fn registered_station_experiment_replays_from_the_chat_entry() {
+    use crate::{
+        agent::service::DesktopAgent,
+        servers::local_console::{LocalConsole, Scope},
+    };
+    use kagent_core::{agent::respond, monitor::FleetMonitor};
+    use std::os::windows::process::CommandExt;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let distro = std::env::var("KAGENT_TEST_WSL_DISTRO").unwrap();
+    let mut fixture = Command::new("wsl.exe")
+        .creation_flags(0x08000000)
+        .args([
+            "-d",
+            &distro,
+            "--exec",
+            "python3",
+            "-B",
+            "-c",
+            r#"
+import pathlib, shutil, sys, tempfile
+repo = pathlib.Path.cwd()
+with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
+    for name in ('station.py','observations.csv'):
+        shutil.copy(repo / 'examples/station-trend' / name, root)
+    shutil.copy(repo / 'remote/kagent_experiment.py', root)
+    print(root, flush=True)
+    sys.stdin.buffer.read()
+"#,
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut root = String::new();
+    BufReader::new(fixture.stdout.take().unwrap())
+        .read_line(&mut root)
+        .unwrap();
+    let root = root.trim();
+    assert!(root.starts_with("/tmp/omicflow-station-"), "{root}");
+    transport::TEST_WSL.scope(distro,async {
+        let temp=tempfile::tempdir().unwrap();
+        let database=temp.path().join("app-data");
+        let store=ChatStore::new(database.clone());
+        let projects=ProjectStore::new(database.clone());
+        let project=projects.test_project(temp.path(),"stations");
+        let routes=Dispatcher::default();
+        routes.subscriptions.lock().unwrap().insert(1,("node-a".into(),format!("{root}/kagent_tmux.py")));
+        let sha=inspect(&routes,"node-a",root,"station.py").await.unwrap();
+        catalog::save_recipe(&store,&project,sample_recipe(root,&sha)).await.unwrap();
+        let fleet=FleetMonitor::new();
+        let console=LocalConsole::default();
+        let listener=std::net::TcpListener::bind(("127.0.0.1",0)).unwrap();
+        crate::models::picker::ModelPicker::default().add(&store,crate::models::ModelSelection{
+            provider:crate::models::catalog::ModelProvider::Custom,model:Some("fixture".into()),
+            base_url:Some(format!("http://{}/v1/",listener.local_addr().unwrap())),
+        }).await.unwrap();
+        let planner=std::thread::spawn(move||crate::models::mock_exchange(&listener,"200 OK",|_,_| {
+            let selected=json!({"name":"station","input":"observations","params":{"subset":"all"},"timeout_seconds":30});
+            json!({"choices":[{"message":{"role":"assistant","content":selected.to_string()},"finish_reason":"stop"}]}).to_string()
+        }));
+        let agent=DesktopAgent{store:&store,projects:&projects,session_id:Some(1),fleet:&fleet,routes:&routes,
+            model_selection:None,max_iterations:None,progress:None,console:Scope{console:&console,project:Some(&project)}};
+        let mut old_hash=None;
+        for (subset,delta) in [("all",9.0),("paired",1.0)]{
+            let id=uuid::Uuid::new_v4().to_string();
+            let question=if subset=="all"{"运行实验：用全部站点比较年度均值，最多运行 30 秒。"}else{"用同一批数据再跑一次对照"};
+            let turn=respond(&agent,question,Some(&id)).await.unwrap();
+            assert!(turn.answer.contains(&id));
+            let fresh=ChatStore::new(database.clone());
+            let finished=tokio::time::timeout(Duration::from_secs(30),async{
+                loop{
+                    let run=records::get(&fresh,&project,1,&id).await.unwrap();
+                    let run=advance(&fresh,run).await.unwrap();
+                    if run.receipt.as_ref().unwrap()["status"]!="running"{break run}
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            }).await.unwrap();
+            let r=finished.receipt.unwrap();
+            assert_eq!(r["status"],"succeeded","{r}");
+            assert_eq!(r["metrics"]["change"].as_f64(),Some(delta));
+            assert!(r["artifacts"].as_array().unwrap().iter().any(|a|a["name"]=="yearly_means.csv"));
+            if let Some(hash)=old_hash.replace(r["input_sha256"].clone()) {assert_eq!(r["input_sha256"],hash);}
+            let replay=respond(&agent,question,Some(&id)).await.unwrap();
+            assert_eq!(replay.answer,turn.answer);
+            let result=respond(&agent,&format!("实验结果 {id}"),None).await.unwrap();
+            assert!(result.answer.contains("已完成") && result.answer.contains("change = "));
+            if subset=="paired"{ assert!(result.answer.contains("差值 -8"),"{}",result.answer); }
+        }
+        let (_,sent)=planner.join().unwrap();
+        let sent=sent.to_string();
+        assert!(sent.contains("station") && sent.contains("paired"));
+        assert!(!sent.contains(root) && !sent.contains("observations.csv"));
+        assert_eq!(records::list(&store,&project,1).await.unwrap().len(),2);
+    }).await;
+    drop(fixture.stdin.take());
+    assert!(fixture.wait().unwrap().success());
+}
