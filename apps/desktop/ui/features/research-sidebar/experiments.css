@@ -1,4 +1,3 @@
-#open-registered-experiments { margin: 8px 4px 2px; }
 #registered-experiments {
   width: min(42rem, calc(100vw - 24px)); max-height: calc(100dvh - 32px);
   padding: 0; border: 1px solid var(--line); border-radius: 10px;

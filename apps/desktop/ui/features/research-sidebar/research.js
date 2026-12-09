@@ -9,7 +9,7 @@
   const fileView = () => window.KagentFiles;
   const terminalStates = new Set(["succeeded", "failed", "blocked", "cancelled"]);
   const labels = {
-    queued:["已排队", "Queued"], waiting:["等待", "Waiting"], starting:["正在启动", "Starting"],
+    pending:["待执行", "Pending"], queued:["已排队", "Queued"], waiting:["等待", "Waiting"], starting:["正在启动", "Starting"],
     running:["运行中", "Running"], succeeded:["已完成", "Completed"], failed:["失败", "Failed"],
     blocked:["受阻", "Blocked"], unknown:["待核对", "Needs verification"], paused:["已暂停", "Paused"],
     cancelling:["正在取消", "Cancelling"], cancelled:["已取消", "Cancelled"], stopped:["已停止", "Stopped"],
@@ -63,15 +63,26 @@
     return item;
   }
 
+  const records = element("div", "research-records");
+  pane.append(records);
+
   function section(name) {
     const item = element("details", "research-section");
     item.id = `research-${name}`;
-    item.open = true;
     const heading = element("summary", "research-section-title");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "research-section-icon");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    use.setAttribute("href", `features/research-sidebar/icons.svg#${name}`);
+    svg.append(use);
+    const label = element("span");
+    const note = element("span", "research-section-note");
+    heading.append(svg, label, note);
     const content = element("div", "research-section-content");
     item.append(heading, content);
-    pane.append(item);
-    return {item, heading, content};
+    records.append(item);
+    return {item, heading, label, note, content};
   }
 
   const progress = section("progress");
@@ -80,12 +91,25 @@
   const previewBox = element("section", "research-preview");
   previewBox.id = "research-preview";
   previewBox.hidden = true;
-  artifacts.item.after(previewBox);
+  records.after(previewBox);
 
-  function setHeading() {
-    progress.heading.textContent = tr("进度", "Progress");
-    evidence.heading.textContent = tr("证据", "Evidence");
-    artifacts.heading.textContent = tr("产物", "Artifacts");
+  function summarize(section, label, note, hasContent) {
+    section.label.textContent = label;
+    section.note.textContent = note;
+    if (section.hasContent !== hasContent) {
+      section.hasContent = hasContent;
+      section.item.open = hasContent;
+    }
+  }
+
+  function countLabel(count) {
+    return tr(`${count} 项`, `${count} ${count === 1 ? "item" : "items"}`);
+  }
+
+  function emptyLabel(zh, en) {
+    if (overviewError) return tr("读取失败", "Unavailable");
+    if (isScoped() && !overview) return tr("正在读取…", "Loading…");
+    return tr(zh, en);
   }
 
   function status(state) {
@@ -181,6 +205,8 @@
   function renderProgress() {
     const tasks = [...requests()];
     if (live && !tasks.some(item => item.id === live.id)) tasks.unshift({id:live.id, title:live.title, kind:"live", state:"running"});
+    summarize(progress, tr("任务进度", "Task progress"), tasks.length ? countLabel(tasks.length) : emptyLabel("暂无任务", "No tasks"),
+      tasks.length > 0 || Boolean(overviewError));
     const task = current();
     const pending = detail?.decision?.status === "needs_clarification" && detail?.control?.state === "active";
     const modelError = detail?.decision?.status === "model_error" && detail?.control?.state === "active";
@@ -210,9 +236,17 @@
       chooser.addEventListener("change", () => selectTask(chooser.value));
       nodes.push(chooser);
       if (task) {
-        const state = element("p", "research-task-state", [status(task.state), task.total > 0 &&
+        const measured = Number.isSafeInteger(task.total) && task.total > 0 && Number.isSafeInteger(task.finished) && task.finished >= 0;
+        const state = element("div", "research-task-state", [status(task.state), measured &&
           tr(`${task.finished} / ${task.total} 步`, `${task.finished} / ${task.total} steps`)].filter(Boolean).join(" · "));
         state.dataset.state = task.state;
+        if (measured) {
+          const bar = element("progress", "research-progress-bar");
+          bar.max = task.total;
+          bar.value = task.finished;
+          bar.setAttribute("aria-label", tr("已完成步骤", "Completed steps"));
+          state.append(bar);
+        }
         nodes.push(state);
       }
       if (taskError) nodes.push(showError(taskError));
@@ -395,13 +429,18 @@
     const metrics = outputs().filter(output => output.kind === "metrics" && (!selectedTask || output.task_id === selectedTask));
     const task = selected();
     const sources = task?.evidence_count > 0 ? task.evidence_count : 0;
+    const visibleCount = rows.length + metrics.length;
+    const evidenceNote = sources ? tr("含任务取证", "Task evidence")
+      : visibleCount ? countLabel(visibleCount) : emptyLabel("暂无记录", "No records");
+    summarize(evidence, tr("证据", "Evidence"), evidenceNote, visibleCount > 0 || sources > 0);
     const selectedKey = citation?.key;
     paint(evidence, [rows.map(row => [row.key, row.record, row.turn.user, row.source]), metrics, sources, selectedTask, selectedKey,
-      Boolean(citation?.returnFocus), metrics.map(output => output.host && registered(output.host))], () => {
+      Boolean(citation?.returnFocus), evidenceNote, metrics.map(output => output.host && registered(output.host))], () => {
       const nodes = rows.map(paper);
       nodes.push(...metrics.map(artifactRow));
       if (sources && task) nodes.push(actionRow(detailControl(task, "查看任务取证", "View task evidence")));
-      if (!nodes.length) nodes.push(message("当前对话暂无已引用文献或实验指标。", "No cited papers or experiment metrics in this chat."));
+      if (!nodes.length) nodes.push(element("p", "research-muted",
+        emptyLabel("当前对话暂无已引用文献或实验指标。", "No cited papers or experiment metrics in this chat.")));
       return nodes;
     });
   }
@@ -478,8 +517,10 @@
   function renderArtifacts() {
     const tasks = new Set(requests().map(task => task.id));
     const rows = outputs().filter(output => !tasks.has(output.task_id) || !selectedTask || selectedTask === output.task_id);
-    paint(artifacts, [rows, rows.map(output => [output.host && registered(output.host), Boolean(artifactReply(output))])], () => rows.length
-      ? rows.map(artifactRow) : [message("当前对话暂无已登记产物。", "No recorded artifacts in this chat.")]);
+    const note = rows.length ? countLabel(rows.length) : emptyLabel("暂无产物", "No artifacts");
+    summarize(artifacts, tr("产物", "Artifacts"), note, rows.length > 0);
+    paint(artifacts, [rows, note, rows.map(output => [output.host && registered(output.host), Boolean(artifactReply(output))])], () => rows.length
+      ? rows.map(artifactRow) : [element("p", "research-muted", emptyLabel("当前对话暂无已登记产物。", "No recorded artifacts in this chat."))]);
   }
 
   function closePreview(restore = false) {
@@ -549,7 +590,6 @@
   }
 
   function render() {
-    setHeading();
     renderProgress();
     renderEvidence();
     renderArtifacts();

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+  <symbol id="experiment" viewBox="0 0 24 24">
+    <path d="M9 3h6m-5 0v6l-6 10a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2L14 9V3M7.6 15h8.8"/>
+  </symbol>
+  <symbol id="context" viewBox="0 0 24 24">
+    <path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>
+  </symbol>
+  <symbol id="progress" viewBox="0 0 24 24">
+    <path d="M4 4v15a1 1 0 0 0 1 1h15M8 15v-4m5 4V6m5 9V9"/>
+  </symbol>
+  <symbol id="evidence" viewBox="0 0 24 24">
+    <path d="M12 6c-2-1.5-5.5-2-9-1v13c3.5-1 7-.5 9 1 2-1.5 5.5-2 9-1V5c-3.5-1-7-.5-9 1Zm0 0v13"/>
+  </symbol>
+  <symbol id="artifacts" viewBox="0 0 24 24">
+    <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/>
+  </symbol>
+</svg>

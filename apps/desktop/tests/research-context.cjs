@@ -75,13 +75,16 @@ module.exports = async function checkResearchContext() {
     window.KagentChat.attachAssistant(workflow);
     type(draftNote);
     await insertReference();
-    const context = research();
-    check(context?.localName === "details" && !context.open, "Research offers a collapsed Context section");
     await tick();
-    check(!reads.length, "collapsed Context does not request project instructions");
-    openContext();
+    check(!reads.length, "the Files pane does not request research context");
+    const context = research();
+    const instructions = field("instructions");
+    check(context?.localName === "details" && context.open && !instructions.open,
+      "Research opens the context card with its instruction details collapsed");
     await waitFor(() => includes("model", "DeepSeek Chat") && includes("assistant", workflow.title) && includes("files", filePath),
       "Context reflects the active model, workflow and path inserted from Files");
+    check(field("model").checkVisibility() && field("assistant").checkVisibility(),
+      "model and assistant are readable before opening a disclosure");
     const delayed = await readFor(1);
     check(includes("files", "本机") && !context.textContent.includes(draftNote) && !context.textContent.includes(rawFile),
       "the context lists the path and host without copying draft or file content");
@@ -108,6 +111,9 @@ module.exports = async function checkResearchContext() {
     await waitFor(() => includes("session-revision", "17") && includes("project-revision", "17") &&
       includes("assistant", specialist.title) && /claude/iu.test(field("model")?.textContent),
       "the second conversation displays its own instruction pin, specialist and current model");
+    check(!instructions.open && includes("status", "v17"), "the collapsed instruction summary identifies the pinned version");
+    instructions.querySelector("summary").click();
+    check(instructions.open && field("session-revision").checkVisibility(), "opening instruction details exposes both versions");
     for (const read of reads.filter(item => item.args.sessionId === 1)) read.resolve(revision(1, 91, 92, "wisp"));
     await tick();
     check(includes("session-revision", "17") && !includes("project-revision", "92") &&
@@ -117,6 +123,7 @@ module.exports = async function checkResearchContext() {
     const readsBeforeRestore = reads.length;
     await window.KagentChat.selectSession(1, 2);
     openContext();
+    check(!instructions.open, "returning to another session closes the prior session's instruction details");
     await waitFor(() => reads.slice(readsBeforeRestore).some(item => item.args.sessionId === 1 && item.args.projectPath === project.path),
       "the restored conversation requests current project metadata for its own session");
     for (const read of reads.slice(readsBeforeRestore).filter(item => item.args.sessionId === 1)) read.resolve(revision(1, 6, 28, "wisp"));
@@ -133,6 +140,8 @@ module.exports = async function checkResearchContext() {
     failed.reject(Error(rawInstructions));
     await waitFor(() => !field("retry").hidden, "a failed instruction lookup can be retried");
     check(!context.textContent.includes(rawInstructions), "the read error also keeps raw backend text out of the sidebar");
+    instructions.querySelector("summary").click();
+    check(instructions.open && field("retry").checkVisibility(), "the visible retry action is reachable through the instruction summary");
     field("retry").click();
     const retry = await waitFor(() => reads[update + 1], "retry sends another scoped instruction metadata request");
     retry.resolve(revision(1, 6, 29, "wisp"));

@@ -7,28 +7,41 @@
   const section = document.createElement("details");
   section.className = "research-section";
   section.id = "research-context";
+  section.open = true;
   section.innerHTML = `
-    <summary class="research-section-title" data-en="Context">上下文</summary>
+    <summary class="research-section-title">
+      <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#context"></use></svg>
+      <span data-en="Context">上下文</span>
+    </summary>
     <div class="research-section-content">
-      <dl class="research-context-facts">
+      <dl class="research-context-facts research-context-overview">
         <dt data-en="Model">模型</dt><dd id="research-context-model" translate="no"></dd>
         <dt data-en="Assistant">助手</dt><dd id="research-context-assistant" translate="no"></dd>
+        <dt data-en="Draft file references">草稿文件引用</dt>
+        <dd><ul id="research-context-files" class="research-context-files"></ul></dd>
       </dl>
-      <h4 class="research-context-label" data-en="Draft file path references">草稿文件路径引用</h4>
-      <ul id="research-context-files" class="research-context-files"></ul>
-      <h4 class="research-context-label" data-en="Project instructions">项目指令</h4>
-      <dl id="research-context-versions" class="research-context-facts" hidden>
-        <dt data-en="Session version">会话版本</dt><dd id="research-context-session-revision" translate="no"></dd>
-        <dt data-en="Current project version">项目当前版本</dt><dd id="research-context-project-revision" translate="no"></dd>
-        <dt data-en="Current version source">当前版本来源</dt><dd id="research-context-origin" translate="no"></dd>
-      </dl>
-      <p id="research-context-status" class="research-muted" role="status" translate="no"></p>
-      <div class="research-actions">
-        <button id="research-context-retry" class="research-action" type="button" data-en="Retry" hidden>重试</button>
-        <button id="research-context-settings" class="research-action" type="button" data-en="Open project instruction settings" hidden>打开项目指令设置</button>
-      </div>
+      <details id="research-context-instructions">
+        <summary class="research-context-summary">
+          <span data-en="Project instructions">项目指令</span>
+          <span id="research-context-status" role="status" translate="no"></span>
+        </summary>
+        <div class="research-context-instruction-body">
+          <dl id="research-context-versions" class="research-context-facts" hidden>
+            <dt data-en="Chat version">会话版本</dt><dd id="research-context-session-revision" translate="no"></dd>
+            <dt data-en="Project version">项目当前版本</dt><dd id="research-context-project-revision" translate="no"></dd>
+            <dt data-en="Version source">当前版本来源</dt><dd id="research-context-origin" translate="no"></dd>
+          </dl>
+          <p id="research-context-note" translate="no" hidden></p>
+          <div class="research-actions">
+            <button id="research-context-retry" class="research-action" type="button" data-en="Retry" hidden>重试</button>
+            <button id="research-context-settings" class="research-action" type="button" data-en="Open instruction settings" hidden>打开指令设置</button>
+          </div>
+        </div>
+      </details>
     </div>`;
-  pane.prepend(section);
+  const experiments = pane.querySelector("#open-registered-experiments");
+  if (experiments) experiments.after(section);
+  else pane.prepend(section);
 
   const get = name => document.getElementById(`research-context-${name}`);
   const retry = get("retry");
@@ -50,6 +63,7 @@
     get("model").textContent = modelName || (assistant?.kind === "acp" ? tr("由 ACP 助手配置", "Configured by the ACP assistant") : tr("正在读取模型…", "Loading model…"));
     const kind = assistant && assistantKinds[assistant.kind];
     get("assistant").textContent = assistant ? [assistant.title, kind && tr(...kind)].filter(Boolean).join(" · ") : tr("未选择", "None selected");
+    get("assistant").classList.toggle("research-context-empty", !assistant);
 
     const key = JSON.stringify([locale.language, files]);
     if (key === renderedFiles) return;
@@ -68,9 +82,9 @@
     });
     if (!rows.length) {
       const empty = document.createElement("li");
-      empty.className = "research-muted";
+      empty.className = "research-context-empty";
       empty.translate = false;
-      empty.textContent = tr("当前草稿暂无文件路径引用。", "The draft has no file path references.");
+      empty.textContent = tr("无", "None");
       rows.push(empty);
     }
     get("files").replaceChildren(...rows);
@@ -89,14 +103,27 @@
     get("origin").textContent = origin ? tr(...origin) : "—";
     retry.hidden = phase !== "error";
     settings.hidden = !scope.projectPath;
-    status.classList.toggle("research-error", phase === "error");
-    let text = "";
-    if (!scope.projectPath) text = tr("当前会话没有关联项目。", "This chat has no associated project.");
-    else if (phase === "error") text = tr("无法读取项目指令版本。", "Could not load project instruction versions.");
-    else if (phase === "loading" || !Number.isSafeInteger(scope.sessionId)) text = tr("正在读取项目指令版本…", "Loading project instruction versions…");
-    else if (snapshot?.pinned == null) text = tr("首次为会话载入指令时采用项目当前版本。", "The current project version is used when instructions first load for this chat.");
-    status.textContent = text;
-    status.hidden = !text;
+    status.classList.toggle("research-context-error", phase === "error");
+    let summary, note = "";
+    if (!scope.projectPath) {
+      summary = tr("未关联项目", "No project");
+      note = tr("进入项目后可管理该项目的指令。", "Open a project to manage its instructions.");
+    } else if (phase === "error") summary = tr("读取失败", "Could not load");
+    else if (!Number.isSafeInteger(scope.sessionId)) summary = tr("等待会话", "Waiting for chat");
+    else if (phase === "loading") summary = tr("读取中…", "Loading…");
+    else if (!snapshot) summary = tr("尚未读取", "Not loaded");
+    else {
+      const {pinned, revision} = snapshot;
+      if (!revision && !pinned) summary = tr("无已保存指令", "No saved instructions");
+      else if (pinned == null) summary = tr(`未固定 · 项目 v${revision}`, `Not pinned · Project v${revision}`);
+      else if (pinned === revision) summary = tr(`已固定 v${pinned}`, `Pinned to v${pinned}`);
+      else summary = tr(`会话 v${pinned} · 项目 v${revision}`, `Chat v${pinned} · Project v${revision}`);
+      if (pinned == null) note = tr("会话首次载入指令时，将采用当时的项目版本。",
+        "This chat will use the project version available when its instructions first load.");
+    }
+    if (status.textContent !== summary) status.textContent = summary;
+    get("note").textContent = note;
+    get("note").hidden = !note;
   }
 
   function reset() {
@@ -132,6 +159,7 @@
     if (projectPath !== scope.projectPath || sessionId !== scope.sessionId) {
       scope = {projectPath, sessionId};
       reset();
+      get("instructions").open = false;
     } else if (invalidate) reset();
     const open = section.open && !pane.hidden;
     if (!open && visible) reset();
@@ -143,7 +171,7 @@
 
   section.addEventListener("toggle", () => sync());
   retry.addEventListener("click", () => {
-    section.firstElementChild.focus({preventScroll:true});
+    get("instructions").firstElementChild.focus({preventScroll:true});
     sync(true);
   });
   settings.addEventListener("click", () => window.KagentSettings.open("project-context"));

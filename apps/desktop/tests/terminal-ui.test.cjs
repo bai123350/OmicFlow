@@ -3681,7 +3681,8 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
     } else {
       const asset = new URL(req.url, "http://localhost").pathname.slice(1);
       const file = path.resolve(ui, asset);
-      const mime = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript"}[path.extname(file)];
+      const mime = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
+        ".svg": "image/svg+xml"}[path.extname(file)];
       if (mime && file.startsWith(ui + path.sep) && fs.statSync(file, {throwIfNoEntry: false})?.isFile()) {
         res.setHeader("Content-Type", mime);
         res.end(fs.readFileSync(file));
@@ -3752,6 +3753,10 @@ test("workspace tools remember each conversation and project, and restore termin
   runConsoleRegression("1200,820", require("./workspace-tools-memory.cjs")));
 test("workspace Research follows citations, failed terminals and report files in the active scope", () =>
   runConsoleRegression("1200,820", require("./workspace-research.cjs")));
+for (const size of ["560,640", "1200,820"]) {
+  test("research sidebar fits empty and populated conversations at " + size, () =>
+    runConsoleRegression(size, require("./research-sidebar-layout.cjs")));
+}
 test("research artifact provenance returns to the originating task, reply and metrics run", () =>
   runConsoleRegression("1200,820", require("./workspace-artifact-provenance.cjs")));
 test("completed experiments derive scoped variants and compare historical outcomes", () =>
