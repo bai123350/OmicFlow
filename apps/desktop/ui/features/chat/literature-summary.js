@@ -47,6 +47,7 @@
       if (review) body.append(review);
       body.scrollTop = 0;
       location.textContent = report.path ? `已保存到 ${report.path}` : report.file_error || "已保存在本机会话中。";
+      if (report.evidence_path) location.append(document.createElement("br"), "离线证据包 · " + report.evidence_path);
       if (!dialog.open) dialog.showModal();
     };
   }

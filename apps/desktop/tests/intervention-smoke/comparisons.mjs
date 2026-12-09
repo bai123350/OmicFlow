@@ -24,6 +24,8 @@ function checkPrivacy(value) {
   assert.ok(!text.includes("stage8-private-label-"), "private prediction label reached the desktop");
 }
 
+const sha256Of = bytes => createHash("sha256").update(bytes).digest("hex");
+
 export async function verifyComparisons(harness) {
   const {project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, mode} = harness;
   const split = mode !== "comparison";
@@ -120,18 +122,37 @@ export async function verifyComparisons(harness) {
       assert.equal(await evaluate("document.querySelector(" + JSON.stringify(badge) + ")?.innerText"), predictionLabels[prediction]);
     }
     await click("#plan-export");
-    const savedPath = await until(async () => {
-      const note = await evaluate("document.querySelector('#plan-export-result').textContent");
-      if (note.startsWith("报告已保存 · ")) return note.slice("报告已保存 · ".length);
+    const [savedPath, evidencePath] = await until(async () => {
+      const note = await evaluate("document.querySelector('#plan-export-result').innerText");
+      const lines = note.split(/\r?\n/);
+      const report = lines.find(line => line.startsWith("报告已保存 · "));
+      const evidence = lines.find(line => line.startsWith("离线证据包 · "));
+      if (report && evidence) return [report.slice("报告已保存 · ".length), evidence.slice("离线证据包 · ".length)];
     }, "UI report export");
     assert.equal(path.dirname(savedPath), reports);
+    assert.equal(path.extname(savedPath), ".md");
+    assert.equal(path.dirname(evidencePath), reports);
     const bytes = fs.readFileSync(savedPath);
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const sha256 = sha256Of(bytes);
+    const evidenceBytes = fs.readFileSync(evidencePath);
+    const evidenceSha256 = sha256Of(evidenceBytes);
+    assert.equal(path.basename(evidencePath), `evidence-${evidenceSha256}.html`);
     const replay = await invoke("export_research_report", {taskId:id, projectPath:project});
-    assert.deepEqual([replay.path,replay.sha256], [savedPath,sha256]);
+    assert.deepEqual([replay.path,replay.sha256,replay.evidence_path], [savedPath,sha256,evidencePath]);
     const content = bytes.toString("utf8");
+    const html = evidenceBytes.toString("utf8");
+    assert.ok(content.includes(`](./${path.basename(evidencePath)})`), "Markdown links to its verified evidence file");
+    assert.ok(html.includes(id) && html.includes('id="file-check"'), "offline viewer contains this task's file checker");
+    checkPrivacy(html);
     assert.ok(content.includes(id));
     for (const row of plan.comparisons[0].rows) {
+      const files = [["metrics.csv",row.metrics_sha256], ["experiment.json",row.manifest_sha256]];
+      if (split) files.push(["split.csv",row.split_file_sha256]);
+      if (predictions) files.push(["predictions.csv",row.predictions_file_sha256]);
+      for (const [name, digest] of files) {
+        assert.ok(html.includes(`<option value="${digest}">${row.host} · ${row.workdir}/${name} · 操作 ${row.operation}</option>`),
+          `offline file checker binds ${row.host}'s ${name} to the corresponding operation and captured digest`);
+      }
       const numericRow = [row.ordinal, row.host, row.stats.n, row.stats.mean, row.stats.min, row.stats.max, row.unit];
       assert.ok(content.includes("| " + numericRow.join(" | ") + " |"), "missing numeric report row");
       const sources = [row.operation,row.workdir,row.metrics_sha256,row.manifest_sha256,row.split];
@@ -155,12 +176,12 @@ export async function verifyComparisons(harness) {
       fs.writeFileSync(file(screenshotName),Buffer.from(await harness.screenshot(),"base64"));
     }
     await click("#task-history-close");
-    return {path:savedPath,sha256};
+    return {path:savedPath,sha256,evidence_path:evidencePath,evidence_sha256:evidenceSha256};
   }
 
   function assertChatDelivery(turn, taskId, report) {
     assert.equal(turn.action, "job_report");
-    for (const value of [taskId, report.path, report.sha256]) {
+    for (const value of [taskId, report.path, report.sha256, report.evidence_path]) {
       assert.ok(turn.answer.includes(value), "chat delivery is missing " + value);
     }
   }
@@ -168,7 +189,8 @@ export async function verifyComparisons(harness) {
   const latest = "导出研究报告";
   const matched = await run("比较测试集口径", "comparable");
   const latestTurn = await chat(latest);
-  assert.equal(fs.readdirSync(reports).length, 1, "chat must save the first snapshot before the panel opens");
+  assert.deepEqual(fs.readdirSync(reports).map(name => path.extname(name)).sort(), [".html",".md"],
+    "chat saves both report and offline evidence before the panel opens");
   const first = await exportFromPanel(matched, "matched.png");
   assertChatDelivery(latestTurn, matched.task_id, first);
   // Keep a native request with a known ID, as if the frontend lost its acknowledgement.
@@ -195,6 +217,9 @@ export async function verifyComparisons(harness) {
     assert.deepEqual(after.map(row => row.stats), before.map(row => row.stats));
   }
   assert.notEqual(first.path, second.path);
+  assert.notEqual(first.evidence_path, second.evidence_path);
+  assert.equal(sha256Of(fs.readFileSync(first.path)), first.sha256, "the earlier Markdown is still intact");
+  assert.equal(sha256Of(fs.readFileSync(first.evidence_path)), first.evidence_sha256, "the earlier offline evidence is still intact");
   const newestTurn = await chat(latest);
   assertChatDelivery(newestTurn, mismatch.task_id, second);
   const explicitTurn = await chat(latest + " " + matched.task_id);
@@ -211,7 +236,8 @@ export async function verifyComparisons(harness) {
   assert.deepEqual(await exportFromPanel(mismatch),second);
   checkPrivacy(historyBeforeReplay);
   if (predictions) checkPrivacy(fs.readFileSync(file("conversation.sqlite3")));
-  assert.deepEqual(fs.readdirSync(reports).sort(), [path.basename(first.path),path.basename(second.path)].sort());
+  const expectedFiles = [first,second].flatMap(report => [path.basename(report.path),path.basename(report.evidence_path)]);
+  assert.deepEqual(fs.readdirSync(reports).sort(), expectedFiles.sort());
   for (let i = 0; i < hosts.length; i++) {
     const ops = [matched,mismatch].map(p => p.comparisons[0].rows[i].operation);
     assert.equal(new Set(ops).size, 2);

@@ -1,5 +1,8 @@
 use super::{sources, Stored};
-use crate::projects::report::{literal, Format};
+use crate::projects::{
+    evidence_package::{EvidenceSection, FrozenReport},
+    report::{literal, Format},
+};
 use kagent_core::{
     agent::research_loop::{cites_known_sources, RelationDirection, StopReason},
     chat::ChatTurn,
@@ -13,7 +16,12 @@ fn text(value: &str) -> String {
     literal(value, Format::Markdown)
 }
 
-pub(super) fn render(turn: &ChatTurn, session: i64, topic: &str) -> Option<Stored> {
+pub(super) fn render(
+    turn: &ChatTurn,
+    session: i64,
+    topic: &str,
+    project: Option<&str>,
+) -> Option<Stored> {
     let (intro, rows) = sources::parse(turn)?;
     if turn
         .agent_run
@@ -88,6 +96,7 @@ pub(super) fn render(turn: &ChatTurn, session: i64, topic: &str) -> Option<Store
     let accepted = !incomplete
         && valid_visible
         && cites_known_sources(prose, |id| visible.iter().any(|s| s.id == id));
+    let sections = project.map(|project| evidence_sections(turn, &rows, accepted, prose, project));
     body.push_str("## 调研总结\n\n");
     if accepted {
         writeln!(body, "{}\n", text(prose)).ok()?;
@@ -184,8 +193,178 @@ pub(super) fn render(turn: &ChatTurn, session: i64, topic: &str) -> Option<Store
             writeln!(body, "- <{url}>").ok()?;
         }
     }
+    let report = match sections {
+        Some(sections) => FrozenReport::new(body, sections, vec![]),
+        None => FrozenReport {
+            markdown: body,
+            package: None,
+        },
+    };
     Some(Stored {
         title,
-        markdown: body,
+        markdown: report.markdown,
+        package: report.package,
     })
+}
+
+/// The caller projects the turn to its original project before rendering.
+fn evidence_sections(
+    turn: &ChatTurn,
+    rows: &[super::SummarySource],
+    accepted: bool,
+    prose: &str,
+    project: &str,
+) -> Vec<EvidenceSection> {
+    use kagent_core::agent::research_loop::{ClaimRelation, EvidenceLevel, SourceEvidence};
+    let tool = turn
+        .research_tool
+        .as_ref()
+        .expect("validated literature turn");
+    let mut parameters = format!("检索工具：{}\n收录来源：{}", tool.label, rows.len());
+    if let Some(run) = turn.agent_run {
+        write!(
+            parameters,
+            "\n模型决策：{} / {} 轮\n工具调用：{} 次",
+            run.iterations, run.max_iterations, run.tool_calls
+        )
+        .unwrap();
+        if let Some(pages) = run.max_search_pages {
+            write!(parameters, "\n检索页数上限：{pages}").unwrap();
+        }
+        if let Some(limit) = run.max_context_sources {
+            write!(parameters, "\n每轮可见来源上限：{limit}").unwrap();
+        }
+    }
+    let mut sections = vec![EvidenceSection {
+        title: "检索记录".into(),
+        text: parameters,
+    }];
+    let saved = tool
+        .source_evidence
+        .as_ref()
+        .filter(|receipt| receipt.project.as_deref() == Some(project))
+        .filter(|_| {
+            tool.pubmed_bibliography
+                .as_ref()
+                .is_none_or(|bib| bib.project.as_deref() == Some(project))
+                && tool
+                    .continuation_project
+                    .as_deref()
+                    .is_none_or(|p| p == project)
+        });
+    let mut matched = BTreeMap::<usize, &SourceEvidence>::new();
+    for row in rows {
+        let source = saved.and_then(|receipt| {
+            let mut candidates = receipt.sources.iter().filter(|s| s.id == row.id);
+            let first = candidates.next()?;
+            (candidates.next().is_none()
+                && !first.title.is_empty()
+                && crate::research::byte_prefix(&row.title, 500) == first.title)
+                .then_some(first)
+        });
+        let mut material = Vec::new();
+        if !row.details.is_empty() {
+            material.push(row.details.clone());
+        }
+        material.extend(row.urls.iter().cloned());
+        if let Some(source) = source {
+            matched.insert(row.id, source);
+            let level = match source.level {
+                EvidenceLevel::Abstract => "摘要",
+                EvidenceLevel::FulltextExcerpt => "全文节选",
+                EvidenceLevel::Bibliography => "题录",
+            };
+            material.push(format!(
+                "材料：{level}{}",
+                if source.truncated {
+                    "（已截短）"
+                } else {
+                    ""
+                }
+            ));
+            if let Some(page) = source.page.filter(|p| *p > 0) {
+                material.push(format!("第 {page} 页"));
+            }
+            if let Some(excerpt) = source
+                .text
+                .as_deref()
+                .filter(|s| !s.trim().is_empty() && source.level != EvidenceLevel::Bibliography)
+            {
+                material.push(excerpt.into());
+            } else {
+                material.push("未留存结果原文。".into());
+            }
+        } else if let Some(excerpt) = &row.excerpt {
+            material.push(format!("本次回执中的节选：{excerpt}"));
+        } else {
+            material.push("未留存结果原文。".into());
+        }
+        sections.push(EvidenceSection {
+            title: format!("来源 [{}] {}", row.id, row.title),
+            text: material.join("\n"),
+        });
+    }
+    for claim in saved
+        .into_iter()
+        .flat_map(|r| &r.claims)
+        .filter(|c| accepted && !c.text.is_empty() && prose.contains(&c.text))
+    {
+        let mut parts = Vec::new();
+        if !claim.conditions.is_empty() && claim.text.contains(&claim.conditions) {
+            parts.push(format!("结论适用条件：{}", claim.conditions));
+        }
+        let mut missing: BTreeSet<_> = claim
+            .missing_source_ids
+            .iter()
+            .copied()
+            .filter(|id| rows.iter().any(|r| r.id == *id))
+            .collect();
+        let mut linked = BTreeSet::new();
+        for entry in &claim.evidence {
+            let Some(text) = matched
+                .get(&entry.source_id)
+                .filter(|s| s.level != EvidenceLevel::Bibliography)
+                .and_then(|s| s.text.as_deref())
+                .filter(|s| {
+                    !entry.quote.trim().is_empty()
+                        && crate::models::contains_paper_quote(s, &entry.quote)
+                })
+            else {
+                if rows.iter().any(|r| r.id == entry.source_id) {
+                    missing.insert(entry.source_id);
+                }
+                continue;
+            };
+            linked.insert(entry.source_id);
+            let role = match entry.relation {
+                ClaimRelation::Supports => "支持证据",
+                ClaimRelation::Contradicts => "相反证据",
+            };
+            parts.push(format!("{role} [{}] {}", entry.source_id, entry.quote));
+            if !entry.condition.trim().is_empty()
+                && crate::models::contains_paper_quote(text, &entry.condition)
+            {
+                parts.push(format!(
+                    "来源 [{}] 适用条件：{}",
+                    entry.source_id, entry.condition
+                ));
+            }
+        }
+        let missing: Vec<_> = missing
+            .difference(&linked)
+            .map(|id| format!("[{id}]"))
+            .collect();
+        if !missing.is_empty() || linked.is_empty() {
+            parts.push(
+                format!("缺少结果证据 {}", missing.join(" "))
+                    .trim_end()
+                    .into(),
+            );
+        }
+        sections.push(EvidenceSection {
+            title: format!("结论 · {}", claim.text),
+            text: parts.join("\n"),
+        });
+    }
+    sections
 }

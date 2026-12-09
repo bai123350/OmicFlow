@@ -1,6 +1,7 @@
 //! Pin the report bytes before touching the filesystem. Retries of the same
 //! request must never silently export a later version of a running experiment.
 use super::{chat::ChatStore, control, jobs, sessions};
+use crate::projects::evidence_package::FrozenReport;
 use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, Connection, TransactionBehavior};
 
@@ -16,12 +17,13 @@ pub(crate) struct ExportRequest {
 pub(crate) enum ExportState {
     Pending {
         task: String,
-        markdown: String,
+        report: FrozenReport,
     },
     Delivered {
         turn: ChatTurn,
         digest: String,
         size: u64,
+        package: Option<String>,
     },
 }
 
@@ -51,7 +53,7 @@ fn saved(
 ) -> Result<Option<ExportState>, String> {
     let mut statement = conn
         .prepare(
-            "SELECT session_id, project, task_id, question, pending_markdown, sha256, byte_count
+            "SELECT session_id, project, task_id, question, pending_markdown, sha256, byte_count, evidence_package
          FROM research_report_exports WHERE request_id=?1",
         )
         .map_err(db)?;
@@ -67,14 +69,19 @@ fn saved(
     {
         return Err("该请求编号已用于其他会话、项目或任务，请重新发送。".into());
     }
+    let package = row.get(7).map_err(db)?;
     if let Some(markdown) = row.get(4).map_err(db)? {
-        return Ok(Some(ExportState::Pending { task, markdown }));
+        return Ok(Some(ExportState::Pending {
+            task,
+            report: FrozenReport { markdown, package },
+        }));
     }
     let turn = jobs::previous(conn, &request.id, &request.question)?.ok_or("导出回执缺失。")?;
     Ok(Some(ExportState::Delivered {
         turn,
         digest: row.get(5).map_err(db)?,
         size: row.get(6).map_err(db)?,
+        package,
     }))
 }
 
@@ -126,7 +133,7 @@ impl ChatStore {
     pub(crate) async fn prepare_report(
         &self,
         request: ExportRequest,
-        render: fn(control::ResearchSnapshot) -> Result<String, String>,
+        render: fn(control::ResearchSnapshot) -> Result<FrozenReport, String>,
     ) -> Result<ExportState, String> {
         self.run(move |mut conn| {
             let tx = conn
@@ -144,7 +151,7 @@ impl ChatStore {
             if snapshot.0.project != request.project {
                 return Err("请在该研究计划所属的项目中导出报告。".into());
             }
-            let markdown = render(snapshot)?;
+            let report = render(snapshot)?;
             tx.execute(
                 "INSERT INTO job_requests(id,turn) VALUES (?1,NULL)",
                 [&request.id],
@@ -152,21 +159,22 @@ impl ChatStore {
             .map_err(db)?;
             tx.execute(
                 "INSERT INTO research_report_exports
-                (request_id,session_id,project,task_id,question,pending_markdown,byte_count)
-                VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                (request_id,session_id,project,task_id,question,pending_markdown,byte_count,evidence_package)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     request.id,
                     session,
                     request.project,
                     task,
                     request.question,
-                    markdown,
-                    markdown.len()
+                    report.markdown,
+                    report.markdown.len(),
+                    report.package
                 ],
             )
             .map_err(db)?;
             tx.commit().map_err(db)?;
-            Ok(ExportState::Pending { task, markdown })
+            Ok(ExportState::Pending { task, report })
         })
         .await
     }

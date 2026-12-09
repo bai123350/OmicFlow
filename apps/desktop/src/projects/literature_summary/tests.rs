@@ -8,7 +8,9 @@ fn review(project: Option<&str>) -> (Conversation, ChatTurn) {
     let turn:ChatTurn=serde_json::from_value(json!({
         "action":"research","request_id":ID,"user":"调研公开图算法的评估方法","mode":"model","evidence":[],
         "answer":format!("科研回答 · PubMed\n\n研究 A 对照了两种指标 [1]。\n\n来源\n\n[1] 研究 A · 摘要\nPMID 12345 · {FIRST}\n\n[2] 研究 B · 题录\nDOI：{SECOND}"),
-        "source_urls":[FIRST,SECOND],"research_tool":{"label":"PubMed","status":"succeeded","source_providers":[{"id":1,"providers":["pubmed"]}],"synthesis_sources":[{"id":1,"level":"摘要","text_truncated":true}]}
+        "source_urls":[FIRST,SECOND],"research_tool":{"label":"PubMed","status":"succeeded","source_providers":[{"id":1,"providers":["pubmed"]}],"synthesis_sources":[{"id":1,"level":"摘要","text_truncated":true}],
+        "source_evidence":{"project":project,"sources":[{"id":1,"level":"abstract","title":"研究 A","text":"Scores improved. Validation cohort.","truncated":true,"page":7}],
+            "claims":[{"text":"研究 A 对照了两种指标 [1]。","evidence":[{"source_id":1,"relation":"supports","quote":"Scores improved.","condition":"Validation cohort."}],"missing_source_ids":[]}]}}
     })).unwrap();
     let mut chat = Conversation::default();
     let binding = json!(["automatic-research", project, {}, null]).to_string();
@@ -29,14 +31,14 @@ fn only_owned_contiguous_citations_can_supply_followups_or_claims() {
     assert_eq!(rows[0].level, "摘要");
     assert!(rows[0].excerpt.is_none());
     assert!(sources_for_turn(&chat, &turn, Some("project B")).is_none());
-    let doc = render::render(&turn, 1, &turn.user).unwrap();
+    let doc = render::render(&turn, 1, &turn.user, Some("project A")).unwrap();
     assert!(
         doc.markdown.contains("研究 A 对照了两种指标")
             && doc.markdown.contains(&format!("<{SECOND}>"))
     );
     assert!(doc.markdown.contains("综述使用 1 条来源") && doc.markdown.contains("（节选）"));
     turn.answer = turn.answer.replace("两种指标 [1]", "捏造论点 [2]");
-    let limited = render::render(&turn, 1, &turn.user).unwrap();
+    let limited = render::render(&turn, 1, &turn.user, Some("project A")).unwrap();
     assert!(!limited.markdown.contains("捏造论点") && limited.markdown.contains("阅读线索"));
     turn.answer = turn.answer.replace("[2] 研究 B", "[3] 研究 B");
     assert!(sources_for_turn(&chat, &turn, Some("project A")).is_none());
@@ -44,6 +46,59 @@ fn only_owned_contiguous_citations_can_supply_followups_or_claims() {
     turn.source_urls
         .push("https://doi.org/10.1234/unaccounted".into());
     assert!(sources::parse(&turn).is_none());
+}
+
+#[test]
+fn evidence_from_another_project_is_excluded_even_if_the_source_number_matches() {
+    let (chat, mut turn) = review(Some("project A"));
+    let receipt = turn
+        .research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap();
+    receipt.project = Some("project B".into());
+    crate::research::citation_evidence::scope_history(&chat, &mut turn, Some("project A"));
+    let doc = render::render(&turn, 1, &turn.user, Some("project A")).unwrap();
+    let html = doc.package.unwrap();
+    assert!(!html.contains("Scores improved.") && !html.contains("Validation cohort."));
+    assert!(html.contains("未留存结果原文"));
+    assert!(render::render(&turn, 1, &turn.user, None)
+        .unwrap()
+        .package
+        .is_none());
+}
+
+#[tokio::test]
+async fn reopening_a_legacy_document_never_attaches_current_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = directory.path().join("data");
+    let projects = ProjectStore::new(app.clone());
+    let project = projects.test_project(directory.path(), "legacy");
+    let store = ChatStore::new(app);
+    let (chat, _) = review(Some(&project));
+    let (rev, _) = store.load().await.unwrap();
+    store.save(rev, chat).await.unwrap();
+    let old_project = project.clone();
+    store.run(move |conn| {
+        conn.execute("INSERT INTO literature_summaries(session_id,project,receipt,title,markdown) VALUES(1,?1,?2,'原报告','旧正文')",
+            params![old_project,format!("id:{ID}")]).map_err(|e|e.to_string())?;
+        Ok(())
+    }).await.unwrap();
+    let lookup = Lookup {
+        project: Some(project.clone()),
+        session: 1,
+        key: format!("id:{ID}"),
+        id: Some(ID.into()),
+        question: None,
+        answer: None,
+    };
+    let stored = lookup.document(&store, false).await.unwrap().unwrap();
+    assert!(stored.package.is_none());
+    let result = present(&projects, Some(&project), stored).await.unwrap();
+    assert_eq!(result.markdown, "旧正文");
+    assert!(result.path.is_some() && result.evidence_path.is_none() && result.file_error.is_none());
 }
 
 #[tokio::test]
@@ -81,6 +136,30 @@ async fn summary_persists_per_project_and_session_and_restores_missing_files_wit
     };
     let result = fetch().await;
     let path = result.path.unwrap();
+    let package = result.evidence_path.unwrap();
+    let html = std::fs::read_to_string(&package).unwrap();
+    assert!(
+        html.contains("Scores improved. Validation cohort.")
+            && html.contains("第 7 页")
+            && html.contains("已截短")
+    );
+    assert!(
+        html.contains("支持证据 [1]") && html.contains("来源 [1] 适用条件：Validation cohort.")
+    );
+    assert!(html.contains("来源 [2]") && html.contains("未留存结果原文"));
+    std::fs::remove_file(&package).unwrap();
+    assert_eq!(
+        fetch().await.evidence_path.as_deref(),
+        Some(package.as_str())
+    );
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), html);
+    std::fs::write(&package, "user-edited package").unwrap();
+    assert!(fetch().await.file_error.is_some());
+    assert_eq!(
+        std::fs::read_to_string(&package).unwrap(),
+        "user-edited package"
+    );
+    std::fs::write(&package, &html).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), result.markdown);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(fetch().await.path.as_deref(), Some(path.as_str()));
@@ -106,7 +185,7 @@ fn direct_bibliographies_keep_source_titles_and_do_not_promote_them_to_read_abst
     let (_, rows) = sources::parse(&turn).unwrap();
     assert_eq!(rows[0].title, "A title · 摘要");
     assert_eq!(rows[0].level, "题录");
-    assert!(render::render(&turn, 1, &turn.user)
+    assert!(render::render(&turn, 1, &turn.user, None)
         .unwrap()
         .markdown
         .contains("17 条匹配"));
@@ -133,11 +212,11 @@ fn failed_synthesis_preserves_grounded_partial_report_and_stopped_runs_do_not_pu
         stop_reason: StopReason::ModelError,
     };
     turn.agent_run = Some(run);
-    let summary = render::render(&turn, 1, &turn.user).unwrap();
+    let summary = render::render(&turn, 1, &turn.user, None).unwrap();
     assert!(summary.markdown.contains("本轮未完成证据综合") && summary.markdown.contains(SECOND));
     assert!(!summary.markdown.contains("研究 A 对照了两种指标"));
     turn.agent_run.as_mut().unwrap().stop_reason = StopReason::UserStopped;
-    assert!(render::render(&turn, 1, &turn.user).is_none());
+    assert!(render::render(&turn, 1, &turn.user, None).is_none());
 }
 
 #[test]
@@ -147,7 +226,7 @@ fn local_library_sources_require_their_own_receipted_document_locator() {
     let tool = turn.research_tool.as_mut().unwrap();
     tool.source_providers[0].providers = vec!["wisp-study".into()];
     turn.answer="科研回答 · WispStudy MCP · 查文献库\n\n该研究比较两种方法 [1]。\n\n来源\n\n[1] 方法评估 · 全文节选\nWispStudy · paper_456 · 第 3 页".into();
-    let doc = render::render(&turn, 2, &turn.user).unwrap();
+    let doc = render::render(&turn, 2, &turn.user, Some("project A")).unwrap();
     assert!(doc.markdown.contains("第 3 页") && !doc.markdown.contains("https://"));
     let mut unbound = turn.clone();
     unbound

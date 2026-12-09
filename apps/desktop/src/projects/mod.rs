@@ -2,6 +2,7 @@
 mod composer_files;
 pub(crate) mod defaults;
 pub(crate) mod delivery;
+pub(crate) mod evidence_package;
 pub(crate) mod extensions;
 pub(crate) mod literature_summary;
 pub(crate) mod picker;

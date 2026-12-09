@@ -272,7 +272,12 @@ mod tests {
             question: "导出研究报告".into(),
             expected_session: Some(1),
         };
-        let render = |_| Ok("pinned report".to_owned());
+        let render = |_| {
+            Ok(crate::projects::evidence_package::FrozenReport {
+                markdown: "pinned report".into(),
+                package: Some("pinned evidence".into()),
+            })
+        };
         store.prepare_report(request.clone(), render).await.unwrap();
         let second = store.select(None, 1).await.unwrap();
         let mut from_second = request.clone();
@@ -309,7 +314,8 @@ mod tests {
             .contains("会话已切换"));
         store.select(Some(1), second).await.unwrap();
         assert!(
-            matches!(store.prepare_report(request,render).await.unwrap(),ExportState::Pending {markdown, ..} if markdown=="pinned report")
+            matches!(store.prepare_report(request,render).await.unwrap(),ExportState::Pending {report, ..}
+                if report.markdown=="pinned report" && report.package.as_deref()==Some("pinned evidence"))
         );
     }
     #[tokio::test]

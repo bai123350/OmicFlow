@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OmicFlow · 离线证据包</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.65 system-ui, sans-serif; }
+  body { margin: 0; background: Canvas; color: CanvasText; }
+  main { max-width: 64rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); overflow-wrap: anywhere; }
+  h1, h2, h3 { line-height: 1.3; }
+  h2 { margin-top: 1.8em; }
+  details, fieldset { border: 1px solid GrayText; border-radius: .4rem; padding: .8rem 1rem; margin: 1rem 0; min-width: 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  pre, blockquote { margin-inline: 0; padding: .75rem 1rem; background: color-mix(in srgb, CanvasText 5%, Canvas); white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre { font-size: .9rem; }
+  legend { padding: 0 .35rem; font-weight: 650; }
+  label, output { display: block; margin: .55rem 0; }
+  input, select { display: block; box-sizing: border-box; max-width: 100%; font: inherit; }
+  select, input[type=text] { width: 100%; padding: .25rem .4rem; }
+  output { font-weight: 600; }
+  output[data-state=match] { color: light-dark(#21643a, #8ed8a7); }
+  output[data-state=changed], output[data-state=unavailable] { color: light-dark(#944211, #f7b78d); }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+<!-- SNAPSHOT -->
+</main>
+<script>
+"use strict";
+(() => {
+  const panel = document.getElementById("file-check");
+  if (!panel) return;
+  const recorded = panel.querySelector("#recorded-file");
+  const recordedHash = panel.querySelector("#recorded-hash");
+  const local = panel.querySelector("#local-file");
+  const observed = panel.querySelector("#observed-hash");
+  const output = panel.querySelector("#comparison");
+  const valid = digest => /^[0-9a-f]{64}$/i.test(digest);
+  // Web Crypto requires an entire buffer. Serialize reads and bound their size.
+  const maxBytes = 64 * 1024 * 1024;
+  let revision = 0;
+  let pending = null;
+  let reading = false;
+
+  function show(state, text) {
+    output.dataset.state = state;
+    output.value = text;
+  }
+
+  function idle() {
+    recordedHash.textContent = valid(recorded.value) ? recorded.value : "未记录有效的 SHA-256";
+    if (valid(recorded.value)) show("idle", "待核对。请选择当前文件或粘贴当前 SHA-256。");
+    else show("unavailable", "无法核对。此记录缺少有效的 SHA-256。");
+  }
+
+  function compare(digest) {
+    if (!valid(recorded.value)) return idle();
+    if (!valid(digest)) return show("unavailable", "无法核对。请只输入 64 位十六进制 SHA-256。");
+    if (digest.toLowerCase() === recorded.value.toLowerCase()) show("match", "指纹匹配。当前内容与导出时记录的 SHA-256 一致。");
+    else show("changed", "指纹已变化。当前内容与导出时记录的 SHA-256 不同。");
+  }
+
+  recorded.addEventListener("change", () => {
+    revision++;
+    pending = null;
+    local.value = observed.value = "";
+    idle();
+  });
+
+  observed.addEventListener("input", () => {
+    revision++;
+    pending = null;
+    local.value = "";
+    const digest = observed.value.trim();
+    if (digest) compare(digest);
+    else idle();
+  });
+
+  async function readPending() {
+    if (reading) return;
+    reading = true;
+    try {
+      while (pending) {
+        const job = pending;
+        pending = null;
+        try {
+          const bytes = await job.file.arrayBuffer();
+          if (job.revision !== revision) continue;
+          const hash = await crypto.subtle.digest("SHA-256", bytes);
+          if (job.revision !== revision) continue;
+          const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+          observed.value = digest;
+          compare(digest);
+        } catch {
+          if (job.revision === revision) show("unavailable", "无法读取或计算此文件。可粘贴它的 SHA-256。");
+        }
+      }
+    } finally {
+      reading = false;
+    }
+  }
+
+  local.addEventListener("change", () => {
+    revision++;
+    pending = null;
+    observed.value = "";
+    const file = local.files[0];
+    if (!file || !valid(recorded.value)) return idle();
+    if (file.size > maxBytes) return show("unavailable", "文件超过 64 MiB。请用系统工具计算当前文件的 SHA-256，再将哈希值粘贴到上方。");
+    if (!window.crypto?.subtle) return show("unavailable", "浏览器无法在此页面计算 SHA-256。可粘贴当前文件的 SHA-256。");
+    pending = {file, revision};
+    show("pending", "正在计算当前文件的 SHA-256…");
+    void readPending();
+  });
+  idle();
+})();
+</script>
+</body>
+</html>

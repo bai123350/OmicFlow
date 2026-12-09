@@ -3074,8 +3074,10 @@ async function exerciseChat() {
   check(!exportButton.disabled && exportResult.textContent.includes("文件夹只读"), "surface write errors and allow retry");
   exportButton.click();
   const deliveredPath = history.state.project.path + "/reports/research-delivery.md";
-  window.replayReads.shift().resolve({path:deliveredPath,sha256:"c".repeat(64)}); await settle();
-  check(exportResult.textContent.includes(deliveredPath), "display the actual Markdown file returned by the exporter");
+  const evidencePath = history.state.project.path + "/reports/research-evidence.html";
+  window.replayReads.shift().resolve({path:deliveredPath,evidence_path:evidencePath,sha256:"c".repeat(64)}); await settle();
+  check(exportResult.textContent.includes(deliveredPath) && exportResult.textContent.includes(evidencePath) &&
+    !exportResult.querySelector("a"), "display the Markdown and offline evidence paths returned by the exporter");
   check(items.querySelectorAll(".plan-source-link").length === 2,
     "copied step headings and identical numeric lines inside untrusted output are never report references");
   [...items.querySelectorAll(".plan-source-link")].find(button => button.textContent === metricLine).click();

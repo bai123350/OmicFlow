@@ -142,6 +142,14 @@ pub(crate) fn open_regular(
     initial: &fs::Metadata,
     label: &str,
 ) -> Result<fs::File, String> {
+    open_regular_with(initial, label, |options| options.open(path))
+}
+
+pub(super) fn open_regular_with(
+    initial: &fs::Metadata,
+    label: &str,
+    open: impl FnOnce(&fs::OpenOptions) -> std::io::Result<fs::File>,
+) -> Result<fs::File, String> {
     if !initial.is_file() || linked(initial) {
         return Err(format!("{label} 需要是项目内的普通文件。"));
     }
@@ -162,9 +170,7 @@ pub(crate) fn open_regular(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .map_err(|e| format!("无法打开 {label}：{e}"))?;
+    let file = open(&options).map_err(|e| format!("无法打开 {label}：{e}"))?;
     let opened = file
         .metadata()
         .map_err(|e| format!("无法检查 {label}：{e}"))?;

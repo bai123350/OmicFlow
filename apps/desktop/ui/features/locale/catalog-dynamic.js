@@ -771,6 +771,7 @@ window.KagentEnglishPatterns = [
   [/^依赖步骤 (.+)$/u, "Depends on steps $1"],
   [/^无法读取任务记录 · ([\s\S]+)$/u, "Couldn't load task records · $1"],
   [/^报告已保存 · ([\s\S]+)$/u, "Report saved · $1"],
+  [/^离线证据包 · ([\s\S]+)$/u, "Offline evidence package · $1"],
   [/^(?:报告)?导出失败 · ([\s\S]+)$/u, "Couldn't export · $1"],
 
   [/^正在启动 (.+) 并协商协议…$/u, "Starting $1 and negotiating the protocol…"],

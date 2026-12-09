@@ -4,7 +4,7 @@ mod render;
 mod sources;
 pub(crate) use sources::{belongs as belongs_to_project, sources_for_turn, SummarySource};
 
-use super::{delivery, ProjectStore};
+use super::{evidence_package::FrozenReport, ProjectStore};
 use crate::{
     models::CredentialSnapshot,
     storage::{chat::ChatStore, sessions},
@@ -13,12 +13,12 @@ use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use tauri::State;
 
 struct Stored {
     title: String,
     markdown: String,
+    package: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -26,6 +26,7 @@ pub(crate) struct Document {
     title: String,
     markdown: String,
     path: Option<String>,
+    evidence_path: Option<String>,
     file_error: Option<String>,
 }
 
@@ -131,8 +132,8 @@ impl Lookup {
             self.key
         ];
         let found = c.query_row(
-            "SELECT title,markdown FROM literature_summaries WHERE session_id=?1 AND project=?2 AND receipt=?3",
-            key,|row| Ok(Stored {title: row.get(0)?, markdown: row.get(1)?}),
+            "SELECT title,markdown,evidence_package FROM literature_summaries WHERE session_id=?1 AND project=?2 AND receipt=?3",
+            key,|row| Ok(Stored {title: row.get(0)?, markdown: row.get(1)?, package: row.get(2)?}),
         ).optional().map_err(|e|e.to_string())?;
         if found.is_some() {
             return Ok(found);
@@ -169,13 +170,20 @@ impl Lookup {
         {
             return Err("文献调研记录包含已配置的凭据，已停止交付。".into());
         }
-        let Some(doc) = render::render(turn, self.session, subject) else {
+        let mut scoped = turn.clone();
+        crate::research::citation_evidence::scope_history(
+            &chat,
+            &mut scoped,
+            self.project.as_deref(),
+        );
+        let Some(doc) = render::render(&scoped, self.session, subject, self.project.as_deref())
+        else {
             return Ok(None);
         };
         check_secrets(&doc)?;
         c.execute(
-            "INSERT INTO literature_summaries(session_id,project,receipt,title,markdown) VALUES(?1,?2,?3,?4,?5)",
-            params![self.session,self.project.as_deref().unwrap_or(""),self.key,doc.title,doc.markdown],
+            "INSERT INTO literature_summaries(session_id,project,receipt,title,markdown,evidence_package) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![self.session,self.project.as_deref().unwrap_or(""),self.key,doc.title,doc.markdown,doc.package],
         ).map_err(|e|e.to_string())?;
         Ok(Some(doc))
     }
@@ -189,8 +197,15 @@ fn check_secrets(doc: &Stored) -> Result<(), String> {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
-    if [&doc.title, &doc.markdown, &visible]
-        .iter()
+    let package_text = doc.package.as_deref().map(|html| {
+        html.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    });
+    if [doc.title.as_str(), doc.markdown.as_str(), &visible]
+        .into_iter()
+        .chain(doc.package.as_deref())
+        .chain(package_text.as_deref())
         .any(|s| keys.contains_key(s))
     {
         return Err("文献调研总结包含已配置的凭据，已停止交付。".into());
@@ -208,25 +223,47 @@ async fn present(
         title: doc.title,
         markdown: doc.markdown,
         path: None,
+        evidence_path: None,
         file_error: None,
     };
     if let Some(project) = project {
         let digest = format!("{:x}", Sha256::digest(result.markdown.as_bytes()));
-        let verified = projects
-            .verify_delivery(project.into(), digest.clone(), result.markdown.len() as u64)
-            .await;
-        if verified.is_ok() {
-            result.path = Some(
-                delivery::report_path(&Path::new(project).join("reports"), &digest)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+        let verified = async {
+            let path = projects
+                .verified_delivery_path(project.into(), digest, result.markdown.len() as u64)
+                .await?;
+            let package = match &doc.package {
+                Some(html) => {
+                    super::evidence_package::validate_package_link(&result.markdown, html)?;
+                    Some(
+                        projects
+                            .verify_package(project.into(), html.clone())
+                            .await?,
+                    )
+                }
+                None => None,
+            };
+            Ok::<_, String>((path, package))
+        }
+        .await;
+        if let Ok((path, package)) = verified {
+            result.path = Some(path);
+            result.evidence_path = package;
         } else {
             match projects
-                .deliver(project.into(), result.markdown.clone())
+                .deliver_frozen(
+                    project.into(),
+                    FrozenReport {
+                        markdown: result.markdown.clone(),
+                        package: doc.package,
+                    },
+                )
                 .await
             {
-                Ok(file) => result.path = Some(file.path),
+                Ok(file) => {
+                    result.path = Some(file.path);
+                    result.evidence_path = file.evidence_path;
+                }
                 Err(error) => result.file_error = Some(error),
             }
         }

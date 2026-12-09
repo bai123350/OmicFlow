@@ -45,7 +45,10 @@
     note("");
     try {
       const receipt = await window.__TAURI__.core.invoke("export_research_report", {taskId:id, projectPath:path});
-      if (visible()) note("报告已保存 · " + receipt.path);
+      if (visible()) {
+        note("报告已保存 · " + receipt.path);
+        if (receipt.evidence_path) result.append(document.createElement("br"), "离线证据包 · " + receipt.evidence_path);
+      }
       document.dispatchEvent(new Event("kagent:research-overview-invalidated"));
     } catch (error) {
       if (visible()) note("导出失败 · " + error, true);

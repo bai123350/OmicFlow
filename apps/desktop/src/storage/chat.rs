@@ -181,7 +181,7 @@ impl ChatStore {
             super::decision::initialize(&mut conn)?;
             super::control::initialize(&mut conn)?;
             super::artifacts::initialize(&conn)?;
-            conn.execute_batch(include_str!("sql/report_exports.sql"))
+            super::report_schema::initialize(&mut conn)
                 .map_err(|e| format!("初始化报告导出记录失败：{e}"))?;
             super::workspace_research::initialize(&conn)?;
             crate::servers::local_console::trace::with_recorder(recorder, || work(conn))

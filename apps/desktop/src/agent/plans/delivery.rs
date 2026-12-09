@@ -1,9 +1,10 @@
 use super::{
     comparison::{MetricComparison, SplitVerification},
-    read, ChatStore, PlanView,
+    ChatStore, PlanView, ResearchSnapshot,
 };
 use crate::projects::{
     delivery::ReportFile,
+    evidence_package::{EvidenceSection, FileFingerprint, FrozenReport},
     report::{literal, Format},
     ProjectStore,
 };
@@ -105,8 +106,71 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
     }
 }
 
-fn markdown(plan: &PlanView) -> Result<String, String> {
+fn freeze(snapshot: ResearchSnapshot) -> Result<FrozenReport, String> {
+    let (plan, _, _, _, captures) = &snapshot;
+    let mut files = Vec::new();
+    let mut sections = Vec::new();
+    for step in &plan.steps {
+        let Some((operation, bound)) = step
+            .operation
+            .as_ref()
+            .and_then(|id| captures.get(id).map(|b| (id, b)))
+        else {
+            continue;
+        };
+        let captured = &bound.capture;
+        sections.push(EvidenceSection {
+            title: format!("步骤 {} · {} 的实验采集回执", step.ordinal, step.host),
+            text: serde_json::to_string_pretty(captured).map_err(|e| e.to_string())?,
+        });
+        // Only hashes of bytes observed by the remote helper belong in the file checker.
+        // A declared digest or a hash of normalized sample IDs describes different evidence.
+        for (name, hash) in [
+            ("metrics.csv", Some(&captured.metrics_sha256)),
+            ("experiment.json", captured.manifest_sha256.as_ref()),
+            (
+                "split.csv",
+                captured
+                    .split_evidence
+                    .as_ref()
+                    .and_then(|s| s.file_sha256.as_ref()),
+            ),
+            (
+                "predictions.csv",
+                captured
+                    .prediction_evidence
+                    .as_ref()
+                    .and_then(|p| p.file_sha256.as_ref()),
+            ),
+        ] {
+            if let Some(sha256) = hash {
+                files.push(FileFingerprint {
+                    label: format!(
+                        "{} · {}/{name} · 操作 {operation}",
+                        step.host,
+                        step.workdir.trim_end_matches('/')
+                    ),
+                    sha256: sha256.clone(),
+                });
+            }
+        }
+    }
+    render(&super::view(snapshot), sections, files)
+}
+
+fn render(
+    plan: &PlanView,
+    captured: Vec<EvidenceSection>,
+    files: Vec<FileFingerprint>,
+) -> Result<FrozenReport, String> {
     let mut body = String::from("# OmicFlow 科研报告\n\n## 研究目标\n\n");
+    let mut sections = vec![EvidenceSection {
+        title: "研究目标与采集范围".into(),
+        text: format!(
+            "{}\n任务编号 · {}\n采集与决策状态 · {}\n书目检索词 · {}",
+            plan.goal, plan.task_id, plan.phase, plan.topic
+        ),
+    }];
     evidence_block(&mut body, &plan.goal);
     writeln!(
         body,
@@ -120,13 +184,22 @@ fn markdown(plan: &PlanView) -> Result<String, String> {
         body.push_str("计划未指定跨机核对的指标列，已采集的观测见下方运行记录。\n\n");
     }
     for c in &plan.comparisons {
+        let start = body.len();
         write_comparison(&mut body, c);
+        sections.push(EvidenceSection {
+            title: format!("指标核对 · {} · {}", c.metric, c.status.label()),
+            text: body[start..].trim_end().to_owned(),
+        });
     }
     let overview = plan.report[..plan.receipt_start]
         .trim_end()
         .trim_end_matches("证据采集回执")
         .trim_end();
     if !overview.is_empty() {
+        sections.push(EvidenceSection {
+            title: "任务记录".into(),
+            text: overview.into(),
+        });
         body.push_str("## 任务记录\n\n");
         evidence_block(&mut body, overview);
     }
@@ -141,6 +214,14 @@ fn markdown(plan: &PlanView) -> Result<String, String> {
         }
         let (trace, _) = super::super::provenance::trace(&plan.provenance, Some(step.ordinal))?;
         evidence_block(&mut body, &trace);
+        let mut text = format!("执行状态 · {state}\n{trace}");
+        if !step.reason.is_empty() {
+            write!(text, "\n{}", step.reason).unwrap();
+        }
+        sections.push(EvidenceSection {
+            title: format!("步骤 {} 的来源与运行回执", step.ordinal),
+            text,
+        });
     }
     if !plan.source_urls.is_empty() {
         body.push_str("## 书目来源\n\n");
@@ -153,7 +234,8 @@ fn markdown(plan: &PlanView) -> Result<String, String> {
             }
         }
     }
-    Ok(body)
+    sections.extend(captured);
+    Ok(FrozenReport::new(body, sections, files))
 }
 
 pub(super) async fn export(
@@ -163,13 +245,16 @@ pub(super) async fn export(
     project: String,
 ) -> Result<ReportFile, String> {
     let _session = store.session_gate.read().await;
-    let plan = read(store, id).await?.ok_or("未找到该跨节点研究计划。")?;
-    if plan.project != project {
+    let snapshot = store
+        .research_snapshot(id.into())
+        .await?
+        .ok_or("未找到该跨节点研究计划。")?;
+    if snapshot.0.project != project {
         return Err("请在该研究计划所属的项目中导出报告。".into());
     }
-    let body = markdown(&plan)?;
-    let size = body.len() as u64;
-    let file = projects.deliver(project.clone(), body).await?;
+    let report = freeze(snapshot)?;
+    let size = report.markdown.len() as u64;
+    let file = projects.deliver_frozen(project.clone(), report).await?;
     store
         .record_workspace_report(id.into(), project, file.sha256.clone(), size)
         .await?;
@@ -195,20 +280,30 @@ pub(in crate::agent) async fn export_chat(
         task: task.map(str::to_owned),
         question: question.into(),
     };
-    match store
-        .prepare_report(request.clone(), |snapshot| markdown(&super::view(snapshot)))
-        .await?
-    {
-        ExportState::Pending { task, markdown } => {
-            let file = projects.deliver(project, markdown).await?;
-            let answer = format!(
+    match store.prepare_report(request.clone(), freeze).await? {
+        ExportState::Pending { task, report } => {
+            let file = projects.deliver_frozen(project, report).await?;
+            let mut answer = format!(
                 "研究报告已保存。\n任务编号：{task}\n文件：{}\nSHA-256：{}",
                 file.path, file.sha256
             );
+            if let Some(path) = &file.evidence_path {
+                write!(answer, "\n离线证据包：{path}").unwrap();
+            }
             store.finish_report(request, file.sha256, answer).await
         }
-        ExportState::Delivered { turn, digest, size } => {
-            projects.verify_delivery(project, digest, size).await?;
+        ExportState::Delivered {
+            turn,
+            digest,
+            size,
+            package,
+        } => {
+            projects
+                .verify_delivery(project.clone(), digest, size)
+                .await?;
+            if let Some(html) = package {
+                projects.verify_package(project, html).await?;
+            }
             Ok(turn)
         }
     }
@@ -243,8 +338,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let plan = read(&store, id).await.unwrap().unwrap();
-        let body = markdown(&plan).unwrap();
+        let snapshot = store.research_snapshot(id.into()).await.unwrap().unwrap();
+        let body = freeze(snapshot).unwrap().markdown;
         assert!(body.contains("accuracy · 证据不足") && body.contains("| 2 | node-a | — |"));
         assert!(body.contains("\n    ![external]") && !body.contains("\n![external]"));
         assert!(!body.contains("- <https://"));
@@ -260,8 +355,11 @@ mod tests {
             .mixed_local_result(id.into(), 1, token, Ok(bibliography.into()))
             .await
             .unwrap();
-        let updated = read(&store, id).await.unwrap().unwrap();
-        let cited = markdown(&updated).unwrap();
+        let updated = store.research_snapshot(id.into()).await.unwrap().unwrap();
+        let report = freeze(updated).unwrap();
+        let cited = report.markdown;
+        let html = report.package.unwrap();
+        assert!(html.contains("10.1234/example") && html.contains("步骤 1 的来源与运行回执"));
         assert!(
             cited.contains("- <https://doi.org/10.1234/example>")
                 && !cited.contains("- <https://invalid")

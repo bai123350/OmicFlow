@@ -50,7 +50,8 @@ module.exports = async function literatureSummary() {
       "open the report from the saved receipt and current scope");
     const more = find(".research-continue");
     check(!more || more.disabled || more.hidden, "continuation must wait while the current document is being loaded");
-    summary = {title:"文献调研总结", path:"C:\\literature-project\\reports\\literature.md", file_error:null,
+    summary = {title:"文献调研总结", path:"C:\\literature-project\\reports\\literature.md",
+      evidence_path:"C:\\literature-project\\reports\\literature-evidence.html", file_error:null,
       markdown:"# 文献调研总结\n\n## 主要发现\n\n数据划分会影响评测结果。[1]\n\n## 局限\n\n材料来自摘要。\n\n## 引用\n\n[1] Graph classification <img data-unsafe src=x>"};
     finishRead(summary);
     const open = await waitFor(reportButton, "summary should be ready to open in chat");
@@ -60,7 +61,7 @@ module.exports = async function literatureSummary() {
     open.click();
     const dialog = find("#literature-summary-dialog");
     check(dialog.open && dialog.textContent.includes("数据划分会影响评测结果") && dialog.textContent.includes("材料来自摘要") &&
-      dialog.textContent.includes(summary.path) && !dialog.querySelector("[data-unsafe]"),
+      dialog.textContent.includes(summary.path) && dialog.textContent.includes(summary.evidence_path) && !dialog.querySelector("[data-unsafe]"),
       "the document displays substantive summary, limitations and its saved location safely");
     const sourceReview = dialog.querySelector(".claim-review details");
     check(sourceReview?.querySelector("summary").textContent.includes("基准评测需要明确数据划分"),

@@ -55,12 +55,16 @@ async fn same_request_recovers_published_snapshot_and_commits_one_turn() {
         .unwrap_err()
         .contains("injected disk failure"));
     let folder = Path::new(&project).join("reports");
-    let first = fs::read_dir(&folder)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let exported = |extension| {
+        fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().and_then(|v| v.to_str()) == Some(extension))
+            .unwrap()
+    };
+    let first = exported("md");
+    let package = exported("html");
+    let original_package = fs::read(&package).unwrap();
     assert!(fs::read_to_string(&first)
         .unwrap()
         .contains("任务编号 · original"));
@@ -70,13 +74,24 @@ async fn same_request_recovers_published_snapshot_and_commits_one_turn() {
         .await
         .is_err());
     db.execute_batch("DROP TRIGGER fail_finish").unwrap();
+    let token = store
+        .mixed_claim_local("original".into(), 1)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .mixed_local_result("original".into(), 1, token, Ok("later observation".into()))
+        .await
+        .unwrap();
     plan(&store, "newer", &project).await;
     let reopened = ChatStore::new(app);
     let (a, b) = tokio::join!(send(&reopened), send(&reopened));
     let answer = a.unwrap().answer;
     assert_eq!(b.unwrap().answer, answer);
     assert!(answer.contains(first.to_str().unwrap()) && answer.contains("任务编号：original"));
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(answer.contains(package.to_str().unwrap()));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert_eq!(fs::read(&package).unwrap(), original_package);
     assert_eq!(reopened.load().await.unwrap().1.history().len(), 3);
     // A new request selects the newer plan, while replay checks the exact original file.
     let new = export_chat(
@@ -91,12 +106,114 @@ async fn same_request_recovers_published_snapshot_and_commits_one_turn() {
     .await
     .unwrap();
     assert!(new.answer.contains("任务编号：newer"));
+    fs::write(&package, b"changed evidence").unwrap();
+    assert!(send(&reopened).await.is_err());
+    assert_eq!(fs::read(&package).unwrap(), b"changed evidence");
+    fs::write(&package, original_package).unwrap();
     let mut altered = fs::read(&first).unwrap();
     altered[0] = b'!';
     fs::write(&first, &altered).unwrap();
     assert!(send(&reopened).await.unwrap_err().contains("同名报告"));
     assert_eq!(fs::read(&first).unwrap(), altered);
     assert_eq!(reopened.load().await.unwrap().1.history().len(), 4);
+}
+
+#[tokio::test]
+async fn file_checks_use_observed_bytes_even_without_a_requested_comparison() {
+    use kagent_core::agent::comparison::BoundExperiment;
+    let root = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(root.path().into());
+    plan(&store, "collection", "project").await;
+    let mut snapshot = store
+        .research_snapshot("collection".into())
+        .await
+        .unwrap()
+        .unwrap();
+    let step = snapshot
+        .0
+        .steps
+        .iter_mut()
+        .find(|step| step.kind == "metrics")
+        .unwrap();
+    step.operation = Some("metrics-op".into());
+    step.state = "succeeded".into();
+    step.exit_code = Some(0);
+    let capture = serde_json::from_value(serde_json::json!({
+        "metrics_sha256": "a".repeat(64), "manifest_sha256": "b".repeat(64),
+        "split_evidence": {"file_sha256": "c".repeat(64), "membership_sha256": "e".repeat(64), "sample_count": 1},
+        "prediction_evidence": {"file_sha256": "d".repeat(64), "checked_count": 1, "mismatch_count": 0}
+    })).unwrap();
+    snapshot.4.insert(
+        "metrics-op".into(),
+        BoundExperiment {
+            capture,
+            fingerprint: "f".repeat(64),
+        },
+    );
+    let html = freeze(snapshot).unwrap().package.unwrap();
+    for (file, digest) in [
+        ("metrics.csv", "a"),
+        ("experiment.json", "b"),
+        ("split.csv", "c"),
+        ("predictions.csv", "d"),
+    ] {
+        assert!(html.contains(&format!(
+            "<option value=\"{}\">node · /lab/{file} · 操作 metrics-op</option>",
+            digest.repeat(64)
+        )));
+    }
+    assert_eq!(html.matches("<option value=").count(), 4);
+    assert!(html.contains(&"e".repeat(64)));
+    assert!(!html.contains(&format!("value=\"{}\"", "e".repeat(64))));
+}
+
+#[tokio::test]
+async fn retrying_a_legacy_pending_export_keeps_its_original_markdown_only() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("app");
+    let store = ChatStore::new(app.clone());
+    let projects = ProjectStore::new(app.clone());
+    let project = projects.test_project(root.path(), "旧项目");
+    plan(&store, "old-plan", &project).await;
+    let ask = "导出研究报告";
+    let request = ExportRequest {
+        expected_session: Some(1),
+        id: "legacy".into(),
+        project: project.clone(),
+        task: Some("old-plan".into()),
+        question: ask.into(),
+    };
+    store
+        .prepare_report(request, |_| {
+            Ok(FrozenReport {
+                markdown: "当时冻结的报告".into(),
+                package: None,
+            })
+        })
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let turn = export_chat(
+            &store,
+            &projects,
+            Some(&project),
+            Some("old-plan"),
+            ask,
+            "legacy",
+            Some(1),
+        )
+        .await
+        .unwrap();
+        assert!(!turn.answer.contains("离线证据包"));
+    }
+    let files: Vec<_> = fs::read_dir(Path::new(&project).join("reports"))
+        .unwrap()
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap(),
+        "当时冻结的报告"
+    );
 }
 
 #[tokio::test]

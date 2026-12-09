@@ -117,13 +117,17 @@ async function close() {
   app=null;
 }
 async function chat(question) {
+  const matchingTurns = async () => (await invoke("chat_history")).filter(t => t.user === question);
+  const previous = (await matchingTurns()).length;
   await fill("#chat-question",question);
   await until(()=>evaluate("!document.querySelector('#chat-send').disabled"),"composer");
   await click("#chat-send");
-  // Identical commands can legitimately address different plans as the conversation advances.
-  // Wait for this submission to finish before looking up its persisted answer.
-  await until(()=>evaluate("document.querySelector('#chat-question').value === ''"),"chat submission");
-  return until(async()=> (await invoke("chat_history")).findLast(t=>t.user===question),"chat receipt");
+  // Clearing the composer acknowledges submission. A repeated export can target
+  // a newer plan, so wait for its own persisted response before inspecting it.
+  return until(async () => {
+    const turns = await matchingTurns();
+    return turns.length > previous && turns.at(-1);
+  }, "chat receipt");
 }
 async function verifyIntervention() {
   const request="科研计划：比较实验准确率；文献：graph neural networks；指标：accuracy；"+hosts.map(h=>h+" "+nodeDir(h)+"/experiment").join("；");

@@ -1,4 +1,7 @@
-use super::ProjectStore;
+use super::{
+    evidence_package::{package_digest, package_name, validate_package_link, FrozenReport},
+    ProjectStore,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,16 +14,72 @@ use std::{
 pub(crate) struct ReportFile {
     pub path: String,
     pub sha256: String,
+    pub evidence_path: Option<String>,
 }
 
 impl ProjectStore {
+    #[cfg(test)]
     pub(crate) async fn deliver(
         &self,
         project: String,
         markdown: String,
     ) -> Result<ReportFile, String> {
-        self.run(move |store| store.write_delivery(&project, markdown.as_bytes()))
-            .await
+        self.deliver_frozen(
+            project,
+            FrozenReport {
+                markdown,
+                package: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn deliver_frozen(
+        &self,
+        project: String,
+        report: FrozenReport,
+    ) -> Result<ReportFile, String> {
+        self.run(move |store| {
+            store.in_report_directory(&project, true, |directory| {
+                // Publish evidence first so that a published Markdown link always has a target.
+                // Both files are content-addressed and a retry can safely finish either step.
+                let evidence_path = if let Some(html) = &report.package {
+                    let digest = validate_package_link(&report.markdown, html)?;
+                    let name = package_name(&digest);
+                    let path = directory.join(name);
+                    publish(directory, &path, html.as_bytes(), &digest)?;
+                    Some(path.to_string_lossy().into_owned())
+                } else {
+                    None
+                };
+                let bytes = report.markdown.as_bytes();
+                let sha256 = format!("{:x}", Sha256::digest(bytes));
+                let path = report_path(directory, &sha256);
+                publish(directory, &path, bytes, &sha256)?;
+                Ok(ReportFile {
+                    path: path.to_string_lossy().into_owned(),
+                    sha256,
+                    evidence_path,
+                })
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn verify_package(
+        &self,
+        project: String,
+        html: String,
+    ) -> Result<String, String> {
+        self.run(move |store| {
+            store.in_report_directory(&project, false, |directory| {
+                let digest = package_digest(&html);
+                let path = directory.join(package_name(&digest));
+                check_existing(&path, &digest, html.len() as u64)?;
+                Ok(path.to_string_lossy().into_owned())
+            })
+        })
+        .await
     }
 
     pub(crate) async fn verify_delivery(
@@ -81,33 +140,26 @@ impl ProjectStore {
         super::check_local_directory(&directory)?;
         work(&directory)
     }
+}
 
-    fn write_delivery(&self, project: &str, bytes: &[u8]) -> Result<ReportFile, String> {
-        self.in_report_directory(project, true, |directory| {
-            let sha256 = format!("{:x}", Sha256::digest(bytes));
-            let path = report_path(directory, &sha256);
-            let error = |e: io::Error| format!("写入项目研究报告失败：{e}");
-            let mut file = tempfile::Builder::new()
-                .prefix(".omicflow-")
-                .tempfile_in(directory)
-                .map_err(error)?;
-            file.write_all(bytes).map_err(error)?;
-            file.as_file().sync_all().map_err(error)?;
-            // Close the write handle before publishing. A parallel export can verify
-            // the destination as soon as the no-clobber rename makes it visible.
-            match file.into_temp_path().persist_noclobber(&path) {
-                Ok(_) => (),
-                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                    check_existing(&path, &sha256, bytes.len() as u64)?
-                }
-                Err(e) => return Err(error(e.error)),
-            }
-            Ok(ReportFile {
-                path: path.to_string_lossy().into_owned(),
-                sha256,
-            })
-        })
+fn publish(directory: &Path, path: &Path, bytes: &[u8], digest: &str) -> Result<(), String> {
+    let error = |e: io::Error| format!("写入项目研究报告失败：{e}");
+    let mut file = tempfile::Builder::new()
+        .prefix(".omicflow-")
+        .tempfile_in(directory)
+        .map_err(error)?;
+    file.write_all(bytes).map_err(error)?;
+    file.as_file().sync_all().map_err(error)?;
+    // Close the write handle before publishing. A parallel export can verify
+    // the destination as soon as the no-clobber rename makes it visible.
+    match file.into_temp_path().persist_noclobber(path) {
+        Ok(_) => (),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            check_existing(path, digest, bytes.len() as u64)?
+        }
+        Err(e) => return Err(error(e.error)),
     }
+    Ok(())
 }
 
 pub(super) fn report_path(directory: &Path, digest: &str) -> std::path::PathBuf {
@@ -121,7 +173,24 @@ fn check_existing(path: &Path, digest: &str, size: u64) -> Result<(), String> {
     if !crate::research::local::plain_file(&before) || before.len() != size {
         return Err(conflict.into());
     }
-    let file = super::extensions::open_regular(path, &before, "既有报告")?;
+    let file = super::extensions::open_regular_with(&before, "既有报告", |options| {
+        // A competing Windows no-clobber rename can make the destination
+        // visible just before releasing its delete handle. Keep the read-only
+        // sharing flags and verify the bytes once the rename has finished.
+        #[cfg(windows)]
+        for delay in [5, 10, 20, 40, 80] {
+            match options.open(path) {
+                Err(e)
+                    if e.raw_os_error()
+                        == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                result => return result,
+            }
+        }
+        options.open(path)
+    })?;
     let opened = file.metadata().map_err(describe)?;
     if !crate::research::local::plain_file(&opened) || opened.len() != size {
         return Err(conflict.into());
@@ -137,6 +206,91 @@ fn check_existing(path: &Path, digest: &str, size: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::evidence_package::{EvidenceSection, FileFingerprint};
+
+    #[cfg(windows)]
+    #[test]
+    fn verification_waits_for_a_concurrent_publication_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("result.html");
+        fs::write(&path, b"saved result").unwrap();
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            drop(writer);
+        });
+        check_existing(&path, &package_digest("saved result"), 12).unwrap();
+        release.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn old_evidence_keeps_its_observation_after_the_result_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = ProjectStore::new(tmp.path().join("app"));
+        let project = projects.test_project(tmp.path(), "两个版本");
+        let result = Path::new(&project).join("metrics.csv");
+        let capture = || {
+            let text = fs::read_to_string(&result).unwrap();
+            let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+            FrozenReport::new(
+                "# 同一项实验".into(),
+                vec![EvidenceSection {
+                    title: "原始回执 <node>".into(),
+                    text,
+                }],
+                vec![FileFingerprint {
+                    label: "node /run/metrics.csv".into(),
+                    sha256: digest,
+                }],
+            )
+        };
+        fs::write(&result, "accuracy\n0.81\n").unwrap();
+        let baseline = capture();
+        let first = projects
+            .deliver_frozen(project.clone(), baseline.clone())
+            .await
+            .unwrap();
+        let first_path = first.evidence_path.unwrap();
+        let html = fs::read_to_string(&first_path).unwrap();
+        assert!(html.contains("0.81") && html.contains("原始回执 &lt;node&gt;"));
+        let report = fs::read_to_string(&first.path).unwrap();
+        assert!(report.contains(
+            Path::new(&first_path)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        ));
+        fs::write(&result, "accuracy\n0.93\n").unwrap();
+        let second = projects
+            .deliver_frozen(project.clone(), capture())
+            .await
+            .unwrap();
+        assert_ne!(first.path, second.path);
+        assert_ne!(Some(&first_path), second.evidence_path.as_ref());
+        assert_eq!(
+            projects
+                .verify_package(project.clone(), html.clone())
+                .await
+                .unwrap(),
+            first_path
+        );
+        assert_eq!(fs::read_to_string(&first_path).unwrap(), html);
+        fs::write(&first_path, "人工修改").unwrap();
+        assert!(projects
+            .deliver_frozen(project.clone(), baseline)
+            .await
+            .is_err());
+        assert!(projects.verify_package(project, html).await.is_err());
+        assert_eq!(fs::read_to_string(first_path).unwrap(), "人工修改");
+    }
 
     #[tokio::test]
     async fn exports_are_atomic_and_repeatable_and_never_replace_edited_results() {

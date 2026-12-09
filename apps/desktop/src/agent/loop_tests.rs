@@ -302,11 +302,30 @@ async fn research_loop_from_chat_through_restart_to_verified_report() {
     assert_eq!(cached.answer, receipt.answer);
     let reports = fs::read_dir(Path::new(&project).join("reports"))
         .unwrap()
+        .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
-    assert_eq!(reports.len(), 1);
-    let report = fs::read_to_string(reports.into_iter().next().unwrap().unwrap().path()).unwrap();
-    for evidence in [DOI, b_operation.as_str(), "accuracy", "0.8", "0.9"] {
-        assert!(report.contains(evidence), "report is missing {evidence}");
+    assert_eq!(reports.len(), 2);
+    let file = |extension| {
+        reports
+            .iter()
+            .find(|path| path.extension().and_then(|v| v.to_str()) == Some(extension))
+            .unwrap()
+    };
+    let (markdown, html) = (file("md"), file("html"));
+    assert!(fs::read_to_string(markdown).unwrap().contains(&format!(
+        "](./{})",
+        html.file_name().unwrap().to_str().unwrap()
+    )));
+    for path in [markdown, html] {
+        assert!(receipt.answer.contains(path.to_str().unwrap()));
+        let report = fs::read_to_string(path).unwrap();
+        for evidence in [DOI, b_operation.as_str(), "accuracy", "0.8", "0.9"] {
+            assert!(
+                report.contains(evidence),
+                "{} is missing {evidence}",
+                path.display()
+            );
+        }
     }
     assert_eq!(tools.bibliography_calls.load(Relaxed), 1);
     assert_eq!(model.calls.load(Relaxed), 4);
