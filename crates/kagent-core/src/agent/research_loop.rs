@@ -233,6 +233,42 @@ pub struct PubmedRead {
     pub pmid: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceLevel {
+    Bibliography,
+    Abstract,
+    FulltextExcerpt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WispStudyLocation {
+    pub library_id: String,
+    pub paper_id: String,
+    pub page: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SourceEvidence {
+    pub id: usize,
+    pub title: String,
+    pub level: EvidenceLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wisp_study: Option<WispStudyLocation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CitationEvidence {
+    pub project: Option<String>,
+    pub sources: Vec<SourceEvidence>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchToolActivity {
     pub label: String,
@@ -252,6 +288,9 @@ pub struct ResearchToolActivity {
     /// Host observations supplied to the model that produced the accepted answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthesis_sources: Option<Vec<SynthesisSource>>,
+    /// Source material recorded by the host, independent of generated answer text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_evidence: Option<CitationEvidence>,
 }
 
 pub trait ResearchTools: Sync {
@@ -495,6 +534,7 @@ pub async fn run_research(
             status,
             source_relations: Vec::new(),
             synthesis_sources,
+            source_evidence: None,
             can_continue: false,
             continuation_project: None,
         }),

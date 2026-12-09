@@ -102,18 +102,25 @@ fn unwatch_resources(id: u64, fleet: State<'_, FleetMonitor>, routes: State<'_, 
 #[tauri::command]
 async fn chat_history(
     request_id: Option<String>,
+    project_path: Option<String>,
     store: State<'_, ChatStore>,
 ) -> Result<Vec<ChatTurn>, String> {
     let (_, chat) = store.load().await?;
+    let project = project_path.as_deref();
+    let project_turn = |turn: &ChatTurn| {
+        let mut turn = turn.clone();
+        research::citation_evidence::scope_history(&chat, &mut turn, project);
+        turn
+    };
     if let Some(id) = request_id {
         let receipt = chat
             .history()
             .iter()
             .chain(chat.latest_task())
             .find(|turn| turn.request_id.as_deref() == Some(id.as_str()));
-        return Ok(receipt.cloned().into_iter().collect());
+        return Ok(receipt.into_iter().map(project_turn).collect());
     }
-    Ok(chat.history().to_vec())
+    Ok(chat.history().iter().map(project_turn).collect())
 }
 
 #[tauri::command]
@@ -578,7 +585,8 @@ fn main() {
             chat_job_evidence,
             research::doi::open_literature_doi,
             research::doi::open_pubmed_record,
-            research::doi::open_research_source
+            research::doi::open_research_source,
+            research::citation_evidence::open_wisp_study_source
         ])
         .run(tauri::generate_context!())
         .expect("cannot start OmicFlow desktop");

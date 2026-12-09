@@ -3665,6 +3665,8 @@ test("workspace Research follows citations, failed terminals and report files in
   runConsoleRegression("1200,820", require("./workspace-research.cjs")));
 test("research artifact provenance returns to the originating task, reply and metrics run", () =>
   runConsoleRegression("1200,820", require("./workspace-artifact-provenance.cjs")));
+test("research citation evidence preserves exact text and safe source fallback", () =>
+  runConsoleRegression("1200,820", require("./workspace-citation-evidence.cjs")));
 test("Research Context follows the active draft without exposing project instruction text", () =>
   runConsoleRegression("1200,820", require("./research-context.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>

@@ -60,6 +60,11 @@ pub(crate) async fn open_research_source(
 
 #[cfg(windows)]
 async fn open_source(url: Url) -> Result<(), String> {
+    shell_open(&url).map_err(|code| format!("系统浏览器未能打开文献来源（错误码 {code}）。"))
+}
+
+#[cfg(windows)]
+pub(super) fn shell_open(url: &Url) -> Result<(), isize> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
@@ -79,7 +84,7 @@ async fn open_source(url: Url) -> Result<(), String> {
     if result > 32 {
         Ok(())
     } else {
-        Err(format!("系统浏览器未能打开文献来源（错误码 {result}）。"))
+        Err(result)
     }
 }
 

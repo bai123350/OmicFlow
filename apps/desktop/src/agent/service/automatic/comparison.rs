@@ -529,6 +529,7 @@ mod tests {
     fn paper(providers: &[&str], abstract_read: bool) -> Evidence {
         Evidence {
             bibliography: Default::default(),
+            wisp_study: None,
             providers: providers.iter().map(|name| (*name).into()).collect(),
             identity_urls: Vec::new(),
             pmid: None,

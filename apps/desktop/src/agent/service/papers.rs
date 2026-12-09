@@ -2,6 +2,7 @@ use super::DesktopAgent;
 use crate::{
     models::{self, catalog::ModelProvider, ModelSelection, PaperMaterial},
     research::{
+        citation_evidence,
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, PAPER_SKILLS},
         pubmed,
@@ -13,7 +14,7 @@ use kagent_core::{
         research::{self, PaperCommand},
         research_loop::{
             AgentRun, AgentSettings, Phase, PubmedBibliography, PubmedSource, ResearchOutcome,
-            ResearchToolActivity, ResearchToolStatus,
+            ResearchToolActivity, ResearchToolStatus, SourceEvidence,
         },
     },
     chat::{ChatTurn, Conversation},
@@ -118,6 +119,12 @@ pub(super) async fn handle(
                         .iter()
                         .flat_map(pubmed::Evidence::source_urls)
                         .collect();
+                    let source_evidence = result
+                        .articles
+                        .iter()
+                        .enumerate()
+                        .map(|(i, article)| citation_evidence::pubmed_source(i + 1, article))
+                        .collect();
                     let sources = result
                         .articles
                         .into_iter()
@@ -133,6 +140,7 @@ pub(super) async fn handle(
                         no_matches,
                         sources,
                         source_urls,
+                        source_evidence,
                     })
                 },
             )
@@ -153,6 +161,7 @@ pub(super) async fn handle(
                         no_matches: article.text.is_none(),
                         sources: Vec::new(),
                         source_urls: article.source_urls().collect(),
+                        source_evidence: Vec::new(),
                     })
                 },
             )
@@ -321,6 +330,7 @@ struct PubmedResult {
     no_matches: bool,
     sources: Vec<PubmedSource>,
     source_urls: Vec<String>,
+    source_evidence: Vec<SourceEvidence>,
 }
 
 async fn fetch_pubmed(
@@ -387,6 +397,7 @@ async fn fetch_pubmed(
         continuation_project: None,
         source_relations: Vec::new(),
         synthesis_sources: None,
+        source_evidence: citation_evidence::receipt(agent.console.project, result.source_evidence),
     });
     let turn =
         chat.record_pubmed_result(receipt, question, result.text, result.source_urls, activity);

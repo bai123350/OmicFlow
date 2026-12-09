@@ -3,7 +3,7 @@ use crate::{
     models::{self, ModelSelection, ResearchTool},
     projects::extensions::{self, ResearchSkill},
     research::{
-        byte_prefix as bounded, custom_mcp,
+        byte_prefix as bounded, citation_evidence, custom_mcp,
         extensions::ExtensionPreferences,
         paper_skills::{BuiltinSkill, AUTOMATIC_SKILLS},
         publication_years::{local_today, PublicationYears},
@@ -15,7 +15,7 @@ use chrono::NaiveDate;
 use kagent_core::{
     agent::research_loop::{
         cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
-        ResearchToolStatus, SourceProviders, StopReason, SynthesisSource,
+        ResearchToolStatus, SourceProviders, StopReason, SynthesisSource, WispStudyLocation,
     },
     chat::ChatTurn,
 };
@@ -359,6 +359,11 @@ impl<'a> Call<'a> {
                         .map(|row| Evidence {
                             providers: vec!["wisp-study".into()],
                             bibliography: Default::default(),
+                            wisp_study: row.page.map(|page| WispStudyLocation {
+                                library_id: mount.library_id().into(),
+                                paper_id: row.id.clone(),
+                                page,
+                            }),
                             identity_urls: Vec::new(),
                             pmid: None,
                             locator: match row.page {
@@ -386,6 +391,7 @@ impl<'a> Call<'a> {
                         .map(|(index, row)| Evidence {
                             providers: vec![tool.source.clone()],
                             bibliography: Default::default(),
+                            wisp_study: None,
                             identity_urls: Vec::new(),
                             pmid: None,
                             locator: format!("{} · {}", tool.title, index + 1),
@@ -416,6 +422,7 @@ impl<'a> Call<'a> {
                                 .map(|row| Evidence {
                                     providers: vec![source.id.into()],
                                     bibliography: Default::default(),
+                                    wisp_study: None,
                                     identity_urls: row.identity_urls,
                                     pmid: None,
                                     locator: format!("{} · {}", source.title, row.id),
@@ -443,6 +450,8 @@ struct Evidence {
     identity_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wisp_study: Option<WispStudyLocation>,
     pmid: Option<String>,
     locator: String,
     level: String,
@@ -488,10 +497,31 @@ impl Evidence {
     }
 }
 
+fn capture_source_evidence(fetched: &mut Retrieved, project: Option<&str>) {
+    let Some(tool) = &mut fetched.research_tool else {
+        return;
+    };
+    tool.source_evidence = citation_evidence::receipt(
+        project,
+        fetched.evidence.iter().enumerate().map(|(i, row)| {
+            let mut item = citation_evidence::observed(
+                i + 1,
+                &row.title,
+                citation_evidence::level(&row.level),
+                row.text.as_deref(),
+            );
+            item.wisp_study.clone_from(&row.wisp_study);
+            item.page = row.wisp_study.as_ref().map(|location| location.page);
+            item
+        }),
+    );
+}
+
 impl From<pubmed::Evidence> for Evidence {
     fn from(row: pubmed::Evidence) -> Self {
         Self {
             bibliography: row.bibliography,
+            wisp_study: None,
             providers: vec!["pubmed".into()],
             identity_urls: Vec::new(),
             locator: format!("PMID {}", row.id),
@@ -1324,6 +1354,7 @@ pub(super) async fn execute(
                     status: ResearchToolStatus::Stopped,
                     source_relations: Vec::new(),
                     synthesis_sources: None,
+                    source_evidence: None,
                     can_continue: false,
                     continuation_project: None,
                 });
@@ -1393,6 +1424,7 @@ pub(super) async fn execute(
             .search
             .pubmed_bibliography(agent.console.project, &state.collected.evidence);
     }
+    capture_source_evidence(&mut state.collected, agent.console.project);
     let excerpts = followup::excerpts(&state.collected.evidence);
     let turn = chat.record_paper_reading(
         id,
@@ -1449,6 +1481,7 @@ mod tests {
     fn synthesis_only_links_observed_sources_and_preserves_them_on_bad_citations() {
         let row = || Evidence {
             bibliography: Default::default(),
+            wisp_study: None,
             identity_urls: Vec::new(),
             providers: vec!["pubmed".into()],
             pmid: Some("33241247".into()),
@@ -1467,6 +1500,7 @@ mod tests {
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),
             synthesis_sources: None,
+            source_evidence: None,
             can_continue: false,
             continuation_project: None,
         };
@@ -1475,15 +1509,16 @@ mod tests {
             level: "题录".into(),
             text_truncated: false,
         }];
+        let mut fetched = Retrieved {
+            evidence: vec![row()],
+            research_tool: Some(tool.clone()),
+            ..Default::default()
+        };
+        capture_source_evidence(&mut fetched, Some("test-project"));
         let result = outcome(
             run,
             Ok(Delivery::Model("从题录可见该文涉及图基准 [1]。".into())),
-            Retrieved {
-                evidence: vec![row()],
-                research_tool: Some(tool.clone()),
-                note: None,
-                ..Default::default()
-            },
+            fetched,
             Some("文献证据综述"),
             visible.clone(),
             SynthesisChecks::default(),
@@ -1493,6 +1528,10 @@ mod tests {
             .answer
             .contains("PMID 33241247 · https://pubmed.ncbi.nlm.nih.gov/33241247/"));
         assert_eq!(result.source_urls.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&result.research_tool).unwrap()["source_evidence"]["sources"],
+            json!([{"id":1,"title":"Graph benchmarks","level":"bibliography"}])
+        );
         for invalid in ["未验证的结论 [2]。", "未验证的结论 [1] doi 10.9999/fake。"] {
             let result = outcome(
                 run,

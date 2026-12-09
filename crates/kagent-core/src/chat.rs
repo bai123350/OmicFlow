@@ -622,6 +622,7 @@ impl Conversation {
             continuation_project: None,
             source_relations: Vec::new(),
             synthesis_sources: None,
+            source_evidence: None,
         });
         self.review_bindings.insert(request_id.to_owned(), binding);
         self.remember(ChatTurn {

@@ -449,6 +449,7 @@ async fn local_mode_empty_results_and_failures_do_not_request_more_work() {
                 status,
                 source_relations: Vec::new(),
                 synthesis_sources: None,
+                source_evidence: None,
                 can_continue: false,
                 continuation_project: None,
             })

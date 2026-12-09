@@ -145,6 +145,12 @@ pub(super) async fn try_read(
             continuation_project: project.filter(|_| can_continue).map(str::to_owned),
             source_relations: Vec::new(),
             synthesis_sources: None,
+            source_evidence: crate::research::citation_evidence::receipt(
+                project,
+                [crate::research::citation_evidence::pubmed_source(
+                    number, &article,
+                )],
+            ),
         }),
     );
     if let Some(material) = article.followup_material(Some(number)) {

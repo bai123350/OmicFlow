@@ -215,6 +215,7 @@ impl LiteratureSearch {
             .chain(pmid.map(|id| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")));
         let row = Evidence {
             bibliography: Default::default(),
+            wisp_study: None,
             identity_urls: record.identity_urls,
             providers: vec!["openalex".into()],
             pmid: None,
@@ -469,6 +470,7 @@ mod tests {
             let mut evidence = Vec::new();
             let keyword = Evidence {
                 bibliography: Default::default(),
+                wisp_study: None,
                 identity_urls: Vec::new(),
                 providers: vec!["openalex".into()],
                 pmid: None,
@@ -526,6 +528,7 @@ mod tests {
     fn ambiguous_identifiers_do_not_move_aliases_or_publish_a_second_provider() {
         let record = |id: &str, doi: &str, provider: &str| Evidence {
             bibliography: Default::default(),
+            wisp_study: None,
             identity_urls: Vec::new(),
             pmid: Some(id.into()),
             locator: format!("{provider} · {id}"),

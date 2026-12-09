@@ -1,3 +1,4 @@
+pub(crate) mod citation_evidence;
 pub(crate) mod coverage;
 mod crossref;
 pub(crate) mod custom_mcp;

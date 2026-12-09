@@ -71,6 +71,7 @@ fn numbered_abstract_reads_retain_their_bibliography_until_the_topic_changes() {
         continuation_project: None,
         source_relations: vec![],
         synthesis_sources: None,
+        source_evidence: None,
     };
     chat.record_pubmed_result(
         Some(("origin", "binding".into())),

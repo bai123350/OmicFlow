@@ -289,6 +289,7 @@ impl Retrieved {
                 status: ResearchToolStatus::Succeeded,
                 source_relations: Vec::new(),
                 synthesis_sources: None,
+                source_evidence: None,
                 can_continue: false,
                 continuation_project: None,
             });
@@ -919,6 +920,7 @@ mod tests {
     fn paper(id: usize) -> Evidence {
         Evidence {
             bibliography: Default::default(),
+            wisp_study: None,
             identity_urls: Vec::new(),
             providers: vec!["crossref".into()],
             pmid: None,

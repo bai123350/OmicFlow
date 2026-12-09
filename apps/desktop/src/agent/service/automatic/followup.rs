@@ -76,7 +76,9 @@ fn original<'a>(
             }
             continue;
         };
-        let mut activity = turn.research_tool.clone()?;
+        let mut projected = turn.clone();
+        citation_evidence::scope_history(chat, &mut projected, project);
+        let mut activity = projected.research_tool?;
         activity.can_continue = false;
         activity.continuation_project = None;
         activity.synthesis_sources = None;
@@ -128,6 +130,7 @@ fn original<'a>(
                 text,
                 level,
                 bibliography: Default::default(),
+                wisp_study: None,
                 identity_urls: Vec::new(),
                 providers,
             });
@@ -304,6 +307,7 @@ mod tests {
         let evidence = vec![Evidence {
             providers: vec!["wisp-study".into()],
             bibliography: Default::default(),
+            wisp_study: None,
             identity_urls: vec![],
             pmid: None,
             locator: "WispStudy · graph-1 · 第 4 页".into(),
@@ -324,6 +328,7 @@ mod tests {
             continuation_project: None,
             source_relations: vec![],
             synthesis_sources: None,
+            source_evidence: None,
         };
         let mut chat = Conversation::default();
         chat.record_paper_reading(

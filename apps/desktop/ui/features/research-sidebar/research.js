@@ -275,12 +275,84 @@
 
   function inProject(turn) {
     const tool = turn.research_tool;
+    if (tool?.source_evidence && tool.source_evidence.project !== scope.projectPath) return false;
     const bibliography = tool?.pubmed_bibliography;
     if (bibliography && Object.hasOwn(bibliography, "project")) return bibliography.project === scope.projectPath;
     return typeof tool?.continuation_project !== "string" || tool.continuation_project === scope.projectPath;
   }
 
   const matchesCitation = (row, selection = citation) => Boolean(selection && row.key[0] === selection.key[0] && row.key[1] === selection.key[1]);
+
+  const sourceLevels = {
+    bibliography:["题录", "Bibliographic record"], abstract:["摘要", "Abstract"],
+    fulltext_excerpt:["全文节选", "Full-text excerpt"],
+  };
+
+  function storedSource(row) {
+    const entries = row.turn.research_tool?.source_evidence?.sources;
+    if (!Array.isArray(entries)) return null;
+    const matches = entries.filter(entry => entry?.id === row.record.number);
+    if (matches.length !== 1) return null;
+    const source = matches[0];
+    if (!Object.hasOwn(sourceLevels, source.level)) return null;
+    return source;
+  }
+
+  function sourceRecord(row) {
+    const source = row.source;
+    const feedback = element("p", "research-source-status research-meta");
+    feedback.setAttribute("role", "status");
+    const noExcerpt = tr("暂无已保存的原文片段。", "No source excerpt was saved.");
+    if (!source) {
+      feedback.textContent = noExcerpt;
+      return feedback;
+    }
+    const panel = element("div", "research-source-record");
+    const meta = element("div", "research-source-meta");
+    const level = tr(...sourceLevels[source.level]);
+    meta.append(element("span", "research-source-level",
+      level + (source.truncated === true ? tr("（已截短）", " (truncated)") : "")));
+    const page = Number.isSafeInteger(source.page) && source.page > 0 ? source.page : null;
+    const pageLabel = page == null ? "" : tr(`第 ${page} 页`, `Page ${page}`);
+    if (pageLabel) meta.append(element("span", "research-source-page research-meta", pageLabel));
+    panel.append(meta);
+    const excerpt = source.level !== "bibliography" && typeof source.text === "string" && source.text.trim();
+    if (excerpt) panel.append(literal("blockquote", "research-source-excerpt", source.text));
+    else feedback.textContent = noExcerpt;
+    if (pageLabel) {
+      const {projectPath, sessionId} = scope;
+      const requestId = row.turn.request_id;
+      const sourceId = source.id;
+      const key = JSON.stringify(row.key);
+      const copy = button("复制页码", "Copy page reference", async () => {
+        try {
+          await navigator.clipboard.writeText(row.record.title + " · " + pageLabel);
+          feedback.textContent = tr("已复制页码。", "Page reference copied.");
+        } catch {
+          feedback.textContent = tr("无法复制页码。", "Could not copy the page reference.");
+        }
+      }, `copy-source-page:${key}`);
+      const location = source.wisp_study;
+      const canOpen = location?.page === page && typeof location.library_id === "string" && location.library_id.startsWith("L-") &&
+        typeof location.paper_id === "string" && location.paper_id.length > 0 && Boolean(projectPath && requestId) && Number.isSafeInteger(sessionId);
+      const open = canOpen && button("在 WispStudy 打开原文", "Open source in WispStudy", async event => {
+        const control = event.currentTarget;
+        control.disabled = true;
+        feedback.textContent = "";
+        try {
+          await invoke("open_wisp_study_source", {projectPath, sessionId, requestId, sourceId});
+          feedback.textContent = tr("已请求打开 WispStudy。", "Requested to open WispStudy.");
+        } catch {
+          feedback.textContent = tr("无法打开 WispStudy，可复制页码。", "Could not open WispStudy. You can copy the page reference.");
+        } finally {
+          control.disabled = false;
+        }
+      }, `open-wisp-source:${key}`);
+      panel.append(actionRow(open, copy));
+    }
+    panel.append(feedback);
+    return panel;
+  }
 
   function paper(row) {
     const item = element("details", "research-citation");
@@ -302,7 +374,7 @@
       const link = window.KagentAnswerView.sourceControl?.(row.turn, line, notice);
       body.append(link || literal("p", "research-meta", line));
     }
-    body.append(notice);
+    body.append(sourceRecord(row), notice);
     if (item.open && citation.returnFocus) body.append(actionRow(button("返回引用处", "Back to citation", returnToCitation, "back-to-citation")));
     item.append(body);
     return item;
@@ -319,12 +391,12 @@
   }
 
   function renderEvidence() {
-    const rows = citationRows();
+    const rows = citationRows().map(row => ({...row, source:storedSource(row)}));
     const metrics = outputs().filter(output => output.kind === "metrics" && (!selectedTask || output.task_id === selectedTask));
     const task = selected();
     const sources = task?.evidence_count > 0 ? task.evidence_count : 0;
     const selectedKey = citation?.key;
-    paint(evidence, [rows.map(row => [row.key, row.record, row.turn.user]), metrics, sources, selectedTask, selectedKey,
+    paint(evidence, [rows.map(row => [row.key, row.record, row.turn.user, row.source]), metrics, sources, selectedTask, selectedKey,
       Boolean(citation?.returnFocus), metrics.map(output => output.host && registered(output.host))], () => {
       const nodes = rows.map(paper);
       nodes.push(...metrics.map(artifactRow));

@@ -29,6 +29,10 @@ pub(crate) struct Evidence {
 }
 
 impl Mount {
+    pub(crate) fn library_id(&self) -> &str {
+        &self.library
+    }
+
     pub(crate) fn for_project(project: Option<&str>) -> Result<Option<Self>, String> {
         let Some(configured) = std::env::var_os("OMICFLOW_WISP_STUDY").filter(|v| !v.is_empty())
         else {

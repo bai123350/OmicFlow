@@ -674,13 +674,19 @@
     refreshLiteratureSummaries();
   }
 
+  function historyProject() {
+    return document.body.dataset.view === "workspace" ? history.state?.project?.path ?? null : null;
+  }
+
   async function loadHistory() {
     if (sending || loading || clearing) return;
+    const projectPath = historyProject();
     loading = true;
     confirm.hidden = true;
     controls();
     try {
-      const turns = await invoke("chat_history");
+      const turns = await invoke("chat_history", {projectPath});
+      if (projectPath !== historyProject()) return;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest = new Map(turns.map(turn => [turn.request_id, turn.user]));
       historyFailed = false;
@@ -693,12 +699,14 @@
       if (following) log.scrollTop = log.scrollHeight;
       document.dispatchEvent(new Event("kagent:history-updated"));
     } catch (reason) {
+      if (projectPath !== historyProject()) return;
       historyFailed = true;
       showError(`读取对话失败 · ${reason}`);
       clear.hidden = reload.hidden = false;
     } finally {
       loading = false;
       controls();
+      if (projectPath !== historyProject()) void loadHistory();
     }
   }
 
@@ -1205,6 +1213,7 @@
       refreshLiteratureSummaries();
       syncResearchSidebar();
       publishDraftContext();
+      queueMicrotask(() => { if (!switching) void loadHistory(); });
     });
   }
   loadHistory();
