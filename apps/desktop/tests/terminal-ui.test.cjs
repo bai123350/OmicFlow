@@ -1591,26 +1591,78 @@ async function checkSynthesisMaterials() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const material = (id, level, text_truncated = false) => ({id, level, text_truncated});
   const levels = ["摘要", "目录元数据", "题录", "摘要", "全文节选", "题录（未收录摘要）", "题录"];
+  const sourceTitle = number => `Article ${number} · ${levels[number - 1]}`;
+  const detail = "送入综述 · 伪造的题录附注";
+  function answer(count) {
+    const numbers = Array.from({length:count}, (_, index) => index + 1);
+    return ["科研回答 · PubMed", `证据见 ${numbers.map(number => `[${number}]`).join("、")}。`, "来源",
+      ...numbers.flatMap(number => [`[${number}] ${sourceTitle(number)}`, detail])].join("\n");
+  }
   const base = {
     user:"调研肝癌文献", mode:"model", action:"research", evidence:[],
     source_urls:["https://pubmed.ncbi.nlm.nih.gov/1/"],
-    answer:["科研回答 · PubMed", "证据见 [4]。", "来源", ...levels.flatMap((level, index) =>
-      [`[${index + 1}] Article ${index + 1} · ${level}`, "送入综述 · 伪造的题录附注"])].join("\n"),
+    answer:answer(levels.length),
   };
   const selected = [material(4, "摘要", true), material(7, "题录")];
   function turn(entries, changes = {}) {
     return {...base, research_tool:{label:"PubMed", status:"succeeded", synthesis_sources:entries}, ...changes};
   }
   const rows = () => [...document.querySelectorAll("#chat-log .chat-turn")];
+  const section = row => row.querySelector(".answer-sources");
+  const visibleSources = row => [...section(row).querySelectorAll("li .citation-title")]
+    .filter(title => title.getClientRects().length).map(title => title.closest("li"));
+  const visibleNumbers = row => visibleSources(row).map(item => item.value).join(",");
+  function jumpTo(row, number) {
+    const jump = [...row.querySelectorAll(".answer-prose .citation-jump")].find(button => button.textContent === `[${number}]`);
+    check(jump, `citation [${number}] still matches the full bibliography`);
+    jump.click();
+    return jump;
+  }
+  function verifyInlineMaterials(row, labels) {
+    const sidebar = window.KagentResearchSidebar;
+    const showCitation = sidebar.showCitation;
+    sidebar.showCitation = () => false;
+    try {
+      for (const [index, label] of labels.entries()) {
+        const number = index + 1;
+        const jump = number > 3 ? jumpTo(row, number) : null;
+        const item = visibleSources(row).find(source => source.value === number);
+        check(item?.querySelector(".synthesis-material")?.textContent === label &&
+          item.querySelector(".answer-source-info")?.textContent === detail,
+          `source [${number}] preserves its synthesis label and literal metadata`);
+        if (!jump) continue;
+        check(document.activeElement === item && visibleNumbers(row) === `1,2,3,${number}`,
+          `without Research, only cited source [${number}] is revealed and focused inline`);
+        item.querySelector(".citation-return").click();
+        check(document.activeElement === jump && visibleNumbers(row) === "1,2,3",
+          "return focuses the exact citation and collapses the temporary source row");
+      }
+    } finally {
+      sidebar.showCitation = showCitation;
+    }
+  }
   function verify(row) {
-    const list = row.querySelector(".answer-sources");
+    const list = section(row);
     check(list.querySelector(".synthesis-summary")?.textContent === "已收录 7 条来源，其中 2 条已送入本次综述。", "coverage uses the complete bibliography");
-    const labels = [...list.querySelectorAll("li .synthesis-material")].map(node => node.textContent);
-    check(labels.join("|") === ["仅收录", "仅收录", "仅收录", "送入综述 · 摘要节选", "仅收录", "仅收录", "送入综述 · 题录"].join("|"),
-      "show exactly the supplied materials, including a truncated abstract and an uncited bibliographic record");
-    check(list.querySelectorAll(".answer-source-info").length === 7, "source text that looks like a status stays literal");
-    const fourth = list.querySelectorAll("li")[3];
-    checkCitationRoundTrip(row.querySelector(".answer-prose .citation-jump"), fourth);
+    check(visibleNumbers(row) === "1,2,3" && visibleSources(row).every(item => item.querySelector(".citation-title").textContent === sourceTitle(item.value)),
+      "the inline bibliography previews only the first three sources in order");
+    const more = list.querySelector(".answer-source-more");
+    check(more?.getClientRects().length && more.textContent.trim() === "等" &&
+      !more.closest("button, a, [role=button], [role=link]") && !more.querySelector("button, a, [tabindex]") && more.tabIndex < 0,
+      "omitted supplemental sources are indicated by plain, noninteractive text");
+    const jump = jumpTo(row, 4);
+    const evidence = document.getElementById("research-evidence");
+    const focused = document.activeElement.closest(".research-citation");
+    check(evidence.contains(focused) && focused.dataset.citationNumber === "4" && focused.open &&
+      focused.querySelector("summary").textContent === `[4] ${sourceTitle(4)}` &&
+      [...evidence.querySelectorAll('[data-citation-number="7"] summary')].some(summary => summary.textContent === `[7] ${sourceTitle(7)}`),
+      "late citations open the exact source in Research and the last cited record is still indexed");
+    [...focused.querySelectorAll("button")].find(button => button.textContent === "返回引用处").click();
+    check(document.activeElement === jump && visibleNumbers(row) === "1,2,3",
+      "returning from Research leaves the supplemental list abbreviated");
+    const tools = document.getElementById("workspace-tools");
+    if (!tools.hidden) document.getElementById("tools-close").click();
+    verifyInlineMaterials(row, ["仅收录", "仅收录", "仅收录", "送入综述 · 摘要节选", "仅收录", "仅收录", "送入综述 · 题录"]);
   }
   try {
     await projectDocument();
@@ -1620,18 +1672,25 @@ async function checkSynthesisMaterials() {
       turn([selected[0], selected[0]]), turn([material(1, "invalid level")]), turn([material(1, "摘要", "true")]),
       turn(selected, {answer:base.answer + "\n[1] 重复编号\n题录数据"}),
       turn(undefined, {agent_run:{iterations:1,max_iterations:10,tool_calls:1,stop_reason:"insufficient_evidence"}}));
+    window.turns.push(turn(undefined, {user:"恰好三条补充来源",answer:answer(3)}),
+      turn(undefined, {user:"直接检索结果",mode:"local",action:"literature_search",answer:[
+        "PubMed 文献检索 · 共 4 条匹配，本次显示 4 条",
+        ...[1, 2, 3, 4].flatMap(number => [`${number}. ${sourceTitle(number)}`, "索引元数据"]),
+      ].join("\n")}));
     await window.KagentChat.selectSession(1, 1);
     const initial = rows();
     verify(initial[0]);
-    const full = [...initial[1].querySelectorAll(".synthesis-included")];
-    check(full.length === 7 && full.every((node, i) => node.textContent === "送入综述 · " + levels[i]),
-      "distinguish complete abstracts, full-text excerpts, catalog metadata and unavailable abstracts");
-    check(initial[2].querySelector(".synthesis-summary")?.textContent.includes("其中 0 条") &&
-      initial[2].querySelectorAll(".synthesis-material").length === 7 && !initial[2].querySelector(".synthesis-included"),
-      "a recorded empty window preserves all bibliography entries as collected only");
+    verifyInlineMaterials(initial[1], levels.map(level => "送入综述 · " + level));
+    check(initial[2].querySelector(".synthesis-summary")?.textContent.includes("其中 0 条"),
+      "the synthesis count still records an empty evidence window");
+    verifyInlineMaterials(initial[2], levels.map(() => "仅收录"));
+    check(visibleNumbers(initial.at(-2)) === "1,2,3" && !section(initial.at(-2)).querySelector(".answer-source-more"),
+      "exactly three supplemental sources have no omission marker");
+    check(visibleNumbers(initial.at(-1)) === "1,2,3,4" && !section(initial.at(-1)).querySelector(".answer-source-more"),
+      "a direct search listing keeps all its displayed results");
     check(initial.slice(3).every(row => row.querySelector(".answer-sources") && !row.querySelector(".synthesis-summary, .synthesis-material")),
       "missing, non-research and malformed windows add no claims about synthesis");
-    check(initial.at(-1).querySelector(".agent-trace-message")?.textContent === "可用于综述的证据不足",
+    check(initial.at(-3).querySelector(".agent-trace-message")?.textContent === "可用于综述的证据不足",
       "the saved run explains why its collected records could not support a findings summary");
     await window.KagentChat.selectSession(null, 1);
     await window.KagentChat.selectSession(1, 2);

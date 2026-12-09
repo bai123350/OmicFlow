@@ -98,10 +98,12 @@
     if (materials) section.append(element("p", "synthesis-summary",
       `已收录 ${bib.records.length} 条来源，其中 ${materials.size} 条已送入本次综述。`));
     const list = document.createElement("ol");
-    for (const record of bib.records) {
+    const previewCount = bib.heading === "文献题录" ? bib.records.length : 3;
+    for (const [index, record] of bib.records.entries()) {
       const item = document.createElement("li");
       item.value = record.number;
       item.tabIndex = -1;
+      item.hidden = index >= previewCount;
       item.append(element("div", "citation-title", record.title));
       if (materials) {
         const material = materials.get(record.number);
@@ -123,9 +125,20 @@
     }
     showProviders(targets, activity?.source_providers);
     section.append(list);
+    const omitted = bib.records.length - previewCount;
+    const more = omitted > 0 ? element("p", "answer-source-more", "等") : null;
+    if (more) section.append(more);
     if (bib.footer.length) section.append(element("p", "answer-source-info", bib.footer.join("\n")));
     const back = element("button", "citation-return", "返回引用处");
     back.type = "button";
+    let revealed = null;
+    function revealSource(item) {
+      if (item === revealed) return;
+      if (revealed) revealed.hidden = true;
+      revealed = item?.hidden ? item : null;
+      if (revealed) revealed.hidden = false;
+      if (more) more.hidden = omitted === 1 && Boolean(revealed);
+    }
     function citation(number, label, returnLabel = "返回引用处", openInSidebar) {
       const item = targets.get(number);
       if (!item) return null;
@@ -134,10 +147,16 @@
       button.title = "查看来源 " + number + " · " + item.querySelector(".citation-title").textContent;
       button.setAttribute("aria-label", label ? label + " · " + button.title : button.title);
       button.onclick = () => {
-        if (openInSidebar?.(number, button)) return;
+        if (openInSidebar?.(number, button)) {
+          revealSource(null);
+          back.remove();
+          return;
+        }
+        revealSource(item);
         back.textContent = returnLabel;
         item.append(back);
         back.onclick = () => {
+          revealSource(button.closest(".answer-sources li"));
           button.focus();
           back.remove();
         };

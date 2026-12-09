@@ -73,6 +73,7 @@ window.KagentDynamicEnglish = Object.freeze({
   "请求失败": "Request failed",
   "调整运行预算": "Adjust Run Limits",
   "来源": "Sources",
+  "等": "…",
   "Crossref 书目来源": "Crossref bibliographic sources",
   "文献题录": "Bibliographic record",
   "题录": "Record",

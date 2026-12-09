@@ -125,6 +125,7 @@
 .answer-sources li { padding-inline-start: .25em; line-height: 1.5; }
 .answer-sources li::marker { content: "[" counter(list-item) "] "; }
 .answer-sources li + li { margin-top: .75rem; }
+.answer-source-more { margin-block-start: .45rem; margin-inline-start: 1.8em; color: var(--dim); }
 .answer-sources .citation-title {
   display: block;
   color: var(--text);
