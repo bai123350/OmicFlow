@@ -423,9 +423,14 @@
             <div id="wf-detail" hidden>
               <div class="wf-actions">
                 <strong id="wf-kind"></strong>
-                <button type="button" id="wf-copy">复制</button>
+                <button type="button" id="wf-copy" data-en="Make an editable copy">复制为自定义</button>
                 <button type="button" id="wf-delete">删除</button>
                 <button type="button" id="wf-use">在对话中使用</button>
+              </div>
+              <div id="wf-overview">
+                <h3 id="wf-overview-title" hidden></h3>
+                <p id="wf-overview-purpose" hidden></p>
+                <p id="wf-overview-count"></p>
               </div>
               <fieldset id="wf-config">
                 <label for="wf-title">工作流名称</label><input id="wf-title" required maxlength="80">

@@ -25,6 +25,12 @@
     heading.textContent = title;
     parent.append(heading);
   }
+  function stepCountText(element, count, stages) {
+    const steps = `${count} ${count === 1 ? "step" : "steps"}`;
+    const stageSummary = stages == null ? "" : ` · ${stages} ${stages === 1 ? "stage" : "stages"}`;
+    element.dataset.en = steps + stageSummary;
+    element.textContent = `${count} 步${stages == null ? "" : ` · ${stages} 个阶段`}`;
+  }
   function ask(message) {
     const dialog = get("confirm");
     get("confirm-text").textContent = message;
@@ -37,20 +43,39 @@
   const blankStep = () => ({id:crypto.randomUUID(), title:"新步骤", instructions:"", depends_on:[], specialist_id:null});
   function library() {
     const panel = get("library");
+    const active = panel.contains(document.activeElement) ? document.activeElement.dataset.workflowId : null;
+    const scroll = panel.scrollTop;
+    let restore;
     panel.replaceChildren();
     for (const builtin of [true, false]) {
       const rows = templates.filter(item => item.builtin === builtin);
       if (!rows.length) continue;
       section(panel, builtin ? "内置模板" : "我的工作流");
       for (const item of rows) {
-        const button = btn(item.title, async () => {
+        const button = btn("", async () => {
           if (item.id !== original?.id && await mayLeave()) select(item, item);
         });
         button.dataset.workflowId = item.id;
         if (item.id === original?.id) button.setAttribute("aria-current", "true");
+        const title = document.createElement("span");
+        title.className = "wf-list-title";
+        title.title = title.textContent = item.title;
+        const count = document.createElement("small");
+        count.className = "wf-list-count";
+        stepCountText(count, item.steps.length);
+        button.append(title, count);
+        if (item.description) {
+          const purpose = document.createElement("small");
+          purpose.className = "wf-list-purpose";
+          purpose.title = purpose.textContent = item.description;
+          button.append(purpose);
+        }
         panel.append(button);
+        if (item.id === active) restore = button;
       }
     }
+    panel.scrollTop = scroll;
+    restore?.focus({preventScroll:true});
   }
   function select(item, saved) {
     draft = item && clone(item);
@@ -65,6 +90,7 @@
     target.replaceChildren();
     const complete = new Set();
     let stage = 1;
+    let unresolved = false;
     while (complete.size < draft.steps.length) {
       const remaining = draft.steps.filter(item => !complete.has(item.id));
       const ready = remaining.filter(item => item.depends_on.every(id => complete.has(id)));
@@ -84,9 +110,10 @@
         complete.add(item.id);
       }
       target.append(group);
-      if (!ready.length) break;
+      if (!ready.length) { unresolved = true; break; }
       stage++;
     }
+    stepCountText(get("overview-count"), draft.steps.length, unresolved ? null : stage - 1);
   }
   function fields() {
     const current = step();
@@ -136,6 +163,13 @@
       get("kind").textContent = draft.builtin ? "内置工作流" : original ? "自定义工作流" : "新工作流";
       get("title").value = draft.title;
       get("description").value = draft.description;
+      get("config").hidden = draft.builtin;
+      const title = get("overview-title");
+      const purpose = get("overview-purpose");
+      title.textContent = draft.builtin ? draft.title : "";
+      purpose.textContent = draft.builtin ? draft.description : "";
+      title.hidden = !title.textContent;
+      purpose.hidden = !purpose.textContent;
       graph(); fields();
     }
     controls();

@@ -3602,6 +3602,9 @@ async function runConsoleRegression(windowSize, scenario = exercise) {
       let body = "";
       req.on("data", chunk => { body += chunk; });
       req.on("end", () => { res.end(); finish(body); });
+    } else if (req.url === "/fixtures/workflow-templates") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(fs.readFileSync(path.join(__dirname, "../src/agent/templates/builtins.json")));
     } else if (req.url === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       const html = fs.readFileSync(path.join(ui, "index.html"), "utf8");
@@ -3702,6 +3705,8 @@ test("project budgets persist, inherit application limits and allow per-turn ove
   runConsoleRegression("720,800", checkProjectBudgets));
 test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>
   runConsoleRegression("900,760", checkWorkflowEditor));
+test("shipped advanced workflows preview their purpose and graph and can be used or copied", () =>
+  runConsoleRegression("900,760", require("./workflow-catalogue.cjs")));
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
 test("execution permissions inherit and override by project", () =>

@@ -13,7 +13,7 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
     let witness = thread::spawn(move || {
-        for _ in 0..9 {
+        for _ in 0..15 {
             mock_exchange(&listener, "200 OK", |_, wire| {
                 let body: Value =
                     serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -22,7 +22,30 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
                 assert!(!material["workflow"]["goal"].as_str().unwrap().is_empty());
                 assert!(!material["workflow"]["title"].as_str().unwrap().is_empty());
                 let predecessors = material["predecessor_outputs"].as_array().unwrap();
-                let answer = if material["user_material"] == "验证独立分支" {
+                let answer = if material["user_material"] == "按所给材料编排证据" {
+                    let step = material["step_id"].as_str().unwrap();
+                    let expected: &[&str] = match step {
+                        "scope" | "source-index" => &[],
+                        "supporting-evidence" | "contrary-evidence" => &["scope", "source-index"],
+                        "evidence-matrix" => &["supporting-evidence", "contrary-evidence"],
+                        "synthesis" => &["scope", "evidence-matrix"],
+                        _ => panic!("unexpected synthesis step: {step}"),
+                    };
+                    assert_eq!(predecessors.len(), expected.len());
+                    for (input, dependency) in predecessors.iter().zip(expected) {
+                        assert_eq!(input["step_id"].as_str(), Some(*dependency));
+                        assert_eq!(input["answer"], format!("fixture:{dependency}"));
+                        assert_eq!(input["excerpted"], false);
+                    }
+                    assert_eq!(
+                        body["context"]["instructions"]
+                            .as_str()
+                            .unwrap()
+                            .contains("专家分工"),
+                        matches!(step, "contrary-evidence" | "synthesis")
+                    );
+                    json!({"answer":format!("fixture:{step}")}).to_string()
+                } else if material["user_material"] == "验证独立分支" {
                     match task {
                         "失败分支" => "{\"wrong\":true}".to_owned(),
                         "独立分支" => json!({"answer":"已收集的观察"}).to_string(),
@@ -196,5 +219,22 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     let run = partial.agent_run.unwrap();
     assert_eq!(run.stop_reason, StopReason::ModelError);
     assert_eq!(run.iterations, 3);
+    let agent = DesktopAgent {
+        max_iterations: Some(6),
+        ..agent
+    };
+    let synthesis = templates::execute(
+        &agent,
+        "literature-evidence-synthesis",
+        "按所给材料编排证据",
+        Some("00000000-0000-4000-8000-000000000049"),
+    )
+    .await
+    .unwrap();
+    assert!(synthesis.answer.contains("完成 6 / 6 步"));
+    assert!(synthesis.answer.contains("fixture:synthesis"));
+    let run = synthesis.agent_run.unwrap();
+    assert_eq!(run.stop_reason, StopReason::Completed);
+    assert_eq!(run.iterations, 6);
     witness.join().unwrap();
 }

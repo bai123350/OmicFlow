@@ -1,0 +1,99 @@
+module.exports = async function checkWorkflowCatalogue() {
+  const get = id => document.getElementById(`wf-${id}`);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const waitFor = async (condition, message) => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const result = condition();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error(message);
+  };
+  let presets;
+  const synthesisId = "literature-evidence-synthesis";
+  const review = "research-design-roundtable";
+  const saves = [];
+  const invoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = async (name, args) => {
+    if (name === "list_workflow_templates") return structuredClone([...presets, ...saves.map(({template}) => template)]);
+    if (name === "list_specialists") return [
+      {id:"methods-reviewer",name:"研究方法审读",builtin:true},
+      {id:"research-editor",name:"科研写作编辑",builtin:true},
+    ];
+    if (name === "save_workflow_template") {
+      const data = structuredClone(args);
+      saves.push(data);
+      return data.template;
+    }
+    return invoke(name, args);
+  };
+
+  try {
+    const bundled = await fetch("/fixtures/workflow-templates").then(response => response.json());
+    presets = bundled.map(preset => ({...preset, steps:preset.steps.map(step => ({depends_on:[],specialist_id:null,...step}))}));
+    await projectDocument();
+    window.KagentNavigation.openWorkspace({name:"工作流示例项目",path:"C:\\Research\\Workflow Study"});
+    await waitFor(() => window.KagentChat.sessionId === 1, "an active research conversation opens");
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    const row = id => get("library").querySelector(`[data-workflow-id="${id}"]`);
+    const node = id => get("graph").querySelector(`[data-step-id="${id}"]`);
+    const chosen = () => get("library").querySelector('button[aria-current="true"]');
+    const visibleText = element => element?.getClientRects().length ? element.textContent.trim() : "";
+    window.KagentSettings.open("workflows");
+    await waitFor(chosen, "the workflow chooser loads the shipped catalogue");
+    const advanced = [synthesisId,review,"computational-method-comparison","experiment-reproducibility-review"];
+    const legacy = ["evidence-review","methods-review"];
+    check(chosen().dataset.workflowId === synthesisId && [...advanced, ...legacy].every(id => row(id)),
+      "the new evidence synthesis is selected by default, with all advanced and legacy presets reachable");
+    for (const preset of presets) {
+      const entry = row(preset.id);
+      check(visibleText(entry?.querySelector(".wf-list-count")) === `${preset.steps.length} 步` &&
+        visibleText(entry?.querySelector(".wf-list-purpose")) === preset.description,
+        `the list shows purpose and step count for ${preset.id}`);
+    }
+    const synthesis = presets.find(preset => preset.id === synthesisId);
+    check(visibleText(get("overview-title")) === synthesis.title && visibleText(get("overview-purpose")) === synthesis.description &&
+      visibleText(get("overview-count")) === "6 步 · 4 个阶段" &&
+      get("step").disabled && get("save").hidden,
+      "the selected built-in exposes its full purpose, six steps and four stages as a read-only overview");
+    check(node("supporting-evidence").parentElement === node("contrary-evidence").parentElement &&
+      node("evidence-matrix").textContent.includes(node("contrary-evidence").textContent.split("依赖")[0].trim()),
+      "the staged graph shows parallel evidence extraction and its downstream merge");
+    node("contrary-evidence").click();
+    const selectedStep = synthesis.steps.find(step => step.id === "contrary-evidence");
+    check(get("instructions").value === selectedStep.instructions && get("specialist").value === selectedStep.specialist_id,
+      "steps expose the original instructions and built-in specialist assignment");
+    get("use").click();
+    const chip = document.getElementById("chat-assistant-chip");
+    await waitFor(() => !document.getElementById("workspace-settings").open && chip.textContent.includes(synthesis.title),
+      "Use attaches the selected built-in to the conversation");
+    check(!window.chatRequests.length && !saves.length, "using a built-in leaves the draft editable and sends nothing automatically");
+    const input = document.getElementById("chat-question");
+    const material = "使用我提供的公开资料核对主张。";
+    input.value = material;
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+    document.getElementById("chat-form").requestSubmit();
+    const request = await waitFor(() => window.chatRequests[0], "the user can send the workflow normally");
+    check(request.workflowId === synthesisId && request.question === material,
+      "chat receives the built-in workflow's exact ID and user material");
+    request.complete({user:request.question,answer:"完成资料核对",mode:"model",evidence:[]});
+    await waitFor(() => document.getElementById("chat-log").textContent.includes("完成资料核对"), "the workflow reply is displayed");
+
+    window.KagentWorkflows.open(review);
+    await waitFor(() => chosen()?.dataset.workflowId === review && !get("copy").disabled,
+      "a different advanced preset can be selected from the chooser");
+    check(get("copy").textContent.includes("复制为自定义"), "the built-in action explicitly identifies a custom copy");
+    get("copy").click();
+    check(!get("step").disabled && get("use").disabled && !saves.length,
+      "copying creates an editable unsaved draft without changing the shipped workflow");
+    get("save").click();
+    const copy = await waitFor(() => saves[0], "saving persists the custom copy");
+    const roundtable = presets.find(preset => preset.id === review);
+    check(copy.previous === null && copy.template.id !== review && !copy.template.builtin &&
+      JSON.stringify(copy.template.steps) === JSON.stringify(roundtable.steps) && row(review),
+      "the custom copy has its own identity and preserves the shipped graph and specialist assignments");
+    await fetch("/report", {method:"POST",body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST",body:String(error.stack || error)});
+  }
+};

@@ -1,5 +1,185 @@
 [
   {
+    "id": "literature-evidence-synthesis",
+    "title": "文献证据综述",
+    "description": "粘贴研究问题、文献题录及可用摘要、原文摘录或笔记，整理主张与来源、相反证据及适用范围。仅使用本轮提供的材料。",
+    "builtin": true,
+    "steps": [
+      {
+        "id": "scope",
+        "title": "界定综述问题",
+        "instructions": "从用户材料提取要回答的问题、比较对象和纳入范围。明确区分用户指定的范围与资料实际覆盖的范围。将问题拆成最多四个可按证据回答的子问题。没有明确口径时列出需澄清的问题，保持结论范围最窄。"
+      },
+      {
+        "id": "source-index",
+        "title": "登记已提供的来源",
+        "instructions": "按输入顺序整理不超过八项可识别来源，沿用已有编号，未编号的按顺序标记 S1、S2 等。注明题录、摘要、原文摘录或用户笔记。只保留材料中可见的出处与定位，同名资料无法确认相同时分开记录。仅有题录时只记录题录信息，超过八项时注明尚未覆盖的数量。"
+      },
+      {
+        "id": "supporting-evidence",
+        "title": "提取支持证据",
+        "instructions": "对照综述问题和来源索引，逐点记录材料中支持结论的观察或结果，每点附上来源编号、材料类型和适用条件。将结果和作者的解释分别标记。题录只支持研究主题等书目信息，用户笔记按转述处理。用最多六条简洁记录。",
+        "depends_on": ["scope", "source-index"]
+      },
+      {
+        "id": "contrary-evidence",
+        "title": "核查分歧与局限",
+        "instructions": "用已登记的来源编号记录相反发现、不一致的条件和无法比较的结果。检查指标、样本范围、研究设计和不确定性是否足以解释分歧，将材料明确支持的解释与可能的解释分开。没有提供反面证据时写明材料范围。用最多六条简洁记录。",
+        "depends_on": ["scope", "source-index"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "evidence-matrix",
+        "title": "合并主张与证据",
+        "instructions": "合并两份核查结果，形成不超过八条的紧凑证据表，列出主张、支持来源、冲突或限制、可确认范围。保留各来源编号，区分多项独立证据与同一来源的多种表述。仅依据用户材料核对关键数字，遇到节选不完整时标记待核对。",
+        "depends_on": ["supporting-evidence", "contrary-evidence"]
+      },
+      {
+        "id": "synthesis",
+        "title": "交付带来源的综述",
+        "instructions": "输出 Markdown，按‘问题与材料范围’、‘主要发现’、‘证据矩阵’、‘分歧与待核实项’组织。每条实质性结论都引用表中的来源编号，注明摘要、摘录或笔记的证据边界。材料不足时给出可确认的小结和所需补充材料，保留原始数字与不确定性。",
+        "depends_on": ["scope", "evidence-matrix"],
+        "specialist_id": "research-editor"
+      }
+    ]
+  },
+  {
+    "id": "research-design-roundtable",
+    "title": "研究方案圆桌",
+    "description": "粘贴研究目标、一个或多个候选方案以及时间、数据或评估约束，获得多角度审查、保留分歧的决策纪要和下一步问题。",
+    "builtin": true,
+    "steps": [
+      {
+        "id": "brief",
+        "title": "整理圆桌简报",
+        "instructions": "列清研究目标、候选方案、成功判据和用户明确的资源约束。沿用已有方案名，必要时按材料顺序命名方案 A、B。分别列出已知事实、工作假设和需提问的前提。只提供一个方案时将其他路径标为备选假设；没有明确方案时先列决策问题，暂不排序。"
+      },
+      {
+        "id": "design-perspective",
+        "title": "审查设计与推断",
+        "instructions": "从设计审读角度比较各方案：要回答什么、关键比较是否能回答该问题、哪些偏差或混杂可能影响推断。每项判断指出简报或原材料中的依据，给出一项可检验的修订建议。缺失信息单列，保留判断的适用条件。",
+        "depends_on": ["brief"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "feasibility-perspective",
+        "title": "审查可行性与交付",
+        "instructions": "从交付角度比较对数据、时间、人力和协作的依赖。区分已给约束与估算，标出哪项缺失会阻断判断。为每项方案描述最小可交付结果和进入下一阶段的条件，控制在六条要点内。",
+        "depends_on": ["brief"]
+      },
+      {
+        "id": "challenge-round",
+        "title": "交叉质询两份意见",
+        "instructions": "比较两份意见，各选出最可能改变决策的一个假设，说明可用什么信息判定。保留设计严谨性与资源可行性之间的真实权衡；找不到可比依据时写明需要什么材料。质询应针对具体判断，避免简单复述列出的优缺点。",
+        "depends_on": ["design-perspective", "feasibility-perspective"]
+      },
+      {
+        "id": "alternatives",
+        "title": "形成条件化备选",
+        "instructions": "基于两份意见，按用户已给约束形成首选、可退回的备选及其切换条件。信息不足以排序时给出至少两个决策分支及各自所需确认的事实。说明每条路径放弃了什么、保住了什么。",
+        "depends_on": ["design-perspective", "feasibility-perspective"]
+      },
+      {
+        "id": "decision-note",
+        "title": "交付圆桌决策纪要",
+        "instructions": "整理 Markdown 纪要，包含‘共识’、‘尚有分歧’、‘备选与切换条件’、‘待用户确认’。每项建议附理由与适用条件；把成本或可行性中没有材料支持的判断标为估算或未知。给出最多三项按优先级排列的决策准备工作，保留尚未解决的异议。",
+        "depends_on": ["challenge-round", "alternatives"],
+        "specialist_id": "research-editor"
+      }
+    ]
+  },
+  {
+    "id": "computational-method-comparison",
+    "title": "计算方法方案比较",
+    "description": "粘贴计算问题、候选方法、评估口径以及已有基准和资源记录，获得可比性判定、带适用条件的优劣表和补测建议。",
+    "builtin": true,
+    "steps": [
+      {
+        "id": "criteria",
+        "title": "界定评估口径",
+        "instructions": "列明候选方法、基线、输入条件、目标指标及方向、资源约束和用户明确提出的优先级。区分必须满足的条件与可权衡的指标。缺省权重标为未指定；同义指标仅在定义一致时合并。"
+      },
+      {
+        "id": "benchmark-alignment",
+        "title": "检查基准可比性",
+        "instructions": "按候选方法核查已提供的基准：数据来源与划分、版本、预处理、指标定义、测量单位、重复次数和运行环境。逐项标记‘可比’、‘有限可比’或‘不可比’，带上原始位置和理由。缺失的数字和运行条件保持未知。",
+        "depends_on": ["criteria"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "tradeoffs",
+        "title": "梳理资源与适用条件",
+        "instructions": "从材料整理耗时、内存、维护负担、所需数据和方法前提。对每个方法列出一项优势、一项代价及例外条件，标明这些判断来自观测、作者描述还是合理假设。把未知资源成本留为缺项。",
+        "depends_on": ["criteria"]
+      },
+      {
+        "id": "decision-matrix",
+        "title": "编制公平比较表",
+        "instructions": "合并基准检查与资源记录，为每个候选方法填一行，列出可比结果、资源及限制、可确认的优势和未知项。保留原始单位、方向和来源；仅对已明确可比的指标做排序。材料中没有综合权重时保留并列和局部优势。",
+        "depends_on": ["benchmark-alignment", "tradeoffs"]
+      },
+      {
+        "id": "sensitivity",
+        "title": "审查排名的敏感性",
+        "instructions": "从两份前置结果挑选最多三项可能反转推荐的条件，例如比较样本改变或运行环境不等。说明每个条件为什么影响判断、现有证据能支持到哪一步、还需补充什么。给出最小且公平的对照评估方案作为建议。",
+        "depends_on": ["benchmark-alignment", "tradeoffs"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "recommendation",
+        "title": "交付方法选择建议",
+        "instructions": "输出 Markdown 比较表和条件式建议，分清稳健结论、适用场景、尚未验证的权衡和补测优先级。优先用已给的共同口径判定，无法判定时保留候选及理由。为建议引用原始记录或明确标为假设。",
+        "depends_on": ["decision-matrix", "sensitivity"],
+        "specialist_id": "research-editor"
+      }
+    ]
+  },
+  {
+    "id": "experiment-reproducibility-review",
+    "title": "实验结果与复现核对",
+    "description": "粘贴实验目的、已有结果表及运行记录摘录，可附版本、配置和输入说明。输出主张与证据对照、差异解释和可供人工复核的清单。",
+    "builtin": true,
+    "steps": [
+      {
+        "id": "record-inventory",
+        "title": "登记实验记录",
+        "instructions": "整理材料中可见的实验批次、版本、输入、比较条件、参数与日志片段，保留原编号或标题。把已记录的信息、材料中只提及的路径与缺少的记录分开。标注互相冲突的版本、单位和时间，最多八条。"
+      },
+      {
+        "id": "claim-map",
+        "title": "列出待核对结果",
+        "instructions": "从材料提取最多六项需要核对的结果主张，每项记录指标、对象、原始数字及单位、比较方向、材料位置和不确定性。区分运行完成的描述、实测结果和对结果的解释，缺少原始记录的写明待核对。"
+      },
+      {
+        "id": "condition-check",
+        "title": "比对运行条件",
+        "instructions": "针对记录和结果主张，比对输入、版本、参数、环境、重复次数、比较对象和指标定义。把差异分为可能影响结果与暂无已知影响，给出材料依据。原材料没有记录的条件保持未知，避免假定两次运行等价。",
+        "depends_on": ["record-inventory", "claim-map"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "evidence-check",
+        "title": "核查主张所用证据",
+        "instructions": "为每项主张找出材料中对应的表、段落或日志；原样记录可核对的数据、误差及样本条件。标记‘材料一致’、‘材料有冲突’或‘缺少材料’。已有日志显示运行成功时，仍单独检查结果值是否在材料里出现。",
+        "depends_on": ["record-inventory", "claim-map"]
+      },
+      {
+        "id": "recheck-plan",
+        "title": "拟定人工复核清单",
+        "instructions": "按阻断程度排序整理缺项与冲突。每项给出要回查的记录、需要比较的字段，以及何种证据可以关闭缺项。对于不满足同等条件的结果，给出人工复核时应统一的条件和优先次序。",
+        "depends_on": ["condition-check", "evidence-check"],
+        "specialist_id": "methods-reviewer"
+      },
+      {
+        "id": "audit-report",
+        "title": "交付复现核对报告",
+        "instructions": "输出 Markdown，包含‘本轮材料与范围’、‘主张和记录对照表’、‘主要差异’以及‘复核清单’。以用户提供的记录为证据，保留原始数字、来源与缺项。明确区分记录吻合、可尝试复核和已经复现，只有材料明确记录了复现结果才能采用后一表述。",
+        "depends_on": ["evidence-check", "recheck-plan"],
+        "specialist_id": "research-editor"
+      }
+    ]
+  },
+  {
     "id": "evidence-review", "title": "证据审读", "description": "提取所给材料中的结论和依据，复核两者的对应关系。", "builtin": true,
     "steps": [
       {"id":"claims","title":"提取结论","instructions":"列出材料中的主要结论，标明原文中的位置。"},
