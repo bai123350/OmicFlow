@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+mod composer_files;
 pub(crate) mod defaults;
 pub(crate) mod delivery;
 pub(crate) mod extensions;

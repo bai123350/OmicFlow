@@ -499,6 +499,7 @@ fn main() {
             research::custom_mcp::imports::preview_mcp_import,
             research::custom_mcp::imports::apply_mcp_import,
             projects::picker::select_project_folder,
+            projects::picker::select_composer_files,
             terminal_snapshot,
             local_console::local_console_snapshot,
             local_console::local_console_run,

@@ -47,6 +47,7 @@
   const jobList = dock.querySelector("#job-list");
   const jobError = dock.querySelector("#job-error");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
+  const composerFiles = window.KagentComposerFiles;
   let loading = false;
   let sending = false;
   let clearing = false;
@@ -132,9 +133,10 @@
     }
     const files = [];
     const seen = new Set();
-    for (const {host, path, projectPath:origin} of fileReferences) {
+    const references = fileReferences.filter(reference => reference.projectPath === projectPath);
+    for (const {host, path} of [...references, ...composerFiles.entries({projectPath, sessionId:activeSession})]) {
       const key = JSON.stringify([host, path]);
-      if (origin !== projectPath || seen.has(key)) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
       files.push({host, path});
     }
@@ -143,6 +145,7 @@
 
   function publishDraftContext() {
     const detail = draftContext();
+    composerFiles.sync({projectPath:detail.projectPath, sessionId:detail.sessionId}, templateToggle.disabled);
     const signature = JSON.stringify(detail);
     if (signature === lastDraftContext) return;
     lastDraftContext = signature;
@@ -358,8 +361,12 @@
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
     const incomplete = searching && !question.value.slice(prefix[0].length).trim();
+    const fileCommand = (searching || exporting) && composerFiles.entries({projectPath:historyProject(), sessionId:activeSession}).length > 0;
     literatureHint.hidden = !searching && !plan && !exporting && !needsModel && !external;
-    if (external) {
+    if (fileCommand) {
+      literatureHint.textContent = window.KagentLocale.text(
+        "此命令需要单独发送，请先移除草稿中的文件引用。", "Send this command by itself. Remove file references from the draft first.");
+    } else if (external) {
       literatureHint.textContent = "发送给所选外部 Agent，并附上此 Agent 在当前项目和会话中的最近对话摘录。";
     } else if (needsModel) {
       literatureHint.textContent = "请先选择对话模型。";
@@ -370,7 +377,8 @@
         "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
-    send.disabled = busy || needsModel || (!external && (loadingInitialModel || savingModel)) || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
+    send.disabled = busy || needsModel || (!external && (loadingInitialModel || savingModel)) ||
+      !question.value.trim() || incomplete || fileCommand || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     projectFile.disabled = projectDirectory.disabled = busy || !history.state?.project?.path;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
@@ -1108,8 +1116,7 @@
     question.dispatchEvent(new Event("input", {bubbles: true}));
   }
   projectFile.addEventListener("click", () => {
-    const path = history.state?.project?.path;
-    if (path && !projectFile.disabled) window.KagentFiles.openDirectory(path);
+    if (!projectFile.disabled) window.KagentFiles.pickForChat();
   });
   projectDirectory.addEventListener("click", () => {
     const path = history.state?.project?.path;
@@ -1191,7 +1198,11 @@
     event.preventDefault();
     const draft = question.value.trim();
     if (composing || !draft || send.disabled) return;
-    return submitTurn(draft, false);
+    const projectPath = historyProject();
+    updateFileReferences();
+    const inline = fileReferences.filter(reference => reference.projectPath === projectPath);
+    const message = composerFiles.message(draft, {projectPath, sessionId:activeSession}, inline);
+    return submitTurn(message, false);
   };
 
   async function submitTurn(draft, fromHistory, sourceAction) {
@@ -1260,6 +1271,7 @@
         if (turn.agent_run?.stop_reason !== "user_stopped") {
           question.value = "";
           reviewLimit.value = "";
+          composerFiles.clear({projectPath, sessionId});
           if (!acpId) attachment = undefined;
         }
       }
@@ -1293,6 +1305,7 @@
       queueMicrotask(() => { if (!switching) void loadHistory(); });
     });
   }
+  document.addEventListener("kagent:composer-files-updated", controls);
   loadHistory();
   refreshJobs();
   loadModelCatalog(false);

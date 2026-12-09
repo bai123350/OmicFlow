@@ -3654,6 +3654,10 @@ test("composer Add opens project files, assistants, history and editable example
   runConsoleRegression("1200,820", require("./composer-add.cjs")));
 test("minimum window keeps the composer Add submenus visible and keyboard accessible", () =>
   runConsoleRegression("560,440", require("./composer-add.cjs")));
+test("composer stages removable local imports and SSH references until explicit send", () =>
+  runConsoleRegression("1200,820", require("./composer-files.cjs")));
+test("compact composer returns from Files with paths and restores them per draft", () =>
+  runConsoleRegression("560,440", require("./composer-files.cjs")));
 test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
 test("desktop language updates settings and home, preserves drafts and survives reload", () =>

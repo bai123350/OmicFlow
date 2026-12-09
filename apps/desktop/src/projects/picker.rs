@@ -1,4 +1,11 @@
-//! Platform folder selection for the desktop project home.
+//! Owner-modal platform pickers for folders and composer file references.
+#[cfg(windows)]
+use super::{composer_files, ProjectStore};
+#[cfg(windows)]
+use crate::storage::chat::ChatStore;
+#[cfg(windows)]
+use windows_picker::Target;
+
 #[cfg(windows)]
 #[tauri::command]
 pub(crate) async fn select_project_folder(
@@ -6,6 +13,50 @@ pub(crate) async fn select_project_folder(
     initial_directory: Option<String>,
     language: Option<String>,
 ) -> Result<Option<String>, String> {
+    native_selection(window, initial_directory, language, Target::Folder)
+        .await
+        .map(|selection| selection.and_then(|paths| paths.into_iter().next()))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) async fn select_composer_files(
+    window: tauri::Window,
+    project_path: String,
+    session_id: i64,
+    language: Option<String>,
+    projects: tauri::State<'_, ProjectStore>,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<composer_files::Selection, String> {
+    if session_id <= 0 {
+        return Err("请先打开要添加文件的会话。".into());
+    }
+    store.verify_session(Some(session_id)).await?;
+    let project = projects
+        .run(move |projects| projects.prepare_file_project(&project_path))
+        .await?;
+    let Some(paths) =
+        native_selection(window, Some(project.path.clone()), language, Target::Files).await?
+    else {
+        return Ok(composer_files::Selection::default());
+    };
+    let _session = store.session_gate.read().await;
+    store.verify_session(Some(session_id)).await?;
+    projects
+        .run(move |projects| {
+            projects.verify_file_project(&project.path)?;
+            Ok(composer_files::adopt_files(&project, paths))
+        })
+        .await
+}
+
+#[cfg(windows)]
+async fn native_selection(
+    window: tauri::Window,
+    initial_directory: Option<String>,
+    language: Option<String>,
+    target: Target,
+) -> Result<Option<Vec<String>>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let owner = window.clone();
     let english = language.as_deref() == Some("en");
@@ -15,24 +66,25 @@ pub(crate) async fn select_project_folder(
                 .hwnd()
                 .map_err(|error| error.to_string())
                 .and_then(|hwnd| {
-                    windows_picker::choose(hwnd, initial_directory.as_deref(), english).map_err(
-                        |error| {
-                            if english {
-                                format!("Could not choose a folder: {error}")
-                            } else {
-                                format!("无法选择文件夹：{error}")
-                            }
-                        },
-                    )
+                    windows_picker::choose(hwnd, initial_directory.as_deref(), english, target)
+                        .map_err(|error| {
+                            let message = match (target, english) {
+                                (Target::Folder, true) => "Could not choose a folder",
+                                (Target::Folder, false) => "无法选择文件夹",
+                                (Target::Files, true) => "Could not choose files",
+                                (Target::Files, false) => "无法选择文件",
+                            };
+                            format!("{message}: {error}")
+                        })
                 });
             let _ = sender.send(result);
         })
         .map_err(|error| error.to_string())?;
     receiver.await.map_err(|_| {
         if english {
-            "The folder picker was closed".to_owned()
+            "The selection window was closed".to_owned()
         } else {
-            "文件夹选择窗口已关闭".to_owned()
+            "选择窗口已关闭".to_owned()
         }
     })?
 }
@@ -49,41 +101,64 @@ mod windows_picker {
             },
             UI::Shell::{
                 FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+                FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+                FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
                 SIGDN_FILESYSPATH,
             },
         },
     };
 
+    #[derive(Clone, Copy)]
+    pub(super) enum Target {
+        Folder,
+        Files,
+    }
+
     pub(super) fn choose(
         owner: HWND,
         initial: Option<&str>,
         english: bool,
-    ) -> Result<Option<String>> {
+        target: Target,
+    ) -> Result<Option<Vec<String>>> {
         // Balance both S_OK and S_FALSE on the window's own STA thread.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let result = show_dialog(owner, initial, english);
+        let result = show_dialog(owner, initial, english, target);
         unsafe { CoUninitialize() };
         result
     }
 
-    fn show_dialog(owner: HWND, initial: Option<&str>, english: bool) -> Result<Option<String>> {
+    fn show_dialog(
+        owner: HWND,
+        initial: Option<&str>,
+        english: bool,
+        target: Target,
+    ) -> Result<Option<Vec<String>>> {
         // The live Tauri window owns this modal dialog. All COM objects are used and
         // released on its thread before choose() uninitializes the apartment.
         unsafe {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let mode = match target {
+                Target::Folder => FOS_PICKFOLDERS,
+                Target::Files => {
+                    FOS_ALLOWMULTISELECT
+                        | FOS_FILEMUSTEXIST
+                        | FOS_NODEREFERENCELINKS
+                        | FOS_DONTADDTORECENT
+                }
+            };
             dialog.SetOptions(
                 dialog.GetOptions()?
-                    | FOS_PICKFOLDERS
+                    | mode
                     | FOS_FORCEFILESYSTEM
                     | FOS_PATHMUSTEXIST
                     | FOS_NOCHANGEDIR,
             )?;
-            dialog.SetTitle(if english {
-                w!("Select Folder")
-            } else {
-                w!("选择文件夹")
+            dialog.SetTitle(match (target, english) {
+                (Target::Folder, true) => w!("Select folder"),
+                (Target::Folder, false) => w!("选择文件夹"),
+                (Target::Files, true) => w!("Add local files"),
+                (Target::Files, false) => w!("添加本机文件"),
             })?;
             if let Some(directory) =
                 initial.and_then(|path| super::super::LocalDirectory::open(path).ok())
@@ -100,10 +175,26 @@ mod windows_picker {
                 }
                 result => result?,
             }
-            let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let paths = match target {
+                Target::Folder => vec![display_path(dialog.GetResult()?)?],
+                Target::Files => {
+                    let items = dialog.GetResults()?;
+                    (0..items.GetCount()?)
+                        .map(|index| display_path(items.GetItemAt(index)?))
+                        .collect::<Result<Vec<_>>>()?
+                }
+            };
+            Ok(Some(paths))
+        }
+    }
+
+    fn display_path(item: IShellItem) -> Result<String> {
+        // The Shell allocates a UTF-16 path with the COM allocator.
+        unsafe {
+            let path = item.GetDisplayName(SIGDN_FILESYSPATH)?;
             let decoded = path.to_string();
             CoTaskMemFree(Some(path.0.cast()));
-            Ok(Some(decoded?))
+            Ok(decoded?)
         }
     }
 }
@@ -117,5 +208,15 @@ pub(crate) async fn select_project_folder(
         Err("Enter the absolute path of a local folder.".to_owned())
     } else {
         Err("请在路径输入框中填写本机文件夹的绝对路径。".to_owned())
+    }
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub(crate) async fn select_composer_files(language: Option<String>) -> Result<(), String> {
+    if language.as_deref() == Some("en") {
+        Err("The local file picker is available in the Windows desktop app.".into())
+    } else {
+        Err("本机文件选择器适用于 Windows 桌面应用。".into())
     }
 }

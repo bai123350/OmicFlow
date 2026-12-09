@@ -72,6 +72,7 @@
   <script src="features/chat/literature-summary.js" defer></script>
   <script src="features/research-sidebar/research.js" defer></script>
   <script src="features/research-sidebar/research-context.js" defer></script>
+  <script src="features/chat/file-references.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
@@ -904,6 +905,8 @@
           </div>
           <form id="chat-form" aria-label="给 OmicFlow 发消息">
             <button id="chat-assistant-chip" type="button" hidden></button>
+            <ul id="chat-file-references" aria-label="随消息发送的文件路径" data-en-aria-label="File paths to send with the message" hidden></ul>
+            <p id="chat-file-status" role="status" hidden></p>
             <textarea id="chat-question" rows="1" aria-label="科研需求与工作目录" aria-describedby="composer-hint" placeholder="描述科研目标，或给出实验目录和要完成的任务…"></textarea>
             <p id="literature-hint" role="status" hidden>将检索关键词和筛选条件发送至 Crossref。</p>
             <div id="review-budget" hidden>
@@ -918,6 +921,7 @@
                 <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-haspopup="menu" aria-expanded="false"><span class="composer-add-icon" aria-hidden="true">＋</span><span data-en="Add">添加</span></button>
                 <div id="chat-templates" hidden>
                   <div id="chat-add-actions" data-add-page="actions" role="menu" aria-label="添加到对话" data-en-aria-label="Add to chat">
+                    <button id="chat-add-local-file" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="Add local files…">添加本机文件…</button>
                     <button id="chat-add-project-file" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="Reference project file…">引用项目文件…</button>
                     <button id="chat-add-project-directory" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="Insert current project folder">插入当前项目目录</button>
                     <button id="chat-add-assistants-toggle" type="button" role="menuitem" tabindex="-1" data-add-view="assistants" aria-controls="chat-add-assistants" aria-haspopup="menu" aria-expanded="false"><span data-en="Assistants and workflows">助手与工作流</span><span class="composer-add-chevron" aria-hidden="true">›</span></button>

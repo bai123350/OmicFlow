@@ -24,7 +24,16 @@
   let listingRequest = 0;
   let previewRequest = 0;
   let targetLocation;
+  let chatPicker = null;
   const notices = new Map();
+
+  function setChatPicker(context) {
+    chatPicker = context;
+    const insert = get("insert");
+    const labels = context ? ["引用到草稿", "Reference in draft"] : ["插入对话", "Insert into chat"];
+    insert.dataset.en = labels[1];
+    insert.textContent = locale.text(...labels);
+  }
 
   function paintNotice(id, message) {
     const [zh, en, detail] = message;
@@ -265,13 +274,21 @@
   });
   get("insert").addEventListener("click", () => {
     if (!selected) return;
-    const location = host || locale.text("本机", "This computer");
-    const label = locale.text(`文件路径（${location}）`, `File path (${location})`);
-    const separator = question.value.length ? (question.value.endsWith("\n") ? "\n" : "\n\n") : "";
-    const start = question.value.length + separator.length;
-    question.setRangeText(`${separator}${label}\n${selected.path}`, question.value.length, question.value.length, "end");
-    window.KagentChat?.recordDraftFile?.({host:host || null, path:selected.path, start, marker:question.value.slice(start)});
-    question.dispatchEvent(new Event("input", {bubbles:true}));
+    if (chatPicker) {
+      const {name, path} = selected;
+      if (!window.KagentComposerFiles.add([{host:host || null, name, path}], chatPicker)) {
+        notice("copy-status", "请先进入可编辑的对话。", "Open an editable chat first.");
+        return;
+      }
+    } else {
+      const location = host || locale.text("本机", "This computer");
+      const label = locale.text(`文件路径（${location}）`, `File path (${location})`);
+      const separator = question.value.length ? (question.value.endsWith("\n") ? "\n" : "\n\n") : "";
+      const start = question.value.length + separator.length;
+      question.setRangeText(`${separator}${label}\n${selected.path}`, question.value.length, question.value.length, "end");
+      window.KagentChat?.recordDraftFile?.({host:host || null, path:selected.path, start, marker:question.value.slice(start)});
+      question.dispatchEvent(new Event("input", {bubbles:true}));
+    }
     if (tools.compact) tools.close({restoreFocus:false});
     question.focus({preventScroll:true});
   });
@@ -286,12 +303,22 @@
   }
 
   window.KagentFiles = {
-    openDirectory(path, targetHost = "") { return reveal(path, targetHost); },
+    pickForChat() {
+      const {projectPath, sessionId} = tools.state();
+      if (!projectPath || !Number.isSafeInteger(sessionId) || document.body.dataset.view !== "workspace") return false;
+      setChatPicker({projectPath, sessionId});
+      return reveal(projectPath, "");
+    },
+    openDirectory(path, targetHost = "") {
+      if (chatPicker) setChatPicker(null);
+      return reveal(path, targetHost);
+    },
     openFile(path, targetHost = "") {
       if (typeof path !== "string") return false;
       const slash = targetHost ? path.lastIndexOf("/") : Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
       if (slash < 0 || slash === path.length - 1) return false;
       const rootLength = /^[A-Za-z]:[/\\]/u.test(path) && !targetHost ? 3 : 1;
+      if (chatPicker) setChatPicker(null);
       return reveal(path.slice(0, Math.max(rootLength, slash)), targetHost,
         {path, name:path.slice(slash + 1), kind:"file"});
     },
@@ -299,6 +326,7 @@
   document.addEventListener("kagent:tools-updated", event => {
     const {projectPath = null, sessionId = null, host:selectedHost} = event.detail;
     const nextScope = scopeKey(projectPath, sessionId);
+    if (chatPicker && (scope !== nextScope || pane.hidden)) setChatPicker(null);
     if (scope !== nextScope || host !== selectedHost) {
       project = projectPath;
       scope = nextScope;
