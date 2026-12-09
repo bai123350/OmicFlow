@@ -999,6 +999,7 @@ async function checkFirstRun() {
     "a DOI click passes only the decoded identifier to native IPC");
   input.value = "文献图谱";
   sel("#chat-templates-toggle").click();
+  sel("#chat-add-examples-toggle").click();
   sel("#chat-templates [data-iterate]").click();
   check(input.value === "调研文献：文献图谱" && !hint.hidden && hint.textContent.includes("本地模式") && sel("#review-budget").hidden,
     "selecting iterative research preserves the topic and explains the local fallback");
@@ -1288,7 +1289,9 @@ async function checkFirstRun() {
     input.value === controlled.question && !input.readOnly, "keep completed work, distinguish stopped steps and preserve the interrupted draft");
   input.value = ""; input.dispatchEvent(new Event("input"));
 
-  sel("#chat-templates-toggle").click(); sel("#chat-templates [data-iterate]").click();
+  sel("#chat-templates-toggle").click();
+  sel("#chat-add-examples-toggle").click();
+  sel("#chat-templates [data-iterate]").click();
   check(!limit.value && sel("#chat-send").disabled && limit.placeholder === "6",
     "a new review uses the application default and requires a topic");
   input.value = ""; input.dispatchEvent(new Event("input"));
@@ -2734,6 +2737,7 @@ async function exerciseChat() {
   input.setSelectionRange(1, 3);
   toggle.focus();
   toggle.click();
+  sel("#chat-add-examples-toggle").click();
   check(!templates.hidden && toggle.getAttribute("aria-expanded") === "true", "task examples open from the composer");
   const example = templates.querySelector("button[data-draft]");
   const sampleBox = example.getBoundingClientRect();
@@ -2753,6 +2757,7 @@ async function exerciseChat() {
   check(templates.hidden, "clicking the conversation closes task examples");
   type("");
   toggle.click();
+  sel("#chat-add-examples-toggle").click();
   const exportExample = templates.querySelector('button[data-draft="导出研究报告"]');
   exportExample.click();
   check(templates.hidden && input.value === "导出研究报告" && document.activeElement === input &&
@@ -3645,6 +3650,10 @@ test("narrow console switches between full-width terminals and the Agent compose
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+test("composer Add opens project files, assistants, history and editable examples", () =>
+  runConsoleRegression("1200,820", require("./composer-add.cjs")));
+test("minimum window keeps the composer Add submenus visible and keyboard accessible", () =>
+  runConsoleRegression("560,440", require("./composer-add.cjs")));
 test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
 test("desktop language updates settings and home, preserves drafts and survives reload", () =>

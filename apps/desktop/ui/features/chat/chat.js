@@ -22,6 +22,10 @@
   const send = dock.querySelector("#chat-send");
   const templateToggle = dock.querySelector("#chat-templates-toggle");
   const templates = dock.querySelector("#chat-templates");
+  const projectFile = dock.querySelector("#chat-add-project-file");
+  const projectDirectory = dock.querySelector("#chat-add-project-directory");
+  const addPages = new Map(Array.from(templates.querySelectorAll("[data-add-page]"), page => [page.dataset.addPage, page]));
+  const addPageOpeners = new Map(Array.from(templates.querySelectorAll("[data-add-view]"), button => [button.dataset.addView, button]));
   const modelToggle = dock.querySelector("#chat-model-toggle");
   const modelPicker = dock.querySelector("#chat-model-picker");
   const modelSearch = dock.querySelector("#chat-model-search");
@@ -76,6 +80,7 @@
   let discoveredModels = false;
   let nextCatalog = 0;
   let selectionVersion = 0;
+  let addPage = "actions";
 
   function updateFileReferences() {
     const previous = trackedDraft;
@@ -367,6 +372,7 @@
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
     send.disabled = busy || needsModel || (!external && (loadingInitialModel || savingModel)) || !question.value.trim() || incomplete || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
+    projectFile.disabled = projectDirectory.disabled = busy || !history.state?.project?.path;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
     log.querySelectorAll(".pubmed-retry").forEach(button => { button.disabled = busy || historyFailed; });
     log.querySelectorAll(".source-read-abstract").forEach(button => {
@@ -843,10 +849,23 @@
       }
     },
   };
+  function addChoices() {
+    return Array.from(addPages.get(addPage).querySelectorAll('[role="menuitem"]:not(:disabled)'));
+  }
+
+  function showAddPage(name, focus = true) {
+    addPage = name;
+    for (const [id, page] of addPages) page.hidden = id !== name;
+    for (const [id, opener] of addPageOpeners) opener.setAttribute("aria-expanded", String(id === name));
+    templates.scrollTop = 0;
+    if (focus) addChoices()[0]?.focus({preventScroll:true});
+  }
+
   function setTemplatesOpen(open) {
     if (open) setModelPickerOpen(false);
     templates.hidden = !open;
     templateToggle.setAttribute("aria-expanded", String(open));
+    showAddPage("actions", open);
   }
 
   let providerNames = {local:"本地", deepseek:"DeepSeek", anthropic:"Anthropic"};
@@ -1055,10 +1074,16 @@
   });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
-  starters.replaceChildren(...Array.from(templates.querySelectorAll("button:not([data-follow-up])"), button => button.cloneNode(true)));
+  starters.replaceChildren(...Array.from(addPages.get("examples").querySelectorAll("button:is([data-draft], [data-iterate]):not([data-follow-up])"), button => {
+    const starter = button.cloneNode(true);
+    starter.removeAttribute("role");
+    starter.removeAttribute("tabindex");
+    return starter;
+  }));
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     if (attachmentProject !== (project?.path ?? null)) attachment = undefined;
+    setTemplatesOpen(false);
     controls();
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
       button.dataset.draft = `在本机的 "${project?.path ?? "C:\\papers"}" 整理文献目录`;
@@ -1082,19 +1107,71 @@
     question.focus();
     question.dispatchEvent(new Event("input", {bubbles: true}));
   }
-  templates.addEventListener("click", insertExample);
+  projectFile.addEventListener("click", () => {
+    const path = history.state?.project?.path;
+    if (path && !projectFile.disabled) window.KagentFiles.openDirectory(path);
+  });
+  projectDirectory.addEventListener("click", () => {
+    const path = history.state?.project?.path;
+    if (!path || projectDirectory.disabled) return;
+    question.setRangeText(path, question.selectionStart, question.selectionEnd, "end");
+    question.focus({preventScroll:true});
+    question.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  dock.querySelector("#chat-add-task-history").addEventListener("click", () => window.OmicFlowTasks.open(null));
+  dock.querySelector("#choose-specialist").addEventListener("click", () => window.KagentSettings.open("specialists"));
+
+  function closeAddMenu() {
+    setTemplatesOpen(false);
+    templateToggle.focus({preventScroll:true});
+  }
+
+  function backToAddActions() {
+    const opener = addPageOpeners.get(addPage);
+    showAddPage("actions", false);
+    opener?.focus({preventScroll:true});
+  }
+
+  // Close before the destination opens so a dialog can restore focus to the plus button.
+  templates.addEventListener("click", event => {
+    if (!templates.hidden && event.target.closest("[data-add-dismiss]")) closeAddMenu();
+  }, {capture:true});
+  templates.addEventListener("click", event => {
+    const button = event.target.closest('[role="menuitem"]');
+    if (!button || button.disabled || templateToggle.disabled) return;
+    if (button.dataset.addView) showAddPage(button.dataset.addView);
+    else if (button.hasAttribute("data-add-back")) backToAddActions();
+    else insertExample(event);
+  });
   starters.addEventListener("click", insertExample);
   jobList.addEventListener("click", insertExample);
   const templateTools = templateToggle.parentElement;
   templateTools.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !templates.hidden) {
+    const {key, target} = event;
+    if (target === templateToggle && (key === "ArrowDown" || key === "ArrowUp")) {
       event.preventDefault();
-      setTemplatesOpen(false);
-      templateToggle.focus();
+      setTemplatesOpen(true);
+      if (key === "ArrowUp") addChoices().at(-1)?.focus();
+      return;
     }
+    if (templates.hidden) return;
+    if (key === "Tab") { closeAddMenu(); return; }
+    if (key === "Escape" || (key === "ArrowLeft" && addPage !== "actions")) {
+      if (addPage === "actions") closeAddMenu();
+      else backToAddActions();
+    } else if (key === "ArrowRight" && target.dataset.addView) {
+      showAddPage(target.dataset.addView);
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) {
+      const choices = addChoices();
+      const index = choices.indexOf(target);
+      const last = choices.length - 1;
+      const next = {ArrowDown:index >= last ? 0 : index + 1, ArrowUp:index <= 0 ? last : index - 1, Home:0, End:last}[key];
+      choices[next]?.focus();
+    } else return;
+    event.preventDefault();
   });
   templateTools.addEventListener("focusout", event => {
-    if (!templateTools.contains(event.relatedTarget)) setTemplatesOpen(false);
+    if (!templates.hidden && event.relatedTarget && !templateTools.contains(event.relatedTarget)) setTemplatesOpen(false);
   });
   document.addEventListener("pointerdown", event => {
     if (!templates.hidden && !templateTools.contains(event.target)) setTemplatesOpen(false);

@@ -915,17 +915,31 @@
             <p id="chat-stop-status" role="status"></p>
             <div class="composer-toolbar">
               <div class="composer-tools">
-                <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-expanded="false"><span aria-hidden="true">＋</span> 任务示例</button>
-                <div id="chat-templates" role="group" aria-label="插入任务示例" hidden>
-                  <button type="button" data-local-catalog data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
-                  <button type="button" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
-                  <button type="button" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i>迭代调研</button>
-                  <button type="button" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
-                  <button type="button" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
-                  <button type="button" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看科研任务</button>
-                  <button type="button" id="choose-workflow" data-follow-up>选择工作流…</button>
-                  <button type="button" id="choose-acp" data-follow-up>选择外部 Agent…</button>
-                  <button type="button" data-follow-up data-draft="导出研究报告"><i class="task-icon icon-research" aria-hidden="true">↓</i>导出研究报告</button>
+                <button type="button" id="chat-templates-toggle" aria-controls="chat-templates" aria-haspopup="menu" aria-expanded="false"><span class="composer-add-icon" aria-hidden="true">＋</span><span data-en="Add">添加</span></button>
+                <div id="chat-templates" hidden>
+                  <div id="chat-add-actions" data-add-page="actions" role="menu" aria-label="添加到对话" data-en-aria-label="Add to chat">
+                    <button id="chat-add-project-file" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="Reference project file…">引用项目文件…</button>
+                    <button id="chat-add-project-directory" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="Insert current project folder">插入当前项目目录</button>
+                    <button id="chat-add-assistants-toggle" type="button" role="menuitem" tabindex="-1" data-add-view="assistants" aria-controls="chat-add-assistants" aria-haspopup="menu" aria-expanded="false"><span data-en="Assistants and workflows">助手与工作流</span><span class="composer-add-chevron" aria-hidden="true">›</span></button>
+                    <button id="chat-add-examples-toggle" type="button" role="menuitem" tabindex="-1" data-add-view="examples" aria-controls="chat-add-examples" aria-haspopup="menu" aria-expanded="false"><span data-en="Task examples">任务示例</span><span class="composer-add-chevron" aria-hidden="true">›</span></button>
+                    <button id="chat-add-task-history" type="button" role="menuitem" tabindex="-1" data-add-dismiss data-en="View research tasks">查看科研任务</button>
+                  </div>
+                  <div id="chat-add-assistants" data-add-page="assistants" role="menu" aria-label="助手与工作流" data-en-aria-label="Assistants and workflows" hidden>
+                    <button type="button" role="menuitem" tabindex="-1" data-add-back><span aria-hidden="true">‹</span><span data-en="Back">返回</span></button>
+                    <button id="choose-workflow" type="button" role="menuitem" tabindex="-1" data-follow-up data-add-dismiss data-en="Choose workflow…">选择工作流…</button>
+                    <button id="choose-specialist" type="button" role="menuitem" tabindex="-1" data-follow-up data-add-dismiss data-en="Choose specialist…">选择专业助手…</button>
+                    <button id="choose-acp" type="button" role="menuitem" tabindex="-1" data-follow-up data-add-dismiss data-en="Choose external agent…">选择外部 Agent…</button>
+                  </div>
+                  <div id="chat-add-examples" data-add-page="examples" role="menu" aria-label="任务示例" data-en-aria-label="Task examples" hidden>
+                    <button type="button" role="menuitem" tabindex="-1" data-add-back><span aria-hidden="true">‹</span><span data-en="Back">返回</span></button>
+                    <button type="button" role="menuitem" tabindex="-1" data-local-catalog data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i>迭代调研</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-draft="任务列表"><i class="task-icon icon-progress" aria-hidden="true"></i>查看科研任务</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-follow-up data-draft="导出研究报告"><i class="task-icon icon-research" aria-hidden="true">↓</i>导出研究报告</button>
+                  </div>
                 </div>
               </div>
               <span id="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
