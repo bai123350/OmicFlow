@@ -2,7 +2,10 @@ use super::{
     client, json, openalex_date_fields, record, text, within_publication_scope, PublicationYears,
     Record, SearchPage, Source, LIMIT,
 };
-use crate::research::{crossref, preferences::LiteratureSettings};
+use crate::research::{
+    crossref,
+    preferences::{LiteratureSettings, SortOrder},
+};
 use reqwest::RequestBuilder;
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
@@ -66,14 +69,7 @@ pub(super) async fn search(
         }
         "arxiv" => {
             let phrase = format!("all:\"{}\"", query.replace('"', " "));
-            let request = client()?.get(ARXIV).query(&[
-                ("search_query", phrase.as_str()),
-                ("start", offset.as_str()),
-                ("max_results", limit.as_str()),
-            ]);
-            let permit = wait_for_slot(&ARXIV_REQUEST, Duration::from_secs(3)).await;
-            let body = text(request).await?;
-            drop(permit);
+            let body = fetch_arxiv(&phrase, &offset, &limit, SortOrder::Relevance).await?;
             parse_arxiv(&body, page_index)
         }
         "openalex" => {
@@ -231,13 +227,57 @@ fn valid_arxiv_id(value: &str) -> bool {
     })
 }
 
-fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
+async fn fetch_arxiv(
+    expression: &str,
+    start: &str,
+    limit: &str,
+    sort: SortOrder,
+) -> Result<String, String> {
+    #[cfg(test)]
+    let fixture = super::ARXIV_FIXTURE_ENDPOINT.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    let (http, endpoint) = match fixture.as_deref() {
+        Some(endpoint) => (
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            endpoint,
+        ),
+        None => (client()?, ARXIV),
+    };
+    #[cfg(not(test))]
+    let (http, endpoint) = (client()?, ARXIV);
+    let mut request = http.get(endpoint).query(&[
+        ("search_query", expression),
+        ("start", start),
+        ("max_results", limit),
+    ]);
+    if sort == SortOrder::Newest {
+        request = request.query(&[("sortBy", "submittedDate"), ("sortOrder", "descending")]);
+    }
+    let _slot = wait_for_slot(&ARXIV_REQUEST, Duration::from_secs(3)).await;
+    text(request).await
+}
+
+pub(crate) struct ClaimArticle {
+    pub record: Record,
+    pub abstract_text: Option<String>,
+    pub year: Option<i32>,
+    pub published: Option<chrono::NaiveDate>,
+}
+
+struct ArxivFeed {
+    articles: Vec<ClaimArticle>,
+    raw_count: usize,
+    total: Option<u64>,
+}
+
+fn arxiv_feed(body: &str, limit: usize) -> Result<ArxivFeed, String> {
     let document = dom_query::Document::fragment(body);
     let feed = document.select("feed");
     if feed.is_empty() {
         return Err("arXiv 未返回有效的 Atom 书目列表。".into());
     }
-    let mut records = Vec::new();
+    let mut articles = Vec::new();
+    let mut seen = HashSet::new();
     let entries = feed.select("feed > entry");
     let total = feed
         .select(r"opensearch\:totalresults")
@@ -245,7 +285,7 @@ fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
         .trim()
         .parse()
         .ok();
-    for entry in entries.iter().take(LIMIT) {
+    for entry in entries.iter().take(limit) {
         let locator = entry.select("entry > id").text();
         let locator = locator.trim();
         if locator.starts_with("https://arxiv.org/api/errors")
@@ -270,15 +310,69 @@ fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
             &format!("https://arxiv.org/abs/{id}"),
             Some(&detail),
         ) {
-            records.push(row);
+            if seen.insert(row.id.clone()) {
+                let summary = entry.select("entry > summary").text();
+                let summary = summary.trim();
+                articles.push(ClaimArticle {
+                    record: row,
+                    abstract_text: (!summary.is_empty()).then(|| summary.to_owned()),
+                    year: year.and_then(|y| y.parse().ok()),
+                    published: published.trim().get(..10).and_then(|day| day.parse().ok()),
+                });
+            }
         }
     }
-    Ok(SearchPage::from_batch(
-        unique(records.into_iter()),
-        page_index,
-        entries.length(),
+    Ok(ArxivFeed {
+        articles,
+        raw_count: entries.length(),
         total,
+    })
+}
+
+fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
+    let feed = arxiv_feed(body, LIMIT)?;
+    Ok(SearchPage::from_batch(
+        feed.articles.into_iter().map(|a| a.record).collect(),
+        page_index,
+        feed.raw_count,
+        feed.total,
     ))
+}
+
+pub(crate) async fn claim_arxiv_search(
+    query: &str,
+    limit: usize,
+    years: PublicationYears,
+    sort: SortOrder,
+) -> Result<Vec<ClaimArticle>, String> {
+    super::validate_public_query(query)?;
+    if !(1..=LIMIT).contains(&limit) {
+        return Err("arXiv 补查篇数超出本次检索预算。".into());
+    }
+    // The model supplies keywords, never an arXiv query expression.
+    let keywords = query
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .map(|word| format!("all:\"{word}\""))
+        .collect::<Vec<_>>();
+    if keywords.is_empty() {
+        return Err("arXiv 补查需要至少一个检索词。".into());
+    }
+    let mut expression = keywords.join(" AND ");
+    if years.is_restricted() {
+        let (from, to) = years.validate()?.date_bounds();
+        let lower = from.map_or_else(
+            || String::from("10000101"),
+            |d| d.format("%Y%m%d").to_string(),
+        );
+        let upper = to.map_or_else(
+            || String::from("99991231"),
+            |d| d.format("%Y%m%d").to_string(),
+        );
+        expression.push_str(&format!(" AND submittedDate:[{lower}0000 TO {upper}2359]"));
+    }
+    let body = fetch_arxiv(&expression, "0", &limit.to_string(), sort).await?;
+    Ok(arxiv_feed(&body, limit)?.articles)
 }
 
 fn parse_openalex(
@@ -515,6 +609,7 @@ mod tests {
             <entry>
                 <id>http://arxiv.org/abs/2009.09863v1</id>
                 <title>Graph &amp; structure</title>
+                <summary>Held-out results were unchanged.</summary>
                 <published>2020-09-21T14:07:00Z</published>
             </entry>
             <entry>
@@ -530,6 +625,19 @@ mod tests {
                 <title>Invalid identifier</title>
             </entry>
           </feed>"#;
+        let feed = arxiv_feed(body, 5).unwrap();
+        assert_eq!(feed.articles.len(), 2);
+        assert_eq!(feed.articles[0].year, Some(2020));
+        assert_eq!(
+            feed.articles[0].published,
+            chrono::NaiveDate::from_ymd_opt(2020, 9, 21)
+        );
+        assert_eq!(
+            feed.articles[0].abstract_text.as_deref(),
+            Some("Held-out results were unchanged.")
+        );
+        assert!(feed.articles[1].abstract_text.is_none());
+        assert_eq!(arxiv_feed(body, 1).unwrap().articles.len(), 1);
         let rows = parse_arxiv(body, 0).unwrap().records;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "2009.09863v1");

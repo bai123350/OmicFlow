@@ -130,6 +130,13 @@
 }
 .claim-source-meta { display: flex; flex-wrap: wrap; gap: .5em; font-size: .8rem; color: var(--dim); }
 .claim-source blockquote { margin: .2em 0; white-space: pre-wrap; }
+.claim-check { margin-top: .55rem; padding-top: .5rem; border-top: 1px solid var(--line); font-size: .9rem; }
+.claim-check [role="status"]:empty { display: none; }
+.claim-check-hint { margin: .25em 0; color: var(--dim); font-size: .82rem; }
+.claim-check-attempt { margin-block: .45rem; }
+.claim-check-attempt :is(blockquote,small,.answer-source-link) { display: block; margin: .35em 0; }
+.claim-check-attempt blockquote { border-inline-start: 2px solid var(--line); padding-inline-start: .65rem; white-space: pre-wrap; }
+.claim-check-attempt small { color: var(--dim); }
 .answer-prose .claim-jump {
   display: inline;
   min-height: 0;

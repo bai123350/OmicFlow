@@ -30,6 +30,7 @@ impl<'a> PaperMaterial<'a> {
         ModelContext {
             fields,
             abstract_start,
+            include_background: true,
         }
     }
 }
@@ -37,6 +38,7 @@ impl<'a> PaperMaterial<'a> {
 pub(super) struct ModelContext {
     pub(super) fields: Value,
     abstract_start: Option<usize>,
+    pub(super) include_background: bool,
 }
 
 impl From<Value> for ModelContext {
@@ -44,11 +46,19 @@ impl From<Value> for ModelContext {
         Self {
             fields,
             abstract_start: None,
+            include_background: true,
         }
     }
 }
 
 impl ModelContext {
+    pub(super) fn claim_check(fields: Value) -> Self {
+        Self {
+            include_background: false,
+            ..Self::from(fields)
+        }
+    }
+
     pub(super) fn fit(
         mut self,
         build: impl Fn(&Value) -> Result<Value, String>,

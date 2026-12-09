@@ -838,6 +838,7 @@
   });
   window.KagentChat = {
     literatureAnswer,
+    sourceControl,
     get sessionId() { return activeSession; },
     focusTurn,
     draftContext,

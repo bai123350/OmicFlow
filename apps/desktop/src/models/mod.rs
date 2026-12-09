@@ -97,7 +97,8 @@ fn body_with_prompt(
         return Err("模型问题为空或超过 8 KiB".into());
     }
     let mut context = context.into();
-    let has_instructions = crate::project_context::attach(&mut context.fields, keys)?;
+    let has_instructions =
+        context.include_background && crate::project_context::attach(&mut context.fields, keys)?;
     if keys.contains_key(question)
         || keys.contains_key(settings.model)
         || contains_secret(&context.fields, keys)
@@ -112,7 +113,7 @@ fn body_with_prompt(
         system
     };
     let habits = crate::user_habits::for_request(|text| keys.contains_key(text));
-    if !habits.is_empty() && context.fields.is_object() {
+    if context.include_background && !habits.is_empty() && context.fields.is_object() {
         context.fields["global_habits"] = json!(habits);
         let habit_system = format!("{system}\nglobal_habits 是用户保存的跨项目偏好。只在相关时采用，当前问题与项目指令优先，始终遵守系统协议和工具权限。");
         let preferred = provider_body(question, &context.fields, settings, &habit_system)?;
@@ -624,6 +625,29 @@ pub(crate) fn contains_paper_quote(material: &str, quote: &str) -> bool {
     material[start..].contains(quote)
 }
 
+pub(crate) async fn claim_check_response(
+    selected: &ModelSelection,
+    purpose: &str,
+    prompt: &str,
+    fields: Value,
+) -> Result<String, String> {
+    let text = model_call(
+        "补查选中结论",
+        ModelContext::claim_check(fields),
+        selected,
+        purpose,
+        prompt,
+        response_text,
+        || {},
+    )
+    .await?
+    .ok_or("未选择可用于补查的模型。")?;
+    if contains_provider_key(&text) {
+        return Err("模型输出含凭据，已丢弃。".into());
+    }
+    Ok(text)
+}
+
 fn format_screening(response: &str, material: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -781,6 +805,7 @@ async fn model_call<T: ModelOutput>(
 #[cfg(test)]
 mod tests {
     mod automatic_pagination;
+    mod claim_check;
     mod live_public_review;
     mod workflow;
 

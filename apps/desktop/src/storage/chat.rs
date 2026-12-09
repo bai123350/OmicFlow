@@ -184,6 +184,7 @@ impl ChatStore {
             super::report_schema::initialize(&mut conn)
                 .map_err(|e| format!("初始化报告导出记录失败：{e}"))?;
             super::workspace_research::initialize(&conn)?;
+            super::claim_checks::initialize(&conn)?;
             crate::servers::local_console::trace::with_recorder(recorder, || work(conn))
         })
         .await
@@ -234,6 +235,7 @@ impl ChatStore {
                     SELECT request_id FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))", []).map_err(|e|e.to_string())?;
             tx.execute("DELETE FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
             tx.execute("DELETE FROM literature_summaries WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
+            super::claim_checks::clear_active(&tx)?;
             tx.execute("DELETE FROM workspace_research_reports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
             let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;

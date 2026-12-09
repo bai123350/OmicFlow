@@ -92,7 +92,7 @@
     const review = document.createElement("section");
     review.className = "claim-review";
     review.append(node("h4", "逐条核对结论", "Review conclusions"));
-    for (const claim of receipt.claims) {
+    for (const [claimIndex, claim] of receipt.claims.entries()) {
       if (typeof claim?.text !== "string" || !claim.text.trim()) continue;
       const details = document.createElement("details");
       details.append(node("summary", claim.text));
@@ -129,6 +129,7 @@
             : node("span", "缺少可核对的原文。", "No passage to verify."));
         details.append(gap);
       }
+      window.KagentClaimCheck.attach(details, turn, projectPath, claimIndex, claim.text);
       review.append(details);
       linkSentence(prose, claim.text, details);
     }

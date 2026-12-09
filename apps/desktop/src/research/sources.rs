@@ -18,11 +18,13 @@ pub(crate) use citations::CITATION_FIXTURE_ENDPOINT;
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static SEARCH_PAGE_FIXTURE: fn(&str, &Value) -> Value;
+    pub(crate) static ARXIV_FIXTURE_ENDPOINT: String;
 }
 pub(crate) use citations::{
     citation_seed_supported, CitationBatch, CitationCheckReason, CitationDirection,
     CitationNeighbors,
 };
+pub(crate) use literature::{claim_arxiv_search, ClaimArticle};
 pub(crate) use stdio::{expand_mounted_citations_in_years, search_mounted_page_in_years, serve};
 
 const LIMIT: usize = 5;

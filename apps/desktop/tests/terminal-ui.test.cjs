@@ -306,6 +306,7 @@ function mockTransport(deferExtensionPreferences) {
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
     if (name === "research_experiment_family") return null;
+    if (name === "claim_check_history") return [];
     if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model","control_research_plan","export_research_report"].includes(name)) {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
@@ -3756,6 +3757,8 @@ test("completed experiments derive scoped variants and compare historical outcom
   runConsoleRegression("800,800", require("./plan-variants.cjs")));
 test("research citation evidence preserves exact text and safe source fallback", () =>
   runConsoleRegression("1200,820", require("./workspace-citation-evidence.cjs")));
+test("claim checks bind a single conclusion, recover history and isolate late results", () =>
+  runConsoleRegression("960,820", require("./claim-check.cjs")));
 test("Research Context follows the active draft without exposing project instruction text", () =>
   runConsoleRegression("1200,820", require("./research-context.cjs")));
 test("sidebar distinguishes unconfirmed extensions from an empty catalog and retries preferences", () =>

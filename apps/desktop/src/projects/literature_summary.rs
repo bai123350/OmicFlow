@@ -30,7 +30,11 @@ pub(crate) struct Document {
     file_error: Option<String>,
 }
 
-fn identity(id: Option<&str>, question: Option<&str>, answer: Option<&str>) -> Option<String> {
+pub(crate) fn identity(
+    id: Option<&str>,
+    question: Option<&str>,
+    answer: Option<&str>,
+) -> Option<String> {
     if let Some(id) = id {
         return kagent_core::agent::valid_request_id(id).then(|| format!("id:{id}"));
     }

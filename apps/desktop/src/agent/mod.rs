@@ -1,4 +1,5 @@
 pub(crate) mod acp;
+pub(crate) mod claim_checks;
 pub(crate) mod decision;
 mod diagnosis;
 pub(crate) mod dispatcher;

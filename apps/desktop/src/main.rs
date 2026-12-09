@@ -581,6 +581,8 @@ fn main() {
             agent::plans::export_research_report,
             agent::plans::derive_research_experiment,
             agent::plans::research_experiment_family,
+            agent::claim_checks::claim_check_history,
+            agent::claim_checks::run_claim_check,
             agent::plans::control_research_plan,
             agent::plans::select_research_model,
             agent::plans::answer_research_question,
