@@ -9,7 +9,7 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 0 var(--gutter) clamp(10px, 1.9vh, 22px);
+  padding: 0 clamp(10px, 1.35cqi, 24px) clamp(10px, 1.9vh, 22px);
 }
 .chat-bar {
   display: flex;
@@ -54,7 +54,8 @@
 .chat-columns:has(#chat-jobs:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(240px, 29%, 350px); }
 .conversation {
   container: thread / inline-size;
-  --chat-rail: min(60rem, calc(100cqi - 24px));
+  /* Keep the composer aligned with the transcript's two scrollbar gutters. */
+  --chat-rail: min(68rem, calc(100cqi - 20px));
   min-height: 0;
   min-width: 0;
   display: flex;
