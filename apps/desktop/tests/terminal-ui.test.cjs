@@ -1,4 +1,4 @@
-// Run with Node 20+ and Edge/Chromium (set CHROMIUM to its executable on Linux).
+// Run with Node 20+ and the project test browser.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,6 +6,7 @@ const path = require("node:path");
 const http = require("node:http");
 const {spawn} = require("node:child_process");
 const {test} = require("node:test");
+const {resolveTestBrowser} = require("./test-browser.cjs");
 
 function mockTransport(deferExtensionPreferences) {
   const firstRun = !sessionStorage.getItem("fixture.seeded");
@@ -3660,8 +3661,8 @@ async function checkCollapsedTerminalScroll() {
 }
 
 async function runConsoleRegression(windowSize, scenario = exercise) {
+  const exe = resolveTestBrowser();
   const ui = path.join(__dirname, "../ui");
-  const exe = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "kagent-browser-test-"));
   let finish;
   const result = new Promise(resolve => { finish = resolve; });

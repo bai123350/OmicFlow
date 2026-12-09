@@ -72,6 +72,8 @@ MCP 设置页展示当前项目 `.mcp.json` 的服务名。0.11.0 在 Skills 设
 
 ## 验证入口
 
+Windows 上的界面回归使用独立的 Chrome Headless Shell。首次运行时，从 [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/#stable) 下载 Stable 的 `chrome-headless-shell`（win64），将 ZIP 解压到仓库根目录下的 `target/test-browser/`。默认可执行文件为 `target/test-browser/chrome-headless-shell-win64/chrome-headless-shell.exe`。已有独立测试浏览器时，可用 `CHROMIUM` 指定其路径。
+
 | 验证范围 | 从仓库根目录运行 |
 |---|---|
 | 核心规则及协议 | `cargo test --locked` |

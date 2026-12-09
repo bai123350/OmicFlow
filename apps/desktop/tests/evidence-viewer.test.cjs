@@ -1,4 +1,4 @@
-// Run with Node 20+ and Edge/Chromium (set CHROMIUM on Linux).
+// Run with Node 20+ and the project test browser.
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
 const {createHash} = require("node:crypto");
@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {test} = require("node:test");
 const {pathToFileURL} = require("node:url");
+const {resolveTestBrowser} = require("./test-browser.cjs");
 
 // Drive an actual file:// tab without starting an HTTP server or opening a
 // debugging port. Chromium's debugging pipe uses NUL-delimited JSON packets.
@@ -41,11 +42,11 @@ function debuggerPipe(child) {
 }
 
 test("offline evidence viewer checks real files and discards stale comparisons", {timeout:30000}, async t => {
+  const exec = resolveTestBrowser();
   const template = await fs.readFile(path.join(__dirname, "../src/projects/evidence-viewer.html"), "utf8");
   assert.equal(template.split("<!-- SNAPSHOT -->").length, 2);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kagent-evidence-test-"));
   const profile = path.join(dir, "browser-profile");
-  const exec = process.env.CHROMIUM || path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft/Edge/Application/msedge.exe");
   const child = spawn(exec, ["--headless", "--no-first-run", "--disable-gpu", "--disable-background-networking",
     "--remote-debugging-pipe", "--user-data-dir=" + profile, "about:blank"], {stdio:["ignore","ignore","ignore","pipe","pipe"], windowsHide:true});
   const closed = new Promise(resolve => child.once("close", resolve));

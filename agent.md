@@ -243,7 +243,7 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 本阶段的固定回归入口为 `cargo test --locked` 和 Linux 上的 `python3 tests/test_tmux_job.py -v`。有 Linux tmux 环境时，加跑 `cargo test --locked --test live_protocol -- --ignored`。在 Windows 上为该测试设置 `KAGENT_TEST_WSL_DISTRO` 为测试用 Ubuntu 发行版名。端到端用例要求 Rust 收到运行中的错误事件并确认，Linux 作业才按预期退出。
 
-桌面端调整后运行 `cargo test --locked -p kagent-desktop` 和 `node --test apps/desktop/tests/terminal-ui.test.cjs`，分别验证 SSH 命令构造与同窗多栏交互。后者在安装 Edge 的 Windows 上使用隔离的浏览器实例。
+桌面端调整后运行 `cargo test --locked -p kagent-desktop` 和 `node --test apps/desktop/tests/terminal-ui.test.cjs`，分别验证 SSH 命令构造与同窗多栏交互。Windows 界面测试和离线证据页测试均使用独立的 Chrome Headless Shell，每个用例使用临时配置目录。[测试浏览器准备步骤](README.md#验证入口)
 
 Windows 全量回归可在 PowerShell 设置 `$env:KAGENT_TEST_WSL_DISTRO='Ubuntu-22.04'`，再运行 `cargo test --locked --workspace -- --include-ignored`。该入口包括 WSL 的实际 procfs/tmux 用例、真实 Windows 内存与 CPU 采样，以及临时目录的 junction 用例。模型适配器的协议测试使用本机 HTTP 回环。
 
