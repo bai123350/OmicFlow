@@ -33,6 +33,7 @@ struct Artifact {
     operation: Option<String>,
     request_id: Option<String>,
     available: bool,
+    verified_sha256: Option<String>,
 }
 
 struct Delivery {
@@ -223,11 +224,13 @@ fn deliveries(
     conn: &Connection,
     project: &str,
     session: i64,
-    tasks: &[Task],
+    legacy: &[&str],
 ) -> Result<Vec<Delivery>, String> {
     let mut reports = conn
         .prepare(
-            "SELECT task_id,max(request_id),digest,size FROM (
+            "SELECT CASE WHEN count(DISTINCT task_id)=1 THEN min(task_id) END,
+                    CASE WHEN count(DISTINCT request_id)=1 THEN min(request_id) END,
+                    digest,min(size) FROM (
                 SELECT task_id,request_id,sha256 AS digest,byte_count AS size,rowid AS seq
                 FROM research_report_exports WHERE session_id=?1 AND project=?2 AND sha256 IS NOT NULL
                 UNION ALL
@@ -240,30 +243,47 @@ fn deliveries(
     let rows = reports
         .query_map(params![session, project, LIMIT + 1], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, u64>(3)?,
             ))
         })
         .map_err(db)?;
+    let mut source = conn
+        .prepare(
+            "SELECT coalesce(m.goal,m.topic) FROM mixed_plans m
+             LEFT JOIN workspace_research_tasks t ON t.task_id=m.id
+             WHERE m.id=?1 AND m.project=?2
+               AND ((t.session_id=?3 AND t.project=m.project AND t.kind='plan')
+                 OR (t.task_id IS NULL AND ?4))",
+        )
+        .map_err(db)?;
     for row in rows {
         let (task, request, digest, size) = row.map_err(db)?;
-        let task = tasks.iter().find(|item| item.id == task);
+        let source_title = match task.as_deref() {
+            Some(id) => source
+                .query_row(params![id, project, session, legacy.contains(&id)], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(db)?,
+            None => None,
+        };
         result.push(Delivery {
             artifact: Artifact {
                 id: format!("report:{digest}"),
                 kind: "report",
-                title: task.map_or_else(
-                    || "研究报告".into(),
-                    |task| format!("研究报告 · {}", task.title),
-                ),
+                title: source_title
+                    .as_ref()
+                    .map_or_else(|| "研究报告".into(), |title| format!("研究报告 · {title}")),
                 path: None,
                 host: None,
-                task_id: task.map(|task| task.id.clone()),
+                task_id: source_title.and(task),
                 operation: None,
                 request_id: request,
                 available: false,
+                verified_sha256: None,
             },
             digest,
             size,
@@ -301,8 +321,12 @@ fn deliveries(
                 host: None,
                 task_id: None,
                 operation: None,
-                request_id: receipt.strip_prefix("id:").map(str::to_owned),
+                request_id: receipt
+                    .strip_prefix("id:")
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
                 available: false,
+                verified_sha256: None,
             },
             digest,
             size,
@@ -341,6 +365,7 @@ fn captured_metrics(conn: &Connection, task: &Task, limit: usize) -> Result<Vec<
                 operation: Some(operation),
                 request_id: None,
                 available: true,
+                verified_sha256: None,
             })
         })
         .map_err(db)?;
@@ -379,7 +404,7 @@ fn snapshot(
             truncated,
         });
     }
-    let mut local = deliveries(conn, project, session, &tasks)?;
+    let mut local = deliveries(conn, project, session, &legacy_plans(&chat, project))?;
     let mut remote = Vec::new();
     for task in &tasks {
         let remaining = (LIMIT + 1).saturating_sub(local.len() + remote.len());
@@ -460,10 +485,13 @@ pub(crate) async fn workspace_research_overview(
             .filter(|_| delivery.size <= MAX_DELIVERY_BYTES)
         {
             artifact.path = projects
-                .verified_delivery_path(path.clone(), delivery.digest, delivery.size)
+                .verified_delivery_path(path.clone(), delivery.digest.clone(), delivery.size)
                 .await
                 .ok();
             artifact.available = artifact.path.is_some();
+            if artifact.available {
+                artifact.verified_sha256 = Some(delivery.digest);
+            }
         }
         artifacts.push(artifact);
     }
@@ -579,10 +607,13 @@ mod tests {
             assert_eq!(view.tasks[1].state, "succeeded");
             assert_eq!(view.local.iter().map(|delivery| delivery.artifact.kind).collect::<Vec<_>>(), ["report","literature"]);
             assert_eq!(view.local[0].artifact.task_id.as_deref(), Some("old-plan"));
+            assert_eq!(view.local[0].artifact.request_id.as_deref(), Some("delivered"));
+            assert!(view.local[0].artifact.verified_sha256.is_none());
             assert_eq!(view.local[1].artifact.request_id.as_deref(), Some("local-summary"));
             assert_eq!(view.remote.len(), 1);
             assert_eq!(view.remote[0].task_id.as_deref(), Some("source-a"));
             assert_eq!(view.remote[0].path.as_deref(), Some("/lab/study/metrics.csv"));
+            assert!(view.remote[0].verified_sha256.is_none());
             assert!(snapshot(&conn, "project-a", 2, true).is_err());
             let free = snapshot(&conn, "", 1, true)?;
             assert_eq!(free.tasks.len(), 1);
@@ -593,6 +624,14 @@ mod tests {
             assert_eq!(progress.tasks.len(), 2);
             assert!(progress.local.is_empty() && progress.remote.is_empty());
             conn.pragma_update(None, "query_only", false).map_err(db)?;
+            conn.execute(
+                "INSERT INTO research_report_exports(request_id,session_id,project,task_id,question,sha256,byte_count)
+                 VALUES('duplicate-export',1,'project-a','old-plan','repeat export',printf('%064d',1),3)",
+                [],
+            ).map_err(db)?;
+            let repeated = snapshot(&conn, "project-a", 1, true)?;
+            assert_eq!(repeated.local[0].artifact.task_id.as_deref(), Some("old-plan"));
+            assert!(repeated.local[0].artifact.request_id.is_none());
             conn.execute(
                 "UPDATE metric_artifacts SET output='unmatched receipt' WHERE request_id='source-a'", [],
             ).map_err(db)?;

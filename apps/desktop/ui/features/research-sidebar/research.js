@@ -37,6 +37,7 @@
   let refreshTimer;
   let detailRequest = 0;
   let focusTask = false;
+  let focusOperation = null;
   let anonymousTurn = 0;
   let registeredHosts = new Set();
   const anonymousTurnIds = new WeakMap();
@@ -153,12 +154,17 @@
     const state = replayStates[step.state] || step.state;
     const row = element("li", "research-step");
     row.dataset.state = state;
+    if (step.operation) {
+      row.dataset.operationId = step.operation;
+      row.tabIndex = -1;
+    }
     const heading = element("div", "research-step-head");
     const ordinal = step.ordinal ?? step.step;
     const title = step.label || (step.kind && status(step.kind)) || tr(`第 ${ordinal} 步`, `Step ${ordinal}`);
     heading.append(literal("span", "research-title", title), element("span", "research-state", status(state)));
     row.append(heading);
-    if (step.host) row.append(literal("p", "research-meta", step.host));
+    const location = [step.host, step.workdir].filter(Boolean).join(" · ");
+    if (location) row.append(literal("p", "research-meta", location));
     const reason = step.reason || (state === "failed" && (step.detail || step.output || step.result ||
       (step.exit_code != null && tr(`退出码 ${step.exit_code}`, `Exit code ${step.exit_code}`))));
     if (reason) row.append(literal("p", "research-reason", reason));
@@ -232,9 +238,22 @@
       if (overview?.truncated) nodes.push(message("仅展示最近记录。", "Showing recent records."));
       return nodes;
     });
-    if (focusTask && task && isVisible()) {
+    if (!isVisible()) return;
+    const chooser = document.getElementById("research-task-select");
+    if (focusOperation && focusOperation.task !== selectedTask) focusOperation = null;
+    if (focusOperation && (detail || taskError)) {
+      const target = Array.from(progress.content.querySelectorAll("[data-operation-id]"))
+        .find(row => row.dataset.operationId === focusOperation.id);
+      focusOperation = null;
+      if (target && (focusTask || document.activeElement === chooser)) {
+        focusTask = false;
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"nearest"});
+      }
+    }
+    if (focusTask && task) {
       focusTask = false;
-      document.getElementById("research-task-select")?.focus({preventScroll:true});
+      chooser?.focus({preventScroll:true});
     }
   }
 
@@ -325,28 +344,69 @@
     return path.slice(0, boundary);
   }
 
+  function artifactReply(output) {
+    if (!output.request_id || !["report", "literature"].includes(output.kind)) return null;
+    const matches = turns.filter(turn => turn.request_id === output.request_id && turn.mode !== "replay" &&
+      (output.kind === "report" ? turn.action === "job_report" :
+        ["research", "literature_search"].includes(turn.action) && inProject(turn)));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   function artifactRow(output) {
+    const context = scope;
     const item = element("article", "research-artifact");
     const host = output.host || "";
     const path = output.available && output.path;
     const directory = path && parent(path, host);
+    const metrics = output.kind === "metrics";
+    const remote = Boolean(host);
+    const verified = !remote && path && /^[a-f0-9]{64}$/iu.test(output.verified_sha256 ?? "");
+    item.dataset.artifactKind = output.kind;
+    item.dataset.artifactIntegrity = remote ? "recorded-remote" : verified ? "verified-local" : "unverified-local";
+    if (metrics && output.operation) item.dataset.artifactOperation = output.operation;
     const title = literal("h4", "research-title", output.title || (path && basename(path)) || status(output.kind));
     if (path) title.title = path;
     item.append(title);
+    const integrity = element("p", "research-meta research-integrity", remote
+      ? tr("作业回执已记录 · 当前服务器文件未校验", "Run receipt recorded · Current server file not verified")
+      : verified ? tr("本机副本已校验", "Verified local copy")
+        : tr("暂无已校验的本机副本", "No verified local copy"));
+    if (verified) integrity.title = `SHA-256 ${output.verified_sha256}`;
+    item.append(integrity);
     if (path) item.append(literal("p", "research-meta", [host, path].filter(Boolean).join(" · ")));
-    if (!output.available) item.append(message("文件暂不可用。", "File unavailable."));
+    if (metrics && output.operation) {
+      const operation = literal("p", "research-meta", tr(`操作 ${output.operation.slice(0, 12)}`, `Operation ${output.operation.slice(0, 12)}`));
+      operation.title = output.operation;
+      item.append(operation);
+    }
+    const reply = artifactReply(output);
+    if (output.kind === "literature" && !reply) item.append(message(
+      output.request_id ? "原始答复当前无法定位。" : "未登记原始答复。",
+      output.request_id ? "Original reply is outside the current transcript." : "No original reply recorded."));
+    if (output.kind === "report" && !output.task_id && !reply) item.append(message(
+      "当前会话没有可定位的报告来源。", "No report source is available in this chat."));
     const storedSummary = output.kind === "literature" && output.request_id;
-    if ((path || storedSummary) && (!host || registered(host))) item.append(actionRow(
-      button("预览", "Preview", event => showPreview(output, event.currentTarget), `preview:${output.id}`),
-      directory && button("打开目录", "Open folder", () => fileView()?.openDirectory(directory, host), `folder:${output.id}`),
-      path && button("在文件中打开", "Open in Files", () => fileView()?.openFile(path, host), `file:${output.id}`),
-    ));
+    const canOpen = (path || storedSummary) && (!host || registered(host));
+    const actions = actionRow(
+      output.kind === "report" && output.task_id && button("查看任务来源", "View source task",
+        () => { if (scope === context) window.OmicFlowTasks.open(output.task_id, true, {scopeToSession:true}); }, `artifact-task:${output.id}`),
+      reply && button(output.kind === "report" ? "定位报告答复" : "定位原始答复",
+        output.kind === "report" ? "Locate report reply" : "Locate original reply",
+        () => { if (scope === context) window.KagentChat.focusTurn(reply.request_id, context); }, `artifact-reply:${output.id}`),
+      metrics && output.task_id && output.operation && button("查看指标操作", "View metrics operation",
+        () => { if (scope === context) showTask(output.task_id, output.operation); }, `artifact-operation:${output.id}`),
+      canOpen && button("预览", "Preview", event => showPreview(output, event.currentTarget), `preview:${output.id}`),
+      canOpen && directory && button("打开目录", "Open folder", () => fileView()?.openDirectory(directory, host), `folder:${output.id}`),
+      canOpen && path && button("在文件中打开", "Open in Files", () => fileView()?.openFile(path, host), `file:${output.id}`),
+    );
+    if (actions.childElementCount) item.append(actions);
     return item;
   }
 
   function renderArtifacts() {
-    const rows = outputs().filter(output => !output.task_id || !selectedTask || selectedTask === output.task_id);
-    paint(artifacts, [rows, rows.map(output => output.host && registered(output.host))], () => rows.length
+    const tasks = new Set(requests().map(task => task.id));
+    const rows = outputs().filter(output => !tasks.has(output.task_id) || !selectedTask || selectedTask === output.task_id);
+    paint(artifacts, [rows, rows.map(output => [output.host && registered(output.host), Boolean(artifactReply(output))])], () => rows.length
       ? rows.map(artifactRow) : [message("当前对话暂无已登记产物。", "No recorded artifacts in this chat.")]);
   }
 
@@ -523,6 +583,7 @@
       clearTimeout(refreshTimer);
       scope = {projectPath, sessionId};
       overview = detail = live = citation = selectedTask = null;
+      focusOperation = null;
       overviewError = taskError = "";
       fetching = focusTask = artifactsPending = false;
       ++detailRequest;
@@ -552,12 +613,13 @@
     return Boolean(target);
   }
 
-  function showTask(id) {
+  function showTask(id, operation = null) {
     if (!id) return false;
     progress.item.open = true;
     focusTask = true;
+    focusOperation = operation ? {task:id, id:operation} : null;
     selectTask(id);
-    tools().open("research");
+    tools().open("research", {focus:!operation});
     renderProgress();
     return isVisible();
   }
@@ -565,7 +627,10 @@
   document.addEventListener("kagent:tools-updated", () => {
     const visible = isVisible();
     if (visible && !wasVisible) void refresh(true);
-    if (!visible) clearTimeout(refreshTimer);
+    if (!visible) {
+      clearTimeout(refreshTimer);
+      focusOperation = null;
+    }
     wasVisible = visible;
   });
   document.addEventListener("kagent:task-receipt", () => { if (isVisible()) void refresh(false); });

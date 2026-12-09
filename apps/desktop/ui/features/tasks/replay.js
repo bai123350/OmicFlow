@@ -14,6 +14,7 @@
   const layout = new ResizeObserver(fitAboveComposer);
   let task = null;
   let mixed = false;
+  let sessionScoped = false;
   let timer;
   let page = 1;
   let listPage = 1;
@@ -150,12 +151,13 @@
     window.OmicFlowComparison.hide();
     window.OmicFlowReportExport.hide();
   }
-  function openTask(id, isPlan = false) {
+  function openTask(id, isPlan = false, {scopeToSession = false} = {}) {
     hidePlan();
     if (dialog.open && !task) listPage = page;
     else if (!dialog.open) listPage = 1;
     task = id;
     mixed = isPlan;
+    sessionScoped = scopeToSession;
     page = id ? 1 : listPage;
     if (!dialog.open) {
       dialog.show();
@@ -187,5 +189,6 @@
   document.addEventListener("kagent:task-receipt", () => { if (dialog.open && mixed) load(true); });
   document.addEventListener("kagent:workspace-left", leave);
   document.addEventListener("kagent:project-opened", leave);
+  document.addEventListener("kagent:chat-session-changed", () => { if (sessionScoped) leave(); });
   window.OmicFlowTasks = {open:openTask};
 })();

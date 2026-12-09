@@ -757,6 +757,22 @@
     attachment = undefined;
     controls();
   }
+  function focusTurn(requestId, {projectPath, sessionId}) {
+    if (!requestId || document.body.dataset.view !== "workspace" || sessionId !== activeSession ||
+        projectPath !== (history.state?.project?.path ?? null)) return false;
+    const matches = Array.from(log.children).filter(row => {
+      const turn = renderedTurns.get(row)?.turn;
+      return turn?.request_id === requestId && turn.mode !== "replay";
+    });
+    if (matches.length !== 1) return false;
+    const tools = window.KagentWorkspaceTools;
+    if (tools.compact) tools.close({restoreFocus:false});
+    const row = matches[0];
+    row.tabIndex = -1;
+    row.focus({preventScroll:true});
+    row.scrollIntoView({block:"nearest", inline:"nearest"});
+    return true;
+  }
   document.getElementById("chat-assistant-chip").addEventListener("click", () => {
     clearAssistant();
     question.focus();
@@ -764,6 +780,7 @@
   window.KagentChat = {
     literatureAnswer,
     get sessionId() { return activeSession; },
+    focusTurn,
     draftContext,
     recordDraftFile,
     clearAssistant,
