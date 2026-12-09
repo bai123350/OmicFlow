@@ -84,6 +84,18 @@ def configure(helpers, mode):
                 write_observations(work, host, manifest, binary_accuracy=mode == "setup-predictions")
             if mode == "setup-predictions":
                 write_predictions(work, manifest)
+            if mode == "setup-variants":
+                manifest["seed"] = 42
+                for name, seed, contents in [
+                    ("variant", 7, "accuracy,F1\n0.7,0.6\n0.8,0.7\n"),
+                    ("failed", 8, "accuracy\nmissing\n" if host == "smoke-b" else "accuracy\n0.6\n"),
+                ]:
+                    directory = data / name
+                    directory.mkdir()
+                    results = contents.encode()
+                    (directory / "metrics.csv").write_bytes(results)
+                    (directory / "experiment.json").write_text(json.dumps(
+                        dict(manifest, seed=seed, metrics_sha256=hashlib.sha256(results).hexdigest())))
             (work / "experiment.json").write_text(json.dumps(manifest))
         elif host == "smoke-b":
             (helper_dir / "kagent_metrics.py").rename(helper_dir / "fixture_metrics.py")
@@ -123,10 +135,11 @@ def transport(host):
         env["KAGENT_RECENT_OPERATIONS"] = value
     assert args[:4] == ["python3", "-B", "--", str(data / "remote/kagent_tmux.py")]
     action, *values = args[4:]
+    workdirs = {str(data / "experiment"), str(data / "variant"), str(data / "failed")}
     if action == "preflight":
-        assert values == ["metrics_summary", str(data / "experiment")]
+        assert len(values) == 2 and values[0] == "metrics_summary" and values[1] in workdirs
     elif action in ("dispatch", "cancel"):
-        assert len(values) == 4 and values[1:3] == ["metrics_summary", str(data / "experiment")]
+        assert len(values) == 4 and values[1] == "metrics_summary" and values[2] in workdirs
         assert re.fullmatch("[a-f0-9]{32}", values[0]) and re.fullmatch("[a-f0-9]{64}", values[3])
         suffix = action if online else action + "-offline"
         with (fixture / (host + "." + suffix)).open("a") as log:
@@ -141,7 +154,7 @@ def transport(host):
     subprocess.run(args, env=env, check=True)
 
 
-if mode in ("setup", "setup-comparison", "setup-split", "setup-observations", "setup-predictions"):
+if mode in ("setup", "setup-comparison", "setup-split", "setup-observations", "setup-predictions", "setup-variants"):
     configure(Path(sys.argv[3]), mode)
 elif mode in ("change-split", "change-sample", "change-observation", "change-predictions"):
     work = root / "smoke-b" / "experiment"

@@ -8,10 +8,11 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {verifyComparisons} from "./comparisons.mjs";
+import {verifyVariants} from "./variants.mjs";
 
 const exe = fs.realpathSync(process.argv[2]);
 const args = process.argv.slice(3);
-const modes = ["predictions", "observations", "split", "comparison"];
+const modes = ["predictions", "observations", "split", "comparison", "variants"];
 const mode = modes.find(name => args.includes("--" + name));
 const helpers = fs.realpathSync(args.find(arg => !modes.some(name => arg === "--" + name)) || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
@@ -201,7 +202,10 @@ try {
     await evaluate("document.querySelector('#connect-form').requestSubmit()");
     await until(()=>evaluate("document.querySelector('#connection').hidden"),"register "+host);
   }
-  if (mode) {
+  if (mode === "variants") {
+    await verifyVariants({project, hosts, nodeDir, file, until, evaluate, chat, click, fill, invoke, dispatches,
+      restart: async () => { await close(); await workspace(); }});
+  } else if (mode) {
     const changeMode = {comparison:"change-split", split:"change-sample", observations:"change-observation", predictions:"change-predictions"}[mode];
     await verifyComparisons({project, hosts, nodeDir, file, until, evaluate, chat, click, invoke, dispatches, mode,
       changeFixture: () => wsl("python3","-B",bridge,changeMode,fixture),

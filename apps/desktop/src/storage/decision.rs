@@ -26,6 +26,7 @@ pub(crate) struct DecisionClaim {
     pub goal: String,
     pub topic: String,
     pub requirements: Vec<String>,
+    pub experiment_change: Option<super::experiments::VariantChanges>,
     pub captures:
         std::collections::BTreeMap<String, kagent_core::agent::comparison::BoundExperiment>,
     pub steps: Vec<MixedStep>,
@@ -312,11 +313,16 @@ impl ChatStore {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 ).map_err(db)?;
                 let requirements = super::control::requirements(&tx, &id)?;
+                let change: Option<String> = tx.query_row(
+                    "SELECT changes FROM experiment_variants WHERE child_id=?1", [&id], |row| row.get(0),
+                ).optional().map_err(db)?;
+                let experiment_change = change.as_deref().map(serde_json::from_str)
+                    .transpose().map_err(|e| format!("实验改动记录无法读取：{e}"))?;
                 let captures = super::artifacts::read(&tx,&id)?;
                 let evidence = evidence_key(&plan.steps, &captures);
                 tx.commit().map_err(db)?;
                 return Ok(Some(DecisionClaim {
-                    requirements, captures,
+                    requirements, experiment_change, captures,
                     id, goal: plan.goal, topic: plan.topic,
                     evidence, steps: plan.steps,
                     state: view.checkpoint, selection: view.model, revision, token,

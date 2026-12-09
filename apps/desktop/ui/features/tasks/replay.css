@@ -72,25 +72,36 @@
 .plan-source-link { background: transparent; color: var(--accent); padding: 0 1px; border: 0; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 #plan-comparison { margin-block: 16px; font-size: 13px; }
 #plan-comparison h3 { font-size: 14px; margin: 0 0 8px; }
-#plan-comparison article { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
-#plan-comparison article header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
-#plan-comparison h4 { margin: 0; font: 600 14px var(--mono); }
-#plan-comparison header strong { margin-left: auto; font-size: 12px; color: var(--amber); }
-#plan-comparison [data-status="comparable"] header strong { color: var(--cyan); }
-#plan-comparison [data-verification] { margin: 5px 0; color: var(--dim); font-size: 12px; }
-#plan-comparison [data-verification="verified"] { color: var(--cyan); }
-#plan-comparison [data-verification="different"] { color: var(--amber); }
+.metric-comparison { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.metric-comparison header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.metric-comparison h4 { margin: 0; font: 600 14px var(--mono); }
+.metric-comparison header strong { margin-left: auto; font-size: 12px; color: var(--amber); }
+.metric-comparison[data-status="comparable"] header strong { color: var(--cyan); }
+.metric-comparison [data-verification] { margin: 5px 0; color: var(--dim); font-size: 12px; }
+.metric-comparison [data-verification="verified"] { color: var(--cyan); }
+.metric-comparison [data-verification="different"] { color: var(--amber); }
 .comparison-reasons { margin: 6px 0; padding-inline-start: 1.25em; color: var(--dim); }
 .comparison-table { margin: 6px 0; overflow-x: auto; }
 .comparison-table table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .comparison-table td, .comparison-table th { padding: 4px 5px; text-align: right; font-weight: 400; border-bottom: 1px solid var(--line); }
 .comparison-table thead th { color: var(--dim); font-size: 12px; white-space: nowrap; }
 .comparison-table th:first-child { text-align: left; padding-left: 0; }
-#plan-comparison summary { color: var(--accent); cursor: pointer; }
-#plan-comparison h5 { margin: 8px 0 4px; font-size: 13px; }
-#plan-comparison dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; margin: 0; }
-#plan-comparison dt { color: var(--dim); }
-#plan-comparison dd { margin: 0; overflow-wrap: anywhere; }
+.metric-comparison summary { color: var(--accent); cursor: pointer; }
+.metric-comparison h5 { margin: 8px 0 4px; font-size: 13px; }
+.metric-comparison dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; margin: 0; }
+.metric-comparison dt { color: var(--dim); }
+.metric-comparison dd { margin: 0; overflow-wrap: anywhere; }
 #plan-export { color: var(--accent); }
 #plan-export-result { flex-shrink: 0; padding: 6px 18px; margin: 0; max-height: 4.25rem; overflow: auto; overflow-wrap: anywhere; user-select: text; color: var(--dim); font-size: 12px; }
 #plan-export-result.error { color: var(--amber); }
+#plan-variants { margin: 15px 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; font-size: 13px; }
+#plan-variants h3 { margin: 0 0 .55rem; font-size: 14px; }
+#plan-variants summary { cursor: pointer; font-weight: 600; }
+#plan-variant-form fieldset { margin: .65rem 0; padding: .55rem .7rem; border: 1px solid var(--line); min-width: 0; }
+#plan-variant-form label { display: grid; gap: 3px; margin: .35rem 0; }
+#plan-variant-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+#plan-variant-form p { margin: 0 0 .5rem; color: var(--dim); }
+.variant-values { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+#plan-variant-history > article { padding: .65rem 0; border-top: 1px solid var(--line); }
+#plan-variant-history p { margin: .3rem 0; }
+#variant-error { color: var(--amber); }

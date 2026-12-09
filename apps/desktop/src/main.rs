@@ -579,6 +579,8 @@ fn main() {
             list_task_runs,
             agent::plans::research_plan,
             agent::plans::export_research_report,
+            agent::plans::derive_research_experiment,
+            agent::plans::research_experiment_family,
             agent::plans::control_research_plan,
             agent::plans::select_research_model,
             agent::plans::answer_research_question,

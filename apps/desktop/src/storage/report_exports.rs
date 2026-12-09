@@ -1,6 +1,6 @@
 //! Pin the report bytes before touching the filesystem. Retries of the same
 //! request must never silently export a later version of a running experiment.
-use super::{chat::ChatStore, control, jobs, sessions};
+use super::{chat::ChatStore, jobs, sessions};
 use crate::projects::evidence_package::FrozenReport;
 use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -31,7 +31,7 @@ fn db(e: rusqlite::Error) -> String {
     format!("读写报告导出记录失败：{e}")
 }
 
-fn active_session(conn: &Connection, expected: Option<i64>) -> Result<i64, String> {
+pub(super) fn active_session(conn: &Connection, expected: Option<i64>) -> Result<i64, String> {
     sessions::initialize(conn).map_err(db)?;
     let id = conn
         .query_row(
@@ -85,7 +85,7 @@ fn saved(
     }))
 }
 
-fn conversation(conn: &Connection) -> Result<(i64, Conversation), String> {
+pub(super) fn conversation(conn: &Connection) -> Result<(i64, Conversation), String> {
     let (revision, body): (i64, String) = conn
         .query_row(
             "SELECT revision,body FROM conversation WHERE id=1",
@@ -133,7 +133,7 @@ impl ChatStore {
     pub(crate) async fn prepare_report(
         &self,
         request: ExportRequest,
-        render: fn(control::ResearchSnapshot) -> Result<FrozenReport, String>,
+        render: fn(super::experiments::PlanReportSnapshot) -> Result<FrozenReport, String>,
     ) -> Result<ExportState, String> {
         self.run(move |mut conn| {
             let tx = conn
@@ -147,10 +147,8 @@ impl ChatStore {
                 return Err("该请求编号已用于其他任务。".into());
             }
             let task = resolve_task(&tx, &request)?;
-            let snapshot = control::snapshot(&tx, &task)?.ok_or("未找到该跨节点研究计划。")?;
-            if snapshot.0.project != request.project {
-                return Err("请在该研究计划所属的项目中导出报告。".into());
-            }
+            let snapshot = super::experiments::export_snapshot(&tx, &task, &request.project, session)?
+                .ok_or("未找到该跨节点研究计划。")?;
             let report = render(snapshot)?;
             tx.execute(
                 "INSERT INTO job_requests(id,turn) VALUES (?1,NULL)",

@@ -16,6 +16,7 @@ use kagent_core::{
 use serde::Serialize;
 
 mod delivery;
+mod family;
 pub(super) use delivery::export_chat;
 
 pub(super) async fn submit(
@@ -262,6 +263,28 @@ pub(super) fn validate_control(text: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) async fn derive_research_experiment(
+    project_path: String,
+    session_id: i64,
+    parent_id: String,
+    request_id: String,
+    changes: crate::storage::experiments::VariantChanges,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<String, String> {
+    let _scope = store.session_gate.read().await;
+    store
+        .derive_experiment(
+            project_path,
+            session_id,
+            parent_id,
+            request_id.clone(),
+            changes,
+        )
+        .await?;
+    Ok(request_id)
+}
+
+#[tauri::command]
 pub(crate) async fn control_research_plan(
     task_id: String,
     expected_revision: i64,
@@ -327,10 +350,30 @@ pub(super) fn validate_answer(answer: &str) -> Result<(), String> {
 pub(crate) async fn export_research_report(
     task_id: String,
     project_path: String,
+    session_id: Option<i64>,
     store: tauri::State<'_, ChatStore>,
     projects: tauri::State<'_, crate::projects::ProjectStore>,
 ) -> Result<crate::projects::delivery::ReportFile, String> {
-    delivery::export(&store, &projects, &task_id, project_path).await
+    delivery::export(&store, &projects, &task_id, project_path, session_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn research_experiment_family(
+    task_id: String,
+    project_path: String,
+    session_id: i64,
+    store: tauri::State<'_, ChatStore>,
+) -> Result<Option<family::FamilyView>, String> {
+    Ok(store
+        .plan_report_snapshot(task_id, session_id, project_path)
+        .await?
+        .map(|snapshot| {
+            family::FamilyView::build(
+                snapshot.family,
+                &snapshot.current,
+                snapshot.baseline.as_ref(),
+            )
+        }))
 }
 
 #[tauri::command]

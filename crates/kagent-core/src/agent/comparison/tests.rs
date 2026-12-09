@@ -34,6 +34,7 @@ fn capture(hash_character: &str) -> CapturedExperiment {
             dataset: "test-graphs".into(),
             dataset_version: "v2".into(),
             split: "test".into(),
+            seed: None,
             split_file_sha256: None,
             predictions_sha256: None,
             metrics: BTreeMap::from([
@@ -45,6 +46,28 @@ fn capture(hash_character: &str) -> CapturedExperiment {
         split_evidence: None,
         observed_samples: None,
         prediction_evidence: None,
+    }
+}
+
+#[test]
+fn recorded_seed_is_optional_and_preserves_exact_integer_values() {
+    let mut manifest = serde_json::to_value(capture("a").manifest.unwrap()).unwrap();
+    assert!(manifest.get("seed").is_none());
+    manifest["seed"] = serde_json::json!(i64::MAX);
+    assert_eq!(
+        serde_json::from_value::<ExperimentManifest>(manifest.clone())
+            .unwrap()
+            .seed,
+        Some(i64::MAX)
+    );
+    for invalid in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!(1.25),
+        serde_json::json!("42"),
+    ] {
+        manifest["seed"] = invalid;
+        assert!(serde_json::from_value::<ExperimentManifest>(manifest.clone()).is_err());
     }
 }
 

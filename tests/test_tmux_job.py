@@ -148,7 +148,7 @@ class TmuxJobTest(unittest.TestCase):
         metadata = self.work / "experiment.json"
         csv.write_bytes(b"accuracy\n0.8\n")
         digest = hashlib.sha256(csv.read_bytes()).hexdigest()
-        manifest = dict(schema_version=1, dataset="graph", dataset_version="2025", split="test",
+        manifest = dict(schema_version=1, dataset="graph", dataset_version="2025", split="test", seed=42,
                         metrics_sha256=digest, metrics={"accuracy": dict(
                             definition="correct/total", unit="fraction", aggregation="micro")})
         original = json.dumps(manifest, indent=2).encode()

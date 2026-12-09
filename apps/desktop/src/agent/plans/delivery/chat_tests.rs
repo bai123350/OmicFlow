@@ -150,7 +150,10 @@ async fn file_checks_use_observed_bytes_even_without_a_requested_comparison() {
             fingerprint: "f".repeat(64),
         },
     );
-    let html = freeze(snapshot).unwrap().package.unwrap();
+    let html = freeze(PlanReportSnapshot::standalone(snapshot))
+        .unwrap()
+        .package
+        .unwrap();
     for (file, digest) in [
         ("metrics.csv", "a"),
         ("experiment.json", "b"),

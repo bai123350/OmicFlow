@@ -17,3 +17,11 @@ CREATE TABLE IF NOT EXISTS workspace_research_reports (
 );
 CREATE INDEX IF NOT EXISTS workspace_research_report_scope
     ON workspace_research_reports(session_id,project);
+
+CREATE TABLE IF NOT EXISTS experiment_variants (
+    child_id TEXT PRIMARY KEY REFERENCES mixed_plans(id),
+    parent_id TEXT NOT NULL REFERENCES mixed_plans(id),
+    changes TEXT NOT NULL,
+    CHECK (child_id <> parent_id)
+);
+CREATE INDEX IF NOT EXISTS experiment_variants_by_parent ON experiment_variants(parent_id);

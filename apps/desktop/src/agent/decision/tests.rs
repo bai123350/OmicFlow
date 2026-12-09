@@ -148,6 +148,22 @@ async fn model_receives_split_verdict_without_experiment_records() {
     let store = ChatStore::new(tmp.path().into());
     reserve(&store, 10).await;
     let mut claim = store.decision_claim().await.unwrap().unwrap();
+    assert!(evidence_context(&claim)
+        .get("declared_experiment_change")
+        .is_none());
+    claim.experiment_change = Some(
+        serde_json::from_value(json!({
+            "variable":"seed", "baseline_value":"42", "variant_value":"7", "reason":"repeatability",
+            "targets":[{"ordinal":2, "workdir":DIR}]
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        evidence_context(&claim)["declared_experiment_change"],
+        json!({
+            "variable":"seed", "baseline_value":"42", "variant_value":"7", "reason":"repeatability"
+        })
+    );
     let template = claim
         .steps
         .iter()

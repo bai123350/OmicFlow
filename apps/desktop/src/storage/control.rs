@@ -59,7 +59,7 @@ pub(crate) struct ControlView {
     pub sealed: bool,
 }
 
-fn state(conn: &Connection, id: &str) -> Result<(String, i64), String> {
+pub(super) fn state(conn: &Connection, id: &str) -> Result<(String, i64), String> {
     Ok(conn
         .query_row(
             "SELECT state,revision FROM research_controls WHERE plan_id=?1",

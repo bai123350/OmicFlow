@@ -31,6 +31,13 @@ pub struct ExperimentManifest {
     pub dataset: String,
     pub dataset_version: String,
     pub split: String,
+    /// Random seed declared by this run's experiment manifest, when recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_seed"
+    )]
+    pub seed: Option<i64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -44,6 +51,10 @@ pub struct ExperimentManifest {
     )]
     pub predictions_sha256: Option<String>,
     pub metrics: BTreeMap<String, MetricDefinition>,
+}
+
+fn read_seed<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(de).map(Some)
 }
 
 fn valid_text(text: &str, limit: usize) -> bool {
@@ -207,7 +218,7 @@ impl CapturedExperiment {
         }
     }
 
-    fn checked_manifest(&self) -> Result<&ExperimentManifest, String> {
+    pub fn checked_manifest(&self) -> Result<&ExperimentManifest, String> {
         if let Some(issue) = &self.issue {
             let reason = match issue.as_str() {
                 "manifest_missing" => "本次作业没有 experiment.json。",
@@ -259,6 +270,8 @@ impl ComparisonStatus {
 
 #[derive(Debug, Serialize)]
 pub struct ComparisonRow {
+    #[serde(skip)]
+    role: Option<&'static str>,
     pub ordinal: usize,
     pub host: String,
     pub workdir: String,
@@ -302,6 +315,7 @@ pub struct MetricComparison {
 
 struct Branch<'a> {
     step: &'a MixedStep,
+    role: Option<&'static str>,
     columns: Option<BTreeMap<&'a str, MetricStats>>,
     binding: Option<&'a BoundExperiment>,
     manifest: Result<&'a ExperimentManifest, String>,
@@ -309,7 +323,11 @@ struct Branch<'a> {
 }
 
 impl<'a> Branch<'a> {
-    fn read(step: &'a MixedStep, captures: &'a BTreeMap<String, BoundExperiment>) -> Self {
+    fn read(
+        step: &'a MixedStep,
+        captures: &'a BTreeMap<String, BoundExperiment>,
+        role: Option<&'static str>,
+    ) -> Self {
         let succeeded = step.state == "succeeded"
             && step.exit_code == Some(0)
             && !step.host.is_empty()
@@ -330,6 +348,7 @@ impl<'a> Branch<'a> {
         let split = split::SplitObservation::read(manifest.as_ref().ok().copied(), binding);
         Self {
             step,
+            role,
             columns: if succeeded {
                 verified_metric_stats(step)
             } else {
@@ -343,7 +362,7 @@ impl<'a> Branch<'a> {
 
     fn row(&self, metric: &str, reasons: &mut Vec<String>) -> ComparisonRow {
         let step = self.step;
-        let prefix = format!("步骤 {}（{}）", step.ordinal, step.host);
+        let prefix = format!("{}（{}）", step_label(step.ordinal, self.role), step.host);
         let stats = self
             .columns
             .as_ref()
@@ -370,6 +389,7 @@ impl<'a> Branch<'a> {
             .and_then(|proofs| proofs.get(metric))
             .filter(|proof| proof.valid());
         ComparisonRow {
+            role: self.role,
             ordinal: step.ordinal,
             host: step.host.clone(),
             workdir: step.workdir.clone(),
@@ -403,6 +423,40 @@ impl<'a> Branch<'a> {
     }
 }
 
+fn step_label(ordinal: usize, role: Option<&str>) -> String {
+    role.map_or_else(
+        || format!("步骤 {ordinal}"),
+        |role| format!("{role}步骤 {ordinal}"),
+    )
+}
+
+/// Compare the same bound step in two experiments, preserving each original job's
+/// artifact lookup and sample/manifest validation. The two result rows are ordered
+/// baseline, variant; repeated host and ordinal are expected for this pairing.
+pub fn compare_experiment_pair(
+    baseline: (&MixedStep, &BTreeMap<String, BoundExperiment>),
+    variant: (&MixedStep, &BTreeMap<String, BoundExperiment>),
+    metrics: &[String],
+) -> Vec<MetricComparison> {
+    let branches = [
+        Branch::read(baseline.0, baseline.1, Some("基线")),
+        Branch::read(variant.0, variant.1, Some("变体")),
+    ];
+    let mut reasons = Vec::new();
+    if baseline.0.host != variant.0.host
+        || baseline.0.ordinal != variant.0.ordinal
+        || baseline.0.workdir == variant.0.workdir
+        || baseline
+            .0
+            .operation
+            .as_ref()
+            .is_some_and(|id| Some(id) == variant.0.operation.as_ref())
+    {
+        reasons.push("基线与变体需要同一节点、同一步骤及各自独立的作业和目录。".into());
+    }
+    compare_branches(&branches, metrics, reasons)
+}
+
 /// Always display observations in their original step order. Different nodes can legitimately
 /// have different CSV digests. Each digest must match its own manifest, never another node's.
 pub fn compare(
@@ -416,7 +470,7 @@ pub fn compare(
     let branches: Vec<_> = steps
         .iter()
         .filter(|s| s.kind == "metrics")
-        .map(|s| Branch::read(s, captures))
+        .map(|s| Branch::read(s, captures, None))
         .collect();
     let mut hosts = HashSet::new();
     let mut operations = HashSet::new();
@@ -436,18 +490,31 @@ pub fn compare(
     if !unique {
         reasons.push("实验节点、步骤或原作业编号重复，请核对原任务绑定。".into());
     }
+    compare_branches(&branches, required, reasons)
+}
+
+fn compare_branches(
+    branches: &[Branch<'_>],
+    required: &[String],
+    mut reasons: Vec<String>,
+) -> Vec<MetricComparison> {
     let mut directories = HashSet::new();
-    for branch in &branches {
+    for branch in branches {
         if let Some(bound) = branch.binding {
             if !digest(&bound.fingerprint) {
                 reasons.push(format!(
-                    "步骤 {} 缺少有效的实验目录指纹。",
-                    branch.step.ordinal
+                    "{} 缺少有效的实验目录指纹。",
+                    step_label(branch.step.ordinal, branch.role)
                 ));
             } else if !directories.insert(bound.fingerprint.to_ascii_lowercase()) {
                 reasons.push(format!(
-                    "步骤 {} 与其他节点绑定到同一实验目录。",
-                    branch.step.ordinal
+                    "{} 与{}绑定到同一实验目录。",
+                    step_label(branch.step.ordinal, branch.role),
+                    if branch.role.is_some() {
+                        "另一实验"
+                    } else {
+                        "其他节点"
+                    }
                 ));
             }
         }
@@ -465,12 +532,12 @@ pub fn compare(
         .max()
         .unwrap_or(1);
     let (split_verification, split_reasons) =
-        split::compare(&branches, reasons.is_empty(), proof_version);
+        split::compare(branches, reasons.is_empty(), proof_version);
     required
         .iter()
         .map(|metric| {
             compare_metric(
-                &branches,
+                branches,
                 metric,
                 reasons.clone(),
                 split_verification,
@@ -521,9 +588,9 @@ fn compare_metric(
                 .collect();
             if !differences.is_empty() {
                 reasons.push(format!(
-                    "步骤 {} 与步骤 {} 的{}不一致。",
-                    first.ordinal,
-                    next.ordinal,
+                    "{} 与{} 的{}不一致。",
+                    step_label(first.ordinal, first.role),
+                    step_label(next.ordinal, next.role),
                     differences.join("、")
                 ));
             }
@@ -532,10 +599,14 @@ fn compare_metric(
     let status = if insufficient {
         ComparisonStatus::Insufficient
     } else if reasons.is_empty() {
-        reasons.push(
-            "各节点清单均匹配本次 CSV，且声明的数据集、版本、划分、指标定义、单位和汇总方式一致。"
-                .into(),
-        );
+        let scope = if branches.iter().any(|b| b.role.is_some()) {
+            "基线和变体"
+        } else {
+            "各节点"
+        };
+        reasons.push(format!(
+            "{scope}清单均匹配本次 CSV，且声明的数据集、版本、划分、指标定义、单位和汇总方式一致。"
+        ));
         ComparisonStatus::Comparable
     } else {
         ComparisonStatus::Incompatible
@@ -576,8 +647,8 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
         for row in &comparison.rows {
             write!(
                 section,
-                "\n步骤 {} · {} · {}/metrics.csv",
-                row.ordinal,
+                "\n{} · {} · {}/metrics.csv",
+                step_label(row.ordinal, row.role),
                 row.host,
                 row.workdir.trim_end_matches('/')
             )

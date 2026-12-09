@@ -128,7 +128,11 @@ pub(super) fn compare(
     let mut complete = independent;
     let mut all_match = true;
     for (branch, row) in branches.iter().zip(rows) {
-        let prefix = format!("步骤 {}（{}）", row.ordinal, row.host);
+        let prefix = format!(
+            "{}（{}）",
+            super::step_label(row.ordinal, row.role),
+            row.host
+        );
         match check_row(branch, row) {
             Ok(0) => (),
             Ok(n) => {

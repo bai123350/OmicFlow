@@ -8,6 +8,7 @@ use crate::projects::{
     report::{literal, Format},
     ProjectStore,
 };
+use crate::storage::experiments::PlanReportSnapshot;
 use crate::storage::report_exports::{ExportRequest, ExportState};
 use std::fmt::Write;
 
@@ -106,10 +107,33 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
     }
 }
 
-fn freeze(snapshot: ResearchSnapshot) -> Result<FrozenReport, String> {
-    let (plan, _, _, _, captures) = &snapshot;
+pub(super) fn freeze(snapshot: PlanReportSnapshot) -> Result<FrozenReport, String> {
     let mut files = Vec::new();
     let mut sections = Vec::new();
+    collect_captures(&snapshot.current, "", &mut files, &mut sections)?;
+    if let Some(baseline) = &snapshot.baseline {
+        collect_captures(baseline, "基线 · ", &mut files, &mut sections)?;
+    }
+    let family = super::family::FamilyView::build(
+        snapshot.family,
+        &snapshot.current,
+        snapshot.baseline.as_ref(),
+    );
+    render(
+        &super::view(snapshot.current),
+        sections,
+        files,
+        family.report(),
+    )
+}
+
+fn collect_captures(
+    snapshot: &ResearchSnapshot,
+    prefix: &str,
+    files: &mut Vec<FileFingerprint>,
+    sections: &mut Vec<EvidenceSection>,
+) -> Result<(), String> {
+    let (plan, _, _, _, captures) = snapshot;
     for step in &plan.steps {
         let Some((operation, bound)) = step
             .operation
@@ -120,7 +144,10 @@ fn freeze(snapshot: ResearchSnapshot) -> Result<FrozenReport, String> {
         };
         let captured = &bound.capture;
         sections.push(EvidenceSection {
-            title: format!("步骤 {} · {} 的实验采集回执", step.ordinal, step.host),
+            title: format!(
+                "{prefix}步骤 {} · {} 的实验采集回执",
+                step.ordinal, step.host
+            ),
             text: serde_json::to_string_pretty(captured).map_err(|e| e.to_string())?,
         });
         // Only hashes of bytes observed by the remote helper belong in the file checker.
@@ -146,7 +173,7 @@ fn freeze(snapshot: ResearchSnapshot) -> Result<FrozenReport, String> {
             if let Some(sha256) = hash {
                 files.push(FileFingerprint {
                     label: format!(
-                        "{} · {}/{name} · 操作 {operation}",
+                        "{prefix}{} · {}/{name} · 操作 {operation}",
                         step.host,
                         step.workdir.trim_end_matches('/')
                     ),
@@ -155,13 +182,14 @@ fn freeze(snapshot: ResearchSnapshot) -> Result<FrozenReport, String> {
             }
         }
     }
-    render(&super::view(snapshot), sections, files)
+    Ok(())
 }
 
 fn render(
     plan: &PlanView,
     captured: Vec<EvidenceSection>,
     files: Vec<FileFingerprint>,
+    family: Option<String>,
 ) -> Result<FrozenReport, String> {
     let mut body = String::from("# OmicFlow 科研报告\n\n## 研究目标\n\n");
     let mut sections = vec![EvidenceSection {
@@ -179,6 +207,14 @@ fn render(
         plan.phase
     )
     .unwrap();
+    if let Some(text) = family {
+        body.push_str("## 派生实验对照\n\n");
+        evidence_block(&mut body, &text);
+        sections.push(EvidenceSection {
+            title: "派生实验对照".into(),
+            text,
+        });
+    }
     body.push_str("## 跨节点实验指标\n\n各行汇总对应节点的实际观测。数据集、划分和指标定义取自该次作业的实验清单。口径一致时可并列阅读描述统计，显著性与模型优劣仍需独立分析。\n\n");
     if plan.comparisons.is_empty() {
         body.push_str("计划未指定跨机核对的指标列，已采集的观测见下方运行记录。\n\n");
@@ -243,15 +279,13 @@ pub(super) async fn export(
     projects: &ProjectStore,
     id: &str,
     project: String,
+    session: Option<i64>,
 ) -> Result<ReportFile, String> {
     let _session = store.session_gate.read().await;
     let snapshot = store
-        .research_snapshot(id.into())
+        .report_snapshot_for_export(id.into(), project.clone(), session)
         .await?
         .ok_or("未找到该跨节点研究计划。")?;
-    if snapshot.0.project != project {
-        return Err("请在该研究计划所属的项目中导出报告。".into());
-    }
     let report = freeze(snapshot)?;
     let size = report.markdown.len() as u64;
     let file = projects.deliver_frozen(project.clone(), report).await?;
@@ -339,7 +373,9 @@ mod tests {
             .await
             .unwrap();
         let snapshot = store.research_snapshot(id.into()).await.unwrap().unwrap();
-        let body = freeze(snapshot).unwrap().markdown;
+        let body = freeze(PlanReportSnapshot::standalone(snapshot))
+            .unwrap()
+            .markdown;
         assert!(body.contains("accuracy · 证据不足") && body.contains("| 2 | node-a | — |"));
         assert!(body.contains("\n    ![external]") && !body.contains("\n![external]"));
         assert!(!body.contains("- <https://"));
@@ -356,7 +392,7 @@ mod tests {
             .await
             .unwrap();
         let updated = store.research_snapshot(id.into()).await.unwrap().unwrap();
-        let report = freeze(updated).unwrap();
+        let report = freeze(PlanReportSnapshot::standalone(updated)).unwrap();
         let cited = report.markdown;
         let html = report.package.unwrap();
         assert!(html.contains("10.1234/example") && html.contains("步骤 1 的来源与运行回执"));
@@ -366,7 +402,7 @@ mod tests {
         );
         assert_ne!(body, cited);
         let projects = ProjectStore::new(tmp.path().join("registry"));
-        assert!(export(&store, &projects, id, "project-b".into())
+        assert!(export(&store, &projects, id, "project-b".into(), None)
             .await
             .err()
             .unwrap()

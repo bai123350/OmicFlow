@@ -65,6 +65,7 @@
   <script src="features/tasks/intervention.js" defer></script>
   <script src="features/tasks/provenance.js" defer></script>
   <script src="features/tasks/comparison.js" defer></script>
+  <script src="features/tasks/variants.js" defer></script>
   <script src="features/tasks/report-export.js" defer></script>
   <script src="features/tasks/replay.js" defer></script>
   <script src="features/chat/answer-markup.js" defer></script>
@@ -270,6 +271,31 @@
       <section id="plan-comparison" aria-labelledby="plan-comparison-title" hidden>
         <h3 id="plan-comparison-title">跨节点指标对照</h3>
         <div id="plan-comparison-items"></div>
+      </section>
+      <section id="plan-variants" aria-labelledby="plan-variants-title" hidden>
+        <h3 id="plan-variants-title" data-en="Controlled experiments">对照实验</h3>
+        <div id="plan-variant-history"></div>
+        <details id="plan-variant-create" hidden>
+          <summary data-en="Derive a controlled experiment">派生对照实验</summary>
+          <form id="plan-variant-form">
+            <fieldset>
+              <legend data-en="Declared experimental change">申报的实验改动</legend>
+              <label><span data-en="Variable">变量</span><input id="variant-variable" required placeholder="seed / split"></label>
+              <div class="variant-values">
+                <label><span data-en="Baseline value">基线值</span><input id="variant-baseline" required></label>
+                <label><span data-en="Variant value">变体值</span><input id="variant-value" required></label>
+              </div>
+              <label><span data-en="Reason for the change">改动理由</span><input id="variant-reason" required></label>
+            </fieldset>
+            <fieldset>
+              <legend data-en="Variant result directories">变体结果目录</legend>
+              <p data-en="Each node reads metrics.csv from the directory you provide. Prepare the experiment outputs before creating the variant.">各节点将读取指定目录中的 metrics.csv。请先准备好变体实验结果。</p>
+              <div id="variant-directories"></div>
+            </fieldset>
+            <button id="variant-submit" type="submit" data-en="Create and collect results">创建并采集结果</button>
+          </form>
+        </details>
+        <p id="variant-error" role="alert" hidden></p>
       </section>
       <div id="task-history-items"></div>
       <section id="plan-sources" hidden aria-labelledby="plan-sources-title">

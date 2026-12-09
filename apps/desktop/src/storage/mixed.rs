@@ -101,68 +101,28 @@ impl ChatStore {
         turn: ChatTurn,
         plan: ResearchPlanRegistration,
     ) -> Result<ChatTurn, String> {
-        let ResearchPlanRegistration {
-            topic,
-            goal,
-            project,
-            targets,
-            config,
-            required_metrics,
-        } = plan;
         self.run(move |mut conn| {
             let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
             if let Some(prior) = jobs::previous(&tx, id, &turn.user)? {
-                let original: Option<String> = tx.query_row(
-                    "SELECT project FROM mixed_plans WHERE id=?1", [id], |row| row.get(0)
-                ).optional().map_err(db_error)?;
-                if original.as_deref() != Some(project.as_str()) {
+                let original: Option<String> = tx
+                    .query_row("SELECT project FROM mixed_plans WHERE id=?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+                    .map_err(db_error)?;
+                if original.as_deref() != Some(plan.project.as_str()) {
                     return Err("同一请求编号已用于其他任务或项目。".into());
                 }
                 return Ok(prior);
             }
-            if targets.is_empty() || topic.trim().is_empty() || goal.trim().is_empty() || project.trim().is_empty() {
-                return Err("跨节点计划缺少检索主题、科研项目或远端实验目录。".into());
-            }
-            let mut conversation = conversation;
-            conversation.remember_project_plan(&project,id);
-            jobs::insert_turn(&tx, revision, &mut conversation, &turn, id)?;
-            tx.execute(
-                "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",
-                params![id, topic, project, goal],
-            ).map_err(db_error)?;
-            super::workspace_research::bind_task(&tx, id, &project, "plan")?;
-            tx.execute(
-                "INSERT INTO mixed_steps(plan_id,ordinal,kind,workdir) VALUES (?1,1,'literature',?2)",
-                params![id, project],
-            ).map_err(db_error)?;
-            let dependencies: Vec<_> = (1..=targets.len() + 1).collect();
-            for (index, (host, workdir, helper)) in targets.into_iter().enumerate() {
-                if host.is_empty() || helper.is_empty() || !workdir.starts_with('/') {
-                    return Err("指标步骤缺少远端绑定。".into());
-                }
-                tx.execute(
-                    "INSERT INTO mixed_steps(plan_id,ordinal,kind,host,workdir,helper,child_id)
-                     VALUES (?1,?2,'metrics',?3,?4,?5,lower(hex(randomblob(16))))",
-                    params![id, index + 2, host, workdir, helper],
-                ).map_err(db_error)?;
-            }
-            let join = dependencies.len() + 1;
-            if let Some((model,limit)) = config {
-                let mut checkpoint=kagent_core::agent::decision::Checkpoint::new(limit)?;
-                checkpoint.required_metrics=required_metrics;
-                super::decision::create(&tx,id,&model,&checkpoint)?;
-            } else if !required_metrics.is_empty() {
-                return Err("指标交付条件须随研究计划的检查点一起保存。".into());
-            }
-            let dependencies = serde_json::to_string(&dependencies).map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT INTO mixed_steps(plan_id,ordinal,kind,dependencies) VALUES (?1,?2,'join',?3)",
-                params![id, join, dependencies],
-            ).map_err(db_error)?;
+            insert_plan(&tx, revision, conversation, &turn, plan)?;
             tx.commit().map_err(db_error)?;
             Ok(turn)
-        }).await
+        })
+        .await
     }
 
     pub(crate) async fn mixed_plan(&self, id: String) -> Result<Option<MixedPlan>, String> {
@@ -172,6 +132,72 @@ impl ChatStore {
         })
         .await
     }
+}
+
+pub(super) fn insert_plan(
+    tx: &Connection,
+    revision: i64,
+    conversation: Conversation,
+    turn: &ChatTurn,
+    plan: ResearchPlanRegistration,
+) -> Result<(), String> {
+    let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
+    let ResearchPlanRegistration {
+        topic,
+        goal,
+        project,
+        targets,
+        config,
+        required_metrics,
+    } = plan;
+    if targets.is_empty()
+        || topic.trim().is_empty()
+        || goal.trim().is_empty()
+        || project.trim().is_empty()
+    {
+        return Err("跨节点计划缺少检索主题、科研项目或远端实验目录。".into());
+    }
+    let mut conversation = conversation;
+    conversation.remember_project_plan(&project, id);
+    jobs::insert_turn(tx, revision, &mut conversation, turn, id)?;
+    tx.execute(
+        "INSERT INTO mixed_plans(id,topic,project,goal) VALUES (?1,?2,?3,?4)",
+        params![id, topic, project, goal],
+    )
+    .map_err(db_error)?;
+    super::workspace_research::bind_task(tx, id, &project, "plan")?;
+    tx.execute(
+        "INSERT INTO mixed_steps(plan_id,ordinal,kind,workdir) VALUES (?1,1,'literature',?2)",
+        params![id, project],
+    )
+    .map_err(db_error)?;
+    let dependencies: Vec<_> = (1..=targets.len() + 1).collect();
+    for (index, (host, workdir, helper)) in targets.into_iter().enumerate() {
+        if host.is_empty() || helper.is_empty() || !workdir.starts_with('/') {
+            return Err("指标步骤缺少远端绑定。".into());
+        }
+        tx.execute(
+            "INSERT INTO mixed_steps(plan_id,ordinal,kind,host,workdir,helper,child_id)
+             VALUES (?1,?2,'metrics',?3,?4,?5,lower(hex(randomblob(16))))",
+            params![id, index + 2, host, workdir, helper],
+        )
+        .map_err(db_error)?;
+    }
+    let join = dependencies.len() + 1;
+    if let Some((model, limit)) = config {
+        let mut checkpoint = kagent_core::agent::decision::Checkpoint::new(limit)?;
+        checkpoint.required_metrics = required_metrics;
+        super::decision::create(tx, id, &model, &checkpoint)?;
+    } else if !required_metrics.is_empty() {
+        return Err("指标交付条件须随研究计划的检查点一起保存。".into());
+    }
+    let dependencies = serde_json::to_string(&dependencies).map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO mixed_steps(plan_id,ordinal,kind,dependencies) VALUES (?1,?2,'join',?3)",
+        params![id, join, dependencies],
+    )
+    .map_err(db_error)?;
+    Ok(())
 }
 
 pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, String> {

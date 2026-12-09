@@ -63,7 +63,11 @@ pub(super) fn compare(
     let mut complete = reasons.is_empty();
     let mut matches_split = true;
     for row in rows {
-        let prefix = format!("步骤 {}（{}）的 {metric}", row.ordinal, row.host);
+        let prefix = format!(
+            "{}（{}）的 {metric}",
+            super::step_label(row.ordinal, row.role),
+            row.host
+        );
         let Some((observed, n)) = row
             .observed_membership_sha256
             .as_ref()

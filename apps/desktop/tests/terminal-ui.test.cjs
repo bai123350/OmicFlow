@@ -305,6 +305,7 @@ function mockTransport(deferExtensionPreferences) {
       complete(turn) { window.turns.push(turn); resolve(turn); },
     }));
     if (name === "chat_jobs") return new Promise((resolve, reject) => window.jobChecks.push({resolve, reject}));
+    if (name === "research_experiment_family") return null;
     if (["list_task_runs","task_replay","research_plan","answer_research_question","select_research_model","control_research_plan","export_research_report"].includes(name)) {
       return new Promise((resolve, reject) => window.replayReads.push({name, ...args, resolve, reject}));
     }
@@ -3069,7 +3070,8 @@ async function exerciseChat() {
   exportButton.click(); exportButton.click();
   const write = window.replayReads.shift();
   check(exportButton.disabled && write.name === "export_research_report" && write.taskId === planFixture.task_id &&
-    write.projectPath === history.state.project.path && !window.replayReads.length, "export exactly once for the visible task and project");
+    write.projectPath === history.state.project.path && write.sessionId === window.KagentChat.sessionId &&
+    !window.replayReads.length, "export exactly once for the visible task, project and session");
   write.reject("文件夹只读"); await settle();
   check(!exportButton.disabled && exportResult.textContent.includes("文件夹只读"), "surface write errors and allow retry");
   exportButton.click();
@@ -3750,6 +3752,8 @@ test("workspace Research follows citations, failed terminals and report files in
   runConsoleRegression("1200,820", require("./workspace-research.cjs")));
 test("research artifact provenance returns to the originating task, reply and metrics run", () =>
   runConsoleRegression("1200,820", require("./workspace-artifact-provenance.cjs")));
+test("completed experiments derive scoped variants and compare historical outcomes", () =>
+  runConsoleRegression("800,800", require("./plan-variants.cjs")));
 test("research citation evidence preserves exact text and safe source fallback", () =>
   runConsoleRegression("1200,820", require("./workspace-citation-evidence.cjs")));
 test("Research Context follows the active draft without exposing project instruction text", () =>

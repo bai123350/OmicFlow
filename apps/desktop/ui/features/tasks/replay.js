@@ -83,6 +83,7 @@
     window.OmicFlowIntervention.show(data, () => load(true));
     window.OmicFlowProvenance.show(data);
     window.OmicFlowComparison.show(data);
+    window.OmicFlowVariants.show(data);
     window.OmicFlowReportExport.show(data);
     const labels = {literature:"本机书目检索", metrics:"远端实验指标", join:"汇总研究证据"};
     const states = {waiting:"等待", queued:"已排队", starting:"正在启动", running:"运行中",
@@ -149,6 +150,7 @@
     window.OmicFlowIntervention.hide();
     window.OmicFlowProvenance.hide();
     window.OmicFlowComparison.hide();
+    window.OmicFlowVariants.hide();
     window.OmicFlowReportExport.hide();
   }
   function openTask(id, isPlan = false, {scopeToSession = false} = {}) {

@@ -86,7 +86,7 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    json!({
+    let mut context = json!({
         "topic":claim.topic,
         "steps":steps,
         "required_metrics":claim.state.required_metrics,
@@ -98,7 +98,17 @@ fn evidence_context(claim: &DecisionClaim) -> Value {
         "round":claim.state.rounds,
         "limit":claim.state.limit,
         "feedback":claim.state.detail,
-    })
+    });
+    if let Some(change) = &claim.experiment_change {
+        // Only send the declared conditions. Directory bindings stay on the desktop.
+        context["declared_experiment_change"] = json!({
+            "variable":change.variable,
+            "baseline_value":change.baseline_value,
+            "variant_value":change.variant_value,
+            "reason":change.reason,
+        });
+    }
+    context
 }
 
 pub(super) async fn evaluate(

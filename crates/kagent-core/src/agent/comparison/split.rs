@@ -137,25 +137,25 @@ pub(super) fn compare(
     }
     let mut reasons = Vec::new();
     let mut complete = independent;
-    let mut first: Option<(usize, &str, u64)> = None;
+    let mut first: Option<(String, &str, u64)> = None;
     for branch in branches {
-        let ordinal = branch.step.ordinal;
+        let label = super::step_label(branch.step.ordinal, branch.role);
         let Some((hash, count)) = branch.split.membership else {
             let reason = branch.split.issue.unwrap_or(if proof_version == 2 {
                 "缺少与原指标作业匹配的第 2 版实验清单。"
             } else {
                 "缺少与原指标作业匹配的划分文件声明。"
             });
-            reasons.push(format!("步骤 {ordinal}（{}）：{reason}", branch.step.host));
+            reasons.push(format!("{label}（{}）：{reason}", branch.step.host));
             complete = false;
             continue;
         };
-        if let Some((reference, reference_hash, reference_count)) = first {
-            if !hash.eq_ignore_ascii_case(reference_hash) || count != reference_count {
-                reasons.push(format!("步骤 {reference} 与步骤 {ordinal} 的划分样本集合不同（样本数 {reference_count} 和 {count}）。"));
+        if let Some((reference, reference_hash, reference_count)) = &first {
+            if !hash.eq_ignore_ascii_case(reference_hash) || count != *reference_count {
+                reasons.push(format!("{reference} 与{label} 的划分样本集合不同（样本数 {reference_count} 和 {count}）。"));
             }
         } else {
-            first = Some((ordinal, hash, count));
+            first = Some((label, hash, count));
         }
     }
     let status = if !complete {

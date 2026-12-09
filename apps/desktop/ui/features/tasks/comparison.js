@@ -27,21 +27,21 @@
     return node;
   }
 
-  function measurements(metric) {
+  function measurements(metric, rowLabels) {
     const table = document.createElement("table");
-    table.setAttribute("aria-label", metric.metric + " 各节点观测值");
+    table.setAttribute("aria-label", metric.metric + (rowLabels ? " 基线与变体观测值" : " 各节点观测值"));
     const head = table.createTHead().insertRow();
-    for (const label of ["节点", "观测数", "均值", "最小值", "最大值", "单位"]) {
+    for (const label of [rowLabels ? "实验" : "节点", "观测数", "均值", "最小值", "最大值", "单位"]) {
       const cell = element("th", label);
       cell.scope = "col";
       head.append(cell);
     }
     const body = table.createTBody();
-    for (const row of metric.rows) {
+    for (const [i, row] of metric.rows.entries()) {
       const cells = body.insertRow();
       const host = document.createElement("th");
       host.scope = "row";
-      host.append(window.OmicFlowProvenance.link(row.ordinal, row.host));
+      host.append(rowLabels ? rowLabels[i] : window.OmicFlowProvenance.link(row.ordinal, row.host));
       cells.append(host);
       for (const key of ["n", "mean", "min", "max"]) {
         cells.insertCell().textContent = row.stats?.[key] ?? "—";
@@ -54,11 +54,11 @@
     return wrapper;
   }
 
-  function experimentRecords(rows) {
+  function experimentRecords(rows, rowLabels) {
     const details = document.createElement("details");
     details.append(element("summary", "实验口径与来源文件"));
-    for (const row of rows) {
-      details.append(element("h5", row.host));
+    for (const [i, row] of rows.entries()) {
+      details.append(element("h5", rowLabels ? rowLabels[i] + " · " + row.host : row.host));
       const fields = document.createElement("dl");
       for (const [label, key] of metadata) {
         if (row[key] != null && row[key] !== "") fields.append(element("dt", label), element("dd", row[key]));
@@ -68,8 +68,9 @@
     return details;
   }
 
-  function card(metric, open) {
+  function card(metric, open, rowLabels) {
     const node = document.createElement("article");
+    node.className = "metric-comparison";
     node.dataset.metric = metric.metric;
     node.dataset.status = metric.status;
     const header = document.createElement("header");
@@ -98,8 +99,8 @@
       for (const reason of metric.reasons) reasons.append(element("li", reason));
       node.append(reasons);
     }
-    node.append(measurements(metric));
-    const details = experimentRecords(metric.rows);
+    node.append(measurements(metric, rowLabels));
+    const details = experimentRecords(metric.rows, rowLabels);
     details.open = open;
     node.append(details);
     return node;
@@ -126,5 +127,5 @@
       items.append(element("p", "此计划未指定对照指标。各节点的观测值可在下方步骤中查看。"));
     }
   }
-  window.OmicFlowComparison = {show, hide};
+  window.OmicFlowComparison = {show, hide, card};
 })();

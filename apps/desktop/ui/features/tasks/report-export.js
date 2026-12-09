@@ -39,12 +39,14 @@
     if (button.disabled || !taskId || project !== currentProject()) return;
     const id = taskId;
     const path = project;
-    const visible = () => taskId === id && project === path && currentProject() === path;
+    const sessionId = window.KagentChat.sessionId;
+    const samePlan = () => taskId === id && project === path && currentProject() === path;
+    const visible = () => samePlan() && window.KagentChat.sessionId === sessionId;
     pending.add(id);
     enable();
     note("");
     try {
-      const receipt = await window.__TAURI__.core.invoke("export_research_report", {taskId:id, projectPath:path});
+      const receipt = await window.__TAURI__.core.invoke("export_research_report", {taskId:id, projectPath:path, sessionId});
       if (visible()) {
         note("报告已保存 · " + receipt.path);
         if (receipt.evidence_path) result.append(document.createElement("br"), "离线证据包 · " + receipt.evidence_path);
@@ -54,8 +56,9 @@
       if (visible()) note("导出失败 · " + error, true);
     } finally {
       pending.delete(id);
-      if (visible()) enable();
+      if (samePlan()) enable();
     }
   };
+  document.addEventListener("kagent:chat-session-changed", () => note(""));
   window.OmicFlowReportExport = {show, hide};
 })();

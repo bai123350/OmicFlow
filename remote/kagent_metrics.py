@@ -170,6 +170,11 @@ def capture_experiment(metrics, read_split=True):
         if type(version) is not int or version not in (1, 2, 3, 4):
             raise ValueError("invalid manifest version")
         keys = {"schema_version", "metrics_sha256", "dataset", "dataset_version", "split", "metrics"}
+        if "seed" in manifest:
+            seed = manifest["seed"]
+            if type(seed) is not int or not -(1 << 63) <= seed < (1 << 63):
+                raise ValueError("invalid random seed")
+            keys.add("seed")
         if version >= 2:
             keys.add("split_file_sha256")
             if not valid_digest(manifest.get("split_file_sha256")):

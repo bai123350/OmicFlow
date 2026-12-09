@@ -3,6 +3,7 @@ pub(crate) mod chat;
 pub(crate) mod control;
 pub(crate) mod decision;
 pub(crate) mod evidence;
+pub(crate) mod experiments;
 pub(crate) mod jobs;
 pub(crate) mod mixed;
 pub(crate) mod report_exports;
