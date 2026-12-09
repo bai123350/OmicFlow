@@ -61,6 +61,8 @@
   let attachmentProject;
   let fileReferences = [];
   let trackedDraft = question.value;
+  let submittedDraft;
+  const interruptedDrafts = new Map();
   let lastDraftContext;
   let failedAttempt;
   const renderedTurns = new WeakMap();
@@ -115,6 +117,40 @@
     updateFileReferences();
     const projectPath = history.state?.project?.path ?? null;
     fileReferences = [...fileReferences, {host, path, start, marker, projectPath}];
+  }
+
+  function captureDraft() {
+    updateFileReferences();
+    return {
+      text:question.value,
+      selection:[question.selectionStart, question.selectionEnd, question.selectionDirection],
+      limit:reviewLimit.value,
+      request:draftRequest,
+      attachment,
+      project:attachmentProject,
+      files:fileReferences,
+    };
+  }
+
+  function restoreDraft(saved) {
+    question.value = saved?.text ?? "";
+    trackedDraft = question.value;
+    fileReferences = saved?.files ?? [];
+    reviewLimit.value = saved?.limit ?? "";
+    draftRequest = saved?.request;
+    attachmentProject = historyProject();
+    attachment = saved?.project === attachmentProject ? saved.attachment : undefined;
+    if (saved?.selection) question.setSelectionRange(...saved.selection);
+  }
+
+  const draftScopeKey = (projectPath, sessionId) => JSON.stringify([projectPath, sessionId]);
+  function resumeInterruptedDraft() {
+    if (document.body.dataset.view !== "workspace" || question.value) return;
+    const key = draftScopeKey(historyProject(), activeSession);
+    const saved = interruptedDrafts.get(key);
+    if (!saved) return;
+    interruptedDrafts.delete(key);
+    restoreDraft(saved);
   }
 
   function draftContext() {
@@ -334,11 +370,12 @@
 
   function controls() {
     const busy = loading || sending || clearing || switching;
-    const prefix = !attachment && literaturePrefix.exec(question.value);
+    const prompt = submittedDraft?.text ?? question.value;
+    const prefix = !attachment && literaturePrefix.exec(prompt);
     const searching = Boolean(prefix);
     const review = prefix?.[1] === "调研文献";
-    const plan = !attachment && planPrefix.test(question.value);
-    const exporting = !attachment && exportPrefix.test(question.value);
+    const plan = !attachment && planPrefix.test(prompt);
+    const exporting = !attachment && exportPrefix.test(prompt);
     const usesModel = selectedModel && selectedModel.provider !== "local";
     const workflow = attachment?.kind === "workflow";
     const external = attachment?.kind === "acp";
@@ -360,7 +397,7 @@
       reviewBudgetError.textContent = reviewLimit.validity.rangeOverflow
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
-    const incomplete = searching && !question.value.slice(prefix[0].length).trim();
+    const incomplete = searching && !prompt.slice(prefix[0].length).trim();
     const fileCommand = (searching || exporting) && composerFiles.entries({projectPath:historyProject(), sessionId:activeSession}).length > 0;
     literatureHint.hidden = !searching && !plan && !exporting && !needsModel && !external;
     if (fileCommand) {
@@ -826,22 +863,12 @@
         const previousSession = activeSession;
         const next = await invoke("chat_select_session", {id, expectedId});
         if (next !== expectedId) {
-          updateFileReferences();
-          if (question.value || draftRequest || attachment) drafts.set(expectedId, {
-            text:question.value, limit:reviewLimit.value, request:draftRequest, attachment, project:attachmentProject,
-            files:fileReferences,
-          });
+          if (question.value || draftRequest || attachment) drafts.set(expectedId, captureDraft());
           else drafts.delete(expectedId);
-          const saved = drafts.get(next);
-          question.value = saved?.text ?? "";
-          trackedDraft = question.value;
-          fileReferences = saved?.files ?? [];
-          reviewLimit.value = saved?.limit ?? "";
-          draftRequest = saved?.request;
-          attachmentProject = history.state?.project?.path ?? null;
-          attachment = saved?.project === attachmentProject ? saved.attachment : undefined;
+          restoreDraft(drafts.get(next));
         }
         activeSession = next;
+        resumeInterruptedDraft();
         window.KagentLiteratureSummary.close();
         turnsByRequest.clear();
         log.replaceChildren(empty);
@@ -1091,6 +1118,7 @@
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     if (attachmentProject !== (project?.path ?? null)) attachment = undefined;
+    if (!sending) resumeInterruptedDraft();
     setTemplatesOpen(false);
     controls();
     for (const button of dock.querySelectorAll("[data-local-catalog]")) {
@@ -1208,9 +1236,33 @@
   async function submitTurn(draft, fromHistory, sourceAction) {
     if (sending || loading || switching || clearing) return;
     const sessionId = activeSession;
+    const projectPath = historyProject();
+    const scopeKey = draftScopeKey(projectPath, sessionId);
+    const currentScope = () => document.body.dataset.view === "workspace" &&
+      projectPath === historyProject() && sessionId === activeSession;
+    const snapshot = fromHistory ? null : captureDraft();
     const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
-    let request = fromHistory ? sourceAction?.request : draftRequest;
+    let request = fromHistory ? sourceAction?.request : snapshot.request;
+    const modelSelection = selectedModel ?? {provider:"local", model:null};
+    const attached = snapshot?.attachment;
+    const workflowId = attached?.kind === "workflow" ? attached.id : undefined;
+    const specialistId = attached?.kind === "specialist" ? attached.id : undefined;
+    const acpId = attached?.kind === "acp" ? attached.id : undefined;
     sending = true;
+    if (snapshot) {
+      interruptedDrafts.delete(scopeKey);
+      submittedDraft = snapshot;
+      question.value = "";
+      trackedDraft = "";
+      fileReferences = [];
+      draftRequest = undefined;
+    }
+    function keepSubmittedDraft(retry) {
+      if (!snapshot) return;
+      const saved = {...snapshot, request:retry};
+      if (currentScope() && !question.value) restoreDraft(saved);
+      else interruptedDrafts.set(scopeKey, saved);
+    }
     confirm.hidden = true;
     controls();
     showError();
@@ -1222,12 +1274,6 @@
     runView.start(pending);
     log.scrollTop = log.scrollHeight;
     try {
-      const modelSelection = selectedModel ?? {provider:"local", model:null};
-      const projectPath = history.state?.project?.path ?? null;
-      const attached = fromHistory ? null : attachment;
-      const workflowId = attached?.kind === "workflow" ? attached.id : undefined;
-      const specialistId = attached?.kind === "specialist" ? attached.id : undefined;
-      const acpId = attached?.kind === "acp" ? attached.id : undefined;
       const review = literaturePrefix.exec(draft)?.[1] === "调研文献";
       const reading = /^(?:论文精读|方法审读|论文对读|论文筛选)\s*[:：]/u.test(draft);
       const research = Boolean(attached) || reading || review || planPrefix.test(draft);
@@ -1244,7 +1290,6 @@
           request.workflowId !== workflowId || request.specialistId !== specialistId || request.acpId !== acpId || changedScope) {
         request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId, acpId};
       }
-      if (!fromHistory) draftRequest = request;
       if (sourceAction) sourceAction.request = request;
       const subscription = runView.begin(request.requestId, projectPath, sessionId, draft);
       if (subscription) await subscription;
@@ -1266,13 +1311,15 @@
       bindContinuation(turn, row);
       refreshLiteratureSummaries();
       clear.hidden = false;
-      if (!fromHistory) {
-        draftRequest = undefined;
-        if (turn.agent_run?.stop_reason !== "user_stopped") {
-          question.value = "";
-          reviewLimit.value = "";
+      if (snapshot) {
+        if (turn.agent_run?.stop_reason === "user_stopped") {
+          keepSubmittedDraft();
+        } else {
+          if (currentScope() && !question.value) {
+            reviewLimit.value = "";
+            if (!acpId) attachment = undefined;
+          }
           composerFiles.clear({projectPath, sessionId});
-          if (!acpId) attachment = undefined;
         }
       }
       document.dispatchEvent(new Event("kagent:history-updated"));
@@ -1280,6 +1327,7 @@
       refreshJobs();
       if (following) log.scrollTop = log.scrollHeight;
     } catch (reason) {
+      keepSubmittedDraft(request);
       runView.fail(reason);
       pending.dataset.failedRequest = request?.requestId || "";
       failedAttempt = pending;
@@ -1288,13 +1336,14 @@
       showError(`发送失败 · ${reason}`);
     } finally {
       runView.end();
+      submittedDraft = undefined;
       sending = false;
       controls();
       if (sourceAction && document.body.dataset.view === "workspace" && document.activeElement === document.body) {
         question.focus({preventScroll:true});
       }
     }
-    if (!question.value && !failedAttempt) loadHistory();
+    if (!currentScope() || (!question.value && !failedAttempt)) loadHistory();
   }
   for (const event of ["kagent:project-opened", "kagent:workspace-left"]) {
     document.addEventListener(event, () => {

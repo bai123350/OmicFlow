@@ -1046,7 +1046,7 @@ async function checkFirstRun() {
   retry.reject("临时失败"); await new Promise(resolve => setTimeout(resolve, 0));
   setLimit("8"); sel("#chat-send").click();
   const review = window.chatRequests.shift();
-  check(review?.question === input.value && review.requestId !== first.requestId && review.maxIterations === 8,
+  check(review?.question === literatureDraft && input.value === "" && review.requestId !== first.requestId && review.maxIterations === 8,
     "changing the budget starts a distinct request");
   const event = {request_id:review.requestId, iteration:2, max_iterations:8, max_search_pages:2,
     max_context_sources:3, tool_calls:1, phase:"thinking"};
@@ -2387,11 +2387,13 @@ async function checkModelSettings() {
   const enter = new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true});
   draft.dispatchEvent(enter);
   check(!enter.defaultPrevented, "Ctrl+Enter preference leaves ordinary Enter available for a new line");
-  change("#chat-question", "调研文献：graph benchmarks");
+  const reviewQuestion = "调研文献：graph benchmarks";
+  change("#chat-question", reviewQuestion);
   select("#chat-form").requestSubmit();
   await settle();
   const running = window.chatRequests.at(-1);
-  check(running.question === draft.value && select("#chat-model-toggle").disabled, "start a review before editing model settings");
+  check(running.question === reviewQuestion && draft.value === "" && select("#chat-model-toggle").disabled,
+    "start a review before editing model settings");
   select('[data-library="settings"]').click();
   select('[data-settings-tab="models"]').click();
   await settle();
@@ -2807,14 +2809,15 @@ async function exerciseChat() {
   input.dispatchEvent(new CompositionEvent("compositionend"));
   check(!enter({shiftKey:true}).defaultPrevented && !window.chatRequests.length, "Shift+Enter must leave native newline");
   enter(); form.requestSubmit(); enter();
-  check(window.chatRequests.length === 1 && input.readOnly && send.disabled && toggle.disabled && modelToggle.disabled,
-    "a single in-flight chat send keeps the draft and template controls locked");
+  check(window.chatRequests.length === 1 && input.value === "" && input.readOnly && send.disabled && toggle.disabled && modelToggle.disabled,
+    "a single in-flight chat send clears the composer and keeps its controls locked");
   const selections = window.sessionSelections.length;
   sel('[data-library="sessions"]').click();
   await settle();
   sel("#library-new-session").click();
   await settle();
-  check(window.sessionSelections.length === selections && input.readOnly && input.value === "哪台内存最多？",
+  check(window.sessionSelections.length === selections && input.readOnly && input.value === "" &&
+    [...log.querySelectorAll(".chat-user")].some(row => row.textContent === "哪台内存最多？"),
     "a pending answer cannot be moved to a newly selected session");
   if (sel("#workspace-library").open) sel("#library-close").click();
   const pendingSend = send.getBoundingClientRect();
@@ -3303,9 +3306,10 @@ async function checkQuickWorkflowChat() {
       question.value === "保留原草稿\n\n比较两组的观察值" && !window.chatRequests.length,
       "custom action prepares an editable workflow attachment with the draft and selected text");
     question.value += "\n说明限制"; question.dispatchEvent(new Event("input"));
+    const material = question.value;
     get("chat-form").requestSubmit(); await tick();
     const req = window.chatRequests.at(-1);
-    check(req?.workflowId === template.id && !req.specialistId && req.question === question.value,
+    check(req?.workflowId === template.id && !req.specialistId && req.question === material && question.value === "",
       "an explicit send uses the linked workflow ID and the user's edited material");
     req.complete({user:req.question,answer:"完成",action:"research",mode:"model",evidence:[]}); await tick();
     await fetch("/report", {method:"POST",body:"ok"});
@@ -3653,6 +3657,10 @@ test("narrow console switches between full-width terminals and the Agent compose
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+test("pending chat clears the composer and restores the exact draft after failure or stop", () =>
+  runConsoleRegression("1200,820", require("./composer-draft.cjs")));
+test("minimum composer keeps pending messages in the transcript and restores unsent drafts", () =>
+  runConsoleRegression("560,440", require("./composer-draft.cjs")));
 test("composer Add opens project files, assistants, history and editable examples", () =>
   runConsoleRegression("1200,820", require("./composer-add.cjs")));
 test("minimum window keeps the composer Add submenus visible and keyboard accessible", () =>
