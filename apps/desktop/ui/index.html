@@ -555,13 +555,31 @@
         </div>
         <p id="settings-model-feedback" role="status" hidden></p>
       </section>
-      <section data-settings-section="appearance" aria-labelledby="appearance-title" hidden>
+      <section data-settings-section="appearance" data-search-terms="界面主题 颜色主题 黑色 白色 配色" aria-labelledby="appearance-title" hidden>
         <h2 id="appearance-title">外观</h2>
-        <div class="settings-card-grid"><div class="settings-card"><h3>主题与字号</h3>
-        <div class="setting-row">
-          <label for="settings-theme">颜色主题</label>
-          <select id="settings-theme"><option value="dark">深色</option><option value="light">浅色</option><option value="system" selected>跟随系统</option></select>
+        <div class="settings-card theme-card">
+          <fieldset id="settings-theme" class="theme-setting">
+            <legend data-en="Interface theme">界面主题</legend>
+            <div class="theme-options">
+              <label class="theme-option" for="settings-theme-light">
+                <input type="radio" name="settings-theme" id="settings-theme-light" value="light">
+                <span class="theme-preview" data-preview="light" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span>浅色</span>
+              </label>
+              <label class="theme-option" for="settings-theme-dark">
+                <input type="radio" name="settings-theme" id="settings-theme-dark" value="dark">
+                <span class="theme-preview" data-preview="dark" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span>深色</span>
+              </label>
+              <label class="theme-option" for="settings-theme-system">
+                <input type="radio" name="settings-theme" id="settings-theme-system" value="system" checked>
+                <span class="theme-preview" data-preview="system" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span data-en="System">跟随系统</span>
+              </label>
+            </div>
+          </fieldset>
         </div>
+        <div class="settings-card-grid"><div class="settings-card"><h3 data-en="Font size">字号</h3>
         <div class="setting-row"><div><label for="settings-chat-size">对话字号</label><p>用于消息正文和输入框。</p></div>
           <select id="settings-chat-size"><option value="14">14 px</option><option value="15" selected>15 px</option><option value="17">17 px</option><option value="19">19 px</option></select>
         </div>

@@ -2435,7 +2435,7 @@ async function checkModelSettings() {
   };
   select('[data-library="settings"]').click();
   select('[data-settings-tab="appearance"]').click();
-  change("#settings-theme", "light");
+  select("#settings-theme-light").click();
   check(document.documentElement.dataset.theme === "light", "appearance updates the window immediately");
   change("#settings-chat-size", "19");
   check(getComputedStyle(select("#chat-question")).fontSize === "19px", "appearance updates the research composer font");
@@ -3764,8 +3764,10 @@ test("research credentials store replacements without exposing saved values", ()
   runConsoleRegression("680,700", require("./credentials-browser.cjs")));
 test("browser settings control verified literature source opening", () =>
   runConsoleRegression("680,720", require("./browser-settings.cjs")));
-test("appearance fonts and imported palettes follow the live theme", () =>
+test("appearance theme cards persist selection, fonts and imported palettes", () =>
   runConsoleRegression("680,720", require("./appearance.cjs")));
+test("minimum appearance window keeps every theme card visible and usable", () =>
+  runConsoleRegression("560,440", require("./appearance.cjs")));
 test("installed skill packages preview before import and activate per project", () =>
   runConsoleRegression("680,700", require("./packages-browser.cjs")));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>

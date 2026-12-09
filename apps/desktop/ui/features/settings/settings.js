@@ -48,10 +48,33 @@
     message("settings-model-feedback", text);
   }
 
+  function savePreference(key, value) {
+    try {
+      localStorage.setItem(key, value);
+      message("settings-preference-error", "");
+    } catch {
+      message("settings-preference-error", "设置已应用到当前窗口，保存到本机失败。");
+    }
+  }
+
+  const themeSetting = get("settings-theme");
+  const themeKey = "kagent.preferences.settings-theme";
+  function selectTheme(value) {
+    const choice = [...themeSetting.elements].find(radio => radio.value === value) ?? get("settings-theme-system");
+    choice.checked = true;
+  }
+  try { selectTheme(localStorage.getItem(themeKey)); } catch { selectTheme("system"); }
+  themeSetting.addEventListener("change", ({target:radio}) => {
+    if (!radio.checked) return;
+    window.dispatchEvent(new CustomEvent("kagent:theme", {detail:radio.value}));
+    get("project-page").contentWindow?.dispatchEvent(new CustomEvent("kagent:theme", {detail:radio.value}));
+    savePreference(themeKey, radio.value);
+  });
+  window.addEventListener("storage", event => {
+    if (event.key === themeKey || event.key === null) selectTheme(event.newValue);
+  });
+
   function applyPreferences() {
-    const theme = get("settings-theme").value;
-    window.dispatchEvent(new CustomEvent("kagent:theme", {detail:theme}));
-    get("project-page").contentWindow?.dispatchEvent(new CustomEvent("kagent:theme", {detail:theme}));
     const sendKey = get("settings-send-key").value;
     root.dataset.sendKey = sendKey;
     get("composer-hint").textContent = sendKey === "enter" ? "Shift + Enter 换行" : "Ctrl + Enter 发送";
@@ -66,7 +89,7 @@
       root.style.setProperty("--settings-terminal-size", terminalSize + "px");
     }
   }
-  for (const id of ["settings-theme", "settings-send-key", "settings-chat-size", "settings-terminal-size"]) {
+  for (const id of ["settings-send-key", "settings-chat-size", "settings-terminal-size"]) {
     const control = get(id);
     const storageKey = `kagent.preferences.${id}`;
     try {
@@ -75,12 +98,7 @@
     } catch { /* The current window can still apply preferences. */ }
     control.addEventListener("change", () => {
       applyPreferences();
-      try {
-        localStorage.setItem(storageKey, control.value);
-        message("settings-preference-error", "");
-      } catch {
-        message("settings-preference-error", "设置已应用到当前窗口，保存到本机失败。");
-      }
+      savePreference(storageKey, control.value);
     });
   }
   applyPreferences();
