@@ -1,0 +1,42 @@
+name: Checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p kagent-core --all-targets -- -D warnings
+      - run: cargo clippy --workspace --locked --all-targets
+      - run: cargo test --workspace --locked
+
+  desktop-ui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install Chrome Headless Shell
+        shell: pwsh
+        run: |
+          $versions = Invoke-RestMethod https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json
+          $shell = $versions.channels.Stable.downloads.'chrome-headless-shell' | Where-Object platform -eq 'win64'
+          $archive = Join-Path $env:RUNNER_TEMP 'chrome-headless-shell.zip'
+          Invoke-WebRequest -Uri $shell.url -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath target/test-browser
+      - run: node --test apps/desktop/tests/*.test.cjs
+
+  remote-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install test runtimes
+        run: sudo apt-get update && sudo apt-get install -y tmux r-base-core
+      - run: python3 -m unittest discover -s tests -v
