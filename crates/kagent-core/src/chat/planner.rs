@@ -116,8 +116,31 @@ impl Conversation {
             }
         }
         let q = q.trim().to_lowercase();
+        // Editing supplied prose and discussing a statistical method use some of
+        // the same verbs as host operations. Remove only their explicit objects
+        // so another imperative in the same request still reaches the write guard.
+        let mut operation_text = q.clone();
+        if hosts.is_empty() && !includes(&q, &["文件", "目录", "服务器", "主机", "磁盘", "/", "\\"])
+        {
+            for object in [
+                "这段摘要",
+                "以下摘要",
+                "这份摘要",
+                "这段文字",
+                "以下文字",
+                "这段论文",
+            ] {
+                operation_text = operation_text.replace(&format!("修改{object}"), "");
+            }
+            if includes(&q, &["如何", "怎样", "怎么"]) {
+                for phrase in ["清理离群值", "删除离群值", "清理异常值", "删除异常值"]
+                {
+                    operation_text = operation_text.replace(phrase, "");
+                }
+            }
+        }
         let write = includes(
-            &q,
+            &operation_text,
             &[
                 "执行",
                 "运行命令",

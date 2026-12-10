@@ -404,6 +404,25 @@ fn an_explicit_unknown_target_never_reuses_the_previous_or_only_host() {
 }
 
 #[test]
+fn prose_edits_and_statistical_questions_allow_discussion() {
+    let hosts = fleet();
+    let chat = Conversation::default();
+    for question in ["帮我修改这段摘要润色", "科研中如何清理离群值？"] {
+        assert_eq!(chat.local_plan(question, &hosts).action, Action::Discuss);
+    }
+    for question in [
+        "修改这段摘要，然后删除目录",
+        "如何清理离群值，然后重启 lab",
+        "帮我修改服务器上的文件",
+    ] {
+        assert_eq!(
+            chat.local_plan(question, &hosts).action,
+            Action::Unsupported
+        );
+    }
+}
+
+#[test]
 fn defining_a_term_on_a_named_host_does_not_query_or_modify_it() {
     let mut chat = Conversation::default();
     let hosts = fleet();
