@@ -248,4 +248,19 @@ async fn clients_are_reused_only_for_the_same_route_and_profile() {
     pool.get(ClientProfile::Pubmed, Route::Direct, Client::builder)
         .unwrap();
     assert_eq!(pool.0.len(), 3);
+    let system = pool
+        .0
+        .iter_mut()
+        .find(|entry| entry.route == Route::System)
+        .unwrap();
+    assert!(system.refresh_at.is_some());
+    system.refresh_at = Some(Instant::now());
+    let mut rebuilt = false;
+    pool.get(profile, Route::System, || {
+        rebuilt = true;
+        Client::builder()
+    })
+    .unwrap();
+    assert!(rebuilt);
+    assert_eq!(pool.0.len(), 3);
 }

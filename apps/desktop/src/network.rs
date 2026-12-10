@@ -7,6 +7,7 @@ use std::{
     future::Future,
     path::Path,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 use tokio::process::Command;
 
@@ -240,7 +241,14 @@ pub(crate) enum ClientProfile {
 }
 
 #[derive(Default)]
-struct ClientPool(VecDeque<(ClientProfile, Route, Client)>);
+struct ClientPool(VecDeque<PooledClient>);
+
+struct PooledClient {
+    profile: ClientProfile,
+    route: Route,
+    client: Client,
+    refresh_at: Option<Instant>,
+}
 
 impl ClientPool {
     fn get(
@@ -249,12 +257,17 @@ impl ClientPool {
         route: Route,
         builder: impl FnOnce() -> ClientBuilder,
     ) -> Result<Client, String> {
-        if let Some((_, _, client)) = self
+        // reqwest snapshots system proxy settings when constructing a client.
+        // Expire system routes periodically so OS proxy changes take effect.
+        let now = Instant::now();
+        self.0
+            .retain(|entry| entry.refresh_at.is_none_or(|end| now < end));
+        if let Some(entry) = self
             .0
             .iter()
-            .find(|(key, path, _)| *key == profile && *path == route)
+            .find(|entry| entry.profile == profile && entry.route == route)
         {
-            return Ok(client.clone());
+            return Ok(entry.client.clone());
         }
         let client = route
             .client(builder())?
@@ -263,7 +276,13 @@ impl ClientPool {
         if self.0.len() >= 32 {
             self.0.pop_front();
         }
-        self.0.push_back((profile, route, client.clone()));
+        let refresh_at = (route == Route::System).then(|| now + Duration::from_secs(30));
+        self.0.push_back(PooledClient {
+            profile,
+            route,
+            client: client.clone(),
+            refresh_at,
+        });
         Ok(client)
     }
 }
