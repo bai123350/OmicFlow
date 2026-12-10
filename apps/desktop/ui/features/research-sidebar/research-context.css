@@ -1,9 +1,9 @@
-#research-context .research-section-content { gap: 9px; }
+#research-context .research-section-content { gap: 10px; padding-bottom: 7px; }
 .research-context-facts {
   display: grid;
   grid-template-columns: fit-content(40%) minmax(0, 1fr);
   align-items: baseline;
-  gap: 5px 12px;
+  gap: 6px 12px;
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
@@ -22,7 +22,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 8px;
-  padding-block: 6px;
+  padding-block: 8px;
   font-size: 12px;
   font-weight: 500;
   list-style: none;

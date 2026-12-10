@@ -62,7 +62,7 @@ module.exports = async function hypothesisPlans() {
   };
   async function reopen() {
     get("open-hypothesis-plans").click();
-    await wait(() => $("plans").open && !$("history").disabled,"scoped plan history loaded");
+    await wait(() => $("plans").open && !$("form").querySelector("fieldset").disabled,"scoped plan history loaded");
   }
   const result = () => $("result").innerText;
   try {
@@ -74,11 +74,18 @@ module.exports = async function hypothesisPlans() {
     if (get("workspace-tools").hidden) get("app-tools-toggle").click();
     get("tools-tab-research").click();
     await reopen();
+    check($("history").checkVisibility() && document.activeElement === $("observation"),
+      "chats with saved plans show the history selector and focus the observation for a new plan");
     check(![...$("history").options].some(item => item.value === foreignId) && $("baseline").length === 2,"history and verified baseline are scoped");
     choose("history",missingId);
     check(result().includes("同站参考仪的测量单位") && !$("start") && !result().includes("假设 1"),"observations needed, no invented predictions or launch");
     choose("history","");
+    $("generate").click();
+    check($("observation").validity.valueMissing && document.activeElement === $("observation") && !generates.length,
+      "native required-field validation keeps an empty observation in the form without submitting");
     $("observation").value = observation;
+    $("baseline").focus();
+    check(!$("baseline").disabled && document.activeElement === $("baseline"),"a verified baseline is keyboard reachable");
     choose("baseline",base.run_id);
     $("generate").click();
     await wait(() => $("status").innerText.includes("选择已配置的模型"),"model selection error can be retried");
@@ -128,8 +135,35 @@ module.exports = async function hypothesisPlans() {
     resumeLate();
     await wait(() => !$("plans").open,"switching chat closes scoped plan");
     await reopen();
-    check($("history").length === 1 && $("baseline").length === 1 && !$("result").textContent && histories > 2,
+    check(!$("history").checkVisibility() && $("history").length === 1 && $("baseline").length === 1 && $("baseline").disabled &&
+      $("baseline").options[0].textContent.includes("无可用") && !$("result").textContent && histories > 2,
       "neither late history nor a foreign plan or run is visible in the next chat");
+    check(document.activeElement === $("observation"),"a fresh chat opens directly in the observation field");
+    // A user-resized textarea creates a long form even at a tall window size.
+    $("observation").style.height = "1000px";
+    $("observation").style.maxHeight = "none";
+    let scroller = $("observation").parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
+      scroller = scroller.parentElement;
+    }
+    check(scroller && $("plans").contains(scroller),"the modal owns the scrollable form body");
+    const bounds = $("plans").getBoundingClientRect();
+    const buttonTop = $("generate").getBoundingClientRect().top;
+    scroller.scrollTop = scroller.scrollHeight;
+    const submit = $("generate").getBoundingClientRect();
+    const disclosure = document.getElementById($("generate").getAttribute("aria-describedby")).getBoundingClientRect();
+    check(scroller.scrollTop > 0 && Math.abs(submit.top - buttonTop) < 2 &&
+      [submit,disclosure].every(rect => rect.height > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom),
+      "the action and its model-input disclosure remain visible as the form body scrolls");
+    $("close").click();
+    delay = true;
+    resumeLate = null;
+    get("open-hypothesis-plans").click();
+    await wait(() => resumeLate,"a new plan opened with a delayed history read");
+    $("close").focus();
+    resumeLate();
+    await wait(() => !$("form").querySelector("fieldset").disabled,"the delayed read completed");
+    check(document.activeElement === $("close"),"late loading preserves the user's chosen keyboard focus");
     await fetch("/report",{method:"POST",body:"ok"});
   } catch (error) {
     await fetch("/report",{method:"POST",body:String(error.stack || error)});

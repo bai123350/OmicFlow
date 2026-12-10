@@ -3764,7 +3764,7 @@ test("completed experiments derive scoped variants and compare historical outcom
 test("registered scientific experiments run with verified scripts and scoped results", () =>
   runConsoleRegression("800,800", require("./registered-experiments.cjs")));
 test("grounded hypotheses compare real run measurements in the original project and chat", () =>
-  runConsoleRegression("560,720", require("./hypothesis-plans.cjs")));
+  runConsoleRegression("560,440", require("./hypothesis-plans.cjs")));
 test("research citation evidence preserves exact text and safe source fallback", () =>
   runConsoleRegression("1200,820", require("./workspace-citation-evidence.cjs")));
 test("claim checks bind a single conclusion, recover history and isolate late results", () =>

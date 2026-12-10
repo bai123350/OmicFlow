@@ -1,0 +1,117 @@
+#hypothesis-result {
+  container-type: inline-size;
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-width: 0;
+  color: var(--text);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#hypothesis-result :where(h3, h4, p, dl, dd, blockquote, ol) { margin: 0; }
+#hypothesis-result :where(section, details, div) { min-width: 0; }
+#hypothesis-result .hypothesis-observation {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+#hypothesis-result .hypothesis-observation[tabindex="-1"]:focus { outline: none; }
+.hypothesis-explanations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.hypothesis-explanation {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-content: start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--raised) 42%, var(--panel));
+}
+@supports (grid-template-rows: subgrid) {
+  .hypothesis-explanation { grid-row: span 3; grid-template-rows: subgrid; }
+}
+.hypothesis-claim h4, .hypothesis-prediction > strong,
+.hypothesis-reading h4, .hypothesis-recipe-heading h4 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+}
+.hypothesis-claim h4 { color: var(--accent); margin-bottom: 4px; }
+.hypothesis-claim p { font-size: 14px; font-weight: 580; }
+.hypothesis-prediction > strong { display: block; margin-bottom: 2px; }
+.hypothesis-prediction code {
+  display: block;
+  margin-top: 5px;
+  color: var(--text);
+  font: 600 12px/1.5 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hypothesis-evidence { border-top: 1px solid var(--line); }
+#hypothesis-result summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 3px;
+}
+#hypothesis-result summary:is(:hover, :focus-visible) { color: var(--text); }
+.hypothesis-evidence > summary { padding-top: 6px; }
+.hypothesis-reference {
+  margin-top: 8px;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid var(--line);
+}
+.hypothesis-reference strong, .hypothesis-reference small { display: block; font-size: 12px; }
+.hypothesis-reference blockquote { padding-block: 3px; white-space: pre-wrap; }
+.hypothesis-reference small { color: var(--dim); font: 11px/1.45 var(--mono); }
+.hypothesis-recommendation, .hypothesis-missing {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.hypothesis-recipe-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; }
+.hypothesis-recipe-name, .hypothesis-missing h4 { font-size: 15px; font-weight: 650; }
+.hypothesis-settings {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: 4px 14px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--raised) 50%, var(--panel));
+  border-radius: 6px;
+}
+.hypothesis-settings dt { color: var(--dim); }
+.hypothesis-settings dd { min-width: 0; font: 12px/1.65 var(--mono); white-space: pre-wrap; }
+.hypothesis-result-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hypothesis-result-actions button { max-width: 100%; min-height: 32px; }
+.hypothesis-reading {
+  margin-block: 2px;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--line);
+  background: var(--panel);
+}
+.hypothesis-reading[data-state="matched"] { border-color: var(--cyan); }
+.hypothesis-reading:is([data-state="unavailable"], [data-state="unmatched"]) { border-color: var(--amber); }
+#hypothesis-interpretation > strong {
+  display: block;
+  margin-block: 2px;
+  font: 600 16px/1.45 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hypothesis-alternatives { border-top: 1px solid var(--line); padding-top: 10px; }
+#hypothesis-result ol { padding-inline-start: 1.45em; }
+.hypothesis-alternatives ol { padding-top: 7px; }
+.hypothesis-alternatives li + li, .hypothesis-missing li + li { margin-top: 5px; }
+.hypothesis-alternatives li > p:first-of-type { font-size: 12px; color: var(--dim); }
+@container (max-width: 470px) {
+  .hypothesis-explanations { grid-template-columns: minmax(0, 1fr); }
+  .hypothesis-explanation { grid-row: auto; grid-template-rows: auto; }
+}

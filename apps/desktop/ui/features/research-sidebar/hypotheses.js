@@ -38,13 +38,21 @@
     view.busy = value;
     get("history").disabled = value;
     get("form").querySelector("fieldset").disabled = value;
+    get("generate").disabled = value;
     get("reload").disabled = value;
     for (const button of get("result").querySelectorAll("button")) button.disabled = value;
   }
   function show(view, id) {
     view.selectedId = id;
     const plan = view.plans.find(item => item.plan_id === id);
-    get("history").value = id || "";
+    const history = get("history");
+    if (id && !plan && ![...history.options].some(option => option.value === id)) {
+      const missing = new Option(tr("方案不可用","Plan unavailable"),id);
+      missing.disabled = true;
+      history.add(missing);
+    }
+    get("history-field").hidden = !view.plans.length && !id;
+    history.value = id || "";
     get("form").hidden = Boolean(id);
     const result = get("result");
     result.hidden = !plan;
@@ -69,9 +77,12 @@
   function histories(view) {
     const history = get("history"), baseline = get("baseline"), choice = baseline.value;
     history.replaceChildren(new Option(tr("新建比较方案","New comparison"),""));
+    get("history-field").hidden = !view.plans.length;
     for (const plan of view.plans) history.add(new Option(plan.phenomenon,plan.plan_id));
-    baseline.replaceChildren(new Option(tr("不指定基线","No baseline selected"),""));
-    for (const run of view.runs.filter(window.KagentHypothesisResult.verified)) {
+    const available = view.runs.filter(window.KagentHypothesisResult.verified);
+    baseline.disabled = !available.length;
+    baseline.replaceChildren(new Option(available.length ? tr("不指定基线","No baseline selected") : tr("暂无可用基线","No baseline available"),""));
+    for (const run of available) {
       baseline.add(new Option(run.recipe.name + " · " + run.run_id,run.run_id));
     }
     if ([...baseline.options].some(item => item.value === choice)) baseline.value = choice;
@@ -91,6 +102,9 @@
       status();
       show(view,view.selectedId);
       busy(view,false);
+      if (document.activeElement === get("title")) {
+        (view.selectedId ? get("result").querySelector(".hypothesis-observation") : get("observation"))?.focus({preventScroll:true});
+      }
     } catch (error) {
       if (!current(view)) return;
       status(String(error),true);
@@ -125,6 +139,9 @@
       histories(view);
       status();
       show(view,requestId);
+      if (document.activeElement === document.body || document.activeElement === dialog) {
+        get("result").querySelector(".hypothesis-observation")?.focus();
+      }
     } catch (error) {
       if (current(view)) status(String(error),true);
     } finally {
@@ -133,6 +150,7 @@
   }
   async function updateRun(view, plan, start) {
     if (!current(view) || view.busy || view.selectedId !== plan.plan_id) return;
+    const restoreActionFocus = document.activeElement === get(start ? "start" : "refresh");
     busy(view,true);
     status(start ? tr("正在提交实验…","Submitting the experiment…") : tr("正在读取运行回执…","Reading the run receipt…"));
     try {
@@ -152,7 +170,12 @@
         get("reload").hidden = false;
       }
     } finally {
-      if (current(view)) busy(view,false);
+      if (current(view)) {
+        busy(view,false);
+        if (restoreActionFocus && (document.activeElement === document.body || document.activeElement === dialog)) {
+          (get("refresh") || get("view-run") || get("start"))?.focus({preventScroll:true});
+        }
+      }
     }
   }
   function open(id = null, expected = null) {

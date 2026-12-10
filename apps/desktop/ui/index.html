@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="features/research-sidebar/research-context.css">
   <link rel="stylesheet" href="features/research-sidebar/experiments.css">
   <link rel="stylesheet" href="features/research-sidebar/hypotheses.css">
+  <link rel="stylesheet" href="features/research-sidebar/hypothesis-result.css">
   <link rel="stylesheet" href="features/sidebar/sidebar.css">
   <link rel="stylesheet" href="features/tasks/replay.css">
   <link rel="stylesheet" href="features/settings/settings.css">
@@ -227,24 +228,48 @@
     <footer id="literature-summary-location"></footer>
   </dialog>
   <dialog id="hypothesis-plans" aria-labelledby="hypothesis-title">
-    <header class="library-header">
-      <h2 id="hypothesis-title" data-en="Compare hypotheses">比较假设</h2>
-      <form method="dialog"><button id="hypothesis-close" aria-label="关闭假设比较" data-en-aria-label="Close hypothesis comparison" autofocus>×</button></form>
+    <header class="hypothesis-header">
+      <div class="hypothesis-heading">
+        <svg class="hypothesis-title-icon research-section-icon" aria-hidden="true"><use href="features/research-sidebar/icons.svg#hypotheses"></use></svg>
+        <h2 id="hypothesis-title" tabindex="-1" autofocus data-en="Compare hypotheses">比较假设</h2>
+      </div>
+      <label id="hypothesis-history-field" class="hypothesis-history-field" hidden>
+        <span data-en="Saved plans in this chat">本会话的方案</span>
+        <span class="hypothesis-select"><select id="hypothesis-history"></select></span>
+      </label>
+      <form method="dialog" class="hypothesis-close-form"><button id="hypothesis-close" aria-label="关闭假设比较" data-en-aria-label="Close hypothesis comparison">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button></form>
     </header>
     <div class="hypothesis-content">
-      <label><span data-en="Saved plans in this chat">本会话的方案</span><select id="hypothesis-history"></select></label>
       <form id="hypothesis-form">
         <fieldset>
-          <label><span data-en="Observed phenomenon">观测到的现象</span><textarea id="hypothesis-observation" required rows="3"></textarea></label>
-          <label><span data-en="Baseline experiment (optional)">基线实验（可选）</span><select id="hypothesis-baseline"></select></label>
-          <p class="hypothesis-hint" data-en="The selected model will receive your observation, registered experiment options and metric names, the selected baseline and up to four saved literature excerpts from this chat.">当前模型将读取这条观测、已登记实验的选项与指标名称、所选基线，以及本会话留存的最多四条文献节选。</p>
-          <button id="hypothesis-generate" type="submit" data-en="Generate comparison">生成比较方案</button>
+          <label class="hypothesis-editor">
+            <span data-en="Observed phenomenon">观测到的现象</span>
+            <textarea id="hypothesis-observation" required rows="4" placeholder="例如：今年站点的平均测量值比去年高了 9 个单位。" data-en-placeholder="For example, the mean reading across stations rose by 9 units this year."></textarea>
+          </label>
+          <label class="hypothesis-baseline-field">
+            <span class="hypothesis-baseline-label"><span data-en="Baseline experiment">基线实验</span><small data-en="Optional">可选</small></span>
+            <span class="hypothesis-select"><select id="hypothesis-baseline"></select></span>
+          </label>
         </fieldset>
       </form>
       <p id="hypothesis-status" role="status"></p>
       <button id="hypothesis-reload" type="button" data-en="Reload plans and runs" hidden>重新读取方案与运行</button>
       <article id="hypothesis-result" hidden></article>
     </div>
+    <footer class="hypothesis-footer">
+      <div class="hypothesis-materials" id="hypothesis-materials">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.4"/><path d="M10 9v4m0-7v.2"/></svg>
+        <div><strong data-en="Shared with the model">发送给模型的资料</strong>
+          <p data-en="Your observation, registered experiment options and metric names, the selected baseline, and up to four excerpts from this chat.">当前观测、登记实验的选项和指标名、所选基线，以及本会话最多 4 条文献节选。</p>
+        </div>
+      </div>
+      <button id="hypothesis-generate" class="hypothesis-primary" form="hypothesis-form" type="submit" aria-describedby="hypothesis-materials">
+        <span data-en="Generate comparison">生成比较方案</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h12m-5-5 5 5-5 5"/></svg>
+      </button>
+    </footer>
   </dialog>
   <dialog id="registered-experiments" aria-labelledby="experiment-title">
     <header class="library-header">
@@ -1001,15 +1026,15 @@
       </section>
     </section>
     <section id="research-pane" role="tabpanel" aria-labelledby="tools-tab-research" hidden>
-      <div class="research-launchers">
-      <button id="open-registered-experiments" type="button" aria-haspopup="dialog" aria-controls="registered-experiments" hidden>
-        <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#experiment"></use></svg>
-        <span data-en="Run project experiments">运行项目实验</span>
-      </button>
-      <button id="open-hypothesis-plans" type="button" aria-haspopup="dialog" aria-controls="hypothesis-plans" hidden>
-        <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#hypotheses"></use></svg>
-        <span data-en="Compare hypotheses">比较假设</span>
-      </button>
+      <div class="research-launchers" role="group" aria-label="研究工具" data-en-aria-label="Research tools">
+        <button id="open-registered-experiments" class="research-launcher" type="button" aria-haspopup="dialog" aria-controls="registered-experiments" hidden>
+          <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#experiment"></use></svg>
+          <span data-en="Run project experiments">运行项目实验</span>
+        </button>
+        <button id="open-hypothesis-plans" class="research-launcher" type="button" aria-haspopup="dialog" aria-controls="hypothesis-plans" hidden>
+          <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#hypotheses"></use></svg>
+          <span data-en="Compare hypotheses">比较假设</span>
+        </button>
       </div>
     </section>
   </aside>
