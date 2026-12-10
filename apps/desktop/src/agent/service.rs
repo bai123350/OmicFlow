@@ -292,7 +292,7 @@ impl AgentServices for DesktopAgent<'_> {
                 if let Ok(Some(turn)) =
                     conversation.cached_review(id, &automatic::binding(self, &selected), question)
                 {
-                    return Ok(Some(ChatProposal::Research(turn)));
+                    return Ok(Some(ChatProposal::Research(Box::new(turn))));
                 }
                 for skill in &allowed {
                     if let Ok(Some(turn)) = conversation.cached_review(
@@ -300,7 +300,7 @@ impl AgentServices for DesktopAgent<'_> {
                         &papers::binding(self, skill, &selected),
                         question,
                     ) {
-                        return Ok(Some(ChatProposal::Research(turn)));
+                        return Ok(Some(ChatProposal::Research(Box::new(turn))));
                     }
                 }
                 return Err("原科研请求的参数、项目或模型已变化，请重新发起。".into());
@@ -374,7 +374,8 @@ impl AgentServices for DesktopAgent<'_> {
                         requested_on,
                     },
                 ))
-                .await?,
+                .await?
+                .into(),
             )),
             Some(models::ChatDecision::ReadPaper(name)) => {
                 let skill = allowed
@@ -391,7 +392,7 @@ impl AgentServices for DesktopAgent<'_> {
                     Some((revision, &selected, settings)),
                 )
                 .await?;
-                Some(ChatProposal::Research(turn))
+                Some(ChatProposal::Research(Box::new(turn)))
             }
         })
     }

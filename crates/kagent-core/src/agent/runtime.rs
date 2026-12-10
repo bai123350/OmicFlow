@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, future::Future};
 
 pub enum ChatProposal {
     Plan(Plan, AgentRun),
-    Research(ChatTurn),
+    Research(Box<ChatTurn>),
 }
 
 /// Application ports. Only an explicit, locally parsed workflow reaches dispatch.
@@ -137,7 +137,7 @@ pub async fn respond(
             )
             .await?;
         return match decision {
-            Some(ChatProposal::Research(turn)) => Ok(turn),
+            Some(ChatProposal::Research(turn)) => Ok(*turn),
             Some(ChatProposal::Plan(plan, run))
                 if matches!(plan.action, Action::Discuss | Action::Clarify) =>
             {
@@ -249,7 +249,7 @@ pub async fn respond(
             // New samples or a disconnected host must be visible after inference.
             sources = services.snapshots();
             match proposal {
-                ChatProposal::Research(turn) => return Ok(turn),
+                ChatProposal::Research(turn) => return Ok(*turn),
                 ChatProposal::Plan(next, receipt) => {
                     plan = next;
                     mode = "model";

@@ -28,9 +28,7 @@ fn checked_citations(summary: &str, visible: &impl Fn(usize) -> bool) -> Option<
                     end == marker && length >= count && tail.trim().is_empty()
                 })
             })?;
-        } else if indent >= 4 || line.starts_with('\t') {
-            flush(&mut paragraph, &mut cited)?;
-        } else if horizontal_rule(trimmed) {
+        } else if indent >= 4 || line.starts_with('\t') || horizontal_rule(trimmed) {
             flush(&mut paragraph, &mut cited)?;
         } else if let Some(item) = list_item(line) {
             flush(&mut paragraph, &mut cited)?;

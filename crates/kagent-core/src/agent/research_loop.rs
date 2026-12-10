@@ -433,10 +433,7 @@ pub async fn run_research(
                     ..
                 }) if stop_search.is_none()
                     && unmet
-                    && (requested.min_sources > 0 || requested.min_pages > 1) =>
-                {
-                    ()
-                }
+                    && (requested.min_sources > 0 || requested.min_pages > 1) => {}
                 Ok(DecisionReceipt {
                     decision: Decision::Finish { summary },
                     visible_sources,
