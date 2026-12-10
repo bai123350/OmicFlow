@@ -9,6 +9,7 @@
   const pages = get("search-pages");
   const sources = get("context-sources");
   const reset = get("reset");
+  const save = get("save");
   const retry = get("retry");
   const presets = fields.querySelectorAll("[data-agent-budget]");
   let project = null;
@@ -40,20 +41,20 @@
       ? projectPath + (settings.project_override ? " · 已使用项目专属设置。" : " · 沿用应用设置。保存后，本项目将单独使用下列三项预算。")
       : "用于沿用应用设置的项目和没有项目的会话。";
     loaded = true;
-    fields.disabled = false;
+    fields.disabled = save.disabled = false;
     reset.disabled = Boolean(path()) && !settings.project_override;
     retry.hidden = true;
   }
   function clear() {
     generation++;
     loaded = false;
-    fields.disabled = true;
+    fields.disabled = save.disabled = true;
     reset.disabled = true;
     retry.hidden = true;
     iterations.value = pages.value = sources.value = "";
     showPresets();
     reset.textContent = path() ? "恢复沿用应用设置" : "恢复默认运行设置";
-    get("save").textContent = path() ? "保存项目专属设置" : "保存运行设置";
+    save.textContent = path() ? "保存项目专属设置" : "保存运行设置";
     get("scope-status").textContent = path() || "";
     note("");
   }
@@ -87,7 +88,7 @@
       max_context_sources:sources.value === "" ? null : sources.valueAsNumber,
     };
     writing = true;
-    fields.disabled = scope.disabled = reset.disabled = retry.disabled = true;
+    fields.disabled = save.disabled = scope.disabled = reset.disabled = retry.disabled = true;
     try {
       let saved;
       if (!restore) {
@@ -112,7 +113,7 @@
     } catch (error) {
       if (ticket === generation) {
         note((restore ? "恢复设置失败 · " : "保存失败 · ") + error, true);
-        fields.disabled = !loaded;
+        fields.disabled = save.disabled = !loaded;
         retry.hidden = loaded;
         reset.disabled = false;
       }
@@ -122,7 +123,7 @@
     }
   }
   function visible() {
-    return document.getElementById("workspace-settings").open && !scope.closest("section").hidden;
+    return document.getElementById("workspace-settings").open && !scope.closest("[data-settings-section]").hidden;
   }
   function setProject(next) {
     project = next;

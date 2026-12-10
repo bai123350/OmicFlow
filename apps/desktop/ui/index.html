@@ -31,6 +31,7 @@
   <link rel="stylesheet" href="features/sidebar/sidebar.css">
   <link rel="stylesheet" href="features/tasks/replay.css">
   <link rel="stylesheet" href="features/settings/settings.css">
+  <link rel="stylesheet" href="features/settings/session.css">
   <link rel="stylesheet" href="features/settings/network.css">
   <script src="features/settings/network.js" defer></script>
   <script src="features/settings/model-api-route.js" defer></script>
@@ -510,39 +511,71 @@
       </section>
       <section data-settings-section="agent" data-search-terms="迭代 调研 轮数 循环 预算 决策 上限 页数 上下文 来源 Agent Loop" aria-labelledby="agent-title" hidden>
         <h2 id="agent-title">会话</h2>
-        <h3>Agent 运行预算</h3>
-        <p class="setting-note">新提交的文献调研和科研计划使用此处的预算。发送时可以单独调整本次轮数。</p>
-        <div class="setting-row">
-          <div><label for="agent-scope">设置范围</label><p id="agent-scope-status" class="settings-path" role="status"></p></div>
-          <select id="agent-scope" aria-describedby="agent-scope-status">
-            <option value="application">应用默认</option><option value="project" disabled>当前项目</option>
-          </select>
-        </div>
-        <form id="agent-form" class="research-settings-form">
-          <fieldset disabled>
-            <div class="setting-row"><div><label for="agent-iterations">默认最大迭代轮数</label><p id="agent-budget-hint">文献调研和科研计划每次请求模型各计一轮。发送时可调整本次上限。</p></div>
-              <input type="number" id="agent-iterations" min="1" max="4294967295" step="1" required aria-describedby="agent-budget-hint"></div>
-            <div class="agent-presets" role="group" aria-label="快捷填写迭代轮数">
-              <button type="button" data-agent-budget="1">快速 <small>1 轮</small></button>
-              <button type="button" id="agent-standard" data-agent-budget="">标准 <small></small></button>
-              <button type="button" data-agent-budget="12">深入 <small>12 轮</small></button>
+        <section class="session-section" aria-labelledby="session-budget-heading">
+          <header class="session-section-head">
+            <svg class="session-section-icon" aria-hidden="true"><use href="features/research-sidebar/icons.svg#progress"></use></svg>
+            <div>
+              <h3 id="session-budget-heading" data-en="Research budget">调研预算</h3>
+              <p id="agent-scope-status" role="status"></p>
             </div>
-            <div class="setting-row"><div><label for="agent-search-pages">每次调研最多检索几页</label><p id="agent-pages-hint">主题调研默认初筛 15 篇，可在提问时指定篇数。翻页和引文追踪共用此页数上限。</p></div>
-              <input type="number" id="agent-search-pages" min="1" max="4294967295" step="1" placeholder="不限页数" aria-describedby="agent-pages-hint"></div>
-            <div class="setting-row"><div><label for="agent-context-sources">每轮模型可见的书目条数</label><p id="agent-context-hint">自动调研优先用跨页选留的文献和已读摘要整理答复。「调研文献：」命令使用最近收录的 Crossref 题录。留空时按请求容量选取，完整书目随对话保存。</p></div>
-              <input type="number" id="agent-context-sources" min="1" max="4294967295" step="1" placeholder="自动" aria-describedby="agent-context-hint"></div>
-            <div class="research-setting-actions"><button type="submit" class="settings-primary" id="agent-save">保存运行设置</button></div>
-          </fieldset>
-        </form>
-        <p id="agent-feedback" class="research-settings-feedback" role="status"></p>
-        <button type="button" id="agent-retry" hidden>重新读取</button>
-        <button type="button" id="agent-reset">恢复默认运行设置</button>
+            <div class="session-scope">
+              <label for="agent-scope">设置范围</label>
+              <select id="agent-scope" aria-describedby="agent-scope-status">
+                <option value="application">应用默认</option><option value="project" disabled>当前项目</option>
+              </select>
+            </div>
+          </header>
+          <form id="agent-form">
+            <fieldset disabled>
+              <div class="session-rounds">
+                <label for="agent-iterations" data-en="Round limit">迭代轮数上限</label>
+                <p id="agent-budget-hint" data-en="Each model request counts as one round. You can change the limit for a single research run when sending it.">调研和科研计划每次请求模型计一轮，发送时可单独调整。</p>
+                <div class="session-round-controls">
+                  <div class="agent-presets" role="group" aria-label="快捷填写迭代轮数">
+                    <button type="button" data-agent-budget="1">快速 <small>1 轮</small></button>
+                    <button type="button" id="agent-standard" data-agent-budget="">标准 <small></small></button>
+                    <button type="button" data-agent-budget="12">深入 <small>12 轮</small></button>
+                  </div>
+                  <div class="session-round-value">
+                    <input type="number" id="agent-iterations" min="1" max="4294967295" step="1" required aria-describedby="agent-budget-hint">
+                    <span aria-hidden="true" data-en="rounds">轮</span>
+                  </div>
+                </div>
+              </div>
+              <div class="session-limits">
+                <div>
+                  <label for="agent-search-pages" data-en="Search page limit">检索页数上限</label>
+                  <input type="number" id="agent-search-pages" min="1" max="4294967295" step="1" placeholder="不限页数" aria-describedby="agent-pages-hint">
+                  <p id="agent-pages-hint" data-en="Pagination and citation tracking share this limit.">翻页和引文追踪共用此上限。</p>
+                </div>
+                <div>
+                  <label for="agent-context-sources" data-en="Records per round">每轮书目上限</label>
+                  <input type="number" id="agent-context-sources" min="1" max="4294967295" step="1" placeholder="自动" aria-describedby="agent-context-hint">
+                  <p id="agent-context-hint" data-en="Leave blank to fit the model request. The full bibliography stays in the conversation.">留空时按模型请求容量选取，完整书目随对话保存。</p>
+                </div>
+              </div>
+              <details class="session-selection-help">
+                <summary data-en="How papers are selected">文献选取规则</summary>
+                <p data-en="Topic research initially screens 15 papers. You can specify a different count in the question.">主题调研默认初筛 15 篇，可在提问时指定篇数。</p>
+                <p data-en="Automated research prioritizes papers selected across pages and abstracts already read. The “调研文献：” command uses the latest Crossref records.">自动调研优先使用跨页选留的文献和已读摘要。「调研文献：」命令使用最近收录的 Crossref 题录。</p>
+              </details>
+            </fieldset>
+            <footer class="session-footer">
+              <button type="button" id="agent-reset" disabled>恢复默认运行设置</button>
+              <p id="agent-feedback" role="status"></p>
+              <button type="button" id="agent-retry" hidden>重新读取</button>
+              <button type="submit" class="settings-primary" id="agent-save" disabled>保存运行设置</button>
+            </footer>
+          </form>
+        </section>
         <div id="session-context-controls"></div>
-        <h3>调研工具</h3>
-        <div class="setting-row"><div><strong>推理模型</strong><p>本地模式读取一页书目。选择模型后可使用多轮调研。</p></div>
-          <button type="button" data-settings-open="models">配置模型</button></div>
-        <div class="setting-row"><div><strong>Crossref 书目</strong><p>按检索条数、年份和文献类型筛选每页结果。</p></div>
-          <button type="button" data-settings-open="literature">配置检索</button></div>
+        <section class="session-tools" aria-labelledby="session-tools-heading">
+          <h3 id="session-tools-heading">调研工具</h3>
+          <div class="session-tool-links">
+            <button type="button" data-settings-open="models"><strong>配置模型</strong><span>本地模式读取一页书目。选择模型后可使用多轮调研。</span></button>
+            <button type="button" data-settings-open="literature"><strong data-en="Configure Crossref search">配置 Crossref 检索</strong><span>按检索条数、年份和文献类型筛选每页结果。</span></button>
+          </div>
+        </section>
       </section>
       <section data-settings-section="workflows" data-search-terms="工作流 模板 步骤 依赖 编排 workflow DAG" aria-labelledby="wf-heading" hidden>
         <h2 id="wf-heading">工作流</h2>

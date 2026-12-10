@@ -484,7 +484,8 @@
         if (!control) continue;
         const title = (label.querySelector("strong") || label).textContent.trim();
         const selectOptions = control.tagName === "SELECT" ? control.textContent : "";
-        const description = label.closest(".setting-row")?.querySelector("p")?.textContent || "";
+        const description = control.getAttribute("aria-describedby")?.split(/\s+/).map(id => get(id)?.textContent || "").join(" ")
+          || label.closest(".setting-row")?.querySelector("p")?.textContent || "";
         yield {tab, category, title, target:control, text:description + " " + selectOptions};
       }
       for (const control of section.querySelectorAll("input[aria-label]")) {

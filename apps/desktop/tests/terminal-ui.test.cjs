@@ -2366,12 +2366,43 @@ async function checkProjectBudgets() {
     await scope("project");
   };
   const effective = () => el("review-max-iterations").placeholder;
+  const invoke = window.__TAURI__.core.invoke;
+  const contextWrites = [];
+  let context = {dialogue:10,compact:true};
+  window.__TAURI__.core.invoke = async (name,args) => {
+    if (name === "get_session_context") return {...context};
+    if (name === "save_session_context") {
+      contextWrites.push(args.preferences);
+      if (contextWrites.length === 1) throw Error("fixture write failed");
+      context = {...args.preferences};
+      return context;
+    }
+    return invoke(name,args);
+  };
   try {
     await projectDocument();
     await open(a);
     if (!sessionStorage.getItem("fixture.budgetReopen")) {
       check(el("agent-iterations").value === "6" && effective() === "6" &&
         el("agent-scope-status").textContent.includes("沿用应用设置"), "a new project inherits the application budget");
+      const historyLimit = el("session-dialogue-limit"), contextSave = el("session-context-save");
+      check(historyLimit.value === "10" && contextSave.disabled && el("agent-reset").disabled,
+        "an existing custom history length is preserved and an inherited budget cannot be reset");
+      historyLimit.value = "16";
+      historyLimit.dispatchEvent(new Event("change",{bubbles:true}));
+      el("session-compact-dialogue").click();
+      await scope("application");
+      await scope("project");
+      check(historyLimit.value === "16" && !el("session-compact-dialogue").checked && !contextSave.disabled &&
+        !contextWrites.length && !window.researchCalls.some(call => call.name.startsWith("save_")),
+        "changing the budget scope preserves the independent unsaved context");
+      contextSave.click(); await tick();
+      check(!contextSave.disabled && historyLimit.value === "16" && el("session-context-status").textContent.includes("fixture write failed"),
+        "a context save failure keeps the entered values available for retry");
+      contextSave.click(); await tick();
+      check(context.dialogue === 16 && !context.compact && contextSave.disabled && el("agent-iterations").value === "6" &&
+        !window.researchCalls.some(call => call.name.startsWith("save_")),
+        "saving the context succeeds without creating a project budget override");
       set("agent-iterations", "14");
       set("agent-search-pages", "3");
       set("agent-context-sources", "8");

@@ -49,6 +49,12 @@ module.exports = async function checkSettingsLayout() {
         const visible = sections.filter(section => section.checkVisibility());
         check(visible.length === 1 && visible[0].dataset.settingsSection === name && tab.getAttribute("aria-current") === "page",
           "one section matches the selected navigation item: " + name);
+        if (name === "agent") {
+          const presets = document.querySelector("#agent-form [role=group]").getBoundingClientRect();
+          const value = document.getElementById("agent-iterations").getBoundingClientRect();
+          check(value.left >= presets.right - 1 && Math.min(value.bottom,presets.bottom) > Math.max(value.top,presets.top),
+            "the iteration presets and their numeric value share a visible row");
+        }
         if (name === "models") {
           document.querySelector('.profile-model [aria-label^="编辑 · "]').click();
           const title = document.getElementById("settings-profile-editor-title");
