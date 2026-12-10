@@ -63,9 +63,9 @@ pub(super) async fn search(
             .map_err(|_| "无法初始化 Crossref 连接")?;
         return page_at(&client, &endpoint, query, settings, offset, scope, years).await;
     }
-    let client = crate::network::mcp_client(client_builder().https_only(true))?
-        .build()
-        .map_err(|_| "无法初始化 Crossref 连接")?;
+    let client = crate::network::research_client(crate::network::ClientProfile::Crossref, || {
+        client_builder().https_only(true)
+    })?;
     page_at(&client, WORKS_URL, query, settings, offset, scope, years).await
 }
 

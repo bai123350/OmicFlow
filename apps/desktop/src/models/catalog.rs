@@ -1,6 +1,8 @@
 //! Discover provider-owned model IDs. Credentials stay behind the desktop IPC boundary.
 pub use super::provider::Provider as ModelProvider;
-use super::{transport, validate_key, Provider, Settings};
+#[cfg(test)]
+use super::transport;
+use super::{validate_key, Provider, Settings};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -405,12 +407,7 @@ pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog
         let Ok(route_base) = provider.base_url(base) else {
             continue;
         };
-        let transport = crate::network::model_client(
-            transport().https_only(endpoint.scheme() == "https"),
-            &route_base,
-        )
-        .and_then(|builder| builder.build().map_err(|_| "无法初始化模型目录连接".into()));
-        let client = match transport {
+        let client = match crate::network::model_client(&route_base) {
             Ok(client) => client,
             Err(message) => {
                 catalog

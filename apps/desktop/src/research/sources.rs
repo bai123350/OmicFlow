@@ -211,19 +211,18 @@ async fn lookup(
 }
 
 fn client() -> Result<Client, String> {
-    let builder = Client::builder()
-        .user_agent(concat!(
-            "OmicFlow/",
-            env!("CARGO_PKG_VERSION"),
-            " (read-only scholarly search)"
-        ))
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20));
-    crate::network::mcp_client(builder)?
-        .build()
-        .map_err(|_| "无法初始化科研数据连接。".into())
+    crate::network::research_client(crate::network::ClientProfile::ScholarlySource, || {
+        Client::builder()
+            .user_agent(concat!(
+                "OmicFlow/",
+                env!("CARGO_PKG_VERSION"),
+                " (read-only scholarly search)"
+            ))
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+    })
 }
 
 async fn response(request: RequestBuilder) -> Result<Vec<u8>, String> {

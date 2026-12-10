@@ -1,8 +1,13 @@
 use crate::storage::{chat::ChatStore, research_settings};
-use reqwest::{ClientBuilder, Proxy, Url};
+use reqwest::{Client, ClientBuilder, Proxy, Url};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, future::Future, path::Path};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::Future,
+    path::Path,
+    sync::Mutex,
+};
 use tokio::process::Command;
 
 const SECTION: &str = "network_routes";
@@ -211,9 +216,9 @@ pub(crate) fn scoped<F: Future>(settings: Settings, future: F) -> impl Future<Ou
     CURRENT.scope(settings, future)
 }
 
-pub(crate) fn model_client(builder: ClientBuilder, base: &Url) -> Result<ClientBuilder, String> {
+fn model_route(base: &Url) -> Route {
     if is_loopback(base) {
-        return Ok(builder.no_proxy());
+        return Route::Direct;
     }
     CURRENT
         .try_with(|settings| {
@@ -224,7 +229,71 @@ pub(crate) fn model_client(builder: ClientBuilder, base: &Url) -> Result<ClientB
                 .clone()
         })
         .unwrap_or_default()
-        .client(builder)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientProfile {
+    Model { https_only: bool },
+    Crossref,
+    Pubmed,
+    ScholarlySource,
+}
+
+#[derive(Default)]
+struct ClientPool(VecDeque<(ClientProfile, Route, Client)>);
+
+impl ClientPool {
+    fn get(
+        &mut self,
+        profile: ClientProfile,
+        route: Route,
+        builder: impl FnOnce() -> ClientBuilder,
+    ) -> Result<Client, String> {
+        if let Some((_, _, client)) = self
+            .0
+            .iter()
+            .find(|(key, path, _)| *key == profile && *path == route)
+        {
+            return Ok(client.clone());
+        }
+        let client = route
+            .client(builder())?
+            .build()
+            .map_err(|_| "无法初始化网络连接。")?;
+        if self.0.len() >= 32 {
+            self.0.pop_front();
+        }
+        self.0.push_back((profile, route, client.clone()));
+        Ok(client)
+    }
+}
+
+// Profiles contain transport policy only. Bearer credentials stay on individual requests.
+fn pooled(
+    profile: ClientProfile,
+    route: Route,
+    builder: impl FnOnce() -> ClientBuilder,
+) -> Result<Client, String> {
+    static POOL: Mutex<ClientPool> = Mutex::new(ClientPool(VecDeque::new()));
+    POOL.lock()
+        .map_err(|_| "网络连接缓存不可用。")?
+        .get(profile, route, builder)
+}
+
+pub(crate) fn model_client(base: &Url) -> Result<Client, String> {
+    let https_only = base.scheme() == "https";
+    pooled(
+        ClientProfile::Model { https_only },
+        model_route(base),
+        || crate::models::transport().https_only(https_only),
+    )
+}
+
+pub(crate) fn research_client(
+    profile: ClientProfile,
+    builder: impl FnOnce() -> ClientBuilder,
+) -> Result<Client, String> {
+    pooled(profile, mcp_route()?, builder)
 }
 
 fn model_api_base(provider: &str, base_url: Option<&str>) -> Result<Url, String> {

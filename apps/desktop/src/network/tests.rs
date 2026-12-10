@@ -8,7 +8,7 @@ use std::{
 
 #[test]
 fn independent_routes_and_mirrors_persist_and_reject_credentials() {
-    let mut conn = Connection::open_in_memory().unwrap();
+    let mut conn = crate::storage::test_connection();
     let proxy = Route::Custom {
         address: "http://127.0.0.1:8374".into(),
     }
@@ -161,13 +161,7 @@ async fn one_api_base_overrides_the_model_route_for_catalog_and_completion() {
         ..Settings::default()
     };
     let request = |base: Url, path| async move {
-        let client = model_client(
-            reqwest::Client::builder().timeout(Duration::from_secs(3)),
-            &base,
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+        let client = model_client(&base).unwrap();
         assert!(client.get(base.join(path).unwrap()).send().await.is_err());
     };
     scoped(settings(specific), async {
@@ -209,7 +203,7 @@ async fn routes_model_and_mcp_requests_separately_and_keeps_loopback_direct() {
     scoped(settings, async {
         let endpoint = Url::parse("https://model.example/v1/models").unwrap();
         let builder = || reqwest::Client::builder().timeout(Duration::from_secs(2));
-        let model = model_client(builder(), &endpoint).unwrap().build().unwrap();
+        let model = model_client(&endpoint).unwrap();
         assert!(model
             .get(endpoint)
             .bearer_auth("fixture-secret")
@@ -219,7 +213,7 @@ async fn routes_model_and_mcp_requests_separately_and_keeps_loopback_direct() {
         let mcp = mcp_client(builder()).unwrap().build().unwrap();
         assert!(mcp.get("https://catalog.example/mcp").send().await.is_err());
         let local = Url::parse(&local_url).unwrap();
-        let loopback = model_client(builder(), &local).unwrap().build().unwrap();
+        let loopback = model_client(&local).unwrap();
         assert_eq!(
             loopback
                 .get(local)
@@ -241,4 +235,17 @@ async fn routes_model_and_mcp_requests_separately_and_keeps_loopback_direct() {
         .unwrap()
         .starts_with("CONNECT catalog.example:443 HTTP/1.1"));
     assert!(local_wire.join().unwrap().starts_with("GET / HTTP/1.1"));
+}
+
+#[tokio::test]
+async fn clients_are_reused_only_for_the_same_route_and_profile() {
+    let mut pool = ClientPool::default();
+    let profile = ClientProfile::Crossref;
+    pool.get(profile, Route::Direct, Client::builder).unwrap();
+    pool.get(profile, Route::Direct, || panic!("rebuilt client"))
+        .unwrap();
+    pool.get(profile, Route::System, Client::builder).unwrap();
+    pool.get(ClientProfile::Pubmed, Route::Direct, Client::builder)
+        .unwrap();
+    assert_eq!(pool.0.len(), 3);
 }

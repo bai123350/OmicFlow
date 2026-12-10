@@ -68,7 +68,7 @@ fn validate_key(key: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn transport() -> reqwest::ClientBuilder {
+pub(crate) fn transport() -> reqwest::ClientBuilder {
     Client::builder()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(8))
@@ -779,11 +779,7 @@ async fn model_call<T: ModelOutput>(
         None
     };
     let body = body_with_prompt(question, context, &settings, &keys, prompt)?;
-    let builder = crate::network::model_client(
-        transport().https_only(endpoint.scheme() == "https"),
-        &settings.provider.base_url(settings.base_url)?,
-    )?;
-    let client = builder.build().map_err(|_| "无法初始化模型连接")?;
+    let client = crate::network::model_client(&settings.provider.base_url(settings.base_url)?)?;
     use crate::servers::local_console::{trace, Source};
     let operation = trace::current().and_then(|recorder| {
         recorder

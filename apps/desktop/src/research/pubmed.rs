@@ -141,18 +141,17 @@ impl SearchResult {
 }
 
 fn connection() -> Result<(Client, String), String> {
-    let builder = transport::client_builder();
     #[cfg(test)]
     if let Ok(endpoint) = FIXTURE_ENDPOINT.try_with(Clone::clone) {
-        let client = builder
+        let client = transport::client_builder()
             .no_proxy()
             .build()
             .map_err(|_| "无法初始化 PubMed MCP 连接。")?;
         return Ok((client, endpoint));
     }
-    let client = crate::network::mcp_client(builder.https_only(true))?
-        .build()
-        .map_err(|_| "无法初始化 PubMed MCP 连接。")?;
+    let client = crate::network::research_client(crate::network::ClientProfile::Pubmed, || {
+        transport::client_builder().https_only(true)
+    })?;
     Ok((client, ENDPOINT.into()))
 }
 
