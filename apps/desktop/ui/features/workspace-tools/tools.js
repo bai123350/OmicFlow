@@ -31,6 +31,7 @@
   let projectPath = history.state?.project?.path ?? null;
   let sessionId = null;
   let inWorkspace = false;
+  let pendingHostView;
 
   const currentView = () => ({open:!pane.hidden, tab, host, overview});
   const state = () => ({...currentView(), projectPath, sessionId});
@@ -87,7 +88,10 @@
     hostSelect.value = host;
     layout(following);
     updateHealth();
-    if (remember && inWorkspace) rememberView(currentView());
+    if (remember && inWorkspace) {
+      pendingHostView = undefined;
+      rememberView(currentView());
+    }
     document.dispatchEvent(new CustomEvent("kagent:tools-updated", {detail:state()}));
   }
 
@@ -126,6 +130,11 @@
 
   function open(nextTab = tab, {host:selectedHost, focus = true} = {}) {
     if (document.body.dataset.view !== "workspace" || !Object.hasOwn(tabs, nextTab)) return;
+    if (pendingHostView && selectedHost === undefined) {
+      pendingHostView = {...pendingHostView, open:true, tab:nextTab};
+      rememberView(pendingHostView);
+      return;
+    }
     const following = log.scrollHeight - log.clientHeight - log.scrollTop < 4;
     beforeChange();
     syncHosts();
@@ -183,11 +192,12 @@
     sessionId = nextSession;
     inWorkspace = visible;
     const view = initialView ?? recalledView();
+    pendingHostView = !fleet.hostsLoaded && (view?.host || view?.overview) ? view : undefined;
     tab = Object.hasOwn(tabs, view?.tab) ? view.tab : "files";
     host = knownHost(view?.host) ? view.host : "";
     overview = view?.overview === true && hostSelect.options.length > 1;
-    pane.hidden = !visible || view?.open !== true;
-    if (initialView) rememberView({...currentView(), open:initialView.open});
+    pane.hidden = !visible || view?.open !== true || Boolean(pendingHostView);
+    if (initialView) rememberView(pendingHostView ?? {...currentView(), open:initialView.open});
     publish(following);
     if (!pane.hidden && (compact.matches || heldFocus)) tabs[tab].focus({preventScroll:true});
     else if (visible && heldFocus) toggle.focus({preventScroll:true});
@@ -247,6 +257,18 @@
     close();
   });
   document.addEventListener("kagent:fleet-updated", syncHosts);
+  document.addEventListener("kagent:fleet-loaded", () => {
+    if (!pendingHostView) return;
+    const view = pendingHostView;
+    pendingHostView = undefined;
+    const missingHost = view.host && !knownHost(view.host);
+    host = missingHost ? "" : view.host || "";
+    tab = Object.hasOwn(tabs, view.tab) ? view.tab : "files";
+    overview = view.overview === true && hostSelect.options.length > 1;
+    pane.hidden = !inWorkspace || view.open !== true || Boolean(missingHost);
+    publish();
+    if (!pane.hidden && compact.matches) tabs[tab].focus({preventScroll:true});
+  });
   document.addEventListener("kagent:chat-session-changed", event => {
     const id = event.detail.sessionId;
     restoreScope(Number.isSafeInteger(id) && id > 0 ? id : null);

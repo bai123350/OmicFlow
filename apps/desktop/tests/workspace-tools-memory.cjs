@@ -63,7 +63,13 @@ module.exports = async function checkWorkspaceToolsMemory() {
     };
     if (sessionStorage.getItem(resume)) {
       if (document.body.dataset.view !== "workspace") window.KagentNavigation.openWorkspace(project);
+      await waitFor(() => window.KagentChat.sessionId === 1 && window.fleetLoadFailed && !get("fleet-load-error").hidden,
+        "a failed initial host read is reported during restoration");
+      check(pane.hidden && !calls.some(call => !call.host), "the saved remote view cannot access the local project during recovery");
+      await waitFor(() => window.finishFleetRestore, "the host list retries without a new connection or window reload");
+      window.finishFleetRestore();
       await waitFor(terminalMemory, "a reload restores the open dock, terminal tab, SSH host and overview");
+      check(get("fleet-load-error").hidden, "successful recovery clears the error");
       check(document.activeElement !== tab("terminals"), "restoring the dock on reload does not focus its tab");
       sessionStorage.removeItem(resume);
       await fetch("/report", {method:"POST", body:"ok"});
@@ -71,7 +77,7 @@ module.exports = async function checkWorkspaceToolsMemory() {
     }
 
     window.KagentNavigation.openWorkspace(project);
-    check(!window.KagentFleet.connectHost(alias, "remote/kagent_tmux.py"), "configure the SSH fixture");
+    check(!await window.KagentFleet.connectHost(alias, "remote/kagent_tmux.py"), "configure the SSH fixture");
     await waitFor(() => window.KagentChat.sessionId === 1 && closedFiles(), "a new conversation defaults to a closed Files dock and local host");
     toggle.click();
     await showDirectory(project.path, "本机目录.txt");

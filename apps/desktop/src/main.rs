@@ -501,6 +501,8 @@ fn main() {
             projects::picker::select_project_folder,
             projects::picker::select_composer_files,
             terminal_snapshot,
+            servers::settings::load_fleet_hosts,
+            servers::settings::update_fleet_host,
             local_console::local_console_snapshot,
             local_console::local_console_run,
             watch_resources,

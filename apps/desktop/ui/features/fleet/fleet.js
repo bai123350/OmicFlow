@@ -66,14 +66,14 @@ function updateLayout() {
   document.dispatchEvent(new Event("kagent:fleet-updated"));
 }
 
-function saveHosts() {
-  const hosts = Array.from(panels.values()).filter(panel => !panel.local)
-    .map(panel => ({host: panel.host, helper: panel.helper}));
+function legacyHosts() {
   try {
-    localStorage.setItem(settingsKey, JSON.stringify(hosts));
-  } catch {
-    // Panels remain usable when browser storage is disabled or full.
-  }
+    const saved = JSON.parse(localStorage.getItem(settingsKey));
+    if (Array.isArray(saved)) return saved
+      .filter(item => typeof item?.host === "string" && item.kind !== "local" && item.host.trim() !== localHost)
+      .map(item => ({host:item.host.trim(), helper:typeof item.helper === "string" && item.helper || defaultHelper}));
+  } catch { /* A malformed legacy list must not hide saved hosts. */ }
+  return [];
 }
 
 function gib(bytes) {
@@ -323,16 +323,22 @@ function addHost(host, helper) {
     const job = panel.jobs.find(item => item.operation_id === panel.select.value);
     if (job) renderScreen(panel, job);
   };
-  find(".remove").onclick = () => removeHost(host);
+  find(".remove").onclick = async () => {
+    const error = await removeHost(host);
+    if (error) { text(panel.failure, error); panel.failure.hidden = false; }
+  };
   syncTerminalCard(panel);
   grid.append(root);
   updateLayout();
   refresh(panel);
 }
 
-function removeHost(host) {
+async function removeHost(host) {
   const panel = panels.get(host);
   if (!panel || panel.local) return;
+  try { await window.__TAURI__.core.invoke("update_fleet_host", {host, helper:null}); }
+  catch (error) { return String(error); }
+  if (panels.get(host) !== panel) return;
   const restoreFocus = panel.card.contains(document.activeElement);
   clearTimeout(panel.timer);
   clearTimeout(panel.resourceTimer);
@@ -340,24 +346,27 @@ function removeHost(host) {
   try { localStorage.removeItem(sampleKey(host)); } catch { /* Storage may be disabled. */ }
   release(panel.watchId);
   panel.root.remove();
-  saveHosts();
   updateLayout();
   if (restoreFocus) hostSelect.focus({preventScroll:true});
 }
 
-function connectHost(host, helper) {
+async function connectHost(host, helper) {
   if (host === localHost) return "本机已自动接入，请填写远端服务器的 SSH 主机名。";
   if (panels.has(host)) return "这台服务器已经在窗口中。";
   if (!host || !helper) return "请填写 SSH 主机和远端路径。";
   if (!/^[a-z\d._@:\[\]-]{1,255}$/i.test(host) || host.startsWith("-")) return "请输入 SSH 别名、主机名或 user@host。";
   if (helper.length > 4096 || /[\u0000-\u001f\u007f]/.test(helper)) return "远端程序路径无效。";
-  addHost(host, helper);
-  saveHosts();
+  try {
+    await restoreHosts();
+    await window.__TAURI__.core.invoke("update_fleet_host", {host, helper});
+  } catch (error) { return String(error); }
+  if (panels.has(localHost)) addHost(host, helper);
   return "";
 }
 
 window.KagentFleet = {
   connectHost, removeHost,
+  get hostsLoaded() { return hostsLoaded; },
   async prepareFileHost(host) {
     const panel = panels.get(host);
     if (!panel || panel.local) return false;
@@ -467,11 +476,11 @@ function cancelConnection(event) {
 }
 form.onkeydown = cancelConnection;
 add.onkeydown = cancelConnection;
-form.onsubmit = event => {
+form.onsubmit = async event => {
   event.preventDefault();
   const host = form.elements.host.value.trim();
   const helper = form.elements.helper.value.trim();
-  const error = connectHost(host, helper);
+  const error = await connectHost(host, helper);
   if (error) {
     text(document.querySelector("#form-error"), error);
     return;
@@ -481,23 +490,41 @@ form.onsubmit = event => {
   hostSelect.focus({preventScroll:true});
 };
 
-monitorNode(localHost, localNode, {card:localTerminal, screen:document.querySelector("#local-output")});
-try {
-  const stored = JSON.parse(localStorage.getItem(settingsKey) || "[]");
-  if (Array.isArray(stored)) {
-    for (const item of stored) {
-      const host = typeof item?.host === "string" ? item.host.trim() : "";
-      if (host && host !== localHost && item.kind !== "local") {
-        addHost(host, typeof item.helper === "string" && item.helper ? item.helper : defaultHelper);
+let restoringHosts;
+let hostsLoaded = false;
+let hostRetryTimer;
+let hostRetryDelay = 1000;
+function restoreHosts() {
+  if (restoringHosts) return restoringHosts;
+  clearTimeout(hostRetryTimer);
+  restoringHosts = window.__TAURI__.core.invoke("load_fleet_hosts", {legacy:legacyHosts()})
+    .then(hosts => {
+      if (!panels.has(localHost)) return;
+      for (const item of hosts) addHost(item.host, item.helper);
+      hostsLoaded = true;
+      document.dispatchEvent(new Event("kagent:fleet-loaded"));
+      document.querySelector("#fleet-load-error").hidden = true;
+    })
+    .catch(error => {
+      restoringHosts = null;
+      if (panels.has(localHost)) {
+        const notice = document.querySelector("#fleet-load-error");
+        text(notice, String(error));
+        notice.hidden = false;
+        hostRetryTimer = setTimeout(() => restoreHosts().catch(console.error), hostRetryDelay);
+        hostRetryDelay = Math.min(30000, hostRetryDelay * 2);
       }
-    }
-  }
-} catch {
-  // A malformed stored configuration leaves the add-host form available.
+      throw error;
+    });
+  return restoringHosts;
 }
+
+monitorNode(localHost, localNode, {card:localTerminal, screen:document.querySelector("#local-output")});
+restoreHosts().catch(console.error);
 updateLayout();
 window.addEventListener("pagehide", event => {
   if (event.persisted) return;
+  clearTimeout(hostRetryTimer);
   for (const panel of panels.values()) {
     clearTimeout(panel.resourceTimer);
     clearTimeout(panel.timer);

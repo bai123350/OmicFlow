@@ -13,6 +13,8 @@ function mockTransport(deferExtensionPreferences) {
   const reopened = Boolean(sessionStorage.getItem("fixture.testReopen"));
   window.previousSample = Date.now() - 90_000;
   if (!firstRun && !sessionStorage.getItem("fixture.testReopen")) {
+    // Start the upgrade fixture with legacy WebView settings and no native host list.
+    sessionStorage.removeItem("fixture.fleet");
     localStorage.setItem("kagent.terminals.hosts.v1", JSON.stringify([
       {host: "node-a", helper: "/opt/kagent/probe.py"}, {host: "node-b"},
       {kind: "local", host: "本机"}, {kind: "local", host: "本机"},
@@ -122,6 +124,27 @@ function mockTransport(deferExtensionPreferences) {
     eventHandlers.set(name, callback);
     return () => eventHandlers.delete(name);
   }}, core: {invoke(name, args) {
+    if (name === "load_fleet_hosts") {
+      if (sessionStorage.getItem("fixture.verifyToolsMemoryReload")) {
+        if (!window.fleetLoadFailed) {
+          window.fleetLoadFailed = true;
+          return Promise.reject("Transient database failure");
+        }
+        return new Promise(resolve => {
+          window.finishFleetRestore = () => resolve(JSON.parse(sessionStorage.getItem("fixture.fleet")));
+        });
+      }
+      const saved = JSON.parse(sessionStorage.getItem("fixture.fleet"));
+      const hosts = saved ?? args.legacy;
+      if (hosts.length) sessionStorage.setItem("fixture.fleet", JSON.stringify(hosts));
+      return Promise.resolve(hosts);
+    }
+    if (name === "update_fleet_host") {
+      const saved = JSON.parse(sessionStorage.getItem("fixture.fleet") || "[]").filter(item => item.host !== args.host);
+      if (args.helper !== null) saved.push(args);
+      sessionStorage.setItem("fixture.fleet", JSON.stringify(saved));
+      return Promise.resolve();
+    }
     if (name === "quick_action_list" || name === "quick_action_save") {
       const saved = JSON.parse(sessionStorage.getItem("fixture.quickActions") || "null") ??
         [{id:"research-literature", label:"调研文献", enabled:true, workflow_id:null}];
@@ -622,6 +645,7 @@ async function exercise() {
     check(b.querySelector(".screen").textContent === "job two" && b.dataset.state === "idle", "show last screen on exit");
     chooseHost("node-a");
     a.querySelector(".remove").click();
+    await new Promise(resolve => setTimeout(resolve, 0));
     check(!Array.from(hostPicker.options).some(option => option.value === "node-a") && hostPicker.value === "" && showing(workstation),
       "removing the selected host returns to the local terminal");
     document.querySelector("#add").click();
@@ -634,6 +658,7 @@ async function exercise() {
     }
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
+    await new Promise(resolve => setTimeout(resolve, 0));
     check(Array.from(hostPicker.options).some(option => option.value === "node-a"), "adding a host restores it to the shared selector");
     next("node-a").resolve([job("new", "latest generation")]);
     await Promise.resolve();
@@ -647,13 +672,18 @@ async function exercise() {
     await Promise.resolve();
     const oldSample = takeResource("resource_snapshot", 2);
     panel("node-a").querySelector(".remove").click();
+    await new Promise(resolve => setTimeout(resolve, 0));
     oldSample.resolve(sample);
     await Promise.resolve();
     check(window.released.includes(2) && document.querySelector("#healthy").textContent === "1", "release and discard stale snapshot");
     document.querySelector("#add").click();
     document.querySelector("#host").value = "node-a";
     document.querySelector("#connect-form").requestSubmit();
-    const saved = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const legacy = JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1"));
+    check(legacy.some(entry => entry.kind === "local") && legacy.find(entry => entry.host === "node-a")?.helper === "/opt/kagent/probe.py",
+      "native edits leave the original migration source available to another data directory");
+    const saved = JSON.parse(sessionStorage.getItem("fixture.fleet"));
     check(saved.length === 2 && saved.some(s => s.host === "node-a") && saved.every(s => s.host !== "本机"),
       "persist only remote host settings, dropping legacy local entries");
     const until = Date.now() + 5000;
@@ -683,6 +713,7 @@ async function exercise() {
     if (!tools.hidden) toolsToggle.click();
     await exerciseChat();
     for (const card of document.querySelectorAll("#panels .host-panel")) card.querySelector(".remove").click();
+    await new Promise(resolve => setTimeout(resolve, 0));
     check(!document.querySelector("#empty").hidden && local.isConnected && !window.released.includes(31),
       "removing all remote servers keeps the local node subscribed");
     checkWorkspace("no configured servers");
@@ -2173,12 +2204,14 @@ async function checkSidebar() {
   select("#runtime-host").value = "runtime-fixture";
   select("#runtime-helper").value = "/opt/env/helper.py";
   select("#runtime-connect").requestSubmit();
+  await settle();
   const runtime = [...select("#runtime-remotes").children].find(row => row.querySelector("h4").textContent === "runtime-fixture");
   check(runtime?.textContent.includes("/opt/env/helper.py") && select("#runtime-connect").hidden &&
-    JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(host => host.host === "runtime-fixture"),
+    JSON.parse(sessionStorage.getItem("fixture.fleet")).some(host => host.host === "runtime-fixture"),
     "a settings host uses the same SSH helper and saved fleet registration");
   runtime.querySelectorAll("button")[1].click();
-  check(!runtime.isConnected && !JSON.parse(localStorage.getItem("kagent.terminals.hosts.v1")).some(host => host.host === "runtime-fixture"),
+  await settle();
+  check(!runtime.isConnected && !JSON.parse(sessionStorage.getItem("fixture.fleet")).some(host => host.host === "runtime-fixture"),
     "removing a remote unregisters the same fleet entry");
   select("#settings-back").click();
   await openSettings();
@@ -3662,7 +3695,7 @@ async function checkCollapsedTerminalScroll() {
     window.turns.push({user:"输出研究记录", answer:output(180, "结果"), mode:"local", evidence:[]});
     window.KagentNavigation.openWorkspace({name:"Terminal", path});
     document.querySelector("#chat-reload").click();
-    check(!window.KagentFleet.connectHost(host, "/work/helper.py"), "connect the fixture host");
+    check(!await window.KagentFleet.connectHost(host, "/work/helper.py"), "connect the fixture host");
     await settle();
     const toggle = document.querySelector("#app-tools-toggle");
     const remote = document.querySelector(`[aria-label="${host}"] .screen`);

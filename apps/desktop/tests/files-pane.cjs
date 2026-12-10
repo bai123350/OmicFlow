@@ -59,7 +59,7 @@ module.exports = async function checkFilesPane() {
 
   try {
     window.KagentNavigation.openWorkspace({name:"文件测试", path:project});
-    window.KagentFleet.connectHost(remoteHost, "remote/kagent_tmux.py");
+    await window.KagentFleet.connectHost(remoteHost, "remote/kagent_tmux.py");
     const pane = get("workspace-tools");
     const toggle = get("app-tools-toggle");
     const filesTab = get("tools-tab-files");

@@ -88,7 +88,7 @@ module.exports = async function checkWorkspaceResearch() {
   try {
     await projectDocument();
     window.KagentNavigation.openWorkspace(project);
-    check(!window.KagentFleet.connectHost(host, "remote/kagent_tmux.py"), "configure the SSH fixture");
+    check(!await window.KagentFleet.connectHost(host, "remote/kagent_tmux.py"), "configure the SSH fixture");
     const question = "核对基准评测证据";
     window.turns.push(turn(otherId, "较早的答复", otherPaper, "fixture-other"), turn(requestId, question, chosenPaper, "fixture-chosen"));
     await window.KagentChat.selectSession(1, 1);

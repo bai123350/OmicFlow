@@ -37,8 +37,9 @@
       if (document.body.dataset.view === "home") window.KagentNavigation.openWorkspace();
       window.KagentFleet.showTerminal(node.host);
     });
-    if (!node.local) button(actions, "移除主机", () => {
-      window.KagentFleet.removeHost(node.host);
+    if (!node.local) button(actions, "移除主机", async () => {
+      const error = await window.KagentFleet.removeHost(node.host);
+      if (error) { get("runtime-detect-error").textContent = error; return; }
       addButton.focus();
     });
     root.append(heading, binding, metrics, stamp, error, actions);
@@ -87,9 +88,9 @@
   }
   addButton.addEventListener("click", () => edit(form.hidden));
   get("runtime-cancel").addEventListener("click", () => edit(false));
-  form.addEventListener("submit", event => {
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    const error = window.KagentFleet.connectHost(form.elements.host.value.trim(), form.elements.helper.value.trim());
+    const error = await window.KagentFleet.connectHost(form.elements.host.value.trim(), form.elements.helper.value.trim());
     if (error) get("runtime-connect-error").textContent = error;
     else edit(false);
   });

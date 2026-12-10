@@ -74,7 +74,7 @@ module.exports = async function registeredExperiments() {
   try {
     await projectDocument();
     window.KagentNavigation.openWorkspace(project);
-    check(!window.KagentFleet.connectHost("node-a", "/opt/probe.py"), "register the SSH fixture");
+    check(!await window.KagentFleet.connectHost("node-a", "/opt/probe.py"), "register the SSH fixture");
     await wait(() => window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled, "project session");
     await open();
     await wait(() => !get("experiment-register-toggle").disabled, "registration available");

@@ -49,7 +49,7 @@ module.exports = async function checkComposerFiles() {
     window.KagentNavigation.openWorkspace(project);
     await waitFor(() => window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled,
       "the first composer initializes in the project");
-    window.KagentFleet.connectHost(remoteHost, "remote/kagent_tmux.py");
+    await window.KagentFleet.connectHost(remoteHost, "remote/kagent_tmux.py");
     const input = get("chat-question");
     const toggle = get("chat-templates-toggle");
     const tools = get("workspace-tools");

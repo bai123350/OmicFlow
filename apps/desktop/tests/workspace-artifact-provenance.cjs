@@ -56,7 +56,7 @@ module.exports = async function checkWorkspaceArtifactProvenance() {
   try {
     await projectDocument();
     window.KagentNavigation.openWorkspace(project);
-    check(!window.KagentFleet.connectHost(host, "remote/kagent_tmux.py"), "register the SSH fixture");
+    check(!await window.KagentFleet.connectHost(host, "remote/kagent_tmux.py"), "register the SSH fixture");
     window.turns.push(
       {request_id:summaryRequest,user:question,answer:"这里是首批资料的原始答复。",mode:"model",action:"research",evidence:[]},
       {request_id:otherRequest,user:otherQuestion,answer:"这里是后来一批的答复。",mode:"model",action:"research",evidence:[]},
