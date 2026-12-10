@@ -1,3 +1,4 @@
+use crate::storage::workers::Queue;
 use crate::{
     servers::ssh,
     storage::{
@@ -11,7 +12,7 @@ use kagent_core::{
     dispatch::{candidates, Assignment, JobKind, JobRequest, Target},
     monitor::FleetMonitor,
 };
-use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, sync::Mutex};
 use tokio::task::JoinSet;
 
 /// The subscription that enrolled a host owns the helper path used for new jobs.
@@ -345,11 +346,13 @@ async fn advance_due(store: &ChatStore) -> Result<(), String> {
 }
 
 pub async fn run_worker(store: ChatStore) {
+    let mut changed = store.work_changed.subscribe();
     loop {
+        changed.borrow_and_update();
         if let Err(e) = advance_due(&store).await {
             eprintln!("读取作业队列失败：{e}");
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        Queue::Jobs.wait(&store, &mut changed).await;
     }
 }
 

@@ -1,10 +1,10 @@
 //! Read-only observation of jobs previously bound by the dispatcher.
 use super::chat::ChatStore;
 use crate::servers::ssh;
+use crate::storage::workers::Queue;
 use kagent_core::evidence::{scan_page, Finding, OutputPage, StreamCursor};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
-use std::time::Duration;
 use tokio::task::JoinSet;
 
 #[derive(Serialize)]
@@ -114,50 +114,70 @@ impl ChatStore {
 
     async fn claim_log_readers(&self, slots: usize) -> Result<Vec<LogReader>, String> {
         self.run(move |mut conn| {
-            const DUE: &str = "SELECT p.operation,j.host,j.helper,p.version,p.stdout_cursor,p.stderr_cursor
+            const DUE: &str =
+                "SELECT p.operation,j.host,j.helper,p.version,p.stdout_cursor,p.stderr_cursor
                     FROM job_log_progress p JOIN jobs j ON j.operation=p.operation
                     WHERE p.status<>'complete' AND p.next_poll<=unixepoch()
                     AND (j.state IN ('running','unknown') OR j.exit_code IS NOT NULL)
                     ORDER BY p.next_poll,p.rowid LIMIT ?1";
-            if conn.query_row(DUE, [slots], |_| Ok(())).optional().map_err(db_error)?.is_none() {
+            if conn
+                .query_row(DUE, [slots], |_| Ok(()))
+                .optional()
+                .map_err(db_error)?
+                .is_none()
+            {
                 return Ok(Vec::new());
             }
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
             let mut readers = Vec::new();
             let mut damaged = Vec::new();
             {
                 let mut stmt = tx.prepare(DUE).map_err(db_error)?;
                 let mut rows = stmt.query([slots]).map_err(db_error)?;
                 while let Some(row) = rows.next().map_err(db_error)? {
-                    let cursor = |index| -> Result<StreamCursor,String> {
+                    let cursor = |index| -> Result<StreamCursor, String> {
                         let saved: String = row.get(index).map_err(db_error)?;
-                        let parsed: StreamCursor = serde_json::from_str(&saved).map_err(|e|format!("无法读取已保存的日志位置：{e}"))?;
+                        let parsed: StreamCursor = serde_json::from_str(&saved)
+                            .map_err(|e| format!("无法读取已保存的日志位置：{e}"))?;
                         parsed.validate()?;
                         Ok(parsed)
                     };
                     let operation: String = row.get(0).map_err(db_error)?;
-                    match (cursor(4),cursor(5)) {
-                        (Ok(stdout),Ok(stderr)) => readers.push(LogReader {
-                            operation, host:row.get(1).map_err(db_error)?, helper:row.get(2).map_err(db_error)?,
-                            version:row.get(3).map_err(db_error)?, stdout,stderr,
+                    match (cursor(4), cursor(5)) {
+                        (Ok(stdout), Ok(stderr)) => readers.push(LogReader {
+                            operation,
+                            host: row.get(1).map_err(db_error)?,
+                            helper: row.get(2).map_err(db_error)?,
+                            version: row.get(3).map_err(db_error)?,
+                            stdout,
+                            stderr,
                         }),
-                        (Err(reason),_) | (_,Err(reason)) => damaged.push((operation,reason)),
+                        (Err(reason), _) | (_, Err(reason)) => damaged.push((operation, reason)),
                     }
                 }
             }
-            for (operation,reason) in damaged {
-                tx.execute("UPDATE job_log_progress SET status='unavailable',detail=?1,
+            for (operation, reason) in damaged {
+                tx.execute(
+                    "UPDATE job_log_progress SET status='unavailable',detail=?1,
                     version=version+1,next_poll=unixepoch()+300 WHERE operation=?2",
-                    params![reason,operation]).map_err(db_error)?;
+                    params![reason, operation],
+                )
+                .map_err(db_error)?;
             }
             for reader in &readers {
                 // SSH reads time out in 12 seconds. A crash leaves only a short lease.
-                tx.execute("UPDATE job_log_progress SET next_poll=unixepoch()+20 WHERE operation=?1",
-                    [&reader.operation]).map_err(db_error)?;
+                tx.execute(
+                    "UPDATE job_log_progress SET next_poll=unixepoch()+20 WHERE operation=?1",
+                    [&reader.operation],
+                )
+                .map_err(db_error)?;
             }
             tx.commit().map_err(db_error)?;
             Ok(readers)
-        }).await
+        })
+        .await
     }
 
     async fn log_error(
@@ -258,7 +278,9 @@ async fn collect(store: ChatStore, reader: LogReader) -> Result<(), String> {
 pub async fn run(store: ChatStore) {
     const SLOTS: usize = 4;
     let mut collecting = JoinSet::new();
+    let mut changed = store.work_changed.subscribe();
     loop {
+        changed.borrow_and_update();
         if collecting.len() < SLOTS {
             match store.claim_log_readers(SLOTS - collecting.len()).await {
                 Ok(readers) => {
@@ -275,7 +297,7 @@ pub async fn run(store: ChatStore) {
                 Ok(Err(e)) => eprintln!("保存作业日志失败：{e}"),
                 Err(e) => eprintln!("作业日志观察中断：{e}"),
             },
-            _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+            _ = Queue::Evidence.wait(&store, &mut changed) => (),
         }
     }
 }

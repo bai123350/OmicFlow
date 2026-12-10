@@ -17,6 +17,7 @@ type ActiveReviews = Mutex<HashMap<String, Option<watch::Sender<bool>>>>;
 pub struct ChatStore {
     directory: PathBuf,
     database: Arc<Mutex<Connection>>,
+    pub(crate) work_changed: watch::Sender<()>,
     pub session_gate: Arc<tokio::sync::RwLock<()>>,
     active_reviews: Arc<ActiveReviews>,
 }
@@ -58,7 +59,9 @@ impl ChatStore {
     pub fn open(directory: PathBuf) -> Result<Self, String> {
         let mut conn = super::open_database(&directory, "conversation.sqlite3")?;
         super::schema::initialize(&mut conn)?;
+        let work_changed = super::workers::observe(&conn);
         Ok(Self {
+            work_changed,
             directory,
             database: Arc::new(Mutex::new(conn)),
             session_gate: Arc::default(),

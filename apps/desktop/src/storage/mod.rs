@@ -15,6 +15,7 @@ pub(crate) mod workflow_history;
 pub(crate) mod workspace_research;
 
 mod schema;
+pub(crate) mod workers;
 
 pub(crate) fn open_database(
     directory: &std::path::Path,

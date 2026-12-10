@@ -1,5 +1,6 @@
 //! Drive independent research branches. Remote execution remains owned by the tmux job worker.
 use super::dispatcher::Dispatcher;
+use crate::storage::workers::Queue;
 use crate::{
     research,
     servers::{
@@ -12,7 +13,7 @@ use kagent_core::{
     dispatch::{candidates, JobKind, JobRequest, Target},
     monitor::FleetMonitor,
 };
-use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tauri::{AppHandle, Manager};
 use tokio::task::JoinSet;
 
@@ -123,11 +124,13 @@ pub(super) async fn tick(store: &ChatStore, io: &Arc<impl ResearchIo>) -> Result
 
 pub(crate) async fn run_worker(app: AppHandle, store: ChatStore) {
     let io = Arc::new(DesktopIo(app));
+    let mut changed = store.work_changed.subscribe();
     loop {
+        changed.borrow_and_update();
         if let Err(err) = tick(&store, &io).await {
             eprintln!("读取研究计划失败：{err}");
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        Queue::Mixed.wait(&store, &mut changed).await;
     }
 }
 

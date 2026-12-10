@@ -1,4 +1,5 @@
 //! Schedule model calls only for durably claimed research decisions.
+use crate::storage::workers::Queue;
 use crate::{
     models::{self, ModelSelection},
     project_permissions,
@@ -10,7 +11,7 @@ use kagent_core::agent::{
     mixed::{has_evidence, source_urls},
 };
 use serde_json::{json, Value};
-use std::{future::Future, time::Duration};
+use std::future::Future;
 use tokio::task::JoinSet;
 
 pub(super) trait DecisionProvider: Sync {
@@ -134,7 +135,9 @@ pub(super) async fn evaluate(
 
 pub(crate) async fn run_worker(store: ChatStore) {
     let mut running = JoinSet::new();
+    let mut changed = store.work_changed.subscribe();
     loop {
+        changed.borrow_and_update();
         while running.len() < 4 {
             match store.decision_claim().await {
                 Ok(Some(claim)) => {
@@ -156,7 +159,7 @@ pub(crate) async fn run_worker(store: ChatStore) {
                 Ok(Err(err)) => eprintln!("保存科研决策失败：{err}"),
                 Err(err) => eprintln!("科研决策已中断：{err}"),
             },
-            _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+            _ = Queue::Decision.wait(&store, &mut changed) => (),
         }
     }
 }

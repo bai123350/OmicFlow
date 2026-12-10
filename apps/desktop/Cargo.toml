@@ -23,7 +23,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 subtle = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"] }

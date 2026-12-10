@@ -1,16 +1,18 @@
 # 桌面端数据结构（SQLite v5）
 
-桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。`ChatStore::run` 每次在阻塞线程打开连接，设置 3 秒忙等待，从 `PRAGMA user_version` 读取结构版本。0.6.0 的 v5 基础库有 **18 张应用表**，其中 `research_report_exports` 记录对话中的报告交付。会话列表、模型目录等按需建表的功能另计。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/chat.rs)
+桌面程序在应用本地数据目录创建 `conversation.sqlite3`，也可用绝对路径环境变量 `KAGENT_DATA_DIR` 指定其父目录。桌面启动时打开会话库和项目索引，设置 WAL、`synchronous=NORMAL`、外键约束和 3 秒忙等待。启动工作器前按 `user_version` 迁移会话库，此后阻塞线程复用每个库自己的连接。[数据目录](../../../apps/desktop/src/main.rs) · [建库入口](../../../apps/desktop/src/storage/schema.rs)
+
+作业调度、日志观察、跨节点步骤和模型决策在启动时先检查已保存的任务。本进程提交队列变更后唤醒工作器，有延迟任务时按持久化的重试时间或租约到期时间复查。空队列每 60 秒复查一次，以发现其他桌面进程提交的更改。[工作器唤醒](../../../apps/desktop/src/storage/workers.rs)
 
 ## 表与读写责任
 
-工作台首次访问会话列表时，在会话库按需增加 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。多个会话共用服务器作业与回执，此时「清空记录」只清当前会话的文本和上下文。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
+启动时在会话库检查或创建 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。多个会话共用服务器作业与回执，此时「清空记录」只清当前会话的文本和上下文。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
 
 读取模型设置时还会按需增加 `desktop_model_catalog(selection TEXT PRIMARY KEY)`。每条 JSON 记录包含手动添加的供应商、模型 ID，以及自定义连接的规范化基础地址。「保存并使用模型」在同一事务内登记模型并更新 `chat_model_preference`。模型密钥单独存入 Windows 凭据管理器。[模型设置读写](../../../apps/desktop/src/models/picker.rs)
 
-科研设置使用按需建立的 `desktop_research_settings(section TEXT PRIMARY KEY, settings TEXT NOT NULL)`。`agent` 保存应用默认的最大迭代次数，`literature`、`report` 分别保存检索默认值与导出偏好。缺少对应行时使用默认值。单次覆盖只随任务传入。本次实际轮数、上限、工具调用数和停止原因随会话回执的 `agent_run` 保存，旧回执可以缺少此字段。[科研设置读写](../../../apps/desktop/src/storage/research_settings.rs) · [会话结构](../../../crates/kagent-core/src/chat.rs)
+科研设置使用启动时初始化的 `desktop_research_settings(section TEXT PRIMARY KEY, settings TEXT NOT NULL)`。`agent` 保存应用默认的最大迭代次数，`literature`、`report` 分别保存检索默认值与导出偏好。缺少对应行时使用默认值。单次覆盖只随任务传入。本次实际轮数、上限、工具调用数和停止原因随会话回执的 `agent_run` 保存，旧回执可以缺少此字段。[科研设置读写](../../../apps/desktop/src/storage/research_settings.rs) · [会话结构](../../../crates/kagent-core/src/chat.rs)
 
-服务器终端首次读取历史作业时会按需建立 `jobs_terminal_host` 索引，兼容既有 v5 数据库。终端按主机和辅助程序路径查找最近八个已启动或已有退出码的操作，以便找回轮询间隔内已经退出的 tmux 作业。
+会话库初始化时检查或建立 `jobs_terminal_host` 索引，兼容既有 v5 数据库。终端按主机和辅助程序路径查找最近八个已启动或已有退出码的操作，以便找回轮询间隔内已经退出的 tmux 作业。
 
 项目首页在同一应用数据目录使用独立的 `projects.sqlite3`。其中的 `recent_projects` 表保存 `id INTEGER PRIMARY KEY`、唯一的绝对目录 `path` 和显示名称 `name`。每次成功创建或打开文件夹时将它排在第一位，最多保留 32 条。淘汰记录只更新最近项目列表。科研文件保存在用户选择的本机文件夹，会话、远端任务和主机目录记忆继续使用下面的会话库。[项目登记实现](../../../apps/desktop/src/projects/mod.rs)
 
