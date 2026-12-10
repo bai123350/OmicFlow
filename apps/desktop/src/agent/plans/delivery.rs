@@ -402,11 +402,12 @@ mod tests {
         );
         assert_ne!(body, cited);
         let projects = ProjectStore::new(tmp.path().join("registry"));
-        assert!(export(&store, &projects, id, "project-b".into(), None)
+        let other = projects.test_project(tmp.path(), "project-b");
+        assert!(export(&store, &projects, id, other.clone(), None)
             .await
             .err()
             .unwrap()
             .contains("所属"));
-        assert!(!tmp.path().join("registry").exists());
+        assert!(std::fs::read_dir(other).unwrap().next().is_none());
     }
 }

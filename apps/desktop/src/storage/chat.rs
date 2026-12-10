@@ -1,5 +1,5 @@
 use kagent_core::chat::Conversation;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection};
 use std::{
     collections::HashMap,
     path::PathBuf,

@@ -96,7 +96,13 @@ fn unavailable_index_leaves_no_new_folder() {
     let temp = tempdir().unwrap();
     let bad_data_dir = temp.path().join("file");
     fs::write(&bad_data_dir, "existing").unwrap();
-    let store = ProjectStore::new(bad_data_dir);
+    assert!(ProjectStore::open(bad_data_dir).is_err());
+    let store = ProjectStore::new(temp.path().join("registry"));
+    store
+        .connect()
+        .unwrap()
+        .execute_batch("PRAGMA query_only=ON")
+        .unwrap();
     assert!(store
         .register(temp.path().to_str().unwrap(), Some("论文"))
         .is_err());
