@@ -23,6 +23,8 @@ pub fn paper_command(question: &str) -> Option<PaperCommand<'_>> {
     }
 }
 
+mod hypothesis;
+pub use hypothesis::hypothesis_observation;
 mod intent;
 pub use intent::{natural_paper_command, paper_material, pasted_paper_request, refers_to_paper};
 pub const MAX_PAPER_MATERIAL_BYTES: usize = 16 * 1024;

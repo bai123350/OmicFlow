@@ -39,7 +39,7 @@
         </div>
       </details>
     </div>`;
-  const experiments = pane.querySelector("#open-registered-experiments");
+  const experiments = pane.querySelector(".research-launchers");
   if (experiments) experiments.after(section);
   else pane.prepend(section);
 

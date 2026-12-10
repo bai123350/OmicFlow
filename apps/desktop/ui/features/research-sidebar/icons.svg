@@ -2,6 +2,9 @@
   <symbol id="experiment" viewBox="0 0 24 24">
     <path d="M9 3h6m-5 0v6l-6 10a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2L14 9V3M7.6 15h8.8"/>
   </symbol>
+  <symbol id="hypotheses" viewBox="0 0 24 24">
+    <path d="M12 20v-4c0-4 5-4 5-8V4m-5 12c0-4-5-4-5-8V4m-3 3 3-3 3 3m4 0 3-3 3 3"/>
+  </symbol>
   <symbol id="context" viewBox="0 0 24 24">
     <path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>
   </symbol>

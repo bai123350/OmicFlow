@@ -606,6 +606,15 @@
       provenance = source ? `来源 · ${source}` : turn.mode === "local" ? "本地回复" : "模型回复";
     }
     const meta = element("div", "turn-meta", provenance);
+    if (turn.mode === "hypothesis_plan" && turn.action === "research" && receiptId.test(turn.request_id)) {
+      const open = element("button", "receipt-replay hypothesis-open", window.KagentLocale.text("查看假设与实验", "View hypotheses and experiment"));
+      open.type = "button";
+      open.dataset.en = "View hypotheses and experiment";
+      open.onclick = () => {
+        if (log.contains(open)) window.KagentHypotheses.open(turn.request_id, {projectPath:historyProject(), sessionId:activeSession});
+      };
+      meta.append(open);
+    }
     if (!replay && hasVerifiedSources && (literature || researchSources || sourcedReport)) {
       const notice = element("span", "preferred-source-notice", "");
       notice.setAttribute("role", "status");

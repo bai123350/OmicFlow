@@ -111,13 +111,32 @@ with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
             provider:crate::models::catalog::ModelProvider::Custom,model:Some("fixture".into()),
             base_url:Some(format!("http://{}/v1/",listener.local_addr().unwrap())),
         }).await.unwrap();
-        let planner=std::thread::spawn(move||crate::models::mock_exchange(&listener,"200 OK",|_,_| {
-            let selected=json!({"name":"station","input":"observations","params":{"subset":"all"},"timeout_seconds":30});
-            json!({"choices":[{"message":{"role":"assistant","content":selected.to_string()},"finish_reason":"stop"}]}).to_string()
-        }));
+        let planner=std::thread::spawn(move|| {
+            let (_, selection_request) = crate::models::mock_exchange(&listener, "200 OK", |_,_| {
+                let selected = json!({"name":"station","input":"observations","params":{"subset":"all"},"timeout_seconds":30});
+                json!({"choices":[{"message":{"role":"assistant","content":selected.to_string()},"finish_reason":"stop"}]}).to_string()
+            });
+            let (_, hypothesis_request) = crate::models::mock_exchange(&listener, "200 OK", |_,_| {
+                let plan = json!({
+                    "explanations": [
+                        {"explanation":"原有站点的测量值普遍增加","prediction":"固定站点后涨幅应接近原涨幅",
+                          "evidence":[{"id":1,"quote":"今年站点的平均测量值升高"},{"id":3,"quote":"change = 9.0"}]},
+                        {"explanation":"新增站点拉高总体均值","prediction":"固定站点后涨幅应接近零",
+                          "evidence":[{"id":3,"quote":"change = 9.0"}]}
+                    ],
+                    "assessments":[{"name":"station","reason":"固定两年共有站点，比较同一指标的涨幅",
+                        "test":{"input":"observations","params":{"subset":"paired"},"metric":"change",
+                                "ranges":[{"min":7,"max":11},{"min":-2,"max":2}]}}],
+                    "missing":[]
+                });
+                json!({"choices":[{"message":{"role":"assistant","content":plan.to_string()},"finish_reason":"stop"}]}).to_string()
+            });
+            (selection_request, hypothesis_request)
+        });
         let agent=DesktopAgent{store:&store,projects:&projects,session_id:Some(1),fleet:&fleet,routes:&routes,
             model_selection:None,max_iterations:None,progress:None,console:Scope{console:&console,project:Some(&project)}};
         let mut old_hash=None;
+        let plan_id = uuid::Uuid::new_v4().to_string();
         for (subset,delta) in [("all",9.0),("paired",1.0)]{
             let id=uuid::Uuid::new_v4().to_string();
             let question=if subset=="all"{"运行实验：用全部站点比较年度均值，最多运行 30 秒。"}else{"用同一批数据再跑一次对照"};
@@ -141,13 +160,52 @@ with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
             assert_eq!(replay.answer,turn.answer);
             let result=respond(&agent,&format!("实验结果 {id}"),None).await.unwrap();
             assert!(result.answer.contains("已完成") && result.answer.contains("change = "));
+            if subset == "all" {
+                let ask = "提出竞争假设：今年站点的平均测量值升高，是原有站点变化还是新增站点拉高均值？";
+                let turn = respond(&agent, ask, Some(&plan_id)).await.unwrap();
+                assert_eq!(turn.mode, "hypothesis_plan", "{}", turn.answer);
+                let saved = hypotheses::get(&fresh, &project, 1, &plan_id).await.unwrap();
+                assert!(saved.explanations[0].evidence.iter().any(|e| e.kind == "experiment" && e.reference == id));
+                let choice = saved.selected.unwrap();
+                assert_eq!(choice.baseline_id.as_deref(), Some(id.as_str()));
+                assert_eq!(choice.params["subset"], "paired");
+                assert_eq!(choice.metric, "change");
+                assert_eq!(records::list(&fresh, &project, 1).await.unwrap().len(), 1);
+            }
             if subset=="paired"{ assert!(result.answer.contains("差值 -8"),"{}",result.answer); }
         }
-        let (_,sent)=planner.join().unwrap();
-        let sent=sent.to_string();
+        let (run_request, plan_request) = planner.join().unwrap();
+        let sent=run_request.to_string();
         assert!(sent.contains("station") && sent.contains("paired"));
         assert!(!sent.contains(root) && !sent.contains("observations.csv"));
         assert_eq!(records::list(&store,&project,1).await.unwrap().len(),2);
+        let sent = plan_request.to_string();
+        assert!(sent.contains("change") && sent.contains("paired") && !sent.contains(root));
+        let reopened = ChatStore::new(database);
+        assert!(hypothesis_run::confirm(&reopened, &routes, "another-project", 1, &plan_id).await.is_err());
+        let original = sample_recipe(root, &sha);
+        let mut changed_registration = original.clone();
+        changed_registration.max_seconds += 1;
+        catalog::save_recipe(&reopened, &project, changed_registration).await.unwrap();
+        assert!(hypothesis_run::confirm(&reopened, &routes, &project, 1, &plan_id).await.is_err());
+        assert!(records::find(&reopened, &project, 1, &plan_id).await.unwrap().is_none());
+        catalog::save_recipe(&reopened, &project, original).await.unwrap();
+        let submitted = hypothesis_run::confirm(&reopened, &routes, &project, 1, &plan_id).await.unwrap();
+        let measured = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut run = submitted;
+            while run.receipt.as_ref().unwrap()["status"] == "running" {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                run = advance(&reopened, run).await.unwrap();
+            }
+            run
+        }).await.unwrap();
+        let receipt = measured.receipt.as_ref().unwrap();
+        assert_eq!(receipt["status"], "succeeded", "{receipt}");
+        assert_eq!(receipt["metrics"]["change"].as_f64(), Some(1.0));
+        assert_eq!(Some(&receipt["input_sha256"]), old_hash.as_ref());
+        let replay = hypothesis_run::confirm(&reopened, &routes, &project, 1, &plan_id).await.unwrap();
+        assert_eq!(measured, replay);
+        assert_eq!(records::list(&reopened, &project, 1).await.unwrap().len(), 3);
     }).await;
     drop(fixture.stdin.take());
     assert!(fixture.wait().unwrap().success());

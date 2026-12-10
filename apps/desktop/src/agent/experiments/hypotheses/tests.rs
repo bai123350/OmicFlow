@@ -1,0 +1,166 @@
+use super::*;
+use serde_json::json;
+
+fn recipe(name: &str, seconds: u32) -> Recipe {
+    Recipe {
+        name: name.into(),
+        host: "node".into(),
+        root: "/srv".into(),
+        script: "calc.py".into(),
+        script_sha256: "a".repeat(64),
+        inputs: BTreeMap::from([("stations".into(), "sample.csv".into())]),
+        parameters: BTreeMap::new(),
+        max_seconds: seconds,
+    }
+}
+fn fixture() -> (Material, Value) {
+    let recipes = vec![recipe("large", 30), recipe("small", 8)];
+    let metrics = recipes
+        .iter()
+        .map(|r| {
+            (
+                (r.name.clone(), "stations".into()),
+                BTreeSet::from(["delta".into()]),
+            )
+        })
+        .collect();
+    let test = json!({"input":"stations","params":{},"metric":"delta","ranges":[{"min":null,"max":0},{"min":2,"max":null}]});
+    let source = Evidence {
+        kind: "experiment".into(),
+        reference: "original-run".into(),
+        label: "measured".into(),
+        quote: "delta = 8".into(),
+    };
+    let response = json!({"explanations":[
+        {"explanation":"Additional stations explain the rise","prediction":"Paired station means do not rise","evidence":[{"id":1,"quote":"delta = 8"}]},
+        {"explanation":"Existing station means increased","prediction":"Paired station means rise by at least two units","evidence":[{"id":1,"quote":"delta = 8"}]}],
+        "assessments":[{"name":"large","reason":"paired means reveal the two effects","test":test},
+            {"name":"small","reason":"same contrast on the existing summary","test":test}],"missing":[]});
+    (
+        Material {
+            sources: vec![source],
+            recipes,
+            metrics,
+            baseline: None,
+        },
+        response,
+    )
+}
+
+#[tokio::test]
+async fn literature_is_bound_to_an_identifiable_project_excerpt_without_chat_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    let turn = |id, project, level, excerpt| {
+        json!({
+            "action":"research","user":"PRIVATE_DRAFT","answer":"PRIVATE_SAVED_ANSWER","request_id":id,
+            "mode":"model","evidence":[],"research_tool":{"label":"Research","status":"succeeded",
+            "source_evidence":{"project":project,"sources":[{"id":1,"title":"Study","level":level,"text":excerpt}]}}
+        })
+    };
+    let body = json!({"turns":[turn("alpha","p","abstract","Matching observed differences."),
+        turn("beta","other","abstract","PRIVATE_OTHER_PROJECT"),turn("gamma","p","bibliography","TITLE_ONLY")]});
+    let (revision, _) = store.load().await.unwrap();
+    store
+        .save(revision, serde_json::from_value(body).unwrap())
+        .await
+        .unwrap();
+    let m = material(&store, "p", 1, "plan", "Visible question", None)
+        .await
+        .unwrap();
+    assert_eq!(m.sources.len(), 2);
+    assert_eq!(m.sources[1].reference, "alpha/1");
+    let sent = m.fields().to_string();
+    assert!(sent.contains("Matching observed differences."));
+    assert!(!sent.contains("PRIVATE") && !sent.contains("TITLE_ONLY"));
+}
+#[test]
+fn compares_all_eligible_budgets_and_binds_evidence_and_ranges() {
+    let (m, response) = fixture();
+    let plan = validate::build("p", 1, "id", "phenomenon", &m, &response.to_string()).unwrap();
+    let selected = plan.selected.unwrap();
+    assert_eq!(
+        (selected.recipe.name.as_str(), selected.timeout_seconds),
+        ("small", 8)
+    );
+    assert_eq!(selected.expectations, ["delta ≤ 0", "delta ≥ 2"]);
+    assert_eq!(plan.explanations[0].evidence[0].reference, "original-run");
+    let mut unavailable = response;
+    unavailable["assessments"][1]["test"] = Value::Null;
+    assert_eq!(
+        validate::build("p", 1, "id", "phenomenon", &m, &unavailable.to_string())
+            .unwrap()
+            .selected
+            .unwrap()
+            .recipe
+            .name,
+        "large"
+    );
+}
+#[test]
+fn rejects_invented_anchors_choices_metrics_and_overlapping_ranges() {
+    let (m, response) = fixture();
+    for (pointer, value) in [
+        ("/explanations/0/evidence/0/quote", json!("8")),
+        ("/explanations/0/evidence/0/id", json!(3)),
+        (
+            "/explanations/1/prediction",
+            response["explanations"][0]["prediction"].clone(),
+        ),
+        ("/assessments/0/name", json!("small")),
+        ("/assessments/0/test/metric", json!("accuracy")),
+        ("/assessments/0/test/input", json!("private.csv")),
+        ("/assessments/0/test/params", json!({"unregistered":"foo"})),
+        ("/assessments/0/test/ranges/1/min", json!(0)),
+        (
+            "/assessments/0/test/ranges/0",
+            json!({"min":null,"max":null}),
+        ),
+    ] {
+        let mut invalid = response.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            validate::build("p", 1, "id", "phenomenon", &m, &invalid.to_string()).is_err(),
+            "{pointer}"
+        );
+    }
+}
+#[tokio::test]
+async fn scoped_plans_survive_reopen_and_clear_retires_late_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    let id = uuid::Uuid::new_v4().to_string();
+    let (mut material, _) = fixture();
+    material.recipes.clear();
+    let raw = r#"{"explanations":[],"assessments":[],"missing":["Need a comparable paired observation."]}"#;
+    let build = || validate::build("project", 1, &id, "question", &material, raw).unwrap();
+    assert!(matches!(
+        store::reserve(&store, "project", 1, &id, "question", None)
+            .await
+            .unwrap(),
+        store::Bound::Pending(None)
+    ));
+    assert!(store::reserve(&store, "project", 1, &id, "changed", None)
+        .await
+        .is_err());
+    assert!(store::get(&store, "other", 1, &id).await.is_err());
+    store::finish(&store, build()).await.unwrap();
+    let reopened = ChatStore::new(temp.path().into());
+    assert_eq!(
+        store::history(&reopened, "project", 1).await.unwrap().len(),
+        1
+    );
+    assert!(store::history(&reopened, "project", 2).await.is_err());
+    assert!(matches!(
+        store::reserve(&reopened, "project", 1, &id, "question", None)
+            .await
+            .unwrap(),
+        store::Bound::Completed(_)
+    ));
+    reopened.clear().await.unwrap();
+    assert!(store::get(&store, "project", 1, &id).await.is_err());
+    assert!(store::reserve(&store, "project", 1, &id, "question", None)
+        .await
+        .is_err());
+    assert!(store::finish(&store, build()).await.is_err());
+}

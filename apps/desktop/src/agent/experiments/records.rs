@@ -26,7 +26,7 @@ pub(crate) struct Run {
     pub(crate) receipt: Option<Value>,
 }
 
-fn initialize(conn: &Connection) -> Result<(), String> {
+pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS desktop_experiment_runs(
         run_id TEXT PRIMARY KEY, project TEXT NOT NULL, session_id INTEGER NOT NULL,
@@ -55,7 +55,7 @@ pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<
         .map_err(db)
 }
 
-fn check_id(id: &str) -> Result<(), String> {
+pub(super) fn check_id(id: &str) -> Result<(), String> {
     if uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id) {
         Ok(())
     } else {
@@ -63,7 +63,7 @@ fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
-fn check_active(conn: &Connection, session_id: i64) -> Result<(), String> {
+pub(super) fn check_active(conn: &Connection, session_id: i64) -> Result<(), String> {
     sessions::initialize(conn).map_err(db)?;
     let active: i64 = conn
         .query_row(
@@ -119,7 +119,7 @@ fn lookup(
     }
 }
 
-fn baseline_input(
+pub(super) fn baseline_input(
     baseline: &Run,
     recipe: &Recipe,
     input: &str,

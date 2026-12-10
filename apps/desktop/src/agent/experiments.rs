@@ -1,6 +1,8 @@
 //! Run a versioned, project-registered scientific script on its enrolled Linux host.
 mod catalog;
 mod dialogue;
+pub(crate) mod hypotheses;
+pub(crate) mod hypothesis_run;
 mod records;
 pub(crate) use records::clear_finished;
 #[cfg(test)]

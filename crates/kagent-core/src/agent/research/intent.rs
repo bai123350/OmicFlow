@@ -54,7 +54,8 @@ pub fn pasted_paper_request(question: &str) -> Option<(&str, &str)> {
     (specific
         && material.chars().any(char::is_alphabetic)
         && paper.iter().any(|word| intent.contains(word))
-        && leads.iter().any(|word| intent.starts_with(word)))
+        && leads.iter().any(|word| intent.starts_with(word))
+        && super::hypothesis_observation(question).is_none())
     .then_some((head, material))
 }
 

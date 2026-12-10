@@ -529,12 +529,32 @@ impl Conversation {
         question: &str,
         answer: String,
     ) -> Result<ChatTurn, String> {
+        self.record_experiment_turn(id, question, answer, "registered_experiment")
+    }
+
+    pub fn record_hypothesis_plan(
+        &mut self,
+        id: &str,
+        question: &str,
+        answer: String,
+    ) -> Result<ChatTurn, String> {
+        self.record_experiment_turn(id, question, answer, "hypothesis_plan")
+    }
+
+    fn record_experiment_turn(
+        &mut self,
+        id: &str,
+        question: &str,
+        answer: String,
+        mode: &str,
+    ) -> Result<ChatTurn, String> {
         if let Some(existing) = self
             .history()
             .iter()
+            .chain(self.latest_task.iter())
             .find(|turn| turn.request_id.as_deref() == Some(id))
         {
-            if existing.mode != "registered_experiment" || existing.user != question {
+            if existing.mode != mode || existing.user != question {
                 return Err("请求编号已用于其他会话操作。".into());
             }
             return Ok(existing.clone());
@@ -544,7 +564,7 @@ impl Conversation {
             action: Action::Research,
             user: question.into(),
             answer,
-            mode: "registered_experiment".into(),
+            mode: mode.into(),
             source_urls: Vec::new(),
             evidence: Vec::new(),
             agent_run: None,

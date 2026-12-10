@@ -88,6 +88,12 @@
       get("register-toggle").disabled = false;
       renderRecipes();
       renderRuns(view);
+      if (view.focusRun) {
+        const row = [...get("runs").children].find(item => item.dataset.runId === view.focusRun);
+        if (row) { row.tabIndex = -1; row.focus(); }
+        else status("run-status", tr("当前会话没有这次实验的记录。", "This run was not found in this chat."), true);
+        view.focusRun = null;
+      }
       schedule(view);
     } catch (error) {
       if (!current(view)) return;
@@ -358,15 +364,18 @@
     const next = view.runs.filter(run => run.receipt?.status === "running" && !view.errors.has(run.run_id));
     if (next.length) poll = setTimeout(() => { for (const run of next) void refreshRun(view,run.run_id); }, 5000);
   }
-  entry.onclick = () => {
+  function openExperiments(focusRun, expected) {
     sync();
-    if (entry.hidden) return;
+    const here = scope();
+    if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:scope(),recipes:[],runs:[],errors:new Map(),refreshing:new Set()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Set()};
     refreshHosts();
     dialog.showModal();
     void load(active);
-  };
+  }
+  entry.onclick = () => openExperiments(null, null);
+  window.KagentExperiments = {showRun:openExperiments};
   get("register-toggle").onclick = () => {
     const form = get("registration");
     form.hidden = !form.hidden;

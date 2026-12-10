@@ -237,6 +237,7 @@ impl ChatStore {
             tx.execute("DELETE FROM literature_summaries WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
             crate::agent::experiments::clear_finished(&tx)?;
+            crate::agent::experiments::hypotheses::clear_active(&tx)?;
             tx.execute("DELETE FROM workspace_research_reports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
             let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;

@@ -36,6 +36,7 @@ pub struct DesktopAgent<'a> {
 }
 
 mod automatic;
+mod hypothesis;
 mod numbered;
 mod papers;
 #[cfg(test)]
@@ -136,6 +137,9 @@ impl AgentServices for DesktopAgent<'_> {
         if let Some(LocalResearch::LiteratureReview(query)) = research::parse(question) {
             let id = request_id.ok_or("迭代调研需要有效的请求编号，请刷新对话后重新发送。")?;
             return review::handle(self, id, question, &query).await.map(Some);
+        }
+        if let Some(turn) = Box::pin(hypothesis::try_plan(self, question, request_id)).await? {
+            return Ok(Some(turn));
         }
         local::handle(question, self.store, self.console, request_id).await
     }
