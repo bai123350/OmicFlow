@@ -151,7 +151,7 @@
     try {
       if (requestedHost && !await fleet.prepareFileHost(requestedHost)) throw new Error(locale.text("该服务器已移除。", "This server was removed."));
       if (!current()) return;
-      const result = await invoke("workspace_list_files", {host:requestedHost || null, path});
+      const result = await invoke("workspace_list_files", {host:requestedHost || null, path, projectPath:project});
       if (!current()) return;
       directory = result;
       if (!directoryScopes.has(requestedScope)) directoryScopes.set(requestedScope, new Map());
@@ -187,7 +187,7 @@
     }
     notice("preview-status", "正在读取预览…", "Loading preview…");
     try {
-      const result = await invoke("workspace_preview_file", {host:host || null, path:entry.path});
+      const result = await invoke("workspace_preview_file", {host:host || null, path:entry.path, projectPath:project});
       if (request !== previewRequest) return;
       if (result.kind === "text") {
         const pre = document.createElement("pre");
@@ -234,7 +234,7 @@
   get("pick").addEventListener("click", async () => {
     const request = listingRequest;
     try {
-      const path = await invoke("select_project_folder", {initialDirectory:directory?.path ?? project, language:locale.language});
+      const path = await invoke("select_project_folder", {initialDirectory:directory?.path ?? project, language:locale.language, forBrowsing:true});
       if (path && request === listingRequest && !host && !pane.hidden) await browse(path);
     } catch (error) {
       if (request === listingRequest && !pane.hidden) notice("status", "无法选择文件夹。", "Could not choose a folder.", String(error));

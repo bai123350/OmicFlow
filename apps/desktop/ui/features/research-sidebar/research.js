@@ -575,7 +575,7 @@
           throw Error(tr("暂时无法连接此服务器。", "This server is unavailable."));
         }
         if (preview !== request) return;
-        data = await invoke("workspace_preview_file", {path:output.path, host:output.host || null});
+        data = await invoke("workspace_preview_file", {path:output.path, host:output.host || null, projectPath:scope.projectPath});
       } else {
         data = await invoke("read_literature_summary", {...scope, requestId:output.request_id});
       }

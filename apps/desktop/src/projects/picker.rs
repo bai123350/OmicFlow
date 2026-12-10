@@ -12,10 +12,15 @@ pub(crate) async fn select_project_folder(
     window: tauri::Window,
     initial_directory: Option<String>,
     language: Option<String>,
+    for_browsing: Option<bool>,
 ) -> Result<Option<String>, String> {
-    native_selection(window, initial_directory, language, Target::Folder)
-        .await
-        .map(|selection| selection.and_then(|paths| paths.into_iter().next()))
+    let path = native_selection(window, initial_directory, language, Target::Folder)
+        .await?
+        .and_then(|paths| paths.into_iter().next());
+    if let Some(path) = path.as_deref().filter(|_| for_browsing == Some(true)) {
+        crate::workspace_files::remember_picked_folder(path)?;
+    }
+    Ok(path)
 }
 
 #[cfg(windows)]

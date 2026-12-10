@@ -1,10 +1,11 @@
-use crate::{agent::dispatcher::Dispatcher, servers::ssh};
+use crate::{agent::dispatcher::Dispatcher, projects::ProjectStore, servers::ssh};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::State;
@@ -17,6 +18,15 @@ const IMAGE_HEADER: usize = 12;
 const REMOTE_SCRIPT: &str = include_str!("workspace_files_remote.py");
 const REMOTE_HEADER: &[u8] = b"KAGENTFILES\0";
 const REMOTE_LIST_LIMIT: usize = 1024 * 1024;
+
+// Only the native folder picker can grant an additional root to the Files pane.
+static PICKED_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(windows)]
+pub(crate) fn remember_picked_folder(path: &str) -> Result<(), String> {
+    *PICKED_FOLDER.lock().map_err(|_| "无法保存文件夹选择。")? = Some(local_path(path)?);
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,18 +102,15 @@ fn checked_path(path: &str) -> Result<&str, String> {
     Ok(path)
 }
 
-fn local_path(path: Option<String>) -> Result<PathBuf, String> {
-    let input = match path {
-        Some(path) => PathBuf::from(checked_path(&path)?),
-        None => {
-            let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            std::env::var_os(variable)
-                .map(PathBuf::from)
-                .ok_or("找不到本机用户目录。")?
-        }
-    };
+fn local_path(path: &str) -> Result<PathBuf, String> {
+    let input = Path::new(checked_path(path)?);
     if !input.is_absolute() {
         return Err("请输入本机绝对路径。".into());
+    }
+    #[cfg(windows)]
+    if !matches!(input.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return Err("请选择本机磁盘上的普通文件或目录。".into());
     }
     let mut path = PathBuf::new();
     for component in input.components() {
@@ -114,7 +121,7 @@ fn local_path(path: Option<String>) -> Result<PathBuf, String> {
             }
             other => {
                 if cfg!(windows)
-                    && matches!(other, Component::Normal(name) if name.to_string_lossy().contains(':'))
+                    && matches!(other, Component::Normal(name) if !kagent_core::agent::research::valid_folder_name(&name.to_string_lossy()))
                 {
                     return Err("请选择本机磁盘上的普通文件或目录。".into());
                 }
@@ -123,6 +130,34 @@ fn local_path(path: Option<String>) -> Result<PathBuf, String> {
         }
     }
     Ok(path)
+}
+
+async fn authorized_local(
+    projects: &ProjectStore,
+    project: Option<&str>,
+    requested: Option<&str>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let picked = PICKED_FOLDER
+        .lock()
+        .map_err(|_| "无法读取文件夹选择。")?
+        .clone();
+    let project_root = project.map(local_path).transpose()?;
+    let path = requested
+        .map(local_path)
+        .transpose()?
+        .or_else(|| project_root.clone())
+        .or_else(|| picked.clone())
+        .ok_or("请打开本机项目，或点击「选择文件夹」选择要浏览的目录。")?;
+    if let Some(root) = picked.filter(|root| path.starts_with(root)) {
+        return Ok((path, root));
+    }
+    if let (Some(root), Some(registered)) = (project_root, project) {
+        if path.starts_with(&root) {
+            projects.registered_name(registered.to_owned()).await?;
+            return Ok((path, root));
+        }
+    }
+    Err("此路径位于项目之外。请点击「选择文件夹」授权浏览该目录。".into())
 }
 
 fn display_path(path: &Path) -> Result<String, String> {
@@ -338,12 +373,22 @@ fn remote_payload(bytes: &[u8]) -> Result<&[u8], String> {
 pub(crate) async fn workspace_list_files(
     host: Option<String>,
     path: Option<String>,
+    project_path: Option<String>,
+    projects: State<'_, ProjectStore>,
     routes: State<'_, Dispatcher>,
 ) -> Result<FileListing, String> {
     let Some(host) = host else {
-        return tokio::task::spawn_blocking(move || list_local(&local_path(path)?))
-            .await
-            .map_err(|error| format!("无法读取本机目录：{error}"))?;
+        let (path, root) =
+            authorized_local(&projects, project_path.as_deref(), path.as_deref()).await?;
+        return tokio::task::spawn_blocking(move || {
+            let mut listing = list_local(&path)?;
+            if path == root {
+                listing.parent = None;
+            }
+            Ok(listing)
+        })
+        .await
+        .map_err(|error| format!("无法读取本机目录：{error}"))?;
     };
     require_alias(&routes, &host)?;
     let path = path
@@ -375,11 +420,14 @@ pub(crate) async fn workspace_list_files(
 pub(crate) async fn workspace_preview_file(
     host: Option<String>,
     path: String,
+    project_path: Option<String>,
+    projects: State<'_, ProjectStore>,
     routes: State<'_, Dispatcher>,
 ) -> Result<FilePreview, String> {
     checked_path(&path)?;
     let Some(host) = host else {
-        return tokio::task::spawn_blocking(move || preview_local(&local_path(Some(path))?))
+        let (path, _) = authorized_local(&projects, project_path.as_deref(), Some(&path)).await?;
+        return tokio::task::spawn_blocking(move || preview_local(&path))
             .await
             .map_err(|error| format!("无法读取本机文件：{error}"))?;
     };
@@ -392,6 +440,51 @@ pub(crate) async fn workspace_preview_file(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn local_access_requires_registration_or_a_picked_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = ProjectStore::new(tmp.path().join("settings"));
+        let project = projects.test_project(tmp.path(), "lab");
+        let file = Path::new(&project).join("notes.txt");
+        let allowed = authorized_local(&projects, Some(&project), file.to_str())
+            .await
+            .unwrap();
+        assert_eq!(allowed, (file, PathBuf::from(&project)));
+
+        let sibling = projects.test_project(tmp.path(), "lab-old");
+        assert!(authorized_local(&projects, Some(&project), Some(&sibling))
+            .await
+            .is_err());
+        let traversal = Path::new(&project).join("..").join("lab-old");
+        assert!(
+            authorized_local(&projects, Some(&project), traversal.to_str())
+                .await
+                .is_err()
+        );
+        let unknown = tmp.path().join("unregistered");
+        fs::create_dir(&unknown).unwrap();
+        assert!(
+            authorized_local(&projects, unknown.to_str(), unknown.to_str())
+                .await
+                .is_err()
+        );
+        assert!(authorized_local(&projects, None, unknown.to_str())
+            .await
+            .is_err());
+        #[cfg(windows)]
+        {
+            remember_picked_folder(unknown.to_str().unwrap()).unwrap();
+            let child = unknown.join("notes.txt");
+            assert_eq!(
+                authorized_local(&projects, None, child.to_str())
+                    .await
+                    .unwrap(),
+                (child, unknown)
+            );
+            *PICKED_FOLDER.lock().unwrap() = None;
+        }
+    }
+
     #[test]
     fn local_lists_literal_names_and_bounds_large_directories() {
         let scratch = tempfile::tempdir().unwrap();
@@ -400,7 +493,7 @@ mod tests {
         } else {
             scratch.path().canonicalize().unwrap()
         };
-        let directory = local_path(Some(directory.to_str().unwrap().into())).unwrap();
+        let directory = local_path(directory.to_str().unwrap()).unwrap();
         let child = directory.join("分析 ' 结果");
         fs::create_dir(&child).unwrap();
         let path = directory.join("a's notes.txt");
