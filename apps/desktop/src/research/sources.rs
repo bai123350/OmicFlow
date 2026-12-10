@@ -27,6 +27,23 @@ pub(crate) use citations::{
 pub(crate) use literature::{claim_arxiv_search, ClaimArticle};
 pub(crate) use stdio::{expand_mounted_citations_in_years, search_mounted_page_in_years, serve};
 
+use tokio::{
+    sync::{Mutex, MutexGuard},
+    time::Instant,
+};
+
+async fn wait_for_slot(
+    schedule: &'static Mutex<Option<Instant>>,
+    interval: Duration,
+) -> MutexGuard<'static, Option<Instant>> {
+    let mut next = schedule.lock().await;
+    if let Some(when) = *next {
+        tokio::time::sleep_until(when).await;
+    }
+    *next = Some(Instant::now() + interval);
+    next
+}
+
 const LIMIT: usize = 5;
 const MAX_REPLY: usize = 1024 * 1024;
 

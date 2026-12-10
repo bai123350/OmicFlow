@@ -201,18 +201,6 @@ fn openalex_key() -> Result<Option<String>, String> {
     Ok(key)
 }
 
-pub(crate) fn configure_openalex_mcp(command: &mut Command) -> Result<(), String> {
-    // The built-in worker reads the same vault. Only its environment fallback
-    // needs to cross the process boundary; saved credentials stay in the vault.
-    if native::read(ALEX)?.is_none() {
-        if let Some(key) = env_key(ALEX_VAR) {
-            check_service_key(&key)?;
-            command.env(ALEX_VAR, key);
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn openalex_get(client: &Client, url: Url) -> Result<RequestBuilder, String> {
     openalex_get_with(client, url, openalex_key)
 }

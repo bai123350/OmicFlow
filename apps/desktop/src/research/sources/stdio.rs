@@ -3,15 +3,13 @@ use super::{
     validate_publication_years, CitationDirection, CitationNeighbors, PublicationYears, SearchPage,
     Source, LIMIT,
 };
-use crate::research::mcp_stdio::{Session, MAX_FRAME, VERSION};
+use crate::research::mcp_stdio::{MAX_FRAME, VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Read, Write},
-    process::Stdio,
     time::Duration,
 };
-use tokio::io::BufReader;
 
 const TOOL: &str = "search";
 const CITATIONS: &str = "expand_citations";
@@ -224,48 +222,37 @@ pub(crate) async fn search_mounted_page_in_years(
     years: PublicationYears,
 ) -> Result<SearchPage, String> {
     validate_publication_years(source, years)?;
-    // Check with the desktop's credentials before crossing the process boundary.
     super::validate_public_query(query.trim())?;
-    // These public servers require pacing across desktop conversations, even
-    // though each selected MCP call runs in its own child process.
-    type Slot = tokio::sync::Mutex<Option<tokio::time::Instant>>;
-    static ARXIV: Slot = Slot::const_new(None);
-    static OPEN_LIBRARY: Slot = Slot::const_new(None);
-    static LOC: Slot = Slot::const_new(None);
-    let (slot, seconds) = match source.id {
-        "arxiv" => (&ARXIV, 3),
-        "open-library" => (&OPEN_LIBRARY, 1),
-        "loc-archives" => (&LOC, 3),
-        _ => return search_process(source, query, page_index, years).await,
+    let fetch = async {
+        #[cfg(test)]
+        {
+            let mut arguments = json!({"query": query});
+            if source.id == "crossref" {
+                arguments["papers_only"] = json!(true);
+            }
+            if page_index > 0 {
+                arguments["page_index"] = json!(page_index);
+            }
+            if years.is_restricted() {
+                arguments["publication_years"] = json!(years);
+            }
+            if let Ok(reply) = super::SEARCH_PAGE_FIXTURE.try_with(|f| f(source.id, &arguments)) {
+                return serde_json::from_value::<SearchPage>(reply)
+                    .map_err(|_| "科研 MCP 返回无效的书目记录。".to_owned());
+            }
+        }
+        lookup(
+            source,
+            query.trim(),
+            page_index,
+            source.id == "crossref",
+            years,
+        )
+        .await
     };
-    let mut last = slot.lock().await;
-    if let Some(previous) = *last {
-        tokio::time::sleep_until(previous + Duration::from_secs(seconds)).await;
-    }
-    let result = search_process(source, query, page_index, years).await;
-    *last = Some(tokio::time::Instant::now());
-    result
-}
-
-async fn search_process(
-    source: &Source,
-    query: &str,
-    page_index: u32,
-    years: PublicationYears,
-) -> Result<SearchPage, String> {
-    let mut arguments = json!({"query": query});
-    if source.id == "crossref" {
-        arguments["papers_only"] = json!(true);
-    }
-    if page_index > 0 {
-        arguments["page_index"] = json!(page_index);
-    }
-    if years.is_restricted() {
-        arguments["publication_years"] = json!(years);
-    }
-    let result = call_process(source, TOOL, arguments, CLIENT_TIMEOUT).await?;
-    let page = serde_json::from_value::<SearchPage>(result)
-        .map_err(|_| "科研 MCP 返回无效的书目记录。")?;
+    let page = tokio::time::timeout(CLIENT_TIMEOUT, fetch)
+        .await
+        .map_err(|_| "科研 MCP 检索超时，请稍后重试。")??;
     if page.records.len().saturating_add(page.excluded_retracted) > LIMIT
         || (source.id != "openalex" && page.excluded_retracted != 0)
         || page.records.iter().any(|row| {
@@ -293,14 +280,12 @@ pub(crate) async fn expand_mounted_citations_in_years(
     if !citations::citation_seed_supported(seed_url) {
         return Err("引文检索需要已取得论文的 PubMed、DOI 或 OpenAlex 规范链接。".into());
     }
-    let source = find("openalex").ok_or("OpenAlex MCP 未挂载。")?;
-    let mut arguments = json!({"seed_url":seed_url, "direction":direction});
-    if years.is_restricted() {
-        arguments["publication_years"] = json!(years);
-    }
-    let value = call_process(source, CITATIONS, arguments, Duration::from_secs(45)).await?;
-    let graph = serde_json::from_value::<CitationNeighbors>(value)
-        .map_err(|_| "OpenAlex MCP 返回无效的引文记录。")?;
+    let graph = tokio::time::timeout(
+        Duration::from_secs(45),
+        citations::expand(seed_url, direction, years),
+    )
+    .await
+    .map_err(|_| "OpenAlex 引文检索超时，请稍后重试。")??;
     if graph.seed_url != seed_url
         || graph.references.is_some() != (direction != CitationDirection::CitedBy)
         || graph.cited_by.is_some() != (direction != CitationDirection::References)
@@ -333,83 +318,12 @@ pub(crate) async fn expand_mounted_citations_in_years(
     Ok(graph)
 }
 
-async fn call_process(
-    source: &Source,
-    tool: &str,
-    arguments: Value,
-    timeout: Duration,
-) -> Result<Value, String> {
-    #[cfg(test)]
-    if tool == TOOL {
-        if let Ok(page) = super::SEARCH_PAGE_FIXTURE.try_with(|reply| reply(source.id, &arguments))
-        {
-            return Ok(page);
-        }
-    }
-    #[cfg(test)]
-    if tool == CITATIONS
-        && citations::CITATION_FIXTURE_ENDPOINT
-            .try_with(|_| ())
-            .is_ok()
-    {
-        let mut server = Server {
-            source: find(source.id).unwrap(),
-            initialized: true,
-            ready: true,
-        };
-        let reply = server
-            .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":tool,"arguments":arguments}}))
-            .await
-            .unwrap();
-        let result = &reply["result"];
-        if result["isError"] == true {
-            return Err(result["content"][0]["text"].as_str().unwrap().to_owned());
-        }
-        return Ok(result["structuredContent"].clone());
-    }
-    let executable = std::env::current_exe().map_err(|_| "无法定位内置科研 MCP 程序。")?;
-    let mut command = crate::model_credentials::command_without_model_keys(executable);
-    crate::network::configure_mcp_process(&mut command, true)?;
-    if source.id == "openalex" {
-        crate::model_credentials::services::configure_openalex_mcp(&mut command)?;
-    }
-    command
-        .args(["--mcp-source", source.id])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let mut child = command.spawn().map_err(|_| "无法启动内置科研 MCP 服务。")?;
-    let stdin = child.stdin.take().ok_or("科研 MCP 缺少输入流。")?;
-    let stdout = child.stdout.take().ok_or("科研 MCP 缺少输出流。")?;
-    let result = tokio::time::timeout(timeout, async {
-        let mut session = Session::new(BufReader::new(stdout), stdin, source.title);
-        session.initialize(&name(source)).await?;
-        let catalog = session.request("tools/list", json!({})).await?;
-        let read_only = catalog["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|entry| entry["name"] == tool && entry["annotations"]["readOnlyHint"] == true)
-        });
-        if !read_only {
-            return Err("科研 MCP 缺少注册的只读检索能力。".into());
-        }
-        session.call(tool, arguments, true).await
-    })
-    .await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
-    result.map_err(|_| "科研 MCP 检索超时，请缩短关键词或稍后重试。")?
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn desktop_validates_public_query_before_handing_it_to_a_source_process() {
+    async fn desktop_validates_public_query_before_contacting_a_source() {
         super::super::SEARCH_PAGE_FIXTURE
             .scope(
                 |_, _| panic!("a private query reached the connector"),

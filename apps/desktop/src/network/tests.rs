@@ -110,7 +110,7 @@ async fn setting_the_code_route_configures_only_the_new_child_environment() {
                 Some(Some("https://mirrors.example/conda".into()))
             );
             let mut external_mcp = Command::new("never-spawned");
-            configure_mcp_process(&mut external_mcp, false).unwrap();
+            configure_mcp_process(&mut external_mcp).unwrap();
             assert_eq!(env_for(&external_mcp, "HTTP_PROXY"), None);
             assert_eq!(env_for(&external_mcp, "PIP_INDEX_URL"), None);
         },

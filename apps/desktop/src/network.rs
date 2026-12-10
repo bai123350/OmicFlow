@@ -410,17 +410,9 @@ pub(crate) fn mcp_client(builder: ClientBuilder) -> Result<ClientBuilder, String
     mcp_route()?.client(builder)
 }
 
-pub(crate) fn configure_mcp_process(command: &mut Command, bundled: bool) -> Result<(), String> {
-    let route = mcp_route()?;
-    route.apply_env(command);
-    if bundled {
-        command.env(
-            MCP_ROUTE_ENV,
-            serde_json::to_string(&route).map_err(|_| "无法传递科研数据网络设置。")?,
-        );
-    } else {
-        command.env_remove(MCP_ROUTE_ENV);
-    }
+pub(crate) fn configure_mcp_process(command: &mut Command) -> Result<(), String> {
+    mcp_route()?.apply_env(command);
+    command.env_remove(MCP_ROUTE_ENV);
     Ok(())
 }
 

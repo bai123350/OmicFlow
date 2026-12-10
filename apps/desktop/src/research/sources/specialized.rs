@@ -69,6 +69,13 @@ pub(super) async fn search(
         ),
         _ => return Err("未知的专业科研来源。".into()),
     };
+    let _permit = if source == "loc-archives" {
+        static NEXT: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+            tokio::sync::Mutex::const_new(None);
+        Some(super::wait_for_slot(&NEXT, std::time::Duration::from_secs(3)).await)
+    } else {
+        None
+    };
     let payload = json(request).await?;
     let records = parse(&payload)?;
     if source == "loc-archives" {

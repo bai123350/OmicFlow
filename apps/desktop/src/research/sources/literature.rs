@@ -1,18 +1,15 @@
 use super::{
-    client, json, openalex_date_fields, record, text, within_publication_scope, PublicationYears,
-    Record, SearchPage, Source, LIMIT,
+    client, json, openalex_date_fields, record, text, wait_for_slot, within_publication_scope,
+    PublicationYears, Record, SearchPage, Source, LIMIT,
 };
 use crate::research::{
     crossref,
     preferences::{LiteratureSettings, SortOrder},
 };
-use reqwest::RequestBuilder;
+use reqwest::Url;
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
-use tokio::{
-    sync::{Mutex, MutexGuard},
-    time::Instant,
-};
+use tokio::{sync::Mutex, time::Instant};
 
 const OPEN_LIBRARY: &str = "https://openlibrary.org/search.json";
 const ARXIV: &str = "https://export.arxiv.org/api/query";
@@ -73,7 +70,12 @@ pub(super) async fn search(
             parse_arxiv(&body, page_index)
         }
         "openalex" => {
-            let response = json(openalex_request(query, page_index, years)?).await?;
+            let url = openalex_url(query, page_index, years)?;
+            let response = json(crate::model_credentials::services::openalex_get(
+                &client()?,
+                url,
+            )?)
+            .await?;
             parse_openalex(&response, page_index, years)
         }
         _ => Err("未知的文献来源。".into()),
@@ -92,38 +94,22 @@ pub(super) fn openalex_date_filters(years: PublicationYears) -> Vec<String> {
     filters
 }
 
-fn openalex_request(
-    query: &str,
-    page_index: u32,
-    years: PublicationYears,
-) -> Result<RequestBuilder, String> {
+fn openalex_url(query: &str, page_index: u32, years: PublicationYears) -> Result<Url, String> {
     let fields = openalex_date_fields(
         "id,title,publication_year,type,doi,ids,locations,is_retracted",
         years,
     );
-    let url = reqwest::Url::parse(OPENALEX).map_err(|_| "OpenAlex 接口地址无效。")?;
-    let mut request = crate::model_credentials::services::openalex_get(&client()?, url)?.query(&[
-        ("search", query),
-        ("per_page", &LIMIT.to_string()),
-        ("page", &(u64::from(page_index) + 1).to_string()),
-        ("select", fields.as_ref()),
-    ]);
+    let mut url = Url::parse(OPENALEX).map_err(|_| "OpenAlex 接口地址无效。")?;
+    url.query_pairs_mut()
+        .append_pair("search", query)
+        .append_pair("per_page", &LIMIT.to_string())
+        .append_pair("page", &(u64::from(page_index) + 1).to_string())
+        .append_pair("select", &fields);
     if years.is_restricted() {
-        request = request.query(&[("filter", openalex_date_filters(years).join(","))]);
+        url.query_pairs_mut()
+            .append_pair("filter", &openalex_date_filters(years).join(","));
     }
-    Ok(request)
-}
-
-async fn wait_for_slot(
-    schedule: &'static Mutex<Option<Instant>>,
-    interval: Duration,
-) -> MutexGuard<'static, Option<Instant>> {
-    let mut next = schedule.lock().await;
-    if let Some(when) = *next {
-        tokio::time::sleep_until(when).await;
-    }
-    *next = Some(Instant::now() + interval);
-    next
+    Ok(url)
 }
 
 async fn crossref_search(
@@ -438,12 +424,8 @@ mod tests {
             ..PublicationYears::default()
         };
         for page_index in [0, 1, u32::MAX] {
-            let request = openalex_request("melanoma", page_index, years)
-                .unwrap()
-                .build()
-                .unwrap();
-            let params: std::collections::HashMap<_, _> =
-                request.url().query_pairs().into_owned().collect();
+            let url = openalex_url("melanoma", page_index, years).unwrap();
+            let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
             assert_eq!(params["search"], "melanoma");
             assert_eq!(params["page"], (u64::from(page_index) + 1).to_string());
             assert_eq!(params["per_page"], "5");
@@ -485,12 +467,8 @@ mod tests {
             to_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 2),
             ..PublicationYears::default()
         };
-        let request = openalex_request("melanoma", 1, years)
-            .unwrap()
-            .build()
-            .unwrap();
-        let params: std::collections::HashMap<_, _> =
-            request.url().query_pairs().into_owned().collect();
+        let url = openalex_url("melanoma", 1, years).unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["page"], "2");
         assert_eq!(
             params["filter"],
@@ -591,9 +569,14 @@ mod tests {
             .scope(endpoint, async {
                 for (years, _) in scopes {
                     for page_index in [0, 1] {
-                        crossref_search("melanoma", page_index, true, years)
-                            .await
-                            .unwrap();
+                        crate::research::sources::search_mounted_page_in_years(
+                            crate::research::sources::find("crossref").unwrap(),
+                            "melanoma",
+                            page_index,
+                            years,
+                        )
+                        .await
+                        .unwrap();
                     }
                 }
             })

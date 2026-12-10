@@ -20,7 +20,7 @@ Wisp Science 的文献综述 Skill 建议从关键词结果中选出有关论文
 
 ## 内置科研 MCP 目录
 
-wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。它们共享一个二进制实现，各自独立启停。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
+wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。桌面在进程内调用已启用来源的只读实现，外部客户端可逐个启动对应的 stdio 服务。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
 
 | 服务 ID | 用途与上游 |
 |---|---|
@@ -37,7 +37,7 @@ wisp-science 将可用来源登记成连接器，并让宿主决定何时启动�
 | `nasa-ntrs` | NASA 公开技术报告和科研会议文献。[NASA NTRS OpenAPI](https://ntrs.nasa.gov/api/openapi/) |
 | `loc-archives` | 美国国会图书馆的历史地图、照片和手稿目录。[Library of Congress API](https://www.loc.gov/apis/json-and-yaml/requests/parameters/) |
 
-启动对话时只提供启用服务的名称和用途。模型选择 `source_search` 后，宿主核对所选服务和检索词，再启动具体的 stdio 服务。Crossref、Open Library、arXiv、OpenAlex、DOAJ、NASA NTRS 支持逐页检索，模型每次最多取得五条新记录。外部 MCP 客户端可通过 `OmicFlow.exe --mcp-source arxiv` 挂载服务，使用从 0 开始的 `page_index` 读取指定页面。省略该参数时读取首页。数据集和档案服务返回单批目录记录。[目录代码](../../../apps/desktop/src/research/sources.rs) · [MCP 调用合同](../../../apps/desktop/src/research/sources/stdio.rs)
+启动对话时只提供启用服务的名称和用途。模型选择 `source_search` 后，宿主核对所选服务和检索词，再调用该来源的只读检索入口。Crossref、Open Library、arXiv、OpenAlex、DOAJ、NASA NTRS 支持逐页检索，模型每次最多取得五条新记录。外部 MCP 客户端可通过 `OmicFlow.exe --mcp-source arxiv` 挂载服务，使用从 0 开始的 `page_index` 读取指定页面。省略该参数时读取首页。数据集和档案服务返回单批目录记录。[目录代码](../../../apps/desktop/src/research/sources.rs) · [MCP 调用合同](../../../apps/desktop/src/research/sources/stdio.rs)
 
 ## 后续通用宿主的调用路径
 
