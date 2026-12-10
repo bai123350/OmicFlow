@@ -57,8 +57,11 @@ impl Drop for RunningReview<'_> {
 
 impl ChatStore {
     pub fn open(directory: PathBuf) -> Result<Self, String> {
-        let mut conn = super::open_database(&directory, "conversation.sqlite3")?;
-        super::schema::initialize(&mut conn)?;
+        let conn = super::open_database(
+            &directory,
+            "conversation.sqlite3",
+            super::schema::initialize,
+        )?;
         let work_changed = super::workers::observe(&conn);
         Ok(Self {
             work_changed,
@@ -210,6 +213,32 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn concurrent_first_openers_share_the_migrated_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            let open = || {
+                gate.wait();
+                ChatStore::open(dir.path().into()).unwrap()
+            };
+            let other = threads.spawn(open);
+            let first = open();
+            let second = other.join().unwrap();
+            for store in [first, second] {
+                assert_eq!(
+                    store
+                        .database
+                        .lock()
+                        .unwrap()
+                        .pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                        .unwrap(),
+                    "wal"
+                );
+            }
+        });
+    }
+
     #[tokio::test]
     async fn clones_reuse_the_configured_connection_and_reads_survive_another_writer() {
         let dir = tempfile::tempdir().unwrap();
@@ -312,6 +341,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(table_count, 0);
+        assert_eq!(
+            db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                .unwrap(),
+            "delete"
+        );
     }
 
     #[tokio::test]

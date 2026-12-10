@@ -34,13 +34,14 @@ pub struct ProjectStore {
 
 impl ProjectStore {
     pub fn open(directory: PathBuf) -> Result<Self, String> {
-        let db = crate::storage::open_database(&directory, "projects.sqlite3")?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS recent_projects (
-            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL
-        )",
-        )
-        .map_err(db_error)?;
+        let db = crate::storage::open_database(&directory, "projects.sqlite3", |db| {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS recent_projects (
+                id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL
+            )",
+            )
+            .map_err(db_error)
+        })?;
         Ok(Self {
             database: Arc::new(Mutex::new(db)),
         })

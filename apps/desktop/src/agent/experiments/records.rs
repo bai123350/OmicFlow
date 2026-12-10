@@ -1,8 +1,5 @@
 use super::catalog::{self, db, Recipe};
-use crate::{
-    servers::ssh,
-    storage::chat::ChatStore,
-};
+use crate::{servers::ssh, storage::chat::ChatStore};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
