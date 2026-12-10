@@ -469,6 +469,7 @@
     <div class="settings-content">
       <section data-settings-section="general" data-search-terms="本地环境 Python Rscript uv Node npm npx pixi sci local environment 后台 通知 任务栏 提醒" aria-labelledby="general-title">
         <h2 id="general-title">常规</h2>
+        <div class="settings-stack">
         <div class="settings-card-grid"><div class="settings-card"><h3>工作区与交互</h3>
         <div class="setting-row">
           <div><label for="settings-language" data-en="Interface language">界面语言</label>
@@ -495,6 +496,7 @@
           <p id="local-tools-status" role="status"></p>
           <div id="local-tools-list"></div>
         </section>
+        </div>
       </section>
       <section data-settings-section="hooks" id="hooks-settings" data-search-terms="钩子 Hook Stop 提交前 命令 失败摘要 项目信任" aria-labelledby="hooks-title" hidden>
         <h2 id="hooks-title">钩子</h2>
@@ -551,13 +553,8 @@
           </aside>
           <div class="wf-editor">
             <div id="wf-detail" hidden>
-              <div class="wf-actions">
-                <strong id="wf-kind"></strong>
-                <button type="button" id="wf-copy" data-en="Make an editable copy">复制为自定义</button>
-                <button type="button" id="wf-delete">删除</button>
-                <button type="button" id="wf-use">在对话中使用</button>
-              </div>
               <div id="wf-overview">
+                <strong id="wf-kind"></strong>
                 <h3 id="wf-overview-title" hidden></h3>
                 <p id="wf-overview-purpose" hidden></p>
                 <p id="wf-overview-count"></p>
@@ -566,11 +563,24 @@
                 <label for="wf-title">工作流名称</label><input id="wf-title" required maxlength="80">
                 <label for="wf-description">目标与说明</label><textarea id="wf-description" rows="2" maxlength="400"></textarea>
               </fieldset>
+              <div class="wf-actions">
+                <button type="button" id="wf-use" class="settings-primary">在对话中使用</button>
+                <button type="button" id="wf-copy" data-en="Make an editable copy">复制为自定义</button>
+                <button type="button" id="wf-delete">删除</button>
+              </div>
               <h3>执行顺序</h3>
               <div id="wf-graph" aria-label="按依赖排列的步骤"></div>
               <div class="wf-actions">
                 <button type="button" id="wf-add">添加步骤</button><button type="button" id="wf-after">添加后续步骤</button>
               </div>
+              <section id="wf-step-preview" aria-labelledby="wf-preview-title" hidden>
+                <h3 id="wf-preview-title"></h3>
+                <p id="wf-preview-instructions"></p>
+                <dl>
+                  <dt data-en="Specialist">执行专家</dt><dd id="wf-preview-expert"></dd>
+                  <dt data-en="Prerequisites">前置步骤</dt><dd id="wf-preview-deps"></dd>
+                </dl>
+              </section>
               <fieldset id="wf-step">
                 <legend>步骤配置</legend>
                 <label for="wf-step-title">步骤名称</label><input id="wf-step-title" required maxlength="80">
@@ -612,7 +622,9 @@
       </section>
       <section data-settings-section="memory" data-search-terms="项目偏好 命名记忆 召回 撤回 全局研究习惯" aria-labelledby="memory-title" hidden>
         <h2 id="memory-title">记忆</h2>
+        <div class="settings-stack">
         <div id="user-habits" class="settings-card"></div>
+        <div class="settings-card">
         <h3>项目记忆</h3>
         <p class="section-intro">指定保存记忆时使用的主机和工作目录，查看这个范围内的项目偏好和命名记忆。</p>
         <form id="memory-form" autocomplete="off">
@@ -623,6 +635,8 @@
         </form>
         <p id="memory-feedback" role="status" class="research-settings-feedback"></p>
         <div id="memory-results"></div>
+        </div>
+        </div>
       </section>
       <section data-settings-section="reports" data-search-terms="引用 DOI 来源 Markdown 当前会话 项目文件" aria-labelledby="reports-title" hidden>
         <h2 id="reports-title">报告与导出</h2>
@@ -648,8 +662,12 @@
         <div class="setting-row"><div><strong>当前模型</strong><p id="settings-active-profile" role="status">正在读取…</p></div>
           <button id="settings-refresh-models" type="button">刷新模型目录</button></div>
         <p id="settings-discovery-status" role="status" hidden></p>
+        <div class="model-settings-layout">
+        <div class="settings-card">
         <div class="profile-toolbar"><h3>已保存的模型配置</h3><button id="settings-new-profile" type="button" disabled>添加模型</button></div>
         <div id="settings-profiles" aria-label="已保存的模型配置"></div>
+        </div>
+        <div class="settings-card">
         <div class="profile-toolbar"><h3 id="settings-profile-editor-title">添加 API 接入</h3>
           <button id="settings-cancel-edit" type="button" hidden>取消编辑</button></div>
         <label class="setting-row" for="settings-provider"><strong>服务商</strong><select id="settings-provider" disabled></select></label>
@@ -684,6 +702,8 @@
           </form>
         </div>
         <p id="settings-model-feedback" role="status" hidden></p>
+        </div>
+        </div>
       </section>
       <section data-settings-section="appearance" data-search-terms="界面主题 颜色主题 黑色 白色 配色" aria-labelledby="appearance-title" hidden>
         <h2 id="appearance-title">外观</h2>

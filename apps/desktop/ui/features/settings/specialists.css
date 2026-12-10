@@ -4,5 +4,7 @@
 .specialist-card header { justify-content: space-between; }
 .specialist-card strong { overflow-wrap: anywhere; }
 .specialist-card p { margin: 4px 0 10px; color: var(--dim); overflow-wrap: anywhere; }
-#specialists-form textarea { width: 100%; resize: vertical; min-height: 6em; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+#specialists-form { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+#specialists-editor-title, #specialists-status { overflow-wrap: anywhere; }
+#specialists-form textarea { min-width: 0; width: 100%; resize: vertical; min-height: 6em; padding: 8px; border: 1px solid var(--settings-edge); border-radius: 6px; background: var(--settings-field); color: var(--text); font: inherit; }
 #specialists-status[data-error=true] { color: var(--amber); }

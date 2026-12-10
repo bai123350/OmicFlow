@@ -5,6 +5,7 @@
   page.insertAdjacentHTML("beforeend", `
     <p class="section-intro">项目指令随桌面会话交给所选模型，用于约定术语、方法和答复格式。模型仍遵循本轮问题和工具权限。</p>
     <p id="context-project" class="setting-note"></p>
+    <div class="settings-stack">
     <form id="context-form" class="settings-card">
       <label for="context-draft"><strong>项目指令</strong></label>
       <textarea id="context-draft" rows="6" placeholder="例如：结果用中文说明，保留原始单位。"></textarea>
@@ -14,16 +15,17 @@
     </form>
     <details class="settings-card" id="context-import"><summary>从项目文件导入</summary>
       <p class="setting-note">选定一个文件并核对原文，再将它放入草稿。保存后只使用本次核对的文字，文件后续改动需重新导入。</p>
-      <label for="context-file">文件</label><select id="context-file">
+      <div class="settings-actions"><label for="context-file">文件</label><select id="context-file">
         <option value="agents">AGENTS.md</option><option value="wisp">.wisp/WISP.md</option></select>
-      <button type="button" id="context-preview">预览文件</button>
+      <button type="button" id="context-preview">预览文件</button></div>
       <div id="context-preview-panel" hidden><label for="context-content">文件原文</label>
         <textarea id="context-content" readonly rows="5"></textarea>
         <button type="button" id="context-adopt">采用为草稿</button></div>
     </details>
-    <div class="settings-card"><strong>当前会话</strong><p id="context-session" class="setting-note"></p>
-      <button type="button" id="context-reload">为当前会话重新载入</button>
-      <button type="button" id="context-refresh">重新读取设置</button></div>
+    <div class="settings-card"><h3>当前会话</h3><p id="context-session" class="setting-note"></p>
+      <div class="settings-actions"><button type="button" id="context-reload">为当前会话重新载入</button>
+      <button type="button" id="context-refresh">重新读取设置</button></div></div>
+    </div>
     <p id="context-feedback" class="research-settings-feedback" role="status"></p>`);
   const get = name => document.getElementById("context-" + name);
   const ipc = (name, args) => window.__TAURI__.core.invoke(name, args);

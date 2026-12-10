@@ -10,15 +10,16 @@
   ];
   page.insertAdjacentHTML("beforeend", `
     <p class="section-intro">选择应用或项目可用的能力。保存后，每次新的模型请求、Agent 调用和终端操作都会检查这些设置。</p>
-    <label for="perm-scope">配置范围</label><select id="perm-scope"><option value="app">应用默认</option><option value="project">当前项目</option></select>
+    <div class="settings-actions"><label for="perm-scope">配置范围</label><select id="perm-scope"><option value="app">应用默认</option><option value="project">当前项目</option></select></div>
     <p id="perm-path" class="setting-note"></p><form class="settings-card" id="perm-form">
     ${capabilities.map(([id,title,detail]) => `<div class="setting-row">
       <label for="perm-${id}"><strong>${title}</strong><small>${detail}</small></label>
       <div><select id="perm-${id}"><option value="inherit">沿用默认</option><option value="allow">允许</option><option value="deny">阻止</option></select>
       <small id="perm-effective-${id}"></small></div></div>`).join("")}
     <div class="settings-actions"><button type="submit" id="perm-save" class="settings-primary">保存权限</button>
-      <button type="button" id="perm-deny">全部阻止</button><button type="button" id="perm-inherit">全部沿用默认</button></div>
-    </form><p id="perm-feedback" role="status"></p><button type="button" id="perm-refresh">重新读取</button>`);
+      <button type="button" id="perm-deny">全部阻止</button><button type="button" id="perm-inherit">全部沿用默认</button>
+      <button type="button" id="perm-refresh">重新读取</button></div>
+    </form><p id="perm-feedback" role="status"></p>`);
   const get = key => document.getElementById("perm-" + key);
   let project = null;
   let view = null;

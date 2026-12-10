@@ -5,8 +5,9 @@
 #custom-mcp-panel label { display: grid; gap: 4px; }
 #custom-mcp-list .profile-connection { overflow-wrap: anywhere; }
 #custom-mcp-panel .custom-mcp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-#custom-mcp-panel .custom-mcp-tools { margin: 10px 0; border: 1px solid var(--settings-edge); display: grid; gap: 7px; min-width: 0; }
-#custom-mcp-panel .custom-mcp-tools label { display: flex; align-items: flex-start; gap: 8px; }
-#custom-mcp-panel .custom-mcp-tools input[type=checkbox] { width: auto; }
+#custom-mcp-panel .custom-mcp-tools { margin: 10px 0; border: 1px solid var(--settings-edge); display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; }
+#custom-mcp-panel .custom-mcp-tools label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; }
+#custom-mcp-panel .custom-mcp-tools :is(legend, label > span) { max-width: 100%; overflow-wrap: anywhere; }
+#custom-mcp-panel .custom-mcp-tools input[type=checkbox] { width: auto; margin-block-start: 0.3em; }
 #custom-mcp-panel .custom-mcp-tools small { display: block; }
 #custom-mcp-panel .custom-mcp-tools button { justify-self: start; }

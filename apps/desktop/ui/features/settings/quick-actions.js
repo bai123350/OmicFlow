@@ -59,10 +59,14 @@
       on.append(toggle, " 启用");
       fields.append(name, on);
       const options = document.createElement("div");
+      const binding = document.createElement("div");
+      binding.className = "quick-action-binding";
+      const controls = document.createElement("div");
+      controls.className = "quick-action-controls";
       if (action.id === builtin) {
         const text = document.createElement("small");
         text.textContent = "内置动作 · 在当前会话准备文献调研";
-        options.append(text);
+        binding.append(text);
       } else {
         const select = document.createElement("select");
         select.setAttribute("aria-label", "绑定工作流");
@@ -79,7 +83,7 @@
           open.disabled = !select.value;
           updateControls();
         });
-        options.append(select, open);
+        binding.append(select, open);
       }
       for (const [label, dir] of [["上移", -1], ["下移", 1]]) {
         const adjacent = index + dir;
@@ -88,12 +92,13 @@
           render(action.id);
         });
         move.disabled = adjacent < 0 || adjacent >= draft.length;
-        options.append(move);
+        controls.append(move);
       }
-      if (action.id !== builtin) options.append(button("移除", () => {
+      if (action.id !== builtin) controls.append(button("移除", () => {
         draft.splice(index, 1);
         render(draft[Math.min(index, draft.length - 1)].id);
       }));
+      options.append(binding,controls);
       card.append(fields, options);
       return card;
     }));

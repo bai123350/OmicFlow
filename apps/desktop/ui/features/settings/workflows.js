@@ -24,6 +24,7 @@
     const heading = document.createElement("h4");
     heading.textContent = title;
     parent.append(heading);
+    return heading;
   }
   function stepCountText(element, count, stages) {
     const steps = `${count} ${count === 1 ? "step" : "steps"}`;
@@ -41,6 +42,7 @@
   const mayLeave = () => !dirty || ask("放弃此工作流尚未保存的修改？");
   const step = () => draft?.steps.find(item => item.id === selectedStep);
   const blankStep = () => ({id:crypto.randomUUID(), title:"新步骤", instructions:"", depends_on:[], specialist_id:null});
+  const dependencyTitles = item => item.depends_on.map(id => draft.steps.find(other => other.id === id)?.title || "已移除步骤");
   function library() {
     const panel = get("library");
     const active = panel.contains(document.activeElement) ? document.activeElement.dataset.workflowId : null;
@@ -77,10 +79,10 @@
     panel.scrollTop = scroll;
     restore?.focus({preventScroll:true});
   }
-  function select(item, saved) {
+  function select(item, saved, preferredStep) {
     draft = item && clone(item);
     original = saved && clone(saved);
-    selectedStep = draft?.steps[0]?.id;
+    selectedStep = draft?.steps.find(item => item.id === preferredStep)?.id || draft?.steps[0]?.id;
     dirty = Boolean(draft && !saved);
     render();
     status("");
@@ -95,18 +97,31 @@
       const remaining = draft.steps.filter(item => !complete.has(item.id));
       const ready = remaining.filter(item => item.depends_on.every(id => complete.has(id)));
       const group = document.createElement("div");
-      section(group, ready.length ? "阶段 " + stage : "依赖待修正");
+      const heading = section(group, ready.length ? "阶段 " + stage : "依赖待修正");
+      heading.id = "wf-stage-" + stage;
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-labelledby", heading.id);
+      const nodes = document.createElement("div");
+      nodes.className = "wf-stage-steps";
+      group.append(nodes);
       for (const item of ready.length ? ready : remaining) {
-        const node = btn(item.title || "未命名步骤", () => { selectedStep = item.id; render(); });
+        const node = btn(item.title || "未命名步骤", () => {
+          selectedStep = item.id;
+          for (const button of target.querySelectorAll("button")) {
+            button.setAttribute("aria-pressed", String(button === node));
+          }
+          fields();
+        });
         node.dataset.stepId = item.id;
         node.setAttribute("aria-pressed", String(item.id === selectedStep));
-        const deps = item.depends_on.map(id => draft.steps.find(other => other.id === id)?.title || "已移除步骤");
+        node.setAttribute("aria-controls", draft.builtin ? "wf-step-preview" : "wf-step");
+        const deps = dependencyTitles(item);
         if (deps.length) {
           const caption = document.createElement("small");
           caption.textContent = "依赖 " + deps.join("、");
           node.append(caption);
         }
-        group.append(node);
+        nodes.append(node);
         complete.add(item.id);
       }
       target.append(group);
@@ -124,6 +139,19 @@
       get("specialist").add(new Option("原专家已不可用", current.specialist_id));
     }
     get("specialist").value = current.specialist_id || "";
+    if (draft.builtin) {
+      get("preview-title").textContent = current.title;
+      get("preview-instructions").textContent = current.instructions;
+      get("preview-expert").textContent = get("specialist").selectedOptions[0].textContent;
+      const prerequisites = get("preview-deps");
+      if (current.depends_on.length) {
+        delete prerequisites.dataset.en;
+        prerequisites.textContent = dependencyTitles(current).join("、");
+      } else {
+        prerequisites.dataset.en = "None";
+        prerequisites.textContent = "无";
+      }
+    }
     const deps = get("deps");
     deps.replaceChildren();
     for (const candidate of draft.steps.filter(other => other.id !== current.id)) {
@@ -160,10 +188,15 @@
     library();
     get("detail").hidden = !draft;
     if (draft) {
-      get("kind").textContent = draft.builtin ? "内置工作流" : original ? "自定义工作流" : "新工作流";
+      const kind = get("kind");
+      if (draft.builtin) kind.dataset.en = "Built-in template · Read only";
+      else delete kind.dataset.en;
+      kind.textContent = draft.builtin ? "内置模板 · 只读" : original ? "自定义工作流" : "新工作流";
       get("title").value = draft.title;
       get("description").value = draft.description;
       get("config").hidden = draft.builtin;
+      get("step").hidden = draft.builtin;
+      get("step-preview").hidden = !draft.builtin;
       const title = get("overview-title");
       const purpose = get("overview-purpose");
       title.textContent = draft.builtin ? draft.title : "";
@@ -194,9 +227,10 @@
     draft.steps = draft.steps.filter(item => item.id !== selectedStep);
     for (const item of draft.steps) item.depends_on = item.depends_on.filter(id => id !== selectedStep);
     selectedStep = draft.steps[0].id; edit(); render();
+    get("graph").querySelector('[aria-pressed="true"]')?.focus();
   });
   get("copy").addEventListener("click", () => {
-    select({...draft,id:crypto.randomUUID(),title:draft.title + " 副本",builtin:false}, null);
+    select({...draft,id:crypto.randomUUID(),title:draft.title + " 副本",builtin:false}, null, selectedStep);
     get("title").focus();
   });
   get("new").addEventListener("click", async () => {
@@ -217,7 +251,7 @@
       } else {
         const saved = await invoke("save_workflow_template",{template:draft, previous:original || null});
         templates = [...templates.filter(item => item.id !== saved.id),saved];
-        select(saved,saved);
+        select(saved,saved,selectedStep);
         status("工作流已保存。");
       }
     } catch (error) { status(String(error),true); get("retry").hidden = false; }

@@ -2,6 +2,9 @@
 .quick-action-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .quick-action-card > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .quick-action-card > div + div { margin-top: 9px; }
+.quick-action-card :is(.quick-action-binding, .quick-action-controls) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.quick-action-card .quick-action-binding { flex: 1 1 16rem; }
+.quick-action-card .quick-action-controls { max-width: 100%; }
 .quick-action-card input[type=text], .quick-action-card select { flex: 1 1 10rem; }
 .quick-action-card label, .quick-action-card small { color: var(--dim); font-size: 13px; }
 #quick-actions-status[data-error=true] { color: var(--amber); }

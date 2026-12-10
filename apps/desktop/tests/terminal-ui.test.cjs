@@ -3794,7 +3794,11 @@ test("project budgets persist, inherit application limits and allow per-turn ove
 test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>
   runConsoleRegression("900,760", checkWorkflowEditor));
 test("shipped advanced workflows preview their purpose and graph and can be used or copied", () =>
-  runConsoleRegression("900,760", require("./workflow-catalogue.cjs")));
+  runConsoleRegression("560,720", require("./workflow-catalogue.cjs")));
+for (const size of ["560,720","1280,820"]) {
+  test("all settings pages fit the active theme and viewport at " + size, () =>
+    runConsoleRegression(size, require("./settings-layout.cjs")));
+}
 test("bibliography traces host-recorded citation relations inside each research answer", () =>
   runConsoleRegression("720,800", checkSourceRelations));
 test("execution permissions inherit and override by project", () =>

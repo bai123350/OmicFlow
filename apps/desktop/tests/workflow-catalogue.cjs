@@ -54,15 +54,23 @@ module.exports = async function checkWorkflowCatalogue() {
     const synthesis = presets.find(preset => preset.id === synthesisId);
     check(visibleText(get("overview-title")) === synthesis.title && visibleText(get("overview-purpose")) === synthesis.description &&
       visibleText(get("overview-count")) === "6 步 · 4 个阶段" &&
-      get("step").disabled && get("save").hidden,
+      get("step").disabled && !get("step").checkVisibility() && get("step-preview").checkVisibility() && get("save").hidden,
       "the selected built-in exposes its full purpose, six steps and four stages as a read-only overview");
     check(node("supporting-evidence").parentElement === node("contrary-evidence").parentElement &&
       node("evidence-matrix").textContent.includes(node("contrary-evidence").textContent.split("依赖")[0].trim()),
       "the staged graph shows parallel evidence extraction and its downstream merge");
-    node("contrary-evidence").click();
+    const contrary = node("contrary-evidence");
+    contrary.focus();
+    contrary.click();
     const selectedStep = synthesis.steps.find(step => step.id === "contrary-evidence");
-    check(get("instructions").value === selectedStep.instructions && get("specialist").value === selectedStep.specialist_id,
-      "steps expose the original instructions and built-in specialist assignment");
+    check(visibleText(get("preview-instructions")) === selectedStep.instructions && visibleText(get("preview-title")) === selectedStep.title &&
+      get("preview-expert").textContent === get("specialist").selectedOptions[0].textContent &&
+      selectedStep.depends_on.every(id => get("preview-deps").textContent.includes(synthesis.steps.find(step => step.id === id).title)) &&
+      contrary.getAttribute("aria-pressed") === "true" && document.activeElement === contrary,
+      "the selected built-in step keeps keyboard focus and shows its complete instructions, specialist and prerequisites as text");
+    check(get("graph").scrollWidth <= get("graph").clientWidth + 1 &&
+      [...get("graph").querySelectorAll("[data-step-id]")].every(button => button.getBoundingClientRect().right <= get("graph").getBoundingClientRect().right + 1),
+      "every stage remains readable without horizontal scrolling");
     get("use").click();
     const chip = document.getElementById("chat-assistant-chip");
     await waitFor(() => !document.getElementById("workspace-settings").open && chip.textContent.includes(synthesis.title),
@@ -84,7 +92,8 @@ module.exports = async function checkWorkflowCatalogue() {
       "a different advanced preset can be selected from the chooser");
     check(get("copy").textContent.includes("复制为自定义"), "the built-in action explicitly identifies a custom copy");
     get("copy").click();
-    check(!get("step").disabled && get("use").disabled && !saves.length,
+    check(!get("step").disabled && get("step").checkVisibility() && get("config").checkVisibility() &&
+      !get("step-preview").checkVisibility() && document.activeElement === get("title") && get("use").disabled && !saves.length,
       "copying creates an editable unsaved draft without changing the shipped workflow");
     get("save").click();
     const copy = await waitFor(() => saves[0], "saving persists the custom copy");

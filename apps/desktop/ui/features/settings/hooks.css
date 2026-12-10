@@ -1,7 +1,20 @@
-#hooks-settings .settings-card { display: grid; gap: 8px; }
+#hooks-settings .settings-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 #hooks-settings .settings-card h3, #hooks-settings .settings-card p { margin: 0; }
 #hooks-settings button { justify-self: start; }
-#hooks-settings form:not([hidden]) { display: grid; gap: 8px; }
+#hooks-settings form:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#hook-list > div > span, #hook-log-scope, #hook-feedback { overflow-wrap: anywhere; }
+#hook-list > div > span { flex: 1 1 13rem; min-width: 0; }
+#hook-args {
+  min-width: 0;
+  width: 100%;
+  resize: vertical;
+  padding: 7px 10px;
+  border: 1px solid var(--settings-edge);
+  border-radius: 7px;
+  background: var(--settings-field);
+  color: var(--text);
+  font: 13px/1.55 var(--mono);
+}
 #hooks-settings pre, #hook-trust-status, #hook-log p { white-space: pre-wrap; overflow-wrap: anywhere; }
 #hook-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
 #hook-log > div { padding: 8px 0; border-bottom: 1px solid var(--line); }
