@@ -346,6 +346,7 @@
 
   async function refreshJobs() {
     clearTimeout(jobsTimer);
+    if (document.hidden || document.body.dataset.view !== "workspace") return;
     if (readingJobs) {
       refreshRequested = true;
       return;
@@ -364,7 +365,10 @@
       readingJobs = false;
       renderReceipts();
       jobList.querySelectorAll(".job-evidence[open]").forEach(readEvidence);
-      jobsTimer = setTimeout(refreshJobs, refreshRequested ? 0 : 2000);
+      if (!document.hidden && document.body.dataset.view === "workspace") {
+        const delay = receipts.some(job => !finished(job)) || !jobError.hidden ? 2000 : 15000;
+        jobsTimer = setTimeout(refreshJobs, refreshRequested ? 0 : delay);
+      }
     }
   }
 
@@ -1357,6 +1361,7 @@
   }
   for (const event of ["kagent:project-opened", "kagent:workspace-left"]) {
     document.addEventListener(event, () => {
+      refreshJobs();
       window.KagentLiteratureSummary.close();
       // Project history loads asynchronously. Drop the previous project's
       // passages immediately, including when the next history read fails.
@@ -1375,6 +1380,7 @@
   }
   document.addEventListener("kagent:composer-files-updated", controls);
   loadHistory();
+  document.addEventListener("visibilitychange", refreshJobs);
   refreshJobs();
   loadModelCatalog(false);
 })();

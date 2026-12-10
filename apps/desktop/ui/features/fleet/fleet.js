@@ -186,7 +186,8 @@ async function readResources(panel) {
     showResourceStatus(panel, "读取巡查状态失败", String(error));
     updateLayout();
   } finally {
-    if (active()) panel.resourceTimer = setTimeout(() => readResources(panel), resourceReadDelay);
+    // Keep recording monitoring gaps while hidden, at the backend sampler's cadence.
+    if (active()) panel.resourceTimer = setTimeout(() => readResources(panel), document.hidden ? 15000 : resourceReadDelay);
   }
 }
 
@@ -246,8 +247,12 @@ function renderJobs(panel, jobs) {
   renderScreen(panel, active);
 }
 
+function terminalVisible(panel) {
+  return !panel.local && !document.hidden && terminalView.open && !panel.card.hidden;
+}
+
 async function refresh(panel) {
-  if (panel.local || panel.busy || panels.get(panel.host) !== panel) return;
+  if (!terminalVisible(panel) || panel.busy || panels.get(panel.host) !== panel) return;
   clearTimeout(panel.timer);
   panel.busy = true;
   panel.refresh.disabled = true;
@@ -272,7 +277,7 @@ async function refresh(panel) {
     if (panels.get(panel.host) === panel) {
       panel.refresh.disabled = false;
       text(panel.refresh, "刷新");
-      panel.timer = setTimeout(() => refresh(panel), refreshDelay);
+      if (terminalVisible(panel)) panel.timer = setTimeout(() => refresh(panel), refreshDelay);
     }
   }
 }
@@ -400,13 +405,26 @@ document.addEventListener("kagent:tools-updated", event => {
   };
   if (next.open === terminalView.open && next.host === terminalView.host &&
       next.overview === terminalView.overview) return;
+  const previous = terminalView;
   terminalView = next;
   grid.toggleAttribute("data-overview", terminalView.overview);
   overviewButton.setAttribute("aria-pressed", String(terminalView.overview));
   overviewButton.disabled = panels.size <= 1 && !terminalView.overview;
-  for (const panel of panels.values()) syncTerminalCard(panel);
+  for (const panel of panels.values()) {
+    const previouslyVisible = !panel.local && previous.open && !panel.card.hidden;
+    syncTerminalCard(panel);
+    if (!terminalVisible(panel)) clearTimeout(panel.timer);
+    else if (!previouslyVisible) refresh(panel);
+  }
   if (!terminalView.open && !connection.hidden) showConnection(false, false);
   restoreVisibleScreens();
+});
+
+document.addEventListener("visibilitychange", () => {
+  for (const panel of panels.values()) {
+    clearTimeout(panel.timer);
+    if (terminalVisible(panel)) refresh(panel);
+  }
 });
 
 grid.addEventListener("scroll", event => {

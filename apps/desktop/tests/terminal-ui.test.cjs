@@ -470,10 +470,12 @@ async function exercise() {
     const collapsedWidth = document.querySelector("#chat-log").clientWidth;
     check(tools.hidden && toolsToggle.getAttribute("aria-expanded") === "false",
       "the workspace starts on the conversation with the tools closed");
+    check(!window.requests.length, "restoring hosts with terminals closed makes no SSH snapshot requests");
     openTerminalTools();
     check(!tools.hidden && toolsToggle.getAttribute("aria-expanded") === "true" &&
       showing(workstation) && !showing(a) && !showing(b), "the Terminals tab initially shows the local terminal alone");
     checkWorkspace("terminals open");
+    check(!window.requests.length, "the local terminal makes no remote snapshot requests");
     toolsToggle.click();
     check(tools.hidden && document.querySelector("#chat-log").clientWidth === collapsedWidth,
       "closing tools restores the conversation width");
@@ -3661,32 +3663,39 @@ async function checkCollapsedTerminalScroll() {
     window.KagentNavigation.openWorkspace({name:"Terminal", path});
     document.querySelector("#chat-reload").click();
     check(!window.KagentFleet.connectHost(host, "/work/helper.py"), "connect the fixture host");
-    await deliver("first-job", 180);
+    await settle();
     const toggle = document.querySelector("#app-tools-toggle");
     const remote = document.querySelector(`[aria-label="${host}"] .screen`);
     const local = document.querySelector("#local-output");
     const log = document.querySelector("#chat-log");
     log.scrollTop = log.scrollHeight;
     check(atEnd(log), "the long conversation starts scrolled to the end");
-    check(!remote.getClientRects().length && remote.textContent.includes("first-job 180"),
-      "the collapsed terminal receives output before its first reveal");
+    check(!remote.getClientRects().length && !window.requests.length,
+      "adding a collapsed terminal does not start SSH polling");
     openTerminalTools();
     check(atEnd(local), "opening the local terminal follows the newest hidden output");
     window.KagentFleet.showTerminal(host);
-    await settle();
+    await deliver("first-job", 180);
     check(atEnd(remote), "opening the remote terminal follows the newest hidden output");
     check(atEnd(log), "opening terminals keeps the latest message visible when the transcript was already at the end");
     remote.scrollTop = 36;
     toggle.click();
     refresh(panels.get(host));
-    await deliver("first-job", 200);
+    check(!window.requests.length, "a refresh while collapsed does not contact the host");
     toggle.click();
+    await deliver("first-job", 200);
     check(remote.scrollTop === 36, "reopening the same job restores the user's manual scroll position");
     toggle.click();
-    refresh(panels.get(host));
-    await deliver("second-job", 220);
     window.KagentFleet.showTerminal(host);
+    await deliver("second-job", 220);
     check(atEnd(remote) && document.activeElement === remote, "the terminal shortcut reveals and follows a new job");
+    Object.defineProperty(document, "hidden", {configurable:true, value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+    refresh(panels.get(host));
+    check(!window.requests.length, "a hidden window pauses SSH even with a terminal selected");
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await deliver("second-job", 230);
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) { await fetch("/report", {method:"POST", body:String(error.stack || error)}); }
 }
