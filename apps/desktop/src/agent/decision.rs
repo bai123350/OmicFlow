@@ -1,7 +1,9 @@
 //! Schedule model calls only for durably claimed research decisions.
 use crate::{
     models::{self, ModelSelection},
+    project_permissions,
     storage::{chat::ChatStore, decision::DecisionClaim},
+    token_usage,
 };
 use kagent_core::agent::{
     decision::{missing_metrics, Proposal},
@@ -116,9 +118,17 @@ pub(super) async fn evaluate(
     claim: DecisionClaim,
     provider: &impl DecisionProvider,
 ) -> Result<bool, String> {
-    let result = provider
-        .propose(&claim.goal, evidence_context(&claim), &claim.selection)
-        .await;
+    let project = (!claim.project.is_empty()).then_some(claim.project.as_str());
+    let call = provider.propose(&claim.goal, evidence_context(&claim), &claim.selection);
+    let call = project_permissions::scope(store, project, call);
+    let result = token_usage::scope(
+        store,
+        project,
+        claim.session,
+        token_usage::Origin::Desktop,
+        call,
+    )
+    .await;
     store.decision_apply(&claim, result).await
 }
 

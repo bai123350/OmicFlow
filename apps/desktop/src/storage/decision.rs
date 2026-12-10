@@ -23,6 +23,8 @@ pub(crate) struct DecisionView {
 
 pub(crate) struct DecisionClaim {
     pub id: String,
+    pub project: String,
+    pub session: Option<i64>,
     pub goal: String,
     pub topic: String,
     pub requirements: Vec<String>,
@@ -319,11 +321,17 @@ impl ChatStore {
                 let experiment_change = change.as_deref().map(serde_json::from_str)
                     .transpose().map_err(|e| format!("实验改动记录无法读取：{e}"))?;
                 let captures = super::artifacts::read(&tx,&id)?;
+                // Legacy plans can predate session ownership. Never attribute a
+                // background call to whichever conversation happens to be open.
+                let session = tx.query_row(
+                    "SELECT session_id FROM workspace_research_tasks WHERE task_id=?1 AND project=?2 AND kind='plan'",
+                    params![id, plan.project], |row| row.get(0),
+                ).optional().map_err(db)?;
                 let evidence = evidence_key(&plan.steps, &captures);
                 tx.commit().map_err(db)?;
                 return Ok(Some(DecisionClaim {
                     requirements, experiment_change, captures,
-                    id, goal: plan.goal, topic: plan.topic,
+                    id, project: plan.project, session, goal: plan.goal, topic: plan.topic,
                     evidence, steps: plan.steps,
                     state: view.checkpoint, selection: view.model, revision, token,
                 }));

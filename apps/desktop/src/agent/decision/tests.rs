@@ -93,6 +93,74 @@ async fn run_one(store: &ChatStore, provider: &Witness) {
 }
 
 #[tokio::test]
+async fn queued_decisions_use_the_owning_projects_current_permission_and_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    reserve(&store, 10).await;
+    let claim = store.decision_claim().await.unwrap().unwrap();
+    let session = claim.session.expect("new plan owns a session");
+    assert_eq!(claim.project, "C:/private-project");
+    project_permissions::ensure(
+        &store,
+        Some(&claim.project),
+        project_permissions::Capability::Model,
+    )
+    .await
+    .unwrap();
+    store.run(|conn| {
+        conn.execute(
+            r#"INSERT INTO desktop_capability_settings VALUES ('C:/private-project',1,'{"model":false}')"#,
+            [],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }).await.unwrap();
+    evaluate(&store, claim, &DesktopProvider { store: &store })
+        .await
+        .unwrap();
+    let decision = store.decision_view(ID.into()).await.unwrap().unwrap();
+    assert!(decision.checkpoint.detail.contains("执行权限"));
+
+    struct Metered;
+    impl DecisionProvider for Metered {
+        async fn propose(
+            &self,
+            _: &str,
+            _: Value,
+            model: &ModelSelection,
+        ) -> Result<Proposal, String> {
+            token_usage::Call::start(model.provider, "metered-planner")
+                .await
+                .expect("usage scope");
+            Ok(Proposal::Finish {})
+        }
+    }
+    store
+        .run(|conn| {
+            conn.execute("DELETE FROM desktop_capability_settings", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store
+        .decision_select_model(ID.into(), decision.revision, model("planner-a"))
+        .await
+        .unwrap();
+    let retry = store.decision_claim().await.unwrap().unwrap();
+    evaluate(&store, retry, &Metered).await.unwrap();
+    let owner: i64 = store
+        .run(|conn| {
+            conn.query_row(
+        "SELECT session_id FROM model_usage WHERE model='metered-planner' AND origin='desktop'",
+        [], |r| r.get(0),
+    ).map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    assert_eq!(owner, session);
+}
+
+#[tokio::test]
 async fn background_provider_uses_the_saved_route_for_its_api_base() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
