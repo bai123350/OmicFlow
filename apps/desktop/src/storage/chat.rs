@@ -2,10 +2,8 @@ use kagent_core::chat::Conversation;
 use rusqlite::{params, Connection, TransactionBehavior};
 use std::{
     collections::HashMap,
-    fs,
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::watch;
 
@@ -18,6 +16,7 @@ type ActiveReviews = Mutex<HashMap<String, Option<watch::Sender<bool>>>>;
 #[derive(Clone)]
 pub struct ChatStore {
     directory: PathBuf,
+    database: Arc<Mutex<Connection>>,
     pub session_gate: Arc<tokio::sync::RwLock<()>>,
     active_reviews: Arc<ActiveReviews>,
 }
@@ -56,12 +55,20 @@ impl Drop for RunningReview<'_> {
 }
 
 impl ChatStore {
-    pub fn new(directory: PathBuf) -> Self {
-        Self {
+    pub fn open(directory: PathBuf) -> Result<Self, String> {
+        let mut conn = super::open_database(&directory, "conversation.sqlite3")?;
+        super::schema::initialize(&mut conn)?;
+        Ok(Self {
             directory,
+            database: Arc::new(Mutex::new(conn)),
             session_gate: Arc::default(),
             active_reviews: Arc::default(),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new(directory: PathBuf) -> Self {
+        Self::open(directory).unwrap()
     }
 
     pub(crate) fn data_dir(&self) -> &std::path::Path {
@@ -104,87 +111,12 @@ impl ChatStore {
 
     pub(crate) async fn run<T: Send + 'static>(
         &self,
-        work: impl FnOnce(Connection) -> Result<T, String> + Send + 'static,
+        work: impl FnOnce(MutexGuard<'_, Connection>) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let directory = self.directory.clone();
+        let database = Arc::clone(&self.database);
         let recorder = crate::servers::local_console::trace::current();
         tauri::async_runtime::spawn_blocking(move || {
-            fs::create_dir_all(&directory).map_err(|e| format!("无法打开对话目录：{e}"))?;
-            let mut conn = Connection::open(directory.join("conversation.sqlite3"))
-                .map_err(|e| format!("无法打开对话数据库：{e}"))?;
-            conn.busy_timeout(Duration::from_secs(3))
-                .map_err(|e| e.to_string())?;
-            let schema: i64 = conn
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(|e| format!("无法读取数据库版本：{e}"))?;
-            if matches!(schema, 0..=3) {
-                let tx = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
-                let locked_schema: i64 = tx
-                    .pragma_query_value(None, "user_version", |r| r.get(0))
-                    .map_err(|e| e.to_string())?;
-                if locked_schema == 0 {
-                    tx.execute_batch(
-                        "CREATE TABLE IF NOT EXISTS conversation (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    revision INTEGER NOT NULL, body TEXT NOT NULL
-                );
-                INSERT OR IGNORE INTO conversation (id, revision, body) VALUES (1, 0, '{}');
-                CREATE TABLE IF NOT EXISTS job_requests (id TEXT PRIMARY KEY, turn TEXT);
-                CREATE TABLE IF NOT EXISTS jobs (
-                    operation TEXT PRIMARY KEY, request_id TEXT NOT NULL, host TEXT NOT NULL,
-                    helper TEXT NOT NULL, workdir TEXT NOT NULL, kind TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL,
-                    reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
-                    detail TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '',
-                    exit_code INTEGER, version INTEGER NOT NULL DEFAULT 0,
-                    next_poll INTEGER NOT NULL DEFAULT 0, UNIQUE(request_id,host)
-                );
-                CREATE INDEX IF NOT EXISTS jobs_poll ON jobs(state,next_poll);",
-                    )
-                    .map_err(|e| format!("无法初始化对话数据库：{e}"))?;
-                    tx.execute_batch(include_str!("sql/evidence.sql"))
-                        .map_err(|e| format!("无法初始化日志索引：{e}"))?;
-                }
-                if matches!(locked_schema, 0 | 1) {
-                    tx.execute_batch(include_str!("sql/workflow.sql"))
-                        .map_err(|e| e.to_string())?;
-                    tx.execute_batch(include_str!("sql/agent_memory.sql"))
-                        .map_err(|e| e.to_string())?;
-                }
-                if matches!(locked_schema, 0..=2) {
-                    tx.execute_batch(
-                        "CREATE TABLE IF NOT EXISTS chat_model_preference (
-                        id INTEGER PRIMARY KEY CHECK(id=1), selection TEXT NOT NULL
-                    )",
-                    )
-                    .map_err(|e| format!("无法初始化模型选择：{e}"))?;
-                }
-                if matches!(locked_schema, 0..=3) {
-                    tx.execute_batch(include_str!("sql/named_memories.sql"))
-                        .map_err(|e| format!("无法初始化项目记忆：{e}"))?;
-                    // Version 4 identifies the earlier experimental research schema.
-                    tx.pragma_update(None, "user_version", 5)
-                        .map_err(|e| e.to_string())?;
-                } else if locked_schema != 5 {
-                    return Err(format!("不支持的数据库版本 {locked_schema}"));
-                }
-                tx.commit().map_err(|e| e.to_string())?;
-            } else if schema == 4 {
-                return Err("此数据库使用实验性科研表结构 v4，请选择桌面应用数据目录。".into());
-            } else if schema != 5 {
-                return Err(format!("对话数据库版本 {schema} 需要更新版 OmicFlow"));
-            }
-            super::workflow_history::initialize(&mut conn)?;
-            super::mixed::initialize(&mut conn)?;
-            super::decision::initialize(&mut conn)?;
-            super::control::initialize(&mut conn)?;
-            super::artifacts::initialize(&conn)?;
-            super::report_schema::initialize(&mut conn)
-                .map_err(|e| format!("初始化报告导出记录失败：{e}"))?;
-            super::workspace_research::initialize(&conn)?;
-            super::claim_checks::initialize(&conn)?;
+            let conn = database.lock().map_err(|_| "对话数据库连接已中断")?;
             crate::servers::local_console::trace::with_recorder(recorder, || work(conn))
         })
         .await
@@ -230,7 +162,6 @@ impl ChatStore {
     pub async fn clear(&self) -> Result<(), String> {
         self.run(|mut conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            super::sessions::initialize(&tx).map_err(|e| e.to_string())?;
             tx.execute("UPDATE job_requests SET turn=NULL WHERE id IN (
                     SELECT request_id FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))", []).map_err(|e|e.to_string())?;
             tx.execute("DELETE FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
@@ -277,6 +208,58 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[tokio::test]
+    async fn clones_reuse_the_configured_connection_and_reads_survive_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        store
+            .run(|conn| {
+                assert_eq!(
+                    conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                        .unwrap(),
+                    "wal"
+                );
+                assert_eq!(
+                    conn.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert!(conn
+                    .execute(
+                        "INSERT INTO claim_check_requests VALUES ('alias','missing')",
+                        []
+                    )
+                    .is_err());
+                conn.execute_batch("CREATE TEMP TABLE connection_probe(id INTEGER)")
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let other = Connection::open(dir.path().join("conversation.sqlite3")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .clone()
+            .run(|conn| {
+                assert_eq!(
+                    conn.query_row("SELECT count(*) FROM connection_probe", [], |r| r
+                        .get::<_, usize>(0))
+                        .unwrap(),
+                    0
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.verify_session(Some(1)).await.unwrap();
+        assert!(store
+            .terminal_operations("host".into(), "helper".into())
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.load().await.unwrap().0, 0);
+    }
+
+    #[tokio::test]
     async fn v3_adds_empty_named_memory_storage_and_preserves_existing_preferences() {
         let dir = tempfile::tempdir().unwrap();
         let store = ChatStore::new(dir.path().into());
@@ -289,6 +272,7 @@ mod tests {
             PRAGMA user_version=3;",
         )
         .unwrap();
+        let store = ChatStore::new(dir.path().into());
         let (first, second) = tokio::join!(store.load(), store.load());
         assert_eq!(first.unwrap().0, 12);
         assert_eq!(second.unwrap().0, 12);
@@ -313,8 +297,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Connection::open(dir.path().join("conversation.sqlite3")).unwrap();
         db.pragma_update(None, "user_version", 4).unwrap();
-        let store = ChatStore::new(dir.path().into());
-        assert!(store.clear().await.unwrap_err().contains("v4"));
+        assert!(ChatStore::open(dir.path().into())
+            .err()
+            .unwrap()
+            .contains("v4"));
         let table_count: i64 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE type='table'",

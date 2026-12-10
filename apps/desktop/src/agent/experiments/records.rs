@@ -1,7 +1,7 @@
 use super::catalog::{self, db, Recipe};
 use crate::{
     servers::ssh,
-    storage::{chat::ChatStore, sessions},
+    storage::chat::ChatStore,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,6 @@ pub(super) fn check_id(id: &str) -> Result<(), String> {
 }
 
 pub(super) fn check_active(conn: &Connection, session_id: i64) -> Result<(), String> {
-    sessions::initialize(conn).map_err(db)?;
     let active: i64 = conn
         .query_row(
             "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",

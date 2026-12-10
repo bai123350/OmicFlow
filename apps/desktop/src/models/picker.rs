@@ -400,6 +400,7 @@ mod tests {
             })
             .await
             .unwrap();
+        let store = ChatStore::new(dir.path().into());
         assert!(store.saved_model().await.unwrap().is_none());
         assert_eq!(
             store.load().await.unwrap().1.history()[0].answer,

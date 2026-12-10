@@ -87,7 +87,6 @@ async fn resolve_session(store: &ChatStore, expected: Option<i64>) -> Result<i64
     }
     store
         .run(|conn| {
-            sessions::initialize(&conn).map_err(|e| e.to_string())?;
             conn.query_row(
                 "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
                 [],

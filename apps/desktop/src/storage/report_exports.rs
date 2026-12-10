@@ -1,6 +1,6 @@
 //! Pin the report bytes before touching the filesystem. Retries of the same
 //! request must never silently export a later version of a running experiment.
-use super::{chat::ChatStore, jobs, sessions};
+use super::{chat::ChatStore, jobs};
 use crate::projects::evidence_package::FrozenReport;
 use kagent_core::chat::{ChatTurn, Conversation};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -32,7 +32,6 @@ fn db(e: rusqlite::Error) -> String {
 }
 
 pub(super) fn active_session(conn: &Connection, expected: Option<i64>) -> Result<i64, String> {
-    sessions::initialize(conn).map_err(db)?;
     let id = conn
         .query_row(
             "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",

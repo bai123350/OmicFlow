@@ -13,3 +13,21 @@ pub(crate) mod research_settings;
 pub(crate) mod sessions;
 pub(crate) mod workflow_history;
 pub(crate) mod workspace_research;
+
+mod schema;
+
+pub(crate) fn open_database(
+    directory: &std::path::Path,
+    name: &str,
+) -> Result<rusqlite::Connection, String> {
+    std::fs::create_dir_all(directory).map_err(|e| format!("无法打开应用数据目录：{e}"))?;
+    let conn = rusqlite::Connection::open(directory.join(name))
+        .map_err(|e| format!("无法打开 {name}：{e}"))?;
+    conn.busy_timeout(std::time::Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
+    )
+    .map_err(|e| format!("配置 {name} 失败：{e}"))?;
+    Ok(conn)
+}

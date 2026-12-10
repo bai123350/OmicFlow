@@ -97,7 +97,6 @@ pub(crate) async fn read_storage_overview(
     }
     let (conversations, usage_calls) = store
         .run(|conn| {
-            crate::storage::sessions::initialize(&conn).map_err(|e| e.to_string())?;
             let conversations = conn
                 .query_row("SELECT COUNT(*) FROM desktop_chat_sessions", [], |r| {
                     r.get(0)

@@ -8,7 +8,6 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_model_defaults (
 );";
 
 pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
-    crate::storage::sessions::initialize(conn).map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     // Keep the existing app-wide choice for old sessions on their first use.
     // The sentinel row prevents later model edits from triggering migration again.

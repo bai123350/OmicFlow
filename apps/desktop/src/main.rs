@@ -423,8 +423,8 @@ fn main() {
                 }
                 None => app.path().app_local_data_dir()?,
             };
-            app.manage(projects::ProjectStore::new(directory.clone()));
-            let store = ChatStore::new(directory);
+            app.manage(projects::ProjectStore::open(directory.clone())?);
+            let store = ChatStore::open(directory)?;
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::decision::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::mixed::run_worker(

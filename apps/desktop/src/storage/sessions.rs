@@ -45,7 +45,6 @@ fn db_error(error: rusqlite::Error) -> String {
 }
 
 pub(crate) fn transcript(conn: &Connection, id: i64) -> Result<Conversation, String> {
-    initialize(conn).map_err(db_error)?;
     read_transcript(conn, id)
 }
 
@@ -70,7 +69,6 @@ impl ChatStore {
 
     pub(crate) async fn transcript_for_export(&self, id: i64) -> Result<Conversation, String> {
         self.run(move |conn| {
-            initialize(&conn).map_err(db_error)?;
             // The active ID and body come from a single SQLite snapshot, including
             // when another desktop process switches sessions.
             let body: String = conn.query_row(
@@ -83,7 +81,6 @@ impl ChatStore {
 
     async fn sessions(&self) -> Result<Vec<Session>, String> {
         self.run(|conn| {
-            initialize(&conn).map_err(db_error)?;
             let mut stmt = conn
                 .prepare(
                     "SELECT s.id,s.title,c.body FROM desktop_chat_sessions s
@@ -113,7 +110,6 @@ impl ChatStore {
     pub async fn verify_session(&self, expected: Option<i64>) -> Result<(), String> {
         let Some(id) = expected else { return Ok(()) };
         self.run(move |conn| {
-            initialize(&conn).map_err(db_error)?;
             let active: i64 = conn
                 .query_row(
                     "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
@@ -138,7 +134,6 @@ impl ChatStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db_error)?;
-            initialize(&tx).map_err(db_error)?;
             let active: i64 = tx
                 .query_row(
                     "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",

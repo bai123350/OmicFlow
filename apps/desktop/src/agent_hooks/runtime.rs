@@ -119,7 +119,6 @@ impl TurnHooks {
             None => {
                 store
                     .run(|conn| {
-                        crate::storage::sessions::initialize(&conn).map_err(db)?;
                         conn.query_row(
                             "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
                             [],

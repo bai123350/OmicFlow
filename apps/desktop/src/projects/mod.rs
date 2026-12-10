@@ -15,7 +15,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tauri::State;
 
@@ -29,12 +29,26 @@ pub struct Project {
 
 #[derive(Clone)]
 pub struct ProjectStore {
-    directory: PathBuf,
+    database: Arc<Mutex<Connection>>,
 }
 
 impl ProjectStore {
+    pub fn open(directory: PathBuf) -> Result<Self, String> {
+        let db = crate::storage::open_database(&directory, "projects.sqlite3")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS recent_projects (
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL
+        )",
+        )
+        .map_err(db_error)?;
+        Ok(Self {
+            database: Arc::new(Mutex::new(db)),
+        })
+    }
+
+    #[cfg(test)]
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self::open(directory).unwrap()
     }
 
     #[cfg(test)]
@@ -44,17 +58,10 @@ impl ProjectStore {
             .path
     }
 
-    fn connect(&self) -> Result<Connection, String> {
-        fs::create_dir_all(&self.directory).map_err(|e| format!("无法打开应用数据目录：{e}"))?;
-        let db = Connection::open(self.directory.join("projects.sqlite3")).map_err(db_error)?;
-        db.busy_timeout(Duration::from_secs(3)).map_err(db_error)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS recent_projects (
-                id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL
-            );",
-        )
-        .map_err(db_error)?;
-        Ok(db)
+    fn connect(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        self.database
+            .lock()
+            .map_err(|_| "项目数据库连接已中断".into())
     }
 
     fn register(&self, directory: &str, new_name: Option<&str>) -> Result<Project, String> {

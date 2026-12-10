@@ -58,7 +58,6 @@ pub(crate) async fn scope<F: Future>(
     let session = if session.is_none() && matches!(origin, Origin::Desktop) {
         store
             .run(|conn| {
-                crate::storage::sessions::initialize(&conn).map_err(|e| e.to_string())?;
                 conn.query_row(
                     "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",
                     [],

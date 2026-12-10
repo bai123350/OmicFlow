@@ -481,6 +481,7 @@ async fn upgrading_v1_preserves_operation_identity_and_pending_recovery() {
           VALUES ('legacy-op','legacy-task','node-a','helper','/project','\"disk\"','old-binding','reason','starting')").unwrap();
         Ok(())
     }).await.unwrap();
+    let store = ChatStore::new(tmp.path().into());
     let mut jobs = store.jobs(true).await.unwrap();
     let legacy = jobs.pop().unwrap();
     assert_eq!((legacy.step_index, legacy.step_count), (1, 1));

@@ -73,7 +73,6 @@ pub(super) fn bind_task(
     project: &str,
     kind: &str,
 ) -> Result<(), String> {
-    sessions::initialize(conn).map_err(db)?;
     let session = active_session(conn)?;
     conn.execute(
         "INSERT INTO workspace_research_tasks(task_id,session_id,project,kind) VALUES (?1,?2,?3,?4)",
@@ -433,7 +432,6 @@ impl ChatStore {
         size: u64,
     ) -> Result<(), String> {
         self.run(move |mut conn| {
-            sessions::initialize(&conn).map_err(db)?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
             let session = active_session(&tx)?;
             let chat = sessions::read_transcript(&tx, session)?;

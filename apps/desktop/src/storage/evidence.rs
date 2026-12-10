@@ -438,6 +438,7 @@ mod tests {
             })
             .await
             .unwrap();
+        let store = ChatStore::new(dir.path().into());
         assert!(store.claim_log_readers(1).await.unwrap().is_empty());
         assert_eq!(
             store.job_evidence("old".into()).await.unwrap().status,

@@ -7,7 +7,7 @@ mod tests;
 use crate::{
     models::{self, CredentialSnapshot},
     projects::ProjectStore,
-    storage::{chat::ChatStore, sessions},
+    storage::chat::ChatStore,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,6 @@ fn transaction<T>(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    sessions::initialize(&tx).map_err(db_error)?;
     tx.execute_batch(TABLES).map_err(db_error)?;
     let id: i64 = tx
         .query_row(

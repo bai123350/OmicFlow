@@ -160,12 +160,6 @@ impl ChatStore {
         helper: String,
     ) -> Result<Vec<String>, String> {
         self.run(move |conn| {
-            // Index the retained v5 jobs on first use, including pre-existing installations.
-            conn.execute_batch(
-                "CREATE INDEX IF NOT EXISTS jobs_terminal_host ON jobs(host,helper)
-                WHERE state IN ('starting','running','unknown') OR exit_code IS NOT NULL",
-            )
-            .map_err(db_error)?;
             let mut stmt = conn
                 .prepare(
                     "SELECT operation FROM jobs WHERE host=?1 AND helper=?2
