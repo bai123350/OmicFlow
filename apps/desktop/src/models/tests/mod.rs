@@ -118,8 +118,7 @@ fn paper_screening_only_accepts_verbatim_evidence_from_the_paper() {
 #[test]
 fn paper_screening_quotes_must_come_from_one_side_of_an_omission() {
     let screen = |quote: &str, material: &str| {
-        let response =
-            json!({"decision":"include", "reason":"材料包含观察结果。", "quote":quote});
+        let response = json!({"decision":"include", "reason":"材料包含观察结果。", "quote":quote});
         format_screening(&response.to_string(), material)
     };
     let marker = crate::research::pubmed::ABSTRACT_GAP.trim();
@@ -166,6 +165,36 @@ async fn paper_screening_sends_criteria_and_the_excerpt_separately() {
         json!({"criteria": criteria, "material": material})
     );
     assert!(answer.contains("建议纳入") && answer.contains(material));
+}
+
+#[test]
+fn accepts_only_complete_fenced_json_and_skips_anthropic_thinking() {
+    let fenced = "```JSON\r\n{\"action\":\"help\"}\r\n```";
+    let message = anthropic_reply(
+        json!([
+            {"type":"thinking","thinking":"private reasoning"},
+            {"type":"redacted_thinking","data":"opaque"},
+            {"type":"text","text":fenced}
+        ]),
+        "end_turn",
+    );
+    assert!(decode(Provider::Anthropic, message.to_string().as_bytes()).is_ok());
+    for invalid in [
+        format!("preface\n{fenced}"),
+        format!("{fenced}\nafter"),
+        format!("{fenced}\n{fenced}"),
+    ] {
+        assert!(decode(
+            Provider::DeepSeek,
+            reply(&invalid, "stop").to_string().as_bytes()
+        )
+        .is_err());
+    }
+    assert!(decode(
+        Provider::DeepSeek,
+        reply(fenced, "length").to_string().as_bytes()
+    )
+    .is_err());
 }
 
 #[test]
@@ -269,10 +298,8 @@ fn automatic_research_only_accepts_the_published_tool_contract() {
             if query == "spatial statistics" && skill == "literature-evidence"
     ));
     assert!(matches!(
-        parse(
-            r#"{"action":"research","tool":{"name":"pubmed_search","query":"sleep","count":2}}"#
-        )
-        .unwrap(),
+        parse(r#"{"action":"research","tool":{"name":"pubmed_search","query":"sleep","count":2}}"#)
+            .unwrap(),
         ChatDecision::Research {
             tool: Some(ResearchTool::PubmedSearch { count: Some(2), .. }),
             ..
@@ -756,8 +783,7 @@ async fn automatic_chat_calls_the_selected_mcp_and_loads_only_the_selected_skill
     let [_, selection, synthesis, disabled, skill_selection, skill_synthesis] =
         model.join().unwrap();
     let input = |packet: Value| {
-        serde_json::from_str::<Value>(packet["messages"][1]["content"].as_str().unwrap())
-            .unwrap()
+        serde_json::from_str::<Value>(packet["messages"][1]["content"].as_str().unwrap()).unwrap()
     };
     let selection = input(selection);
     let catalog = selection["context"]["research_extensions"].to_string();
@@ -766,8 +792,7 @@ async fn automatic_chat_calls_the_selected_mcp_and_loads_only_the_selected_skill
     let synthesis = input(synthesis);
     let method = synthesis["context"]["skill_instructions"].as_str().unwrap();
     assert!(
-        method.contains("name: literature-evidence")
-            && !method.contains("name: search-strategy")
+        method.contains("name: literature-evidence") && !method.contains("name: search-strategy")
     );
     assert_eq!(
         synthesis["context"]["observations"],
@@ -907,10 +932,9 @@ async fn paper_reading_uses_selected_skill_and_replays_the_full_saved_receipt() 
 #[tokio::test]
 async fn loopback_accepts_one_finished_plan_and_never_exposes_upstream_error_body() {
     let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
-    let selected: ModelSelection = serde_json::from_value(
-        json!({"provider":"deepseek","model":"selected-deepseek-model"}),
-    )
-    .unwrap();
+    let selected: ModelSelection =
+        serde_json::from_value(json!({"provider":"deepseek","model":"selected-deepseek-model"}))
+            .unwrap();
     let deepseek = keys.for_selection(&selected).unwrap().unwrap();
     let body = request_body("列出主机", json!({"hosts":["node-a"]}), &deepseek, &keys).unwrap();
     let client = transport().no_proxy().build().unwrap();
@@ -1068,7 +1092,7 @@ async fn anthropic_loopback_sends_only_its_credential_and_accepts_a_complete_tex
     assert_eq!(
         payload,
         json!({
-            "model":"selected-claude-model", "stream":false, "max_tokens":1024, "system":SYSTEM,
+            "model":"selected-claude-model", "stream":false, "max_tokens":4096, "system":SYSTEM,
             "messages":[{"role":"user","content":json!({"question":"列出主机","context":context}).to_string()}]
         })
     );

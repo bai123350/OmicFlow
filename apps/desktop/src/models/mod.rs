@@ -141,7 +141,7 @@ fn provider_body(
     let body = match settings.provider {
         Provider::Local => return Err("本地模式无需模型调用".into()),
         Provider::Anthropic => json!({
-            "model": model, "stream": false, "max_tokens": 1024, "system": system,
+            "model": model, "stream": false, "max_tokens": 4096, "system": system,
             "messages": [{"role":"user", "content": input}]
         }),
         provider => {
@@ -159,8 +159,6 @@ fn provider_body(
             // OpenAI reasoning models count hidden reasoning in this budget.
             if provider == Provider::OpenAI {
                 body["max_completion_tokens"] = json!(4096);
-            } else if provider == Provider::DeepSeek {
-                body["max_tokens"] = json!(1024);
             } else {
                 body["max_tokens"] = json!(4096);
             }
@@ -205,15 +203,16 @@ struct AnthropicMessage {
     #[serde(rename = "type")]
     kind: String,
     role: String,
-    content: Vec<TextBlock>,
+    content: Vec<ContentBlock>,
     stop_reason: String,
 }
 
 #[derive(Deserialize)]
-struct TextBlock {
-    #[serde(rename = "type")]
-    kind: String,
-    text: String,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentBlock {
+    Text { text: String },
+    Thinking,
+    RedactedThinking,
 }
 
 fn anthropic_text(body: &[u8]) -> Result<String, String> {
@@ -224,10 +223,9 @@ fn anthropic_text(body: &[u8]) -> Result<String, String> {
     }
     let mut content = String::new();
     for block in message.content {
-        if block.kind != "text" {
-            return Err("模型提案包含不支持的内容类型".into());
+        if let ContentBlock::Text { text } = block {
+            content.push_str(&text);
         }
-        content.push_str(&block.text);
     }
     Ok(content)
 }
@@ -240,6 +238,18 @@ fn response_text(provider: Provider, body: &[u8]) -> Result<String, String> {
     };
     if content.trim().is_empty() {
         return Err("模型返回了空内容，请重试".into());
+    }
+    // Accept a single outer JSON fence. Extra prose or additional blocks
+    // still reach the strict JSON decoder and fail validation.
+    let trimmed = content.trim();
+    if let Some((opening, rest)) = trimmed.split_once('\n') {
+        if opening.trim_end().eq_ignore_ascii_case("```json") || opening.trim_end() == "```" {
+            if let Some((json, closing)) = rest.rsplit_once('\n') {
+                if closing == "```" {
+                    return Ok(json.trim().to_owned());
+                }
+            }
+        }
     }
     Ok(content)
 }
