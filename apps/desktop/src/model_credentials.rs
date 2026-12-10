@@ -232,6 +232,7 @@ mod native {
         if unsafe { CredWriteW(&record, 0) } == 0 {
             return Err(failure(io::Error::last_os_error()));
         }
+        crate::models::CredentialSnapshot::invalidate();
         Ok(())
     }
 
@@ -243,6 +244,7 @@ mod native {
                 return Err(failure(error));
             }
         }
+        crate::models::CredentialSnapshot::invalidate();
         Ok(())
     }
 }

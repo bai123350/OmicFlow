@@ -91,7 +91,7 @@ fn display_text<'a>(text: &'a str, credentials: &CredentialSnapshot) -> &'a str 
 pub struct Activity {
     console: LocalConsole,
     id: u64,
-    credentials: CredentialSnapshot,
+    credentials: Arc<CredentialSnapshot>,
     recorder: Option<Arc<trace::Recorder>>,
     finished: bool,
 }

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     env,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,12 +67,42 @@ pub(crate) struct Keys {
     endpoints: HashMap<String, String>,
 }
 
+// External vault edits (or a vault becoming available) are picked up on
+// expiry. Successful writes from this process invalidate the snapshot at once.
+static KEY_CACHE: Mutex<Option<(Instant, Arc<Keys>)>> = Mutex::new(None);
+
+fn cached_keys(
+    cache: &Mutex<Option<(Instant, Arc<Keys>)>>,
+    load: impl FnOnce() -> Keys,
+) -> Arc<Keys> {
+    let mut entry = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((loaded, keys)) = entry.as_ref() {
+        if loaded.elapsed() < Duration::from_secs(5) {
+            return Arc::clone(keys);
+        }
+    }
+    let keys = Arc::new(load());
+    *entry = Some((Instant::now(), Arc::clone(&keys)));
+    keys
+}
+
 impl Keys {
-    pub(crate) fn read() -> Self {
-        let mut keys = Self::read_models();
-        keys.shadowed
-            .extend(crate::model_credentials::services::private_values());
-        keys
+    pub(crate) fn read() -> Arc<Self> {
+        cached_keys(&KEY_CACHE, || {
+            let mut keys = Self::read_models();
+            keys.shadowed
+                .extend(crate::model_credentials::services::private_values());
+            keys
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn invalidate() {
+        *KEY_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     pub(crate) fn read_models() -> Self {
@@ -391,7 +421,7 @@ async fn list(
 
 /// No chat text or machine identifiers are sent during discovery.
 pub async fn discover_catalog(selected: Option<&ModelSelection>) -> ModelCatalog {
-    let keys = Arc::new(Keys::read());
+    let keys = Keys::read();
     let mut catalog = fallback(&keys);
     let mut queries = tokio::task::JoinSet::new();
     for provider in Provider::ALL {
@@ -469,6 +499,17 @@ mod tests {
 
     fn test_keys() -> Keys {
         Keys::new("deepseek-test-secret", "anthropic-test-secret")
+    }
+
+    #[test]
+    fn vault_snapshot_is_shared_and_expires_for_external_changes() {
+        let cache = Mutex::new(None);
+        let first = cached_keys(&cache, test_keys);
+        let second = cached_keys(&cache, || panic!("unexpected vault reload"));
+        assert!(Arc::ptr_eq(&first, &second));
+        cache.lock().unwrap().as_mut().unwrap().0 = Instant::now() - Duration::from_secs(6);
+        let refreshed = cached_keys(&cache, || Keys::new("changed", ""));
+        assert!(refreshed.contains_key("changed") && !first.contains_key("changed"));
     }
 
     #[test]
