@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     #[test]
     fn custom_updates_require_the_current_record_and_builtins_are_read_only() {
-        let mut db = Connection::open_in_memory().unwrap();
+        let mut db = crate::storage::test_connection();
         let builtin = builtins().next().unwrap();
         assert!(save(&mut db, Some(builtin.clone()), "改写", "要求").is_err());
         assert!(remove(&mut db, builtin).is_err());
