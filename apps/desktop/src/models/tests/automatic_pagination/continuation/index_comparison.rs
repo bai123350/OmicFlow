@@ -167,7 +167,7 @@ async fn secondary_pubmed_uses_english_terms_for_the_same_public_topic() {
         .scope(
             |source, args| {
                 assert_eq!(source, "crossref");
-                assert_eq!(args["query"], "葡萄膜炎");
+                assert_eq!(args["query"], "uveitis");
                 json!({"records":[],"total":0,"has_more":false})
             },
             review.send(

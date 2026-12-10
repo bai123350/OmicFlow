@@ -24,7 +24,8 @@ pub(super) async fn revise_pubmed(
     {
         return false;
     }
-    let terms = models::reformulate_pubmed(
+    let terms = models::reformulate_search(
+        "pubmed",
         query.original(),
         after_empty.then(|| query.terms()),
         model,
@@ -78,6 +79,8 @@ pub(super) struct IndexCursor {
     pub has_more: bool,
     pub pending: Vec<Evidence>,
     pub last_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_terms: Option<String>,
     pub pubmed_cursor: Option<pubmed::SearchCursor>,
 }
 
@@ -89,6 +92,7 @@ impl Default for IndexCursor {
             pending: Vec::new(),
             last_total: None,
             pubmed_cursor: None,
+            source_terms: None,
         }
     }
 }
@@ -133,6 +137,62 @@ impl SearchProgress {
 }
 
 impl IndexCursor {
+    pub(super) async fn prepare_source_terms(
+        &mut self,
+        call: &Call<'_>,
+        agent: &DesktopAgent<'_>,
+        model: &ModelSelection,
+        run: &mut AgentRun,
+    ) {
+        let Call::Source(source, topic, _) = call else {
+            return;
+        };
+        // An existing page offset always uses the exact terms of its first page.
+        if self.next_page != 0
+            || self.source_terms.is_some()
+            || topic.is_ascii()
+            || !comparison::is_paper_index(source.id)
+        {
+            return;
+        }
+        let Ok(query) = pubmed::Query::new(topic) else {
+            return;
+        };
+        if query.terms() != *topic && pubmed::valid_search_terms(query.terms()) {
+            self.source_terms = Some(query.terms().to_owned());
+        } else if query.needs_translation()
+            && run.max_iterations.saturating_sub(run.iterations) > 1
+            && agent.store.model_for_turn(Some(model)).await.is_ok()
+        {
+            self.source_terms = models::reformulate_search(source.id, topic, None, model, || {
+                run.iterations += 1;
+                agent.report_progress(run, Phase::Thinking, None);
+            })
+            .await
+            .ok()
+            .flatten();
+        }
+    }
+
+    pub(super) async fn fetch(
+        &self,
+        call: &mut Call<'_>,
+        count: usize,
+        report: impl Fn(&str),
+    ) -> Result<Page, String> {
+        if let (Some(terms), Call::Source(source, _, years)) = (&self.source_terms, &*call) {
+            if !pubmed::valid_search_terms(terms) {
+                return Err("保存的英文检索词不符合公开检索规则。".into());
+            }
+            report(&format!("英文检索词 · {terms}"));
+            Call::Source(source, terms, *years)
+                .fetch(self.next_page, count, report)
+                .await
+        } else {
+            call.fetch(self.next_page, count, report).await
+        }
+    }
+
     pub(super) fn available(&self) -> bool {
         self.has_more || !self.pending.is_empty()
     }
@@ -297,6 +357,12 @@ impl Retrieved {
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
+        if !checkpoint.has_started() {
+            checkpoint
+                .primary
+                .prepare_source_terms(call, agent, model, run)
+                .await;
+        }
         let preflight = match call {
             Call::PubmedSearch(pages, _)
                 if !checkpoint.has_started() && pages.query().needs_translation() =>
@@ -304,6 +370,7 @@ impl Retrieved {
                 revise_pubmed(agent, pages, model, run, false).await;
                 true
             }
+            Call::Source(..) => true,
             _ => false,
         };
         let mut retried_zero_results = false;
@@ -344,6 +411,7 @@ impl Retrieved {
                 let result = comparison
                     .collect(
                         call,
+                        checkpoint.primary.source_terms.as_deref(),
                         agent,
                         model,
                         run,
@@ -431,8 +499,9 @@ impl Retrieved {
                     run.tool_calls += 1;
                     pages_fetched = pages_fetched.saturating_add(1);
                     agent.report_progress(run, Phase::Searching, Some(&command));
-                    let page = match call
-                        .fetch(page_index, count, |message| op.append(message))
+                    let page = match checkpoint
+                        .primary
+                        .fetch(call, count, |message| op.append(message))
                         .await
                     {
                         Ok(page) => page,
@@ -941,6 +1010,7 @@ mod tests {
                 pending: [1, 2, 2, 3, 1].map(paper).into(),
                 last_total: Some(4),
                 pubmed_cursor: None,
+                source_terms: None,
             },
             ..SearchProgress::default()
         };

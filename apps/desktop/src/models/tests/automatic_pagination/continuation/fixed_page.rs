@@ -40,7 +40,7 @@ async fn reopened_pubmed_tail_consumes_the_finished_page_without_refetching() {
 fn fixed_crossref_page(source: &str, arguments: &Value) -> Value {
     assert_eq!(source, "crossref");
     assert_eq!(arguments["papers_only"], true);
-    assert_eq!(arguments["query"], "图神经网络");
+    assert_eq!(arguments["query"], "graph neural networks");
     let index = arguments["page_index"].as_u64().unwrap_or(0);
     assert!(index < 2, "queried past the last page");
     let rows: Vec<_> = (index * 5 + 1..=index * 5 + 5)
@@ -60,10 +60,13 @@ async fn continues_a_fixed_page_tail_and_receives_a_fresh_network_page_budget() 
     SEARCH_PAGE_FIXTURE.scope(fixed_crossref_page, async {
         let model = review.model(vec![
             r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"图神经网络"}}"#,
+            r#"{"query":"graph neural networks"}"#,
             r#"{"answer":"首次取得的题录见 [2]。"}"#,
         ]);
         let first = review.send("请从 Crossref 查 2 篇图神经网络论文", FIRST, None).await.unwrap();
-        model.join().unwrap();
+        let requests = model.join().unwrap();
+        assert_eq!(requests[1]["question"], "图神经网络");
+        assert_eq!(requests[1]["context"], json!({"previous_query": null}));
         assert_eq!(first.source_urls.len(), 2);
         assert_eq!(first.agent_run.unwrap().tool_calls, 1);
         assert!(first.research_tool.unwrap().can_continue);

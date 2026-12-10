@@ -254,6 +254,7 @@ impl IndexComparison {
     pub(super) async fn collect(
         &mut self,
         primary: &Call<'_>,
+        primary_terms: Option<&str>,
         agent: &DesktopAgent<'_>,
         model: &ModelSelection,
         run: &mut AgentRun,
@@ -264,6 +265,7 @@ impl IndexComparison {
         capture_abstracts: bool,
     ) -> Result<usize, String> {
         let (first, query) = self.topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
+        let query = primary_terms.unwrap_or(query);
         let years = primary.publication_years();
         if !is_paper_index(&self.index) || first == self.index {
             return Err("保存的补充检索来源与主库不匹配。".into());
@@ -323,6 +325,8 @@ impl IndexComparison {
                 years,
             )
         };
+        let cursor = self.cursor.get_or_insert_with(IndexCursor::default);
+        cursor.prepare_source_terms(&call, agent, model, run).await;
         op.append(&call.input());
         if let Err(message) = call.recheck_source(agent).await {
             op.finish(Err(&message));
@@ -334,7 +338,8 @@ impl IndexComparison {
             }
             run.tool_calls += 1;
             agent.report_progress(run, Phase::Searching, Some(&label));
-            call.fetch(next, count, |message| op.append(message))
+            cursor
+                .fetch(&mut call, count, |message| op.append(message))
                 .await
                 .map(Some)
         }
