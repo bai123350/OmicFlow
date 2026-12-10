@@ -31,3 +31,10 @@ pub(crate) fn open_database(
     .map_err(|e| format!("配置 {name} 失败：{e}"))?;
     Ok(conn)
 }
+
+#[cfg(test)]
+pub(crate) fn test_connection() -> rusqlite::Connection {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    schema::initialize(&mut conn).unwrap();
+    conn
+}

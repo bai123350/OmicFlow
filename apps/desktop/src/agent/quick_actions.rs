@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn validates_bindings_and_rejects_stale_reorders() {
-        let mut conn = Connection::open_in_memory().unwrap();
+        let mut conn = crate::storage::test_connection();
         let initial = read(&conn).unwrap();
         let custom = QuickAction {
             id: uuid::Uuid::new_v4().to_string(),

@@ -13,7 +13,7 @@ fn imports_only_an_explicit_file_and_preserves_the_reviewed_copy() {
         "draft in French"
     );
     std::fs::write(root.join("AGENTS.md"), "changed after preview").unwrap();
-    let mut conn = Connection::open_in_memory().unwrap();
+    let mut conn = crate::storage::test_connection();
     transaction(&mut conn, None, |tx, id| {
         assert_eq!(current(tx, "a").unwrap().0, 0);
         store_rules(tx, "a", 0, &preview, Source::Agents)?;

@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn default_requires_an_existing_local_directory_and_survives_a_missing_directory() {
-        let db = Connection::open_in_memory().unwrap();
+        let db = crate::storage::test_connection();
         let sandbox = tempfile::tempdir().unwrap();
         let root = sandbox.path().join("projects");
         let missing = sandbox.path().join("missing");

@@ -12,7 +12,7 @@ fn sample() -> Profile {
 
 #[test]
 fn profile_updates_and_deletes_require_current_snapshot() {
-    let mut db = Connection::open_in_memory().unwrap();
+    let mut db = crate::storage::test_connection();
     let first = sample();
     let revised = Profile {
         name: "Revised".into(),

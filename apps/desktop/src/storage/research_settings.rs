@@ -23,7 +23,6 @@ pub(crate) async fn reset_research_settings(
     };
     store
         .run(move |conn| {
-            conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
             conn.execute(
                 "DELETE FROM desktop_research_settings WHERE section=?1",
                 [section],
@@ -34,7 +33,7 @@ pub(crate) async fn reset_research_settings(
         .await
 }
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS desktop_research_settings (
+pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS desktop_research_settings (
     section TEXT PRIMARY KEY, settings TEXT NOT NULL
 )";
 
@@ -47,7 +46,6 @@ pub(super) fn agent_settings(
     conn: &rusqlite::Connection,
     project: Option<&str>,
 ) -> Result<(AgentSettings, bool), String> {
-    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
     let saved: Option<(String, bool)> = conn
         .query_row(
             "SELECT settings, section <> 'agent' FROM desktop_research_settings
@@ -69,7 +67,6 @@ pub(crate) fn read<T: DeserializeOwned + Default>(
     conn: &rusqlite::Connection,
     section: &str,
 ) -> Result<T, String> {
-    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
     let saved: Option<String> = conn
         .query_row(
             "SELECT settings FROM desktop_research_settings WHERE section=?1",
@@ -109,7 +106,6 @@ impl ChatStore {
                 write(&tx, &section, &settings.validate()?)?;
                 (settings, true)
             } else {
-                tx.execute_batch(TABLE).map_err(|e| e.to_string())?;
                 tx.execute(
                     "DELETE FROM desktop_research_settings WHERE section=?1",
                     [section],
@@ -170,7 +166,6 @@ pub(crate) fn write<T: Serialize>(
     value: &T,
 ) -> Result<(), String> {
     let value = serde_json::to_string(value).map_err(|e| e.to_string())?;
-    conn.execute_batch(TABLE).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO desktop_research_settings(section,settings) VALUES(?1,?2)
          ON CONFLICT(section) DO UPDATE SET settings=excluded.settings",

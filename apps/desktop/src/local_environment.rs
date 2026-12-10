@@ -283,7 +283,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let mut conn = crate::storage::test_connection();
         let saved = save(&mut conn, Tool::Node, Some(path.clone()), None).unwrap();
         assert_eq!(saved.saved.as_ref(), Some(&path));
         assert!(saved.available);

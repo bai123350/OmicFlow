@@ -63,6 +63,8 @@ pub(super) fn initialize(conn: &mut Connection) -> Result<(), String> {
     } else if schema != 5 {
         return Err(format!("对话数据库版本 {schema} 需要更新版 OmicFlow"));
     }
+    conn.execute_batch(super::research_settings::TABLE)
+        .map_err(|e| e.to_string())?;
     super::workflow_history::initialize(conn)?;
     super::mixed::initialize(conn)?;
     super::decision::initialize(conn)?;

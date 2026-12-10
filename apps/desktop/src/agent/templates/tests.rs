@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn validates_workflow_graph_and_saves_custom_templates_atomically() {
-    let mut conn = Connection::open_in_memory().unwrap();
+    let mut conn = crate::storage::test_connection();
     let mut template = find(&conn, "evidence-review").unwrap();
     let specialist_id = "custom-reviewer";
     let find_specialist = super::super::specialists::find;
@@ -52,7 +52,7 @@ fn validates_workflow_graph_and_saves_custom_templates_atomically() {
 
 #[test]
 fn bundled_workflow_catalogue_contains_valid_advanced_and_legacy_graphs() {
-    let conn = Connection::open_in_memory().unwrap();
+    let conn = crate::storage::test_connection();
     let catalogue = builtins();
     let ids: Vec<_> = catalogue.iter().map(|item| item.id.as_str()).collect();
     let advanced: [(&str, &[usize]); 4] = [

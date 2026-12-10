@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn edits_are_explicit_versioned_and_bounded_and_mask_new_credentials() {
-    let mut conn = Connection::open_in_memory().unwrap();
+    let mut conn = crate::storage::test_connection();
     let add = |text: &str| Change::Add { text: text.into() };
     let first = update(&mut conn, 0, add("Use SI units"), |_| false).unwrap();
     assert_eq!(first.entries[0].text, "Use SI units");
