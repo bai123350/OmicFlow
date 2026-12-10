@@ -326,7 +326,7 @@ impl ChatStore {
 
     pub async fn jobs(&self, due_only: bool) -> Result<Vec<Job>, String> {
         self.run(move |mut conn| {
-            if due_only {
+            if due_only && conn.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE state='waiting')", [], |r| r.get::<_, bool>(0)).map_err(db_error)? {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
                 tx.execute_batch(include_str!("sql/reconcile_workflows.sql")).map_err(db_error)?;
                 tx.commit().map_err(db_error)?;

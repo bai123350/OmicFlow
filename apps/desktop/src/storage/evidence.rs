@@ -114,15 +114,19 @@ impl ChatStore {
 
     async fn claim_log_readers(&self, slots: usize) -> Result<Vec<LogReader>, String> {
         self.run(move |mut conn| {
+            const DUE: &str = "SELECT p.operation,j.host,j.helper,p.version,p.stdout_cursor,p.stderr_cursor
+                    FROM job_log_progress p JOIN jobs j ON j.operation=p.operation
+                    WHERE p.status<>'complete' AND p.next_poll<=unixepoch()
+                    AND (j.state IN ('running','unknown') OR j.exit_code IS NOT NULL)
+                    ORDER BY p.next_poll,p.rowid LIMIT ?1";
+            if conn.query_row(DUE, [slots], |_| Ok(())).optional().map_err(db_error)?.is_none() {
+                return Ok(Vec::new());
+            }
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
             let mut readers = Vec::new();
             let mut damaged = Vec::new();
             {
-                let mut stmt = tx.prepare("SELECT p.operation,j.host,j.helper,p.version,p.stdout_cursor,p.stderr_cursor
-                    FROM job_log_progress p JOIN jobs j ON j.operation=p.operation
-                    WHERE p.status<>'complete' AND p.next_poll<=unixepoch()
-                    AND (j.state IN ('running','unknown') OR j.exit_code IS NOT NULL)
-                    ORDER BY p.next_poll,p.rowid LIMIT ?1").map_err(db_error)?;
+                let mut stmt = tx.prepare(DUE).map_err(db_error)?;
                 let mut rows = stmt.query([slots]).map_err(db_error)?;
                 while let Some(row) = rows.next().map_err(db_error)? {
                     let cursor = |index| -> Result<StreamCursor,String> {
@@ -324,6 +328,18 @@ mod tests {
             .await
             .unwrap();
         store.claim_log_readers(1).await.unwrap().pop().unwrap()
+    }
+
+    #[tokio::test]
+    async fn idle_workers_can_scan_while_another_process_holds_the_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        let writer = rusqlite::Connection::open(dir.path().join("conversation.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store.jobs(true).await.unwrap().is_empty());
+        assert!(store.claim_log_readers(4).await.unwrap().is_empty());
+        assert!(store.pending_cancellations().await.unwrap().is_empty());
+        assert!(store.decision_claim().await.unwrap().is_none());
     }
 
     #[tokio::test]
