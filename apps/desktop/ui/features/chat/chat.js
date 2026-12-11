@@ -619,22 +619,6 @@
       };
       meta.append(open);
     }
-    if (!replay && hasVerifiedSources && (literature || researchSources || sourcedReport)) {
-      const notice = element("span", "preferred-source-notice", "");
-      notice.setAttribute("role", "status");
-      notice.hidden = true;
-      if (turn.source_urls.length > 1) {
-        const open = element("button", "receipt-replay preferred-source", "打开首选来源");
-        open.type = "button";
-        open.onclick = async () => {
-          open.disabled = true;
-          await openPreferred(turn.source_urls, notice, false);
-          open.disabled = false;
-        };
-        meta.append(open);
-      }
-      meta.append(notice);
-    }
     const retryQuery = pubmedRetryQuery(turn);
     if (retryQuery) {
       const retry = element("button", "receipt-replay pubmed-retry", "重新检索 PubMed");
@@ -664,8 +648,34 @@
       meta.append(sources);
     }
     if (meta.hasChildNodes()) row.append(meta);
+    if (!replay && hasVerifiedSources && (literature || researchSources || sourcedReport)) {
+      const actions = researchActions(row);
+      const notice = element("span", "preferred-source-notice", "");
+      notice.setAttribute("role", "status");
+      notice.hidden = true;
+      if (turn.source_urls.length > 1) {
+        const open = element("button", "preferred-source", "打开首选来源");
+        open.type = "button";
+        open.onclick = async () => {
+          open.disabled = true;
+          await openPreferred(turn.source_urls, notice, false);
+          open.disabled = false;
+        };
+        actions.append(open);
+      }
+      actions.append(notice);
+    }
     renderedTurns.set(row, {key:JSON.stringify(turn), turn, projectPath:historyProject()});
     return row;
+  }
+
+  function researchActions(row) {
+    let actions = row.querySelector(".turn-research-actions");
+    if (!actions) {
+      actions = element("div", "turn-research-actions", "");
+      row.append(actions);
+    }
+    return actions;
   }
 
   async function openPreferred(urls, notice, automatic) {
@@ -685,7 +695,7 @@
     const origin = turn?.request_id;
     if (turn?.action !== "research" || turn.mode === "replay" || turn.research_tool?.can_continue !== true ||
         typeof origin !== "string" || !receiptId.test(origin)) return;
-    const button = element("button", "receipt-replay research-continue", "继续检索");
+    const button = element("button", "research-continue", "继续检索");
     button.type = "button";
     button.title = "从上次停下的位置继续检索";
     button.onclick = () => {
@@ -693,7 +703,7 @@
         submitTurn("继续检索", true, continuation);
       }
     };
-    row.append(button);
+    researchActions(row).prepend(button);
     continuation = {row, button, binding:{continueFrom:origin}, project:turn.research_tool.continuation_project ?? null};
   }
 

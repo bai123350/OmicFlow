@@ -36,7 +36,7 @@ module.exports = async function literatureSummary() {
     request.complete({
       user:request.question, mode:"model", action:"research", request_id:request.requestId,
       answer:"科研回答 · PubMed\n\n基准评测需要明确数据划分。[1]\n\n来源\n\n[1] Graph classification · 摘要\n数据划分说明\nDOI：https://doi.org/10.1234/graphs",
-      source_urls:["https://doi.org/10.1234/graphs"],
+      source_urls:["https://doi.org/10.1234/graphs", "https://pubmed.ncbi.nlm.nih.gov/123/"],
       research_tool:{label:"PubMed", status:"succeeded", can_continue:true, continuation_project:project.path,
         synthesis_sources:[{id:1,level:"摘要",text_truncated:false}],
         source_evidence:{project:project.path,sources:[
@@ -56,6 +56,16 @@ module.exports = async function literatureSummary() {
     finishRead(summary);
     const open = await waitFor(reportButton, "summary should be ready to open in chat");
     const continueButton = await waitFor(() => find(".research-continue:enabled"), "offer continuation after the summary");
+    const sourceButton = find(".preferred-source");
+    const actions = continueButton.parentElement;
+    const bounds = button => button.getBoundingClientRect();
+    check(sourceButton.parentElement === actions && sourceButton.previousElementSibling === continueButton &&
+      bounds(continueButton).top === bounds(sourceButton).top && bounds(continueButton).right < bounds(sourceButton).left,
+      "continue and open source share one action row in keyboard order");
+    actions.style.width = Math.ceil(Math.max(bounds(continueButton).width, bounds(sourceButton).width)) + "px";
+    check(bounds(sourceButton).top >= bounds(continueButton).bottom && actions.scrollWidth <= actions.clientWidth,
+      "research actions wrap without overflowing a narrow receipt");
+    actions.style.removeProperty("width");
     check(open.compareDocumentPosition(continueButton) & Node.DOCUMENT_POSITION_FOLLOWING,
       "the document appears before the optional continuation control");
     open.click();
