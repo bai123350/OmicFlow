@@ -2,10 +2,10 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Barrier;
+mod databases;
 
 const PLAN: &str = "research-01";
-const CITATION: &str =
-    "Crossref 书目检索 · 1 条结果\n\n1. Graph benchmarks\nDOI：https://doi.org/10.1234/graphs";
+const DOI: &str = "https://doi.org/10.1234/graphs";
 
 struct TestIo {
     searches: AtomicUsize,
@@ -26,13 +26,23 @@ impl TestIo {
 }
 
 impl ResearchIo for TestIo {
-    async fn bibliography(&self, work: &MixedWork, _: &ChatStore) -> Result<String, String> {
+    async fn bibliography(
+        &self,
+        work: &MixedWork,
+        _: &ChatStore,
+        database: Database,
+    ) -> Result<Vec<Record>, String> {
+        assert_eq!(database, Database::Crossref);
         assert_eq!(work.topic, "graph benchmarks");
         self.searches.fetch_add(1, Ordering::SeqCst);
         if let Some(barrier) = &self.rendezvous {
             barrier.wait().await;
         }
-        Ok(CITATION.into())
+        Ok(vec![Record::new(
+            "Graph benchmarks".into(),
+            String::new(),
+            vec![DOI.into()],
+        )])
     }
 
     async fn preflight(&self, work: &MixedWork) -> Result<Binding, String> {
@@ -95,14 +105,8 @@ async fn offline_nodes_do_not_block_bibliography_and_restart_reuses_every_receip
     assert_eq!(offline.checks.load(Ordering::SeqCst), 2);
     assert!(store.jobs(false).await.unwrap().is_empty());
     let plan = store.mixed_plan(PLAN.into()).await.unwrap().unwrap();
-    assert_eq!(
-        plan.steps
-            .iter()
-            .find(|s| s.kind == "literature")
-            .unwrap()
-            .evidence,
-        CITATION
-    );
+    assert_eq!(kagent_core::agent::mixed::source_urls(&plan.steps), [DOI]);
+    assert!(plan.steps[0].evidence.contains("Graph benchmarks"));
     assert!(plan
         .steps
         .iter()

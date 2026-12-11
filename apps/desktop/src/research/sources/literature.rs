@@ -190,28 +190,7 @@ fn parse_open_library(value: &Value, page_index: u32) -> Result<SearchPage, Stri
     ))
 }
 
-fn valid_arxiv_id(value: &str) -> bool {
-    if !(8..=40).contains(&value.len()) {
-        return false;
-    }
-    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let (base, version) = value.rsplit_once('v').unwrap_or((value, "1"));
-    if !is_digits(version) {
-        return false;
-    }
-    if let Some((archive, serial)) = base.split_once('/') {
-        return !archive.is_empty()
-            && archive.as_bytes()[0].is_ascii_alphabetic()
-            && archive
-                .bytes()
-                .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'-'))
-            && serial.len() == 7
-            && is_digits(serial);
-    }
-    base.split_once('.').is_some_and(|(date, serial)| {
-        date.len() == 4 && is_digits(date) && matches!(serial.len(), 4 | 5) && is_digits(serial)
-    })
-}
+use kagent_core::agent::mixed::bibliography::valid_arxiv_id;
 
 async fn fetch_arxiv(
     expression: &str,

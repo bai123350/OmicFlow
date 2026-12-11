@@ -3201,12 +3201,13 @@ async function exerciseChat() {
     {ordinal:3,kind:"metrics",state:"succeeded",host:"node-b",workdir:"/experiment",operation:"op-b",dependencies:[]},
     {ordinal:4,kind:"join",state:"waiting",dependencies:[1,2,3]}
   ],report:"书目\nDOI：" + validDoi + "\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine +
-      "\nDOI：https://doi.org/10.1234/untrusted\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine,
-      report_sources:{2:2,3:2},source_urls:[validDoi]};
+      "\nDOI：https://doi.org/10.1234/untrusted\n步骤 2 · node-a · /<img>/metrics.csv\n" + metricLine +
+      "\nPMID 123 · https://pubmed.ncbi.nlm.nih.gov/123/\n来源链接：https://openalex.org/W2",
+      report_sources:{2:2,3:2},source_urls:[validDoi,"https://pubmed.ncbi.nlm.nih.gov/123/","https://openalex.org/W2"]};
   planRead.resolve(planFixture);
   await settle();
   check(items.textContent.includes("依赖步骤 1、2") && items.textContent.includes("node-a") && !items.querySelector("img") &&
-    items.querySelectorAll(".doi-source").length === 1 && sel("#task-history-next").hidden,
+    items.querySelectorAll(".doi-source").length === 3 && sel("#task-history-next").hidden,
     "show bound branches and verified literature separately from untrusted metrics");
   const metricSource = sel("#plan-source-2");
   const comparison = sel("#plan-comparison");

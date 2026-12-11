@@ -75,6 +75,7 @@ async fn reserve(store: &ChatStore, budget: u32) {
             chat,
             turn,
             ResearchPlanRegistration {
+                databases: Vec::new(),
                 topic: TOPIC.into(),
                 goal: GOAL.into(),
                 project: "C:/private-project".into(),

@@ -52,7 +52,18 @@ pub(super) fn build(
         };
         let source_urls = mixed::source_urls(std::slice::from_ref(step));
         match step.kind.as_str() {
-            "literature" => check("Crossref 书目具备可核对的 DOI", !source_urls.is_empty()),
+            "literature" => {
+                check("书目具备可核对的来源链接", !source_urls.is_empty());
+                if let Some(bib) = &step.bibliography {
+                    for search in &bib.database_searches {
+                        check(
+                            &format!("{} 主题检索已完成", search.label),
+                            search.status
+                                == kagent_core::agent::research_loop::SearchStatus::Succeeded,
+                        );
+                    }
+                }
+            }
             "metrics" => {
                 check(
                     "原作业匹配主机与目录，退出码为 0",

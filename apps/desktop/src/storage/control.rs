@@ -236,6 +236,9 @@ fn change(
         decision::save(conn, id, &mut view)?;
     }
     append(conn, id, next, action.as_str(), detail, Some(request))?;
+    if action == ControlAction::Resume {
+        mixed::resume_bibliography(conn, &plan)?;
+    }
     if action == ControlAction::Cancel {
         cancel::request(conn, id)?;
     }

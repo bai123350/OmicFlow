@@ -24,6 +24,7 @@ async fn reserve(store: &ChatStore, config: Option<(ModelSelection, u32)>) {
             conversation,
             turn,
             ResearchPlanRegistration {
+                databases: Vec::new(),
                 topic: "public topic".into(),
                 goal: "research goal".into(),
                 project: "project A".into(),

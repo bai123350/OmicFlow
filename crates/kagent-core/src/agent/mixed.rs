@@ -4,7 +4,9 @@ use super::research::{self, LocalResearch};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::IpAddr};
 
+pub mod bibliography;
 mod report;
+pub use bibliography::{Bibliography, Database};
 pub use report::{
     has_evidence, phase, report, report_with_sources, source_urls, step_state_label,
     verified_complete, verified_metric_labels, verified_metric_stats, MetricStats,
@@ -12,7 +14,7 @@ pub use report::{
 #[cfg(test)]
 mod tests;
 
-const HELP: &str = "请用分号或换行分隔目标、检索词、指标列和已登记的主机目录。例如「科研计划：比较实验准确率；文献：图分类评测；指标：accuracy；node-a /srv/a；node-b /srv/b」。也可以使用「跨节点研究：图分类评测；node-a /srv/a」。";
+const HELP: &str = "请用分号或换行分隔各项。例如「科研计划：比较实验准确率；文献：图分类评测；数据库：PubMed、Crossref；指标：accuracy；node-a /srv/a；node-b /srv/b」。省略数据库时使用 Crossref。";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RemoteTarget {
@@ -24,6 +26,8 @@ pub struct RemoteTarget {
 pub struct MixedPlan {
     pub goal: String,
     pub query: String,
+    #[serde(default = "Database::default_selection")]
+    pub databases: Vec<Database>,
     pub required_metrics: Vec<String>,
     pub targets: Vec<RemoteTarget>,
 }
@@ -39,6 +43,8 @@ pub struct MixedStep {
     pub workdir: String,
     pub reason: String,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bibliography: Option<Bibliography>,
     pub operation: Option<String>,
     pub dependencies: Vec<usize>,
     pub exit_code: Option<i32>,
@@ -95,21 +101,25 @@ fn parse_arguments(arguments: &str, has_goal: bool) -> Result<MixedPlan, String>
             "请只填写可发送给 Crossref 的公开书目检索词，服务器和目录写在分号之后。".into(),
         );
     };
-    let mut clauses = clauses.filter(|clause| !clause.is_empty()).peekable();
+    let mut databases = None;
     let mut required_metrics = Vec::new();
-    if has_goal {
-        if let Some(names) = clauses
-            .peek()
-            .and_then(|clause| clause.strip_prefix("指标"))
-            .and_then(|tail| tail.trim_start().strip_prefix([':', '：']))
-        {
-            required_metrics = metric_names(names)?;
-            clauses.next();
-        }
-    }
     let mut targets = Vec::new();
     let mut hosts = HashSet::new();
-    for clause in clauses {
+    for clause in clauses.filter(|clause| !clause.is_empty()) {
+        if let Some((name, value)) = clause.split_once([':', '：']) {
+            match name.trim() {
+                "数据库" if databases.is_none() => {
+                    databases = Some(Database::selection(value)?);
+                    continue;
+                }
+                "指标" if has_goal && required_metrics.is_empty() && targets.is_empty() => {
+                    required_metrics = metric_names(value)?;
+                    continue;
+                }
+                "数据库" | "指标" => return Err(HELP.into()),
+                _ => {}
+            }
+        }
         let (host, path) = clause.split_once(char::is_whitespace).ok_or(HELP)?;
         let path = path.trim_start();
         let path = match path.chars().next() {
@@ -142,6 +152,7 @@ fn parse_arguments(arguments: &str, has_goal: bool) -> Result<MixedPlan, String>
     Ok(MixedPlan {
         goal: first.to_owned(),
         query,
+        databases: databases.unwrap_or_else(Database::default_selection),
         required_metrics,
         targets,
     })

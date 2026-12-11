@@ -10,6 +10,7 @@ use crate::{
     storage::{chat::ChatStore, jobs::Binding, mixed::MixedWork},
 };
 use kagent_core::{
+    agent::mixed::{bibliography::Record, Database},
     dispatch::{candidates, JobKind, JobRequest, Target},
     monitor::FleetMonitor,
 };
@@ -22,7 +23,8 @@ pub(super) trait ResearchIo: Sync + Send + 'static {
         &self,
         work: &MixedWork,
         store: &ChatStore,
-    ) -> impl Future<Output = Result<String, String>> + Send;
+        database: Database,
+    ) -> impl Future<Output = Result<Vec<Record>, String>> + Send;
     fn preflight(&self, work: &MixedWork) -> impl Future<Output = Result<Binding, String>> + Send;
 }
 
@@ -48,7 +50,12 @@ impl DesktopIo {
 }
 
 impl ResearchIo for DesktopIo {
-    async fn bibliography(&self, work: &MixedWork, store: &ChatStore) -> Result<String, String> {
+    async fn bibliography(
+        &self,
+        work: &MixedWork,
+        store: &ChatStore,
+        database: Database,
+    ) -> Result<Vec<Record>, String> {
         let console = self.0.state::<LocalConsole>();
         let scope = Scope {
             console: &console,
@@ -56,10 +63,14 @@ impl ResearchIo for DesktopIo {
         };
         let activity = scope.start(
             Source::Research,
-            &format!("Crossref · 检索书目「{}」", work.topic),
+            &format!("{} · 检索书目「{}」", database.label(), work.topic),
         )?;
-        let result = research::plan_bibliography(&work.topic, store).await;
-        activity.finish(result.as_deref().map_err(String::as_str));
+        let result = research::plan_bibliography(work, store, database).await;
+        match &result {
+            Ok(records) if records.is_empty() => activity.no_results("未找到匹配书目。"),
+            Ok(records) => activity.finish(Ok(&format!("取得 {} 条书目。", records.len()))),
+            Err(reason) => activity.finish(Err(reason)),
+        }
         result
     }
 
@@ -87,9 +98,19 @@ async fn advance(store: ChatStore, work: MixedWork, io: &impl ResearchIo) -> Res
     let ordinal = work.ordinal;
     match work.kind.as_str() {
         "literature" => {
-            if let Some(token) = store.mixed_claim_local(id.clone(), ordinal).await? {
-                let result = io.bibliography(&work, &store).await;
-                store.mixed_local_result(id, ordinal, token, result).await?;
+            while let Some(token) = store.mixed_claim_local(id.clone(), ordinal).await? {
+                let mut receipt = store.mixed_bibliography(id.clone()).await?;
+                let database = receipt.next().ok_or("书目步骤已无待检索数据库。")?;
+                let result = io.bibliography(&work, &store, database).await;
+                receipt.record_page(database, result);
+                let complete = receipt.next().is_none();
+                if !store
+                    .mixed_bibliography_page(id.clone(), ordinal, token, receipt)
+                    .await?
+                    || complete
+                {
+                    break;
+                }
             }
         }
         "metrics" => match io.preflight(&work).await {

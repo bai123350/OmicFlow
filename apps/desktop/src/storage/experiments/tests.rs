@@ -29,6 +29,7 @@ async fn reserve(store: &ChatStore) {
             chat,
             turn,
             ResearchPlanRegistration {
+                databases: Vec::new(),
                 topic: "graph".into(),
                 goal: "比较准确率".into(),
                 project: PROJECT.into(),

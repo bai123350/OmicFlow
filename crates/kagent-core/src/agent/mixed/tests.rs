@@ -89,6 +89,7 @@ fn rejects_ambiguous_or_local_bindings_and_private_queries() {
 
 fn branch(ordinal: usize, kind: &str) -> MixedStep {
     MixedStep {
+        bibliography: None,
         ordinal,
         kind: kind.into(),
         state: "succeeded".into(),
@@ -217,4 +218,80 @@ fn exit_zero_alone_cannot_certify_a_metric_or_citation() {
     steps[0].evidence = "Crossref 未找到匹配书目，可以更换题名或关键词再试。".into();
     assert_eq!(phase(&steps), "已汇合 · 待补证");
     assert!(source_urls(&steps).is_empty());
+}
+#[test]
+fn explicit_bibliography_databases_preserve_order_for_both_plan_commands() {
+    for prefix in [
+        "科研计划：比较实验；文献：graph learning",
+        "跨节点研究：graph learning",
+    ] {
+        let parsed = parse(&format!("{prefix}；数据库：PubMed、Crossref；node-a /data"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["databases"],
+            serde_json::json!(["pubmed", "crossref"])
+        );
+        assert_eq!(parsed.query, "graph learning");
+        for invalid in ["PubMed、typo", "PubMed、PubMed", ""] {
+            assert!(parse(&format!("{prefix}；数据库：{invalid}；node-a /data"))
+                .unwrap()
+                .is_err());
+        }
+    }
+}
+
+#[test]
+fn every_paper_database_accepts_its_own_link_and_rejects_invalid_identifiers() {
+    for (name, id, path, good, bad) in [
+        (
+            "PubMed",
+            "pubmed",
+            "https://pubmed.ncbi.nlm.nih.gov/",
+            "123/",
+            "broken/",
+        ),
+        (
+            "Crossref",
+            "crossref",
+            "https://doi.org/",
+            "10.1234/article",
+            "broken",
+        ),
+        (
+            "OpenAlex",
+            "openalex",
+            "https://openalex.org/",
+            "W123",
+            "A123",
+        ),
+        (
+            "arXiv",
+            "arxiv",
+            "https://arxiv.org/abs/",
+            "hep-ex/0307015v1",
+            "hep-ex/../../file",
+        ),
+        (
+            "DOAJ",
+            "doaj",
+            "https://doaj.org/article/",
+            "1123456789abcdef0123456789abcdef",
+            "abc",
+        ),
+        (
+            "NASA NTRS",
+            "nasa-ntrs",
+            "https://ntrs.nasa.gov/citations/",
+            "20240012345",
+            "20240012345.extra",
+        ),
+    ] {
+        assert_eq!(Database::selection(name).unwrap()[0].id(), id);
+        assert!(bibliography::verified_url(&format!("{path}{good}")));
+        assert!(!bibliography::verified_url(&format!("{path}{bad}")));
+    }
+    for id in ["open-library", "zenodo", "clinicaltrials"] {
+        assert!(Database::selection(id).is_err());
+    }
 }

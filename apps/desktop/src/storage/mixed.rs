@@ -5,6 +5,7 @@ use super::{
     jobs::{self, Binding},
 };
 pub(crate) use kagent_core::agent::mixed::MixedStep;
+use kagent_core::agent::mixed::{Bibliography, Database};
 use kagent_core::{
     chat::{ChatTurn, Conversation},
     dispatch::JobKind,
@@ -22,6 +23,7 @@ pub(crate) struct MixedPlan {
 }
 
 pub(crate) struct ResearchPlanRegistration {
+    pub databases: Vec<Database>,
     pub topic: String,
     pub goal: String,
     pub project: String,
@@ -35,6 +37,8 @@ pub(crate) struct MixedWork {
     pub ordinal: usize,
     pub kind: String,
     pub topic: String,
+    pub goal: String,
+    pub requested_on: chrono::NaiveDate,
     pub project: String,
     pub host: String,
     pub workdir: String,
@@ -46,24 +50,31 @@ fn db_error(error: rusqlite::Error) -> String {
 }
 
 pub(super) fn initialize(conn: &mut Connection) -> Result<(), String> {
-    fn installed(conn: &Connection) -> Result<bool, String> {
+    fn installed(conn: &Connection, table: &str) -> Result<bool, String> {
         conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mixed_plans')",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [table],
             |row| row.get(0),
         )
         .map_err(db_error)
     }
-    if installed(conn)? {
+    if installed(conn, "mixed_bibliographies")? {
         return Ok(());
     }
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    if !installed(&tx)? {
+    if !installed(&tx, "mixed_plans")? {
         tx.execute_batch(include_str!("sql/mixed.sql"))
             .map_err(db_error)?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mixed_bibliographies (
+        plan_id TEXT PRIMARY KEY REFERENCES mixed_plans(id) ON DELETE CASCADE, receipt TEXT NOT NULL,
+        requested_on TEXT NOT NULL DEFAULT (date('now','localtime'))
+    )",
+    )
+    .map_err(db_error)?;
     tx.commit().map_err(db_error)
 }
 
@@ -83,6 +94,7 @@ impl ChatStore {
             conversation,
             turn,
             ResearchPlanRegistration {
+                databases: Vec::new(),
                 topic: topic.clone(),
                 goal: topic,
                 project,
@@ -143,6 +155,7 @@ pub(super) fn insert_plan(
 ) -> Result<(), String> {
     let id = turn.request_id.as_deref().ok_or("缺少任务请求编号")?;
     let ResearchPlanRegistration {
+        databases,
         topic,
         goal,
         project,
@@ -166,6 +179,9 @@ pub(super) fn insert_plan(
     )
     .map_err(db_error)?;
     super::workspace_research::bind_task(tx, id, &project, "plan")?;
+    if !databases.is_empty() {
+        write_bibliography(tx, id, &Bibliography::new(databases))?;
+    }
     tx.execute(
         "INSERT INTO mixed_steps(plan_id,ordinal,kind,workdir) VALUES (?1,1,'literature',?2)",
         params![id, project],
@@ -219,6 +235,7 @@ pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, 
         .query_map([&id], |r| {
             let json: String = r.get("dependencies")?;
             Ok(MixedStep {
+                bibliography: None,
                 ordinal: r.get("ordinal")?,
                 kind: r.get("kind")?,
                 state: r.get("state")?,
@@ -241,6 +258,10 @@ pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, 
         .map_err(db_error)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_error)?;
+    let mut steps: Vec<MixedStep> = steps;
+    if let Some(step) = steps.iter_mut().find(|s| s.kind == "literature") {
+        step.bibliography = read_bibliography(tx, id)?;
+    }
     Ok(Some(MixedPlan {
         id: id.to_owned(),
         goal,
@@ -251,10 +272,41 @@ pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, 
 }
 
 impl ChatStore {
+    pub(crate) async fn mixed_bibliography(&self, id: String) -> Result<Bibliography, String> {
+        self.run(move |conn| {
+            Ok(read_bibliography(&conn, &id)?
+                .unwrap_or_else(|| Bibliography::new(Database::default_selection())))
+        })
+        .await
+    }
+
+    pub(crate) async fn mixed_bibliography_page(
+        &self,
+        id: String,
+        ordinal: usize,
+        lease: String,
+        receipt: Bibliography,
+    ) -> Result<bool, String> {
+        self.run(move |mut conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+            let pending = receipt.next().is_some();
+            let reason = if pending {None} else {receipt.failure()};
+            let state = if pending {"waiting"} else if reason.is_some() {"failed"} else {"succeeded"};
+            let changed = tx.execute("UPDATE mixed_steps SET state=?1, evidence=?2, reason=?3, lease=NULL, next_poll=0
+                 WHERE plan_id=?4 AND ordinal=?5 AND kind='literature' AND state='running' AND lease=?6",
+                params![state, receipt.render(), reason.unwrap_or_default(), id, ordinal, lease]).map_err(db_error)?;
+            if changed == 1 {write_bibliography(&tx, &id, &receipt)?;}
+            tx.commit().map_err(db_error)?;
+            Ok(changed == 1)
+        }).await
+    }
+
     pub(crate) async fn mixed_pending(&self) -> Result<Vec<MixedWork>, String> {
         self.run(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT s.*,p.topic,p.project FROM mixed_steps s JOIN mixed_plans p ON s.plan_id=p.id
+                "SELECT s.*,p.topic,p.project,coalesce(p.goal,p.topic) AS goal,
+                 coalesce(b.requested_on,date('now','localtime')) AS requested_on
+                 FROM mixed_steps s JOIN mixed_plans p ON s.plan_id=p.id LEFT JOIN mixed_bibliographies b ON b.plan_id=p.id
                  WHERE s.kind<>'join' AND s.operation IS NULL AND s.state IN ('waiting','running')
                    AND s.next_poll<=unixepoch()
                    AND s.plan_id NOT IN (SELECT plan_id FROM research_controls WHERE state<>'active')
@@ -266,6 +318,12 @@ impl ChatStore {
                 ordinal: r.get("ordinal")?,
                 kind: r.get("kind")?,
                 topic: r.get("topic")?,
+                goal: r.get("goal")?,
+                requested_on: {
+                    let text: String = r.get("requested_on")?;
+                    text.parse().map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+                        r.as_ref().column_index("requested_on").unwrap_or(0),rusqlite::types::Type::Text,Box::new(error)))?
+                },
                 project: r.get("project")?,
                 host: r.get("host")?,
                 workdir: r.get("workdir")?,
@@ -291,6 +349,7 @@ impl ChatStore {
         }).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn mixed_local_result(
         &self,
         id: String,
@@ -370,3 +429,58 @@ impl ChatStore {
 
 #[cfg(test)]
 mod tests;
+
+fn read_bibliography(conn: &Connection, id: &str) -> Result<Option<Bibliography>, String> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT receipt FROM mixed_bibliographies WHERE plan_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    json.map(|text| serde_json::from_str(&text).map_err(|e| format!("无法读取计划书目回执：{e}")))
+        .transpose()
+}
+
+fn write_bibliography(conn: &Connection, id: &str, receipt: &Bibliography) -> Result<(), String> {
+    let text = serde_json::to_string(receipt).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO mixed_bibliographies(plan_id,receipt) VALUES(?1,?2)
+        ON CONFLICT(plan_id) DO UPDATE SET receipt=excluded.receipt",
+        params![id, text],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+pub(super) fn resume_bibliography(conn: &Connection, plan: &MixedPlan) -> Result<(), String> {
+    let Some(step) = plan
+        .steps
+        .iter()
+        .find(|s| s.kind == "literature" && matches!(s.state.as_str(), "failed" | "waiting"))
+    else {
+        return Ok(());
+    };
+    let Some(mut receipt) = step.bibliography.clone() else {
+        return Ok(());
+    };
+    let mut failed = receipt
+        .database_searches
+        .iter_mut()
+        .filter(|search| search.status == kagent_core::agent::research_loop::SearchStatus::Failed)
+        .peekable();
+    if failed.peek().is_some() {
+        for search in failed {
+            search.begin();
+        }
+        conn.execute(
+            "UPDATE mixed_steps SET state='waiting', reason='', evidence=?1, next_poll=0
+            WHERE plan_id=?2 AND ordinal=?3 AND kind='literature' AND state IN ('failed','waiting')",
+            params![receipt.render(), plan.id, step.ordinal],
+        )
+        .map_err(db_error)?;
+        write_bibliography(conn, &plan.id, &receipt)?;
+    }
+    Ok(())
+}

@@ -198,7 +198,7 @@ impl PublicationYears {
         scope.validate().ok().filter(Self::is_restricted)
     }
 
-    fn intersect(&mut self, from: Option<u16>, to: Option<u16>) {
+    pub(super) fn intersect(&mut self, from: Option<u16>, to: Option<u16>) {
         self.from = self.from.max(from);
         if let Some(to) = to {
             self.to = Some(self.to.map_or(to, |old| old.min(to)));

@@ -109,10 +109,20 @@ fn node(host: &str) -> (&'static str, String, &'static str) {
 }
 
 impl ResearchIo for Tools {
-    async fn bibliography(&self, work: &MixedWork, _: &ChatStore) -> Result<String, String> {
+    async fn bibliography(
+        &self,
+        work: &MixedWork,
+        _: &ChatStore,
+        db: kagent_core::agent::mixed::Database,
+    ) -> Result<Vec<kagent_core::agent::mixed::bibliography::Record>, String> {
+        assert_eq!(db, kagent_core::agent::mixed::Database::Crossref);
         assert_eq!(work.topic, QUERY);
         self.bibliography_calls.fetch_add(1, Relaxed);
-        Ok(format!("1. Graph classification benchmarks\nDOI：{DOI}"))
+        Ok(vec![kagent_core::agent::mixed::bibliography::Record::new(
+            "Graph classification benchmarks".into(),
+            String::new(),
+            vec![DOI.into()],
+        )])
     }
 
     async fn preflight(&self, work: &MixedWork) -> Result<Binding, String> {

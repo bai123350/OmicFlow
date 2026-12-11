@@ -245,6 +245,7 @@ mod tests {
     fn captured_plan(id: &str, split: &str, seed: i64, mean: f64, digit: &str) -> ResearchSnapshot {
         let operation = format!("{id}-op");
         let step = MixedStep {
+            bibliography: None,
             ordinal: 2,
             kind: "metrics".into(),
             state: "succeeded".into(),

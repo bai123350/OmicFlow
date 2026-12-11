@@ -318,6 +318,7 @@ async fn chat_answers_only_the_current_plan_question_and_replays_its_receipt() {
             chat,
             created,
             ResearchPlanRegistration {
+                databases: Vec::new(),
                 topic: "graph learning".into(),
                 goal: "比较实验".into(),
                 project: "project".into(),

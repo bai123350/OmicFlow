@@ -5,6 +5,7 @@ fn steps(state: &str) -> Vec<MixedStep> {
         .into_iter()
         .enumerate()
         .map(|(i, kind)| MixedStep {
+            bibliography: None,
             ordinal: i + 1,
             kind: kind.into(),
             state: state.into(),

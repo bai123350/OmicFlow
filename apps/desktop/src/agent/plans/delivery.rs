@@ -262,7 +262,7 @@ fn render(
     if !plan.source_urls.is_empty() {
         body.push_str("## 书目来源\n\n");
         for url in &plan.source_urls {
-            if url.starts_with("https://doi.org/")
+            if kagent_core::agent::mixed::bibliography::verified_url(url)
                 && !url.contains(['<', '>', '\\'])
                 && !url.chars().any(|c| c.is_control() || c.is_whitespace())
             {
@@ -362,6 +362,7 @@ mod tests {
                 chat,
                 turn,
                 crate::storage::mixed::ResearchPlanRegistration {
+                    databases: Vec::new(),
                     topic: "public query".into(),
                     goal: "描述实验\r\n![external](https://invalid.test/image)".into(),
                     project: "project-a".into(),

@@ -478,6 +478,14 @@ fn insert_variant(
         conversation,
         &turn,
         ResearchPlanRegistration {
+            databases: parent
+                .steps
+                .iter()
+                .find_map(|step| step.bibliography.as_ref())
+                .map_or_else(
+                    kagent_core::agent::mixed::Database::default_selection,
+                    |b| b.databases.clone(),
+                ),
             topic: parent.topic,
             goal: parent.goal,
             project,

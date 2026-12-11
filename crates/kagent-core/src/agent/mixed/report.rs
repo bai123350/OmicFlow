@@ -13,28 +13,28 @@ fn doi_urls(step: &MixedStep) -> impl Iterator<Item = &str> {
             return None;
         }
         let url = lines.next_back()?.strip_prefix("DOI：")?;
-        let doi = url.strip_prefix("https://doi.org/10.")?;
-        let (registrant, suffix) = doi.split_once('/')?;
-        let mut numbers = registrant.split('.');
-        let prefix = numbers.next()?;
-        ((4..=9).contains(&prefix.len())
-            && prefix.bytes().all(|b| b.is_ascii_digit())
-            && numbers.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-            && !suffix.is_empty()
-            && !suffix.contains(['?', '#', '\\'])
-            && !suffix.chars().any(|c| c.is_control() || c.is_whitespace())
-            && !suffix.split('/').any(|p| matches!(p, "." | "..")))
-        .then_some(url)
+        (url.starts_with("https://doi.org/") && super::bibliography::verified_url(url))
+            .then_some(url)
     })
 }
 
-/// Clickable sources originate only in the local Crossref result, never in remote stdout.
+/// Only local bibliography receipts can supply source links.
 pub fn source_urls(steps: &[MixedStep]) -> Vec<String> {
     let mut seen = HashSet::new();
     steps
         .iter()
-        .filter(|step| step.kind == "literature" && step.state == "succeeded")
-        .flat_map(doi_urls)
+        .filter(|step| step.kind == "literature")
+        .flat_map(|step| match &step.bibliography {
+            Some(bib) => bib
+                .records
+                .iter()
+                .filter_map(|r| r.urls.first())
+                .map(String::as_str)
+                .filter(|url| super::bibliography::verified_url(url))
+                .collect::<Vec<_>>(),
+            None if step.state == "succeeded" => doi_urls(step).collect(),
+            None => Vec::new(),
+        })
         .filter(|url| seen.insert(*url))
         .map(str::to_owned)
         .collect()
@@ -116,7 +116,7 @@ pub fn has_evidence(step: &MixedStep) -> bool {
         return false;
     }
     match step.kind.as_str() {
-        "literature" => doi_urls(step).next().is_some(),
+        "literature" => !source_urls(std::slice::from_ref(step)).is_empty(),
         "metrics" => verified_metric_labels(step).is_some(),
         _ => false,
     }
@@ -247,7 +247,17 @@ pub fn report_with_sources(
         let start = text.len();
         match step.kind.as_str() {
             "literature" => {
-                write!(text, "\n\n步骤 {} · 本机书目 · Crossref", step.ordinal).unwrap()
+                let databases = step.bibliography.as_ref().map_or_else(
+                    || "Crossref".into(),
+                    |b| {
+                        b.databases
+                            .iter()
+                            .map(|db| db.label())
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    },
+                );
+                write!(text, "\n\n步骤 {} · 本机书目 · {databases}", step.ordinal).unwrap()
             }
             "metrics" => {
                 write!(
@@ -288,7 +298,7 @@ pub fn report_with_sources(
         }
         if step.state == "succeeded" && !has_evidence(step) {
             text.push_str(if step.kind == "literature" {
-                "\n待补证 · 此次检索尚无可核对 DOI 的书目。"
+                "\n待补证 · 此次检索尚无可核对来源链接的书目。"
             } else {
                 "\n待补证 · 核对原作业的完整指标输出和退出回执。"
             });

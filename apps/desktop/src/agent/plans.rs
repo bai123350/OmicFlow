@@ -55,8 +55,14 @@ pub(super) async fn submit(
     }
     let helpers = agent.routes.helpers();
     let mut targets = Vec::new();
+    let labels = plan
+        .databases
+        .iter()
+        .map(|db| db.label())
+        .collect::<Vec<_>>()
+        .join("、");
     let mut answer = format!(
-        "已登记跨节点研究「{}」。\n任务编号：{id}\nWindows 本机检索 Crossref 书目。",
+        "已登记跨节点研究「{}」。\n任务编号：{id}\nWindows 本机检索 {labels} 书目。",
         plan.goal
     );
     for target in plan.targets {
@@ -86,6 +92,7 @@ pub(super) async fn submit(
             conversation,
             turn,
             ResearchPlanRegistration {
+                databases: plan.databases,
                 topic: plan.query,
                 goal: plan.goal,
                 project: project.to_owned(),

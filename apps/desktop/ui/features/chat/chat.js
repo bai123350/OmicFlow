@@ -414,7 +414,7 @@
     } else if (exporting) {
       literatureHint.textContent = "默认导出本会话在当前项目创建的最近一项科研计划。指定计划时，在命令后加空格和任务编号。";
     } else {
-      literatureHint.textContent = plan ? (usesModel ? "所选模型将收到科研目标及证据摘要。文献关键词用于 Crossref 检索。" : "本机查书目，指定的服务器读取各自目录的指标。") : review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
+      literatureHint.textContent = plan ? (usesModel ? "所选模型将收到科研目标及证据摘要。用「数据库：PubMed、Crossref、OpenAlex」指定检索库，省略时使用 Crossref。" : "可用「数据库：PubMed、Crossref、OpenAlex」指定本机检索库。省略时使用 Crossref，服务器读取各自目录的指标。") : review ? (usesModel ? "检索关键词会发送至 Crossref，模型将根据返回的书目决定下一步。" :
         "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
@@ -507,7 +507,7 @@
 
   function sourceControl(line, verifiedUrls, pubmed, notice) {
     const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
-    const pmidMatch = pubmed && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
+    const pmidMatch = (pubmed || verifiedUrls) && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
     const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
     const link = line.startsWith("来源链接：") && line.slice("来源链接：".length);
     const source = link && verifiedUrls?.has(link) ? link : null;

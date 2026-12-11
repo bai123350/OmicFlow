@@ -4,6 +4,7 @@ mod predictions;
 
 fn step(ordinal: usize) -> MixedStep {
     MixedStep {
+        bibliography: None,
         ordinal,
         kind: "metrics".into(),
         state: "succeeded".into(),
