@@ -5,7 +5,7 @@ use super::{
     jobs::{self, Binding},
 };
 pub(crate) use kagent_core::agent::mixed::MixedStep;
-use kagent_core::agent::mixed::{Bibliography, Database};
+use kagent_core::agent::mixed::{bibliography::Record, Bibliography, Database};
 use kagent_core::{
     chat::{ChatTurn, Conversation},
     dispatch::JobKind,
@@ -273,22 +273,24 @@ pub(super) fn read_plan(tx: &Connection, id: &str) -> Result<Option<MixedPlan>, 
 
 impl ChatStore {
     pub(crate) async fn mixed_bibliography(&self, id: String) -> Result<Bibliography, String> {
-        self.run(move |conn| {
-            Ok(read_bibliography(&conn, &id)?
-                .unwrap_or_else(|| Bibliography::new(Database::default_selection())))
-        })
-        .await
+        self.run(move |conn| bibliography_for_work(&conn, &id))
+            .await
     }
 
+    /// Returns whether the worker can proceed to another database.
     pub(crate) async fn mixed_bibliography_page(
         &self,
         id: String,
         ordinal: usize,
         lease: String,
-        receipt: Bibliography,
+        database: Database,
+        result: Result<Vec<Record>, String>,
     ) -> Result<bool, String> {
         self.run(move |mut conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+            // A resume may have requeued another database while this request was in flight.
+            let mut receipt = bibliography_for_work(&tx, &id)?;
+            receipt.record_page(database, result);
             let pending = receipt.next().is_some();
             let reason = if pending {None} else {receipt.failure()};
             let state = if pending {"waiting"} else if reason.is_some() {"failed"} else {"succeeded"};
@@ -297,7 +299,7 @@ impl ChatStore {
                 params![state, receipt.render(), reason.unwrap_or_default(), id, ordinal, lease]).map_err(db_error)?;
             if changed == 1 {write_bibliography(&tx, &id, &receipt)?;}
             tx.commit().map_err(db_error)?;
-            Ok(changed == 1)
+            Ok(changed == 1 && pending)
         }).await
     }
 
@@ -443,6 +445,11 @@ fn read_bibliography(conn: &Connection, id: &str) -> Result<Option<Bibliography>
         .transpose()
 }
 
+fn bibliography_for_work(conn: &Connection, id: &str) -> Result<Bibliography, String> {
+    Ok(read_bibliography(conn, id)?
+        .unwrap_or_else(|| Bibliography::new(Database::default_selection())))
+}
+
 fn write_bibliography(conn: &Connection, id: &str, receipt: &Bibliography) -> Result<(), String> {
     let text = serde_json::to_string(receipt).map_err(|e| e.to_string())?;
     conn.execute(
@@ -455,11 +462,9 @@ fn write_bibliography(conn: &Connection, id: &str, receipt: &Bibliography) -> Re
 }
 
 pub(super) fn resume_bibliography(conn: &Connection, plan: &MixedPlan) -> Result<(), String> {
-    let Some(step) = plan
-        .steps
-        .iter()
-        .find(|s| s.kind == "literature" && matches!(s.state.as_str(), "failed" | "waiting"))
-    else {
+    let Some(step) = plan.steps.iter().find(|s| {
+        s.kind == "literature" && matches!(s.state.as_str(), "failed" | "waiting" | "running")
+    }) else {
         return Ok(());
     };
     let Some(mut receipt) = step.bibliography.clone() else {
@@ -475,8 +480,9 @@ pub(super) fn resume_bibliography(conn: &Connection, plan: &MixedPlan) -> Result
             search.begin();
         }
         conn.execute(
-            "UPDATE mixed_steps SET state='waiting', reason='', evidence=?1, next_poll=0
-            WHERE plan_id=?2 AND ordinal=?3 AND kind='literature' AND state IN ('failed','waiting')",
+            "UPDATE mixed_steps SET state=CASE WHEN state='running' THEN 'running' ELSE 'waiting' END,
+                next_poll=CASE WHEN state='running' THEN next_poll ELSE 0 END, reason='', evidence=?1
+            WHERE plan_id=?2 AND ordinal=?3 AND kind='literature' AND state IN ('failed','waiting','running')",
             params![receipt.render(), plan.id, step.ordinal],
         )
         .map_err(db_error)?;

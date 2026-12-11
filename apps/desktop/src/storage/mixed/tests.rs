@@ -88,9 +88,16 @@ async fn reserve_idempotently_and_join_independent_offline_branches_after_reopen
         .unwrap()
         .unwrap();
     assert!(!store
-        .mixed_local_result(ID.into(), 1, exclusive[0].clone(), Ok("stale".into()))
+        .mixed_bibliography_page(
+            ID.into(),
+            1,
+            exclusive[0].clone(),
+            Database::Crossref,
+            Err("stale".into()),
+        )
         .await
         .unwrap());
+    assert!(snapshot(&reopened).await[0].bibliography.is_none());
     let cite = "Graph networks · https://doi.org/10.1234/example";
     assert!(reopened
         .mixed_local_result(ID.into(), 1, token, Ok(cite.into()))

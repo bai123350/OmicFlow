@@ -213,6 +213,108 @@ async fn plan_reports_a_disabled_second_database_with_the_first_databases_eviden
 }
 
 #[tokio::test]
+async fn resuming_during_the_next_database_retries_the_previous_failure_once() {
+    use crate::storage::mixed::ResearchPlanRegistration;
+
+    struct ResumeDuringSearch(Mutex<Vec<Database>>);
+    impl ResearchIo for ResumeDuringSearch {
+        async fn bibliography(
+            &self,
+            _: &MixedWork,
+            store: &ChatStore,
+            db: Database,
+        ) -> Result<Vec<Record>, String> {
+            let attempt = {
+                let mut calls = self.0.lock().unwrap();
+                calls.push(db);
+                calls.len()
+            };
+            let url = match (db, attempt) {
+                (Database::Crossref, 1) => return Err("服务暂不可用".into()),
+                (Database::OpenAlex, 2) => {
+                    store
+                        .intervene(
+                            ID.into(),
+                            Some(0),
+                            ControlAction::Pause,
+                            String::new(),
+                            PAUSE.into(),
+                        )
+                        .await?;
+                    for _ in 0..2 {
+                        store
+                            .intervene(
+                                ID.into(),
+                                Some(1),
+                                ControlAction::Resume,
+                                String::new(),
+                                RESUME.into(),
+                            )
+                            .await?;
+                    }
+                    "https://openalex.org/W2"
+                }
+                (Database::Crossref, 3) => DOI,
+                _ => panic!("unexpected request {attempt} for {db:?}"),
+            };
+            Ok(vec![Record::new(
+                db.label().into(),
+                String::new(),
+                vec![url.into()],
+            )])
+        }
+        async fn preflight(&self, _: &MixedWork) -> Result<Binding, String> {
+            Err("offline".into())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    let turn = chat.record_assignment(ID, "科研计划", "已登记".into(), &[], &BTreeMap::new());
+    store
+        .reserve_mixed_with_decision(
+            revision,
+            chat,
+            turn,
+            ResearchPlanRegistration {
+                databases: vec![Database::Crossref, Database::OpenAlex],
+                topic: "graph learning".into(),
+                goal: "对比图学习指标".into(),
+                project: "project".into(),
+                targets: vec![("node-a".into(), "/lab".into(), "helper".into())],
+                config: None,
+                required_metrics: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let io = Arc::new(ResumeDuringSearch(Default::default()));
+    tick(&store, &io).await.unwrap();
+    let reopened = ChatStore::new(dir.path().into());
+    tick(&reopened, &io).await.unwrap();
+    assert_eq!(
+        *io.0.lock().unwrap(),
+        [Database::Crossref, Database::OpenAlex, Database::Crossref]
+    );
+    let plan = reopened.mixed_plan(ID.into()).await.unwrap().unwrap();
+    let step = &plan.steps[0];
+    assert_eq!(step.state, "succeeded");
+    let receipt = step.bibliography.as_ref().unwrap();
+    assert!(receipt
+        .database_searches
+        .iter()
+        .all(|s| s.status == SearchStatus::Succeeded
+            && s.pages_read == 1
+            && s.returned == 1
+            && s.added == 1));
+    assert_eq!(
+        kagent_core::agent::mixed::source_urls(&plan.steps),
+        ["https://openalex.org/W2", DOI]
+    );
+}
+
+#[tokio::test]
 async fn plan_adapter_selects_specialized_paper_indexes_and_respects_their_date_support() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());

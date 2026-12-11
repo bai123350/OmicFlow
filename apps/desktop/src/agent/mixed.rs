@@ -99,15 +99,12 @@ async fn advance(store: ChatStore, work: MixedWork, io: &impl ResearchIo) -> Res
     match work.kind.as_str() {
         "literature" => {
             while let Some(token) = store.mixed_claim_local(id.clone(), ordinal).await? {
-                let mut receipt = store.mixed_bibliography(id.clone()).await?;
+                let receipt = store.mixed_bibliography(id.clone()).await?;
                 let database = receipt.next().ok_or("书目步骤已无待检索数据库。")?;
                 let result = io.bibliography(&work, &store, database).await;
-                receipt.record_page(database, result);
-                let complete = receipt.next().is_none();
                 if !store
-                    .mixed_bibliography_page(id.clone(), ordinal, token, receipt)
+                    .mixed_bibliography_page(id.clone(), ordinal, token, database, result)
                     .await?
-                    || complete
                 {
                     break;
                 }
