@@ -11,7 +11,7 @@ use kagent_core::{
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 // Bound the total predecessor excerpts carried forward so the original user material fits.
@@ -180,7 +180,7 @@ pub(crate) async fn execute(
     let mut outputs = BTreeMap::new();
     let mut sections = Vec::new();
     let stop = guard.allow_stop();
-    'run: for mut layer in layers {
+    for mut layer in layers {
         // A failed step blocks its descendants, while unrelated branches can still run.
         layer.retain(|&index| {
             template.steps[index]
@@ -188,35 +188,40 @@ pub(crate) async fn execute(
                 .iter()
                 .all(|id| outputs.contains_key(id))
         });
-        for batch in layer.chunks(2) {
-            let results = if let [a, b] = batch {
-                let (first, second) = tokio::join!(
-                    execution.call(*a, &outputs, stop.clone()),
-                    execution.call(*b, &outputs, stop.clone())
-                );
-                vec![first, second]
-            } else {
-                vec![execution.call(batch[0], &outputs, stop.clone()).await]
-            };
-            for (&index, result) in batch.iter().zip(results) {
-                let step = &template.steps[index];
-                match result {
-                    Some(Ok(answer)) => {
-                        sections.push((index, answer.clone()));
-                        outputs.insert(step.id.clone(), answer);
-                    }
-                    Some(Err(error)) => {
-                        sections.push((index, format!("执行失败：{error}")));
-                        run.stop_reason = StopReason::ModelError;
-                    }
-                    None => {
-                        sections.push((index, "已停止。".to_owned()));
-                    }
+        let next = AtomicUsize::new(0);
+        let worker = || async {
+            let mut results = Vec::new();
+            while !*stop.borrow() {
+                let Some(&index) = layer.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    break;
+                };
+                let answer = execution.call(index, &outputs, stop.clone()).await;
+                results.push((index, answer));
+            }
+            results
+        };
+        let (mut results, other) = tokio::join!(worker(), worker());
+        results.extend(other);
+        // Keep report sections in the template's stage order regardless of response timing.
+        results.sort_unstable_by_key(|(index, _)| *index);
+        for (index, result) in results {
+            let step = &template.steps[index];
+            match result {
+                Some(Ok(answer)) => {
+                    sections.push((index, answer.clone()));
+                    outputs.insert(step.id.clone(), answer);
+                }
+                Some(Err(error)) => {
+                    sections.push((index, format!("执行失败：{error}")));
+                    run.stop_reason = StopReason::ModelError;
+                }
+                None => {
+                    sections.push((index, "已停止。".to_owned()));
                 }
             }
-            if *stop.borrow() {
-                break 'run;
-            }
+        }
+        if *stop.borrow() {
+            break;
         }
     }
     if guard.finish_stop() {

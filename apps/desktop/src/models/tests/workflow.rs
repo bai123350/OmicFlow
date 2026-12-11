@@ -8,6 +8,8 @@ use crate::{
 };
 use kagent_core::{agent::research_loop::StopReason, monitor::FleetMonitor};
 
+mod scheduling;
+
 #[tokio::test]
 async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
