@@ -4,6 +4,16 @@
 
 ## 当前可执行的协议
 
+### Python 与 R 数据集任务
+
+Wisp Science v1.28.0 将交互式解释器绑定到项目、会话、执行环境和语言，适合连续探索同一组内存对象。长计算使用独立的 Run，登记输入、输出约定和工作目录。SSH 启动回执丢失时，它会在远端核对已提交的记录。[解释器作用域](https://github.com/xuzhougeng/wisp-science/blob/638c1ee0ee66178a8bdfe024fd03a4017c90ea02/crates/wisp-runtime/src/manager.rs#L43-L55) · [Run 合同](https://github.com/xuzhougeng/wisp-science/blob/638c1ee0ee66178a8bdfe024fd03a4017c90ea02/crates/wisp-runs/src/run_context.rs#L45-L65) · [独立进程与回执核对](https://github.com/xuzhougeng/wisp-science/blob/638c1ee0ee66178a8bdfe024fd03a4017c90ea02/crates/wisp-runs/src/run_context/remote.rs#L609-L627)
+
+Kagent 沿用后台 Run 的分工。用户在项目内登记 Linux 主机、入口脚本版本、具名输入、可选参数及预期输出。Agent 的提案只能选择登记项。桌面先在 SQLite 保存本次运行编号和配方快照，再通过 SSH 提交。Linux 工作者脱离 SSH，在独立目录启动 Python 或 R，保存输入快照、日志和最终回执。相同编号与相同请求会返回已有运行，冲突请求会报错。[登记与派发](../../../apps/desktop/src/agent/experiments.rs) · [远端工作者](../../../remote/kagent_experiment.py)
+
+数据集任务以实际写出的指定文件验收。工作者在进程正常退出后流式计算文件 SHA-256，桌面再核对运行编号、目录、脚本与输入摘要，以及清单中的输出路径。完整数据保留在服务器，对话可以显示结果路径和摘要。桌面或网络重连后按原编号查询；服务器重启会中断进行中的计算，后续查询可识别失去工作进程的运行。[回执校验](../../../apps/desktop/src/agent/experiments/transport.rs) · [运行步骤](../../../apps/desktop/WINDOWS.md#用-python-或-r-在服务器处理数据集)
+
+### 多主机固定作业
+
 | 调用 | 传入与返回 | 调度器怎样使用 |
 |---|---|---|
 | 主机采样 | SSH 读取固定的 Linux procfs 计数，桌面保存采样时间、CPU、内存、负载和可达性 | 每个已订阅主机独立采样。只从数据有效的 Linux 主机中选机。Windows 本机可承担文献调研，计算只分配给远端。 |

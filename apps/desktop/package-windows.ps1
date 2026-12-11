@@ -40,6 +40,9 @@ foreach ($scriptName in 'kagent_tmux.py','kagent_follow.py','kagent_metrics.py',
 foreach ($sample in 'station.py','observations.csv') {
     $files["examples/station-trend/$sample"] = Join-Path $repo "examples/station-trend/$sample"
 }
+foreach ($sample in 'orders.csv','totals.py','totals.R') {
+    $files["examples/order-totals/$sample"] = Join-Path $repo "examples/order-totals/$sample"
+}
 [IO.Directory]::CreateDirectory($target) | Out-Null
 $destination = Join-Path $target "OmicFlow-$version-windows-x64.zip"
 $tempFile = Join-Path $target ("OmicFlow-" + [guid]::NewGuid().ToString('N') + '.part')

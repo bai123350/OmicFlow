@@ -359,11 +359,22 @@ s02,cat,dog
 
 **登记自己的计算脚本**
 
-首版支持单文件 Python 或 R 入口、一个已登记的输入文件和具名参数。程序按顺序接收输入快照和 `params.json` 的绝对路径；参数值为字符串。当前工作目录是远端 `实验根目录/.omicflow-runs/运行编号/`。脚本在此写出 `metrics.csv`，第一行为唯一指标名，第二行为一行有限数值。明细表和图表可以放在子目录。成功回执会列出指标、CSV 和图文件的 SHA-256；标准输出和标准错误分别保存在 `stdout.log` 和 `stderr.log`。相对导入的额外源码需要打包为节点上已安装的依赖。
+一次运行使用一个 Python 或 R 入口脚本、一个已登记的输入文件和一组具名参数。程序依次收到输入快照与 `params.json` 的绝对路径，参数值为字符串。当前工作目录为远端 `实验根目录/.omicflow-runs/运行编号/`。相对导入的额外源码需要打包为节点上已安装的依赖。
+
+登记时可在「输出数据集」填写脚本会生成的相对路径，如 `tables/result.tsv`。支持 CSV、TSV、Parquet、Arrow、Feather 和 RDS。正常退出后，服务器核对指定文件存在、非空并计算 SHA-256。选择留空的指标型脚本须写出 `metrics.csv`。数据集脚本也可同时生成此文件，第一行填写各不相同的指标名称，第二行填写一行有限数值。完整标准输出和错误分别保存在 `stdout.log` 和 `stderr.log`。
 
 刷新或重开会话会继续核对同一运行编号。已完成的结果保存在桌面数据库，完整日志和产物保存在原节点。时限按墙钟时间计算；单次可选时限由登记时的上限约束，最长为 24 小时。
 
-**按多个随机种子复核**
+### 用 Python 或 R 在服务器处理数据集
+
+1. 将本版 `remote/kagent_experiment.py` 更新到已登记的 Linux 主机，并将安装包或仓库中 `examples/order-totals/` 下的三个文件放入该主机同一个目录，例如 `/srv/orders`。
+2. 在「研究 → 运行项目实验 → 注册实验脚本」中，分别把 `totals.py` 和 `totals.R` 登记为 `orders-python` 和 `orders-r`。两次都选择该主机，根目录填实际目录，输入填 `orders=orders.csv`，输出数据集填 `result.tsv`，允许参数留空。核验脚本后保存。
+3. 在面板选择其中一项，或在项目对话中发送 `数据集计算：{"name":"orders-r","input":"orders","params":{},"timeout_seconds":60}`。改为 `orders-python` 即可使用 Python。两个脚本都把数量乘以单价，三行订单金额依次为 375、700 和 300 分。
+4. 记下运行编号。桌面或 SSH 客户端关闭后，已启动的计算由服务器上的独立进程继续执行。重新打开同一项目和会话，发送 `实验结果 <运行编号>`，或在实验面板刷新。回执记录已核验的文件名、SHA-256 和远端运行目录。每次独立运行有自己的目录，可保留同名的 Python 和 R 结果。
+
+服务器重启会终止正在运行的解释器。已写入磁盘的日志和终态回执可供重连查询。若工作进程消失，查询会将仍标记为运行中的记录更新为失败。长时间分析需要在脚本中自行保存可重用的中间结果。
+
+### 按多个随机种子复核
 
 将本版 `kagent_experiment.py` 更新到实验主机。脚本应从 `params.json` 读取并使用 `seed`。例如给脚本登记 `seed=1,2,3` 后，在实验面板勾选「按多个登记种子复核」，选择所需种子和每次时限。每个种子使用相同的脚本版本、输入 SHA-256 和其他参数。三次各 10 秒的总运行时限为 30 秒。
 
@@ -404,4 +415,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展、`remote/` 中的 Linux 辅助脚本，以及 `examples/station-trend/` 中可直接登记运行的站点示例。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展、`remote/` 中的 Linux 辅助脚本，以及 `examples/` 下可登记运行的站点指标与订单数据集示例。
