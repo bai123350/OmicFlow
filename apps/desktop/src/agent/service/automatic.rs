@@ -396,7 +396,12 @@ impl<'a> Call<'a> {
                             identity_urls: Vec::new(),
                             pmid: None,
                             locator: format!("{} · {}", tool.title, index + 1),
-                            level: "目录元数据".into(),
+                            level: if row.is_abstract {
+                                "摘要"
+                            } else {
+                                "目录元数据"
+                            }
+                            .into(),
                             title: row.title,
                             text: row.excerpt,
                             urls: row.url.into_iter().collect(),

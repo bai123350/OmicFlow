@@ -202,6 +202,54 @@ fn assert_no_calls(listener: &TcpListener) {
 }
 
 #[tokio::test]
+async fn custom_paper_search_requires_a_structured_abstract_for_findings() {
+    for (field, reason) in [
+        ("abstract", StopReason::Completed),
+        ("description", StopReason::InsufficientEvidence),
+    ] {
+        let review = Review::configured().await;
+        let store = ChatStore::new(review.directory.path().into());
+        let project = ProjectStore::new(review.directory.path().into())
+            .test_project(review.directory.path(), "custom-index");
+        let text = "The observed outcome differed between groups.";
+        let peer = crate::research::custom_mcp::approved_search_fixture(
+            &store,
+            &project,
+            json!({"title":"Sleep study","doi":"10.1000/fixture",(field):text}),
+        )
+        .await;
+        let mut replies = vec![
+            r#"{"action":"research","tool":{"name":"source_search","source":"mcp:local-index:search_papers","query":"sleep"}}"#,
+        ];
+        if field == "abstract" {
+            replies.push(r#"{"answer":"本次检索取得的摘要见 [1]。"}"#);
+        }
+        let model = review.model(replies);
+        let turn = review
+            .send(
+                "请检索 sleep 文献，先读至少一篇摘要，再总结主要发现。",
+                FIRST,
+                Some(&project),
+            )
+            .await
+            .unwrap();
+        assert_eq!(turn.agent_run.unwrap().stop_reason, reason);
+        peer.join().unwrap();
+        let requests = model.join().unwrap();
+        assert_eq!(turn.source_urls, ["https://doi.org/10.1000/fixture"]);
+        if field == "abstract" {
+            let observation = &requests[1]["context"]["observations"][0];
+            assert_eq!(observation["level"], "摘要");
+            assert_eq!(observation["text"], text);
+            assert!(turn.answer.contains("本次检索取得的摘要见 [1]"));
+        } else {
+            assert!(turn.answer.contains("本次可供综述核对的摘要有 0 篇"));
+        }
+        assert_no_calls(&review.provider);
+    }
+}
+
+#[tokio::test]
 async fn findings_without_readable_abstracts_return_evidence_limits_without_model_prose() {
     for lookup_failed in [false, true] {
         let review = Review::configured().await;

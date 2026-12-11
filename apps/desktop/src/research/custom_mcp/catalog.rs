@@ -95,11 +95,12 @@ pub(super) fn tools(values: Vec<Value>) -> Result<Vec<Tool>, String> {
 
 pub(crate) struct Hit {
     pub title: String,
+    pub is_abstract: bool,
     pub excerpt: Option<String>,
     pub url: Option<String>,
 }
 
-fn text(value: &Value, max: usize, creds: &CredentialSnapshot) -> Option<String> {
+fn plain_text(value: &Value, creds: &CredentialSnapshot) -> Option<String> {
     let value = value.as_str()?;
     if value.is_empty() || creds.contains_key(value) {
         return None;
@@ -108,7 +109,11 @@ fn text(value: &Value, max: usize, creds: &CredentialSnapshot) -> Option<String>
     if plain.is_empty() || creds.contains_key(&plain) {
         return None;
     }
-    Some(crate::research::byte_prefix(&plain, max).into())
+    Some(plain)
+}
+
+fn text(value: &Value, max: usize, creds: &CredentialSnapshot) -> Option<String> {
+    plain_text(value, creds).map(|plain| crate::research::byte_prefix(&plain, max).into())
 }
 
 pub(super) fn hits(value: Value) -> Result<Vec<Hit>, String> {
@@ -125,9 +130,22 @@ pub(super) fn hits(value: Value) -> Result<Vec<Hit>, String> {
         for item in records.iter().take(5) {
             let title =
                 text(&item["title"], 512, &creds).ok_or("MCP 检索记录缺少可显示的题名。")?;
-            let excerpt = ["summary", "description", "abstract"]
-                .into_iter()
-                .find_map(|k| text(&item[k], 1400, &creds));
+            let abstract_text = plain_text(&item["abstract"], &creds).filter(|value| {
+                let marker = value.trim_matches(['[', ']', '.']);
+                !["abstract not available", "no abstract available"]
+                    .iter()
+                    .any(|missing| marker.eq_ignore_ascii_case(missing))
+            });
+            let is_abstract = abstract_text.is_some();
+            let excerpt = abstract_text
+                .map(|value| {
+                    crate::research::pubmed::abstract_within_bytes(&value, 1400).into_owned()
+                })
+                .or_else(|| {
+                    ["summary", "description"]
+                        .into_iter()
+                        .find_map(|key| text(&item[key], 1400, &creds))
+                });
             let url = item["url"]
                 .as_str()
                 .filter(|s| !creds.contains_key(s))
@@ -143,6 +161,7 @@ pub(super) fn hits(value: Value) -> Result<Vec<Hit>, String> {
                 });
             hits.push(Hit {
                 title,
+                is_abstract,
                 excerpt,
                 url,
             });
@@ -157,6 +176,7 @@ pub(super) fn hits(value: Value) -> Result<Vec<Hit>, String> {
         if let Some(excerpt) = text(&block["text"], 1400, &creds) {
             hits.push(Hit {
                 title: format!("连接器检索结果 {}", hits.len() + 1),
+                is_abstract: false,
                 excerpt: Some(excerpt),
                 url: None,
             });

@@ -19,6 +19,75 @@ fn definition(name: &str) -> serde_json::Value {
         "inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}})
 }
 
+async fn register_search_fixture(store: &ChatStore, project: &str, endpoint: String) {
+    let project = project.to_owned();
+    let profile = Profile {
+        id: "local-index".into(),
+        title: "Local fixture".into(),
+        endpoint,
+        revision: 1,
+        enabled: true,
+        tools: catalog::tools(vec![definition("search_papers")]).unwrap(),
+        approved: ["search_papers".into()].into_iter().collect(),
+        has_token: false,
+    };
+    store
+        .run(move |conn| {
+            init(&conn)?;
+            conn.execute(
+                "INSERT INTO custom_research_mcp VALUES(?1,?2,1,?3)",
+                params![
+                    project,
+                    profile.id,
+                    serde_json::to_string(&profile).unwrap()
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn approved_search_fixture(
+    store: &ChatStore,
+    project: &str,
+    record: serde_json::Value,
+) -> std::thread::JoinHandle<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    register_search_fixture(
+        store,
+        project,
+        format!("http://{}/mcp", listener.local_addr().unwrap()),
+    )
+    .await;
+    std::thread::spawn(move || {
+        for (method, result) in [
+            (
+                "initialize",
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            ),
+            ("notifications/initialized", serde_json::Value::Null),
+            ("tools/list", json!({"tools":[definition("search_papers")]})),
+            (
+                "tools/call",
+                json!({"structuredContent":{"records":[record]}}),
+            ),
+        ] {
+            models::mock_exchange(&listener, "200 OK", |_, rpc| {
+                assert_eq!(rpc["method"], method);
+                if method == "tools/call" {
+                    assert_eq!(
+                        rpc["params"],
+                        json!({"name":"search_papers","arguments":{"query":"sleep"}})
+                    );
+                }
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}).to_string()
+            });
+        }
+    })
+}
+
 #[test]
 fn approval_requires_a_fixed_keyword_search_with_read_only_annotations() {
     let accepted = definition("search_papers");
@@ -84,6 +153,7 @@ fn results_are_bounded_cite_supported_records_and_skip_non_text_blocks() {
     let rows = catalog::hits(json!({"structuredContent":{"results":vec![item;9]}})).unwrap();
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].title, "Sample record");
+    assert!(rows[0].is_abstract);
     assert_eq!(rows[0].excerpt.as_deref(), Some("short summary"));
     assert_eq!(rows[0].url.as_deref(), Some("https://doi.org/10.1000/xyz"));
     let rows = catalog::hits(
@@ -91,8 +161,33 @@ fn results_are_bounded_cite_supported_records_and_skip_non_text_blocks() {
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
+    assert!(!rows[0].is_abstract);
     assert_eq!(rows[0].excerpt.as_deref(), Some("Observed text"));
     assert!(catalog::hits(json!({"isError":true,"content":[]})).is_err());
+}
+
+#[test]
+fn only_a_readable_structured_abstract_counts_as_an_abstract() {
+    let records = json!([
+        {"title":"A","abstract":"Actual abstract","summary":"Catalog summary","description":"Catalog description"},
+        {"title":"B","abstract":"  ","summary":"Summary only"},
+        {"title":"C","abstract":"[No abstract available]","description":"Description only"},
+        {"title":"D","abstract":null}
+    ]);
+    let rows = catalog::hits(json!({"structuredContent":{"records":records}})).unwrap();
+    let observed: Vec<_> = rows
+        .iter()
+        .map(|row| (row.is_abstract, row.excerpt.as_deref()))
+        .collect();
+    assert_eq!(
+        observed,
+        [
+            (true, Some("Actual abstract")),
+            (false, Some("Summary only")),
+            (false, Some("Description only")),
+            (false, None),
+        ]
+    );
 }
 
 #[test]
@@ -186,28 +281,7 @@ async fn searches_only_an_unchanged_tool_with_the_public_query_and_closes_each_s
     let address = format!("http://{}/mcp", listener.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().to_owned());
-    let profile = Profile {
-        id: "local-index".into(),
-        title: "Local fixture".into(),
-        endpoint: address,
-        revision: 1,
-        enabled: true,
-        tools: catalog::tools(vec![definition("search_papers")]).unwrap(),
-        approved: ["search_papers".into()].into_iter().collect(),
-        has_token: false,
-    };
-    store
-        .run(move |conn| {
-            init(&conn)?;
-            conn.execute(
-                "INSERT INTO custom_research_mcp VALUES('project',?1,1,?2)",
-                params![profile.id, serde_json::to_string(&profile).unwrap()],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    register_search_fixture(&store, "project", address).await;
     let server = tokio::spawn(async move {
         let mut round = 0;
         let mut calls = Vec::new();

@@ -15,6 +15,8 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tauri::State;
+#[cfg(test)]
+pub(crate) use tests::approved_search_fixture;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS custom_research_mcp(
     project TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
