@@ -6,6 +6,7 @@ mod inflight;
 mod interrupted_pair;
 mod live_pair;
 mod named_pair;
+mod secondary_retry;
 mod subquestions;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
 use std::cell::RefCell;

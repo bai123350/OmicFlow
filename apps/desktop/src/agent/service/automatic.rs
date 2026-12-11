@@ -1014,8 +1014,9 @@ pub(super) async fn execute(
     let primary_enabled = saved_origin
         .as_ref()
         .is_none_or(|origin| preferences.enabled(&origin.source));
+    let retry_secondary = state.progress.failed_secondary_first_page();
     if let Some(comparison) = state.progress.comparison.as_mut() {
-        comparison.update_enabled(&preferences);
+        comparison.prepare_resume(&preferences, retry_secondary);
     }
     let resume_saved_evidence = state.resume_abstracts_only() || state.pending_delivery;
     let required = coverage::only_source(question);
@@ -1543,6 +1544,7 @@ pub(super) async fn execute(
         }
     }
     state.outstanding = (state.collected.evidence.len() < requested.min_sources
+        || state.progress.failed_secondary_first_page()
         || (state.progress.subquestions.is_some() && state.progress.needs_topic_check()))
     .then_some(requested);
     let checkpoint = origin

@@ -116,7 +116,17 @@ impl SearchProgress {
         }
         self.has_started()
             && (self.primary_available(self.primary.next_page > 0)
+                || self.failed_secondary_first_page()
                 || self.comparison.as_ref().is_some_and(|c| c.resumable()))
+    }
+
+    pub(super) fn failed_secondary_first_page(&self) -> bool {
+        self.subquestions.is_none()
+            && self.primary.next_page > 0
+            && self
+                .comparison
+                .as_ref()
+                .is_some_and(comparison::IndexComparison::failed_first_page)
     }
 
     fn primary_available(&self, retry_failed_primary: bool) -> bool {
@@ -168,6 +178,7 @@ impl SearchProgress {
     /// Completing a source quota can still leave an index or a failed facet without a first receipt.
     pub(super) fn needs_topic_check(&self) -> bool {
         self.comparison_pending()
+            || self.failed_secondary_first_page()
             || self
                 .subquestions
                 .as_ref()

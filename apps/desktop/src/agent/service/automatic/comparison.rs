@@ -90,6 +90,8 @@ pub(super) struct IndexComparison {
     index: String,
     #[serde(skip)]
     disabled: bool,
+    #[serde(skip)]
+    retry_first_page: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     used_pubmed_terms: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,7 @@ impl IndexComparison {
         Ok(Self {
             index,
             disabled: false,
+            retry_first_page: false,
             used_pubmed_terms: false,
             result: IndexResult::Pending,
             cursor: None,
@@ -138,15 +141,27 @@ impl IndexComparison {
     }
 
     pub(super) fn pending(&self) -> bool {
-        !self.disabled && matches!(self.result, IndexResult::Pending)
+        !self.disabled && (matches!(self.result, IndexResult::Pending) || self.retry_first_page)
     }
 
-    pub(super) fn update_enabled(&mut self, prefs: &ExtensionPreferences) {
+    fn update_enabled(&mut self, prefs: &ExtensionPreferences) {
         self.disabled = !prefs.enabled(&self.index);
     }
 
+    pub(super) fn failed_first_page(&self) -> bool {
+        matches!(self.result, IndexResult::Failed { .. })
+            && self.cursor.as_ref().is_none_or(|cursor| {
+                cursor.next_page == 0 && cursor.pending.is_empty() && cursor.pubmed_cursor.is_none()
+            })
+    }
+
+    pub(super) fn prepare_resume(&mut self, prefs: &ExtensionPreferences, retry_first_page: bool) {
+        self.update_enabled(prefs);
+        self.retry_first_page = retry_first_page;
+    }
+
     pub(super) fn paused(&self) -> bool {
-        self.disabled && self.resumable()
+        self.disabled && (self.resumable() || self.failed_first_page())
     }
 
     // A disabled source is skipped for this turn, but keeps its durable cursor.
@@ -363,6 +378,8 @@ impl IndexComparison {
             return Err("保存的补充检索来源与主库不匹配。".into());
         }
         let first_page = self.pending();
+        // Keep the durable failure until a page arrives, including if this attempt is stopped.
+        self.retry_first_page = false;
         if !first_page && !self.can_continue() {
             return Err("没有已确认的补充检索分页位置。".into());
         }
