@@ -26,6 +26,7 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 ARTIFACTS = {".csv", ".png", ".svg", ".pdf", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+DATASETS = {".csv", ".tsv", ".parquet", ".arrow", ".feather", ".rds"}
 CHUNK = 1024 * 1024
 MAX_REPLY_BYTES = 256 * 1024
 
@@ -59,6 +60,13 @@ def check_script(path):
         raise ValueError("script must be a .py or .R file")
 
 
+def check_dataset(path):
+    parts = path_parts(path)
+    if (":" in path or path.lower() == "metrics.csv" or Path(path).suffix.lower() not in DATASETS
+            or any(part.startswith(".") or len(part.encode()) > 255 for part in parts)):
+        raise ValueError("invalid registered dataset path")
+
+
 def request(command, token):
     if len(token) > 120000 or not re.fullmatch(r"[a-zA-Z0-9_-]+", token):
         raise ValueError("invalid request encoding")
@@ -81,10 +89,12 @@ def request(command, token):
     spec = obj["spec"]
     required = {"script", "script_sha256", "input", "params", "timeout_seconds"}
     if (not isinstance(spec, dict) or not required.issubset(spec)
-            or set(spec) - required - {"expected_input_sha256"}):
+            or set(spec) - required - {"expected_input_sha256", "dataset_output"}):
         raise ValueError("unexpected experiment fields")
     check_script(spec["script"])
     path_parts(spec["input"])
+    if "dataset_output" in spec:
+        check_dataset(spec["dataset_output"])
     if not isinstance(spec["script_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", spec["script_sha256"]):
         raise ValueError("invalid script SHA-256")
     if "expected_input_sha256" in spec:
@@ -127,7 +137,7 @@ def deadline_check(deadline):
         raise TimeoutError("experiment exceeded its time limit")
 
 
-def snapshot(directory, relative, output=None, deadline=None):
+def snapshot(directory, relative, output=None, deadline=None, require_nonempty=False):
     """Hash the exact bytes copied, opening every ancestor relative to its pinned fd."""
     with ExitStack() as opened:
         parts = relative.split("/")
@@ -137,6 +147,8 @@ def snapshot(directory, relative, output=None, deadline=None):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
             raise ValueError("expected a regular file")
+        if require_nonempty and before.st_size == 0:
+            raise ValueError(f"registered dataset is empty: {relative}")
         dest = opened.enter_context(open(output, "xb")) if output else None
         digest = hashlib.sha256()
         while True:
@@ -204,7 +216,7 @@ def wire_json(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
-def collect_outputs(deadline):
+def read_metrics():
     # Parse only the checked, bounded copy. Its digest and parsed values refer to
     # the same bytes even if somebody later edits the run's files.
     with os.fdopen(os.open("metrics.csv", READ), "rb") as stream:
@@ -226,13 +238,29 @@ def collect_outputs(deadline):
             raise ValueError()
     except (ValueError, csv.Error) as e:
         raise ValueError("metrics.csv must have a unique header and one row of finite numeric values") from e
-    artifacts = [{"name":"metrics.csv", "sha256":hashlib.sha256(raw).hexdigest()}]
+    return metrics, [{"name":"metrics.csv", "sha256":hashlib.sha256(raw).hexdigest()}]
+
+
+def collect_outputs(deadline, dataset_output=None):
+    try:
+        metrics, artifacts = read_metrics()
+    except FileNotFoundError:
+        if dataset_output is None:
+            raise
+        metrics, artifacts = {}, []
+    if dataset_output is not None:
+        run = os.open(".", DIRECTORY)
+        try:
+            digest = snapshot(run, dataset_output, deadline=deadline, require_nonempty=True)
+        finally:
+            os.close(run)
+        artifacts.append({"name":dataset_output, "sha256":digest})
     for base, dirs, files, fd in os.fwalk(".", follow_symlinks=False):
         deadline_check(deadline)
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for name in sorted(files):
             path = (Path(base) / name).as_posix()
-            if path == "metrics.csv" or name.startswith(".") or Path(name).suffix.lower() not in ARTIFACTS:
+            if path in ("metrics.csv", dataset_output) or name.startswith(".") or Path(name).suffix.lower() not in ARTIFACTS:
                 continue
             if not clean_string(path, 4096) or len(artifacts) >= 64:
                 raise ValueError("too many artifacts or invalid artifact name")
@@ -318,7 +346,7 @@ def execute(root, spec, receipt, deadline):
             process.wait()
     if code:
         raise ValueError(f"registered script exited with code {code}")
-    receipt["metrics"], receipt["artifacts"] = collect_outputs(deadline)
+    receipt["metrics"], receipt["artifacts"] = collect_outputs(deadline, spec.get("dataset_output"))
 
 
 def worker(root, lease):

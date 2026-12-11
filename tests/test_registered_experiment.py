@@ -93,6 +93,69 @@ class RegisteredExperiment(unittest.TestCase):
         for op in ["start", "status"]:
             self.assertNotEqual(self.invoke(op, req, check=False).returncode, 0)
 
+    def test_registered_dataset_freezes_its_digest_and_optional_metrics(self):
+        # A primary CSV is tabular data; it may have more rows than a metrics file.
+        for produce_metrics in (False, True):
+            output = "tables/measurements.csv"
+            script = """from pathlib import Path
+Path("tables").mkdir()
+Path("tables/measurements.csv").write_bytes(b"id,value\\n" + b"x,3\\n" * 300000)
+"""
+            if produce_metrics:
+                script += "open('metrics.csv','w').write('count\\n300000\\n')"
+            req = self.request(script)
+            req["spec"]["dataset_output"] = output
+            self.invoke("start", req)
+            result = self.finish(req)
+            self.assertEqual(result["status"], "succeeded", result)
+            self.assertEqual(result["metrics"], {"count": 300000} if produce_metrics else {})
+            artifacts = [a for a in result["artifacts"] if a["name"] == output]
+            expected = hashlib.sha256(b"id,value\n" + b"x,3\n" * 300000).hexdigest()
+            self.assertEqual(artifacts, [{"name": output, "sha256": expected}])
+            self.assertEqual(len(result["artifacts"]), 2 if produce_metrics else 1)
+            self.assertEqual(self.invoke("start", req), result)
+            req["spec"]["dataset_output"] = "tables/other.tsv"
+            self.assertNotEqual(self.invoke("start", req, check=False).returncode, 0)
+
+    def test_dataset_registration_checks_portable_relative_names(self):
+        req = self.request()
+        for ext in ("csv", "TSV", "parquet", "arrow", "feather", "rds"):
+            req["spec"]["dataset_output"] = f"表/表.{ext}"
+            self.assertTrue(self.invoke("lookup", req)["missing"])
+        req["spec"]["dataset_output"] = "tables/Metrics.CSV"
+        self.assertTrue(self.invoke("lookup", req)["missing"])
+        for name in [None, [], "", "/x.tsv", "a//x.csv", ".x/y.rds", "a/.x.csv",
+                     "metrics.csv", "Metrics.CSV", "a:b.tsv", "b\\c.tsv", "a/x.json",
+                     "a/\x7fx.csv", "研" * 84 + ".rds", ("abc/" * 1024) + "x.rds"]:
+            with self.subTest(name=name):
+                req["spec"]["dataset_output"] = name
+                self.assertNotEqual(self.invoke("lookup", req, check=False).returncode, 0)
+
+    def test_declared_dataset_must_exist_and_optional_metrics_must_be_valid(self):
+        for code in ["pass", "open('table.tsv','w').close()", "os.mkdir('table.tsv')",
+                     "os.symlink('stats.tsv', 'table.tsv')",
+                     "open('table.tsv','w').write('data'); open('metrics.csv','w').write('bad')"]:
+            with self.subTest(code=code):
+                req = self.request("import os\nopen('stats.tsv','w').write('a')\n" + code)
+                req["spec"]["dataset_output"] = "table.tsv"
+                self.invoke("start", req)
+                result = self.finish(req)
+                self.assertEqual(result["status"], "failed", result)
+                self.assertEqual(result["artifacts"], [])
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript is not installed on this node")
+    def test_r_dataset_without_metrics_is_registered_by_digest(self):
+        self.script = self.root / "dataset.R"
+        req = self.request("saveRDS(readLines(commandArgs(TRUE)[1], warn=FALSE), 'data.rds')")
+        req["spec"]["dataset_output"] = "data.rds"
+        self.invoke("start", req)
+        result = self.finish(req)
+        self.assertEqual(result["status"], "succeeded", result)
+        data = (Path(result["run_dir"]) / "data.rds").read_bytes()
+        self.assertTrue(data)
+        self.assertEqual(result["artifacts"], [{"name": "data.rds", "sha256": hashlib.sha256(data).hexdigest()}])
+        self.assertEqual(result["metrics"], {})
+
     def test_seed_replicates_pin_input_and_reopen_individual_receipts(self):
         script = """import json, pathlib, sys
 seed = int(json.loads(pathlib.Path(sys.argv[2]).read_text())['seed'])
