@@ -719,7 +719,7 @@ impl Retrieved {
         comparison: Option<&comparison::IndexComparison>,
     ) -> Next {
         let requested = progress.requested;
-        let can_trace = coverage::only_source(question).is_none_or(|id| id == "openalex");
+        let can_trace = coverage::allows_openalex_citations(question);
         loop {
             let collected = self.evidence.len();
             let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);

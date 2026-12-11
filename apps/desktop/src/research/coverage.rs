@@ -70,10 +70,26 @@ pub(crate) fn named_sources(question: &str) -> impl Iterator<Item = &'static str
         .map(|(_, _, id)| id)
 }
 
+pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]> {
+    search_pair(question).map(|pair| pair.indexes)
+}
+
+pub(crate) fn allows_openalex_citations(question: &str) -> bool {
+    if let Some(pair) = search_pair(question) {
+        return !pair.exclusive || pair.indexes.contains(&"openalex");
+    }
+    only_source(question).is_none_or(|source| source == "openalex")
+}
+
+struct SearchPair {
+    indexes: [&'static str; 2],
+    exclusive: bool,
+}
+
 /// Match a pair listed together as search sources. Restrict the surrounding
 /// clause to affirmative search language so exclusions and alternatives stay
 /// with the routing model.
-pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]> {
+fn search_pair(question: &str) -> Option<SearchPair> {
     let text = question.to_ascii_lowercase();
     let mentions = source_mentions(&text);
     let &[(start, first_end, first), (second_start, end, second)] = mentions.as_slice() else {
@@ -91,14 +107,21 @@ pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]>
         .rsplit(['，', ',', '。', '；', ';', '：', ':', '\n'])
         .next()?
         .trim();
-    for modifier in ["请", "帮我", "please ", "分别", "同时", "只", "仅"] {
+    for modifier in ["请", "帮我", "please ", "分别", "同时"] {
         lead = lead.strip_prefix(modifier).unwrap_or(lead).trim_start();
     }
-    let lead = lead
-        .strip_suffix(" both")
-        .or_else(|| lead.strip_suffix(" only"))
-        .unwrap_or(lead);
-    let tail = text[end..].trim_start();
+    let restricted = lead
+        .strip_prefix(['只', '仅'])
+        .or_else(|| lead.strip_prefix("only "));
+    let lead = restricted.unwrap_or(lead).trim_start();
+    let only = lead.strip_suffix(" only");
+    let lead = lead.strip_suffix(" both").or(only).unwrap_or(lead);
+    let tail = text[end..]
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end();
     let search = tail.strip_prefix(['中', '上']).unwrap_or(tail).trim_start();
     let search = search.strip_prefix("分别").unwrap_or(search).trim_start();
     let search_follows = ["检索", "查", "搜索", "找", "调研"]
@@ -107,7 +130,9 @@ pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]>
     let end_of_clause = tail.trim_end_matches(['。', '.', '！', '!']).trim_end();
     let complete = end_of_clause.is_empty() || end_of_clause == "only";
     let positive = match lead {
-        "" | "从" | "在" | "用" | "使用" => search_follows || (!lead.is_empty() && complete),
+        "" | "从" | "在" | "用" | "使用" | "限" | "限于" => {
+            search_follows || (!lead.is_empty() && complete)
+        }
         "查" | "查询" | "检索" | "搜索" | "search" | "search in" | "search across" | "query"
         | "use" => {
             complete
@@ -118,7 +143,13 @@ pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]>
         }
         _ => false,
     };
-    positive.then_some([first, second])
+    positive.then_some(SearchPair {
+        indexes: [first, second],
+        exclusive: restricted.is_some()
+            || only.is_some()
+            || end_of_clause == "only"
+            || matches!(lead, "限" | "限于"),
+    })
 }
 
 /// Recognise an explicitly exclusive database. A bare database name is a
@@ -717,6 +748,26 @@ mod tests {
             "Search PubMed, OpenAlex and Crossref for melanoma",
         ] {
             assert_eq!(requested_source_pair(request), None, "{request}");
+        }
+    }
+
+    #[test]
+    fn openalex_citations_respect_exclusive_sources_in_the_original_request() {
+        for (question, allowed) in [
+            ("只用 PubMed 和 Crossref 调研肝癌", false),
+            ("仅限 PubMed 与 Crossref 检索论文", false),
+            ("Please only search PubMed and Crossref for melanoma", false),
+            (
+                "原调研问题：Search PubMed and Crossref only.\n本轮继续。",
+                false,
+            ),
+            ("从 PubMed 和 Crossref 检索肝癌", true),
+            ("不要只用 PubMed 和 Crossref 检索肝癌", true),
+            ("Do not only search PubMed and Crossref", true),
+            ("仅用 OpenAlex 和 PubMed 调研肝癌", true),
+            ("只查 PubMed", false),
+        ] {
+            assert_eq!(allows_openalex_citations(question), allowed, "{question}");
         }
     }
 
