@@ -126,6 +126,42 @@ async fn unrecoverable_synthesis_preserves_evidence_and_obeys_attempt_and_budget
 }
 
 #[tokio::test]
+async fn retrying_a_failed_report_after_reopen_uses_its_saved_papers() {
+    const BAD_CITATION: &str = r#"{"answer":"这条结论引用了未取得的来源 [99]。"}"#;
+    for (total, responses) in [
+        (2, vec![("401 Unauthorized", None)]),
+        (12, vec![(SUCCESS, Some(BAD_CITATION)); 2]),
+    ] {
+        let review = Review::configured().await;
+        let model = provider(&review, responses);
+        let pubmed = review.page(0, 2, total);
+        let first = review.send(QUESTION, FIRST, None).await.unwrap();
+        pubmed.join().unwrap();
+        model.join().unwrap();
+        assert_eq!(first.agent_run.unwrap().stop_reason, StopReason::ModelError);
+        assert!(
+            first.research_tool.as_ref().unwrap().can_continue,
+            "failed report must remain resumable"
+        );
+
+        let model = review.model(vec![ANSWER]);
+        let resumed = review
+            .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+            .await
+            .unwrap();
+        assert_eq!(resumed.agent_run.unwrap().tool_calls, 0);
+        assert_eq!(resumed.source_urls, first.source_urls);
+        assert_eq!(
+            resumed.research_tool.as_ref().unwrap().can_continue,
+            total > 2
+        );
+        assert!(resumed.answer.contains("核对第一篇摘要所得的发现"));
+        assert_eq!(model.join().unwrap()[0]["context"]["source_count"], 2);
+        assert_no_calls(&review.connector);
+    }
+}
+
+#[tokio::test]
 async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retry() {
     let review = Review::configured().await;
     let model = provider(&review, vec![(TEMPORARY, None)]);
@@ -185,4 +221,14 @@ async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retr
     assert_eq!(model.join().unwrap().len(), 1);
     assert_no_calls(&review.connector);
     assert_no_calls(&review.provider);
+    assert!(turn.research_tool.as_ref().unwrap().can_continue);
+    let recovery = review.model(vec![ANSWER]);
+    let resumed = review
+        .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+        .await
+        .unwrap();
+    assert_eq!(resumed.agent_run.unwrap().tool_calls, 0);
+    assert_eq!(resumed.source_urls, turn.source_urls);
+    assert_eq!(recovery.join().unwrap()[0]["context"]["source_count"], 2);
+    assert_no_calls(&review.connector);
 }

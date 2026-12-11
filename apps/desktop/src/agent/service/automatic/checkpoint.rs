@@ -31,6 +31,25 @@ pub(super) struct PageCheckpoint<'a> {
 }
 
 impl PageCheckpoint<'_> {
+    pub(super) fn delivery_is_next(
+        &self,
+        count: usize,
+        progress: &SearchProgress,
+        stage: Stage,
+    ) -> bool {
+        let reached_limit = self.requested.max_sources.is_some_and(|n| count >= n);
+        let target_reached =
+            reached_limit || (stage == Stage::Synthesis && count >= self.requested.min_sources);
+        let pending_requests = progress
+            .subquestions
+            .as_ref()
+            .is_some_and(|plan| plan.has_pending_requests());
+        !progress.can_continue()
+            || (target_reached
+                && !progress.needs_topic_check()
+                && (!pending_requests || reached_limit))
+    }
+
     pub(super) async fn save(
         &self,
         fetched: &Retrieved,
@@ -47,16 +66,7 @@ impl PageCheckpoint<'_> {
             return Ok(());
         }
         let count = fetched.evidence.len();
-        let target_reached = self.requested.max_sources.is_some_and(|n| count >= n)
-            || (stage == Stage::Synthesis && count >= self.requested.min_sources);
-        let pending_requests = progress
-            .subquestions
-            .as_ref()
-            .is_some_and(|plan| plan.has_pending_requests());
-        let pending_delivery = !progress.can_continue()
-            || (target_reached
-                && !progress.needs_topic_check()
-                && (!pending_requests || self.requested.max_sources.is_some_and(|n| count >= n)));
+        let pending_delivery = self.delivery_is_next(count, progress, stage);
         let mut partial = fetched.clone();
         if let (Some((index, reason)), Some(tool)) =
             (self.skipped_secondary, &mut partial.research_tool)

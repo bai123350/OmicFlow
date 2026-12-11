@@ -779,8 +779,12 @@ async fn synthesize(
             }
             Err(error) => return Err(error.into()),
         };
-        if !visible.is_empty() && !correcting && run.iterations < run.max_iterations {
+        if !visible.is_empty() {
             if let Err(failure) = validate_synthesis(&answer.answer, visible, checks) {
+                if correcting || run.iterations >= run.max_iterations {
+                    run.stop_reason = StopReason::ModelError;
+                    return Err(failure.message().into());
+                }
                 // Retry from the same evidence without feeding the rejected draft back.
                 context["citation_feedback"] = json!(failure.feedback());
                 correcting = true;
@@ -1425,11 +1429,21 @@ pub(super) async fn execute(
             }
             return Err(message);
         }
+        // Preserve the same next step on a returned error or Stop as on a process restart.
+        state.pending_delivery = !fetched.evidence.is_empty()
+            && pages.delivery_is_next(
+                fetched.evidence.len(),
+                &state.progress,
+                checkpoint::Stage::Synthesis,
+            );
         if run.iterations >= run.max_iterations {
             if run.stop_reason == StopReason::Completed {
                 run.stop_reason = StopReason::IterationLimit;
             }
             return Err("已用完本次模型轮数，以下保留实际取得的资料。".into());
+        }
+        if window.is_empty() && !fetched.evidence.is_empty() {
+            return Err("本轮模型上下文无法容纳已保存的来源，暂时无法生成带引用的答复。".into());
         }
         visible = window
             .iter()
@@ -1532,6 +1546,9 @@ pub(super) async fn execute(
     } else {
         None
     };
+    if answer.is_ok() {
+        state.pending_delivery = false;
+    }
     if let Some(tool) = &mut fetched.research_tool {
         if let (Some(index), Some(reason)) = (&secondary_index, skipped_secondary) {
             tool.search(index, comparison::index_label(index), SearchKind::Topic)
@@ -1548,14 +1565,18 @@ pub(super) async fn execute(
             }
         }
     }
-    state.outstanding = (state.collected.evidence.len() < requested.min_sources
+    state.outstanding = (state.pending_delivery
+        || state.collected.evidence.len() < requested.min_sources
         || state.progress.failed_secondary_first_page()
         || (state.progress.subquestions.is_some() && state.progress.needs_topic_check()))
     .then_some(requested);
     let checkpoint = origin
         .filter(|_| state.progress.has_started())
         .map(|origin| {
-            if state.progress.can_continue() || state.pending_abstract_review {
+            if state.progress.can_continue()
+                || state.pending_abstract_review
+                || state.pending_delivery
+            {
                 if let Some(tool) = state.collected.research_tool.as_mut() {
                     tool.can_continue = true;
                     tool.continuation_project = agent.console.project.map(str::to_owned);
