@@ -92,6 +92,66 @@ async fn an_empty_primary_uses_three_crossref_pages_to_meet_the_requested_total(
 }
 
 #[tokio::test]
+async fn a_disabled_pageable_primary_hands_off_to_a_pending_secondary() {
+    let review = configured(1).await;
+    let store = ChatStore::new(review.directory.path().into());
+    PAGES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(twelve_crossref, async {
+                let primary = pubmed(&review, 0, 5, 5, 10);
+                let model = comparison_model(&review);
+                let first = review.send(TWELVE, FIRST, None).await.unwrap();
+                primary.join().unwrap();
+                model.join().unwrap();
+                assert_eq!(
+                    first.agent_run.unwrap().stop_reason,
+                    StopReason::SearchPageLimit
+                );
+                PAGES.with(|pages| assert!(pages.borrow().is_empty()));
+
+                for id in ["pubmed", "crossref"] {
+                    ExtensionPreferences::set(&store, id, false).await.unwrap();
+                }
+                assert!(review
+                    .send("继续", NEXT_TURN, None)
+                    .await
+                    .unwrap_err()
+                    .contains("PubMed MCP 已关闭"));
+                assert_no_calls(&review.connector);
+                assert_no_calls(&review.provider);
+
+                ExtensionPreferences::set(&store, "crossref", true)
+                    .await
+                    .unwrap();
+                store
+                    .write_research_setting(
+                        "agent",
+                        AgentSettings {
+                            max_search_pages: Some(2),
+                            ..AgentSettings::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let model = comparison_model(&review);
+                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                model.join().unwrap();
+                PAGES.with(|pages| assert_eq!(*pages.borrow(), [0, 1]));
+                assert_eq!(resumed.agent_run.unwrap().tool_calls, 2);
+                assert_eq!(providers(&resumed, 5), ["pubmed"]);
+                assert_eq!(providers(&resumed, 12), ["crossref"]);
+                let (_, chat) = store.load().await.unwrap();
+                let cursor = &chat.literature_cursor(None).unwrap()["state"]["progress"];
+                assert_eq!(cursor["pubmed_cursor"]["offset"], 5);
+                assert_eq!(cursor["has_more"], true);
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn an_exhausted_disabled_primary_allows_crossref_to_resume_after_the_page_budget() {
     let review = configured(2).await;
     PAGES

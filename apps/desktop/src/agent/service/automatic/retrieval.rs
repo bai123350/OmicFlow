@@ -292,6 +292,7 @@ impl Retrieved {
         model: &ModelSelection,
         run: &mut AgentRun,
         requested: Coverage,
+        primary_enabled: bool,
         capture_comparison_abstracts: bool,
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
@@ -378,7 +379,11 @@ impl Retrieved {
         };
         let mut retried_zero_results = false;
         let (reason, note) = loop {
-            let primary_available = checkpoint.primary_available(retry_failed_primary);
+            let primary_available =
+                primary_enabled && checkpoint.primary_available(retry_failed_primary);
+            if !primary_enabled && !checkpoint.secondary_available() {
+                break (StopReason::EvidenceExhausted, None);
+            }
             if !primary_available && checkpoint.comparison.as_ref().is_some_and(|c| c.paused()) {
                 break (StopReason::EvidenceExhausted, None);
             }
@@ -632,7 +637,8 @@ impl Retrieved {
                 }
                 added
             };
-            let primary_available = checkpoint.primary_available(retry_failed_primary);
+            let primary_available =
+                primary_enabled && checkpoint.primary_available(retry_failed_primary);
             let next_secondary = checkpoint
                 .comparison
                 .as_ref()
@@ -648,7 +654,7 @@ impl Retrieved {
                     None => checkpoint.primary.last_total,
                 },
                 has_more: primary_available || next_secondary.is_some(),
-                next_is_buffered: !checkpoint.primary.pending.is_empty()
+                next_is_buffered: (primary_available && !checkpoint.primary.pending.is_empty())
                     || next_secondary.is_some_and(|c| c.buffered()),
                 next_uses_comparison: next_secondary.is_some(),
                 allows_openalex_citations,
@@ -697,6 +703,9 @@ impl Retrieved {
         };
         if let Some(note) = note {
             self.append_note(&note);
+        }
+        if !primary_enabled && checkpoint.primary.available() {
+            self.append_note(&format!("{label} 已关闭，重新启用后可从原位置继续。"));
         }
         if let Some(comparison) = checkpoint.comparison.as_ref().filter(|c| c.paused()) {
             self.append_note(&format!(

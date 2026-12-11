@@ -987,6 +987,12 @@ pub(super) async fn execute(
         None => (None, SearchState::default()),
     };
     let resuming = saved_origin.is_some();
+    let primary_enabled = saved_origin
+        .as_ref()
+        .is_none_or(|origin| preferences.enabled(&origin.source));
+    if let Some(comparison) = state.progress.comparison.as_mut() {
+        comparison.update_enabled(&preferences);
+    }
     let resume_abstracts_only = state.resume_abstracts_only();
     let required = coverage::only_source(question);
     let pair = if resuming || required.is_some() {
@@ -1065,9 +1071,6 @@ pub(super) async fn execute(
             )?);
         }
     }
-    if let Some(comparison) = state.progress.comparison.as_mut() {
-        comparison.update_enabled(&preferences);
-    }
     let skill = saved_origin.as_ref().map_or(skill, |origin| {
         origin.skill.clone().filter(|name| {
             (preferences.enabled(name) && catalog.builtin.iter().any(|s| s.name == name))
@@ -1127,7 +1130,7 @@ pub(super) async fn execute(
     {
         return Err("本次模型轮数已用完，无法在检索后整理答复。".into());
     }
-    if let Some(call) = call.as_mut() {
+    if let Some(call) = call.as_mut().filter(|_| primary_enabled) {
         evidence_depth.prepare(call);
     }
     if let Some(Call::WispStudy(mount, _)) = &call {
@@ -1198,6 +1201,7 @@ pub(super) async fn execute(
                     model,
                     &mut run,
                     requested,
+                    primary_enabled,
                     evidence_depth.minimum_abstracts().is_some(),
                     &mut state.progress,
                     &mut state.search,
