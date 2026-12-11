@@ -412,6 +412,7 @@ pub trait ResearchTools: Sync {
         coverage::Coverage::default()
     }
     fn progress(&self, run: &AgentRun, phase: Phase);
+    fn database_progress(&self, _search: &DatabaseSearch, _active: bool) {}
     fn decide(
         &self,
         run: &AgentRun,
@@ -568,6 +569,10 @@ pub async fn run_research(
         let remaining = requested
             .max_sources
             .map(|max| max.saturating_sub(sources.len()));
+        if let Some(search) = &mut database_search {
+            search.begin();
+            tools.database_progress(search, true);
+        }
         let page = match tools.fetch(page_index, offset, remaining).await {
             Ok(page) => {
                 if let Some(search) = &mut database_search {
@@ -583,6 +588,7 @@ pub async fn run_research(
             Err(error) => {
                 if let Some(search) = &mut database_search {
                     search.stop(SearchStatus::Failed, &error);
+                    tools.database_progress(search, false);
                 }
                 tool_status = Some(ResearchToolStatus::Failed);
                 break (StopReason::ToolError, format!("书目检索中断：{error}"));
@@ -601,6 +607,7 @@ pub async fn run_research(
         has_more = page.has_more;
         if let Some(search) = &mut database_search {
             search.added += sources.len() - previous_count;
+            tools.database_progress(search, false);
         }
         pages_without_new_records = if sources.len() == previous_count {
             pages_without_new_records + 1

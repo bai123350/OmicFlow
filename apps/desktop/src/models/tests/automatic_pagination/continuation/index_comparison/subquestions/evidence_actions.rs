@@ -375,14 +375,30 @@ async fn explicit_reference_tracing_shares_the_page_budget_and_keeps_the_facet_s
     let model = tracing_model(&review);
     let (endpoint, graph) = openalex_graph_for_second_facet();
     let search = review.send(TRACE_QUESTION, FIRST, None);
-    let turn = QUERIES
-        .scope(
+    let (turn, snapshots) = database_events(
+        QUERIES.scope(
             RefCell::new(Vec::new()),
             CITATION_FIXTURE_ENDPOINT
                 .scope(endpoint, SEARCH_PAGE_FIXTURE.scope(openalex_facet, search)),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
+    let turn = turn.unwrap();
+    let active: Vec<_> = snapshots
+        .iter()
+        .filter_map(|snapshot| {
+            let active = &snapshot["active_search"];
+            Some((active["database"].as_str()?, active["kind"].as_str()?))
+        })
+        .collect();
+    assert_eq!(
+        active,
+        [
+            ("openalex", "topic"),
+            ("openalex", "topic"),
+            ("openalex", "citations")
+        ]
+    );
     let run = turn.agent_run.unwrap();
     assert_eq!(
         (run.tool_calls, run.max_search_pages),
@@ -391,6 +407,10 @@ async fn explicit_reference_tracing_shares_the_page_budget_and_keeps_the_facet_s
         turn.answer
     );
     let activity = turn.research_tool.unwrap();
+    assert_eq!(
+        snapshots.last().unwrap()["database_searches"],
+        json!(activity.database_searches)
+    );
     for (kind, pages) in [("topic", 2), ("citations", 1)] {
         let receipt = activity
             .database_searches

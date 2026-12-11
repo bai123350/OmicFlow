@@ -278,7 +278,9 @@ async fn chat_send(
     };
     let event_app = app.clone();
     let event_id = request_id.clone().filter(|id| id.len() <= 64);
-    let recorder = local_console::trace::Recorder::new(
+    let database_app = app.clone();
+    let database_id = event_id.clone();
+    let recorder = local_console::trace::Recorder::with_database_updates(
         agent.console.console.clone(),
         project_path.clone(),
         move |trace| {
@@ -292,6 +294,14 @@ async fn chat_send(
                         "omitted_steps": trace.omitted_steps,
                     }),
                 );
+            }
+        },
+        move |snapshot| {
+            if let Some(id) = database_id.as_deref() {
+                let _ = database_app.emit("agent-run-database-searches", serde_json::json!({
+                    "request_id": id, "revision": snapshot.revision,
+                    "database_searches": snapshot.database_searches, "active_search": snapshot.active_search,
+                }));
             }
         },
     );

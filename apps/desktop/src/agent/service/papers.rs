@@ -112,7 +112,12 @@ pub(super) async fn handle(
                 &input,
                 async {
                     let query = query?;
-                    let result = pubmed::search(&query).await?;
+                    let result = crate::servers::local_console::trace::topic_query(
+                        "pubmed",
+                        "PubMed",
+                        pubmed::search(&query),
+                    )
+                    .await?;
                     let text = result.display(&query);
                     let no_matches = result.articles.is_empty();
                     let source_urls = result

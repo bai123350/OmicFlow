@@ -11,22 +11,35 @@ async fn live_pubmed_crossref_topic_pair() {
     let route = r#"{"action":"research","tool":{"name":"pubmed_search","query":"article processing charges in open access journals"}}"#;
     let model = review.model(vec![route]);
     // run_turn leaves both public endpoints intact. send() replaces the PubMed endpoint.
-    let turn = tokio::time::timeout(
-        Duration::from_secs(90),
-        review.run_turn(question, FIRST, None, None),
-    )
-    .await
-    .expect("public bibliography deadline exceeded")
-    .expect("desktop research turn failed");
+    let (turn, snapshots) = DATABASE_EVENTS
+        .scope(RefCell::default(), async {
+            let turn = tokio::time::timeout(
+                Duration::from_secs(90),
+                review.run_turn(question, FIRST, None, None),
+            )
+            .await
+            .expect("public bibliography deadline exceeded")
+            .expect("desktop research turn failed");
+            (turn, DATABASE_EVENTS.with(RefCell::take))
+        })
+        .await;
     let run = turn.agent_run.expect("missing run receipt");
     let tool = turn.research_tool.expect("missing research tool receipt");
     let searches = &tool.database_searches;
+    let last = snapshots.last().expect("missing live database coverage");
+    assert_eq!(last["active_search"], Value::Null);
+    assert_eq!(last["database_searches"], json!(searches));
     assert_eq!(
         searches.len(),
         2,
         "expected only the two requested topic searches: {searches:?}"
     );
     for database in ["pubmed", "crossref"] {
+        assert!(
+            snapshots.iter().any(|snapshot| snapshot["active_search"]
+                == json!({"database":database, "kind":"topic"})),
+            "the live execution never identified {database} as an active topic search"
+        );
         let row = searches
             .iter()
             .find(|row| row.database == database && row.kind == SearchKind::Topic)

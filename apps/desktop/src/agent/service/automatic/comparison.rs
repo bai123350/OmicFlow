@@ -447,11 +447,7 @@ impl IndexComparison {
             if buffered {
                 return Ok(None);
             }
-            if let Some(receipt) =
-                collected.topic_search(Some((&self.index, index_label(&self.index))))
-            {
-                receipt.begin();
-            }
+            collected.begin_topic(Some((&self.index, index_label(&self.index))));
             run.tool_calls += 1;
             agent.report_progress(run, Phase::Searching, Some(&label));
             cursor

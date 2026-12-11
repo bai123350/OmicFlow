@@ -5,7 +5,7 @@ use crate::{
         extensions::ExtensionPreferences,
         sources::{self, CitationBatch, CitationCheckReason, CitationDirection},
     },
-    servers::local_console::Source,
+    servers::local_console::{trace, Source},
 };
 use kagent_core::agent::research_loop::{
     AgentRun, Phase, PubmedBibliography, PubmedSource, RelationDirection, SearchKind, SearchStatus,
@@ -310,6 +310,7 @@ impl LiteratureSearch {
         {
             let error = "OpenAlex MCP 已关闭，已停止追引。";
             receipt.stop(SearchStatus::Skipped, error);
+            trace::database_searches(&activity.database_searches, None);
             return Err(error.into());
         }
         let label = "OpenAlex MCP · 追踪引文";
@@ -325,6 +326,10 @@ impl LiteratureSearch {
         }
         run.tool_calls += 1;
         agent.report_progress(run, Phase::Searching, Some(label));
+        trace::database_searches(
+            &activity.database_searches,
+            Some(("openalex", SearchKind::Citations)),
+        );
         let result = sources::expand_mounted_citations_in_years(url, direction, years).await;
         // A cancelled request has not delivered this direction to the bibliography.
         if direction != CitationDirection::CitedBy {
@@ -433,6 +438,7 @@ impl LiteratureSearch {
         if !errors.is_empty() {
             receipt.stop(SearchStatus::Failed, &errors.join("；"));
         }
+        trace::database_searches(&activity.database_searches, None);
         let summary = format!(
             "本批新增 {added} 条，累计取得 {} 条，OpenAlex 收录的引文关系 {} 条。",
             retrieved.evidence.len(),

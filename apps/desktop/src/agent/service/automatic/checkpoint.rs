@@ -39,6 +39,7 @@ impl PageCheckpoint<'_> {
         run: &AgentRun,
         stage: Stage,
     ) -> Result<(), String> {
+        fetched.publish_searches(None);
         let Some(origin) = self.origin else {
             return Ok(());
         };

@@ -581,6 +581,7 @@ pub(super) async fn collect(
                         .search("openalex", "OpenAlex", SearchKind::Citations)
                         .stop(SearchStatus::Skipped, reason);
                 }
+                fetched.publish_searches(None);
                 fetched.append_note(reason);
                 continue;
             }
@@ -745,9 +746,7 @@ pub(super) async fn collect(
                 .await;
             op.append(&call.input());
             call.recheck_source(agent).await?;
-            if let Some(row) = fetched.topic_search(Some((db, db_label))) {
-                row.begin();
-            }
+            fetched.begin_topic(Some((db, db_label)));
             run.tool_calls += 1;
             pages += 1;
             agent.report_progress(run, Phase::Searching, Some(&command));

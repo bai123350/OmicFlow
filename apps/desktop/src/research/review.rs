@@ -91,6 +91,17 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         );
     }
 
+    fn database_progress(
+        &self,
+        search: &kagent_core::agent::research_loop::DatabaseSearch,
+        active: bool,
+    ) {
+        crate::servers::local_console::trace::database_searches(
+            std::slice::from_ref(search),
+            active.then_some((search.database.as_str(), search.kind)),
+        );
+    }
+
     async fn decide(
         &self,
         run: &AgentRun,

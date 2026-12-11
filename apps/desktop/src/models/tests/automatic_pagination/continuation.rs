@@ -19,6 +19,23 @@ use crate::research::extensions::ExtensionPreferences;
 const FIRST: &str = "00000000-0000-4000-8000-000000000201";
 const NEXT_TURN: &str = "00000000-0000-4000-8000-000000000202";
 const LAST: &str = "00000000-0000-4000-8000-000000000203";
+tokio::task_local! {
+    static DATABASE_EVENTS: std::cell::RefCell<Vec<Value>>;
+}
+
+async fn database_events<F: std::future::Future>(work: F) -> (F::Output, Vec<Value>) {
+    DATABASE_EVENTS
+        .scope(Default::default(), async {
+            let result = work.await;
+            let events = DATABASE_EVENTS.with(|events| events.take());
+            assert!(events
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e["revision"] == i + 1));
+            (result, events)
+        })
+        .await
+}
 
 struct Review {
     directory: tempfile::TempDir,
@@ -178,19 +195,27 @@ impl Review {
                 project,
             },
         };
-        Recorder::new(console.clone(), project.map(str::to_owned), |_| {})
-            .run(async {
-                match receipt {
-                    None => Box::pin(respond(&agent, question, Some(id))).await,
-                    Some(Receipt::Continue(source)) => {
-                        Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
-                    }
-                    Some(Receipt::Read(source)) => {
-                        Box::pin(agent.read_from_bibliography(question, Some(id), source)).await
-                    }
+        Recorder::with_database_updates(
+            console.clone(),
+            project.map(str::to_owned),
+            |_| {},
+            |snapshot| {
+                let _ =
+                    DATABASE_EVENTS.try_with(|events| events.borrow_mut().push(json!(snapshot)));
+            },
+        )
+        .run(async {
+            match receipt {
+                None => Box::pin(respond(&agent, question, Some(id))).await,
+                Some(Receipt::Continue(source)) => {
+                    Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
                 }
-            })
-            .await
+                Some(Receipt::Read(source)) => {
+                    Box::pin(agent.read_from_bibliography(question, Some(id), source)).await
+                }
+            }
+        })
+        .await
     }
 }
 

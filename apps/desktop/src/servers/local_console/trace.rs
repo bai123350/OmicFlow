@@ -1,11 +1,15 @@
 use super::{Activity, Entry, LocalConsole, Scope, Source};
+use kagent_core::agent::research_loop::{DatabaseSearch, SearchKind, SearchStatus};
 use kagent_core::chat::{
     trace::{ExecutionStep, ExecutionTrace, StepState},
     ChatTurn, Conversation,
 };
 use std::{
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
@@ -17,6 +21,50 @@ tokio::task_local! {
 
 pub(crate) fn current() -> Option<Arc<Recorder>> {
     REQUEST.try_with(Arc::clone).ok()
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ActiveSearch<'a> {
+    pub database: &'a str,
+    pub kind: SearchKind,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct DatabaseSnapshot<'a> {
+    pub revision: u64,
+    pub database_searches: &'a [DatabaseSearch],
+    pub active_search: Option<ActiveSearch<'a>>,
+}
+
+pub(crate) fn database_searches(rows: &[DatabaseSearch], active: Option<(&str, SearchKind)>) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = REQUEST.try_with(|recorder| {
+        let revision = recorder.database_revision.fetch_add(1, Ordering::Relaxed) + 1;
+        (recorder.notify_databases)(&DatabaseSnapshot {
+            revision,
+            database_searches: rows,
+            active_search: active.map(|(database, kind)| ActiveSearch { database, kind }),
+        });
+    });
+}
+
+/// A one-shot command builds its successful receipt from its adapter result.
+/// A failed command has no final turn, so publish the observed failure here.
+pub(crate) async fn topic_query<T>(
+    database: &str,
+    label: &str,
+    request: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let mut search = DatabaseSearch::planned(database, label, SearchKind::Topic);
+    database_searches(std::slice::from_ref(&search), Some((database, search.kind)));
+    let result = request.await;
+    if let Err(error) = &result {
+        search.stop(SearchStatus::Failed, error);
+        database_searches(std::slice::from_ref(&search), None);
+    }
+    result
 }
 
 // SQLite transactions execute on a blocking worker. Propagate only their own chat request.
@@ -33,13 +81,25 @@ pub(crate) struct Recorder {
     started: Instant,
     trace: Mutex<ExecutionTrace>,
     notify: Box<dyn Fn(&ExecutionTrace) + Send + Sync>,
+    database_revision: AtomicU64,
+    notify_databases: Box<dyn Fn(&DatabaseSnapshot<'_>) + Send + Sync>,
 }
 
 impl Recorder {
+    #[cfg(test)]
     pub(crate) fn new(
         console: LocalConsole,
         project: Option<String>,
         notify: impl Fn(&ExecutionTrace) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Self::with_database_updates(console, project, notify, |_| {})
+    }
+
+    pub(crate) fn with_database_updates(
+        console: LocalConsole,
+        project: Option<String>,
+        notify: impl Fn(&ExecutionTrace) + Send + Sync + 'static,
+        notify_databases: impl Fn(&DatabaseSnapshot<'_>) + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             console,
@@ -47,6 +107,8 @@ impl Recorder {
             started: Instant::now(),
             trace: Mutex::default(),
             notify: Box::new(notify),
+            database_revision: AtomicU64::new(0),
+            notify_databases: Box::new(notify_databases),
         })
     }
 
@@ -58,6 +120,13 @@ impl Recorder {
             .scope(self.clone(), async {
                 match work.await {
                     Ok(mut turn) => {
+                        if let Some(activity) = turn
+                            .research_tool
+                            .as_ref()
+                            .filter(|_| turn.mode != "replay")
+                        {
+                            database_searches(&activity.database_searches, None);
+                        }
                         // An idempotent retry may return its stored receipt without a new save.
                         self.record_if_idle("读取已保存的回复", &turn.answer);
                         if turn.execution_trace.is_none() {

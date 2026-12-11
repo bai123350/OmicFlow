@@ -45,6 +45,8 @@ window.KagentDynamicEnglish = Object.freeze({
   // Chat, evidence, and research history
   "已保存检索进度": "Search progress saved",
   "数据库检索记录（累计）": "Database searches (cumulative)",
+  "正在检索": "Searching",
+  "已返回": "Returned",
   "主题检索": "Topic search",
   "引文追踪": "Citation tracking",
   "待执行": "Pending",

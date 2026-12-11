@@ -205,6 +205,8 @@ details[open] > .agent-trace-summary::before,details[open] > .agent-trace-action
 .database-searches ul { display: grid; gap: 4px; margin: 3px 0 0; padding: 0; list-style: none; }
 .database-search-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-variant-numeric: tabular-nums; }
 .database-search-line strong { color: var(--text); font-weight: 550; }
+.database-searches [data-state="running"] .database-search-status { color: var(--accent); font-weight: 600; }
+.database-searches :is([data-state="failed"],[data-state="interrupted"]) .database-search-status { color: var(--amber); }
 .database-searches li,.database-searches h5 { font-size: 12px; }
 .agent-trace-steps:not(:empty),.agent-trace-message {
   margin: 4px 0 2px 4px; padding-inline-start: 14px; border-inline-start: 1px solid var(--line);

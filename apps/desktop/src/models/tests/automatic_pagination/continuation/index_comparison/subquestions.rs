@@ -24,7 +24,20 @@ async fn a_failed_facet_page_is_retried_once_per_explicit_continuation_at_its_sa
             );
         }
     });
-    let first = review.send("只从 PubMed 检索 liver cancer 的相关论文，总共只要3篇。比较 accuracy 和 specificity。只列题录。", FIRST, None).await.unwrap();
+    let (first, events) = database_events(review.send("只从 PubMed 检索 liver cancer 的相关论文，总共只要3篇。比较 accuracy 和 specificity。只列题录。", FIRST, None)).await;
+    let first = first.unwrap();
+    let active = json!({"database":"pubmed","kind":"topic"});
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["active_search"] == active)
+            .count(),
+        3
+    );
+    assert_eq!(
+        events.last().unwrap()["database_searches"],
+        json!(first.research_tool.as_ref().unwrap().database_searches)
+    );
     first_pages.join().unwrap();
     model.join().unwrap();
     assert_eq!(first.agent_run.as_ref().unwrap().tool_calls, 3);
@@ -51,10 +64,22 @@ async fn a_failed_facet_page_is_retried_once_per_explicit_continuation_at_its_sa
                 "liver cancer accuracy",
             )
         });
-        let turn = review
-            .send_from("继续检索", id, None, Some(previous))
-            .await
-            .unwrap();
+        let (turn, events) =
+            database_events(review.send_from("继续检索", id, None, Some(previous))).await;
+        let turn = turn.unwrap();
+        assert_eq!(events[0]["database_searches"][0]["pages_read"], 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["active_search"] == active)
+                .count(),
+            1
+        );
+        assert!(events.last().unwrap()["active_search"].is_null());
+        assert_eq!(
+            events.last().unwrap()["database_searches"],
+            json!(turn.research_tool.as_ref().unwrap().database_searches)
+        );
         assert_eq!(
             turn.agent_run.as_ref().unwrap().tool_calls,
             1,

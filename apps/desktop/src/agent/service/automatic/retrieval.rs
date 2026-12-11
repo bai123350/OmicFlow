@@ -336,6 +336,24 @@ impl Retrieved {
         )
     }
 
+    pub(super) fn publish_searches(&self, active: Option<(&str, SearchKind)>) {
+        if let Some(tool) = &self.research_tool {
+            crate::servers::local_console::trace::database_searches(
+                &tool.database_searches,
+                active,
+            );
+        }
+    }
+
+    pub(super) fn begin_topic(&mut self, database: Option<(&str, &str)>) {
+        if let Some((id, label)) = database {
+            if let Some(row) = self.topic_search(Some((id, label))) {
+                row.begin();
+                self.publish_searches(Some((id, SearchKind::Topic)));
+            }
+        }
+    }
+
     pub(super) fn append_note(&mut self, note: &str) {
         if let Some(previous) = &mut self.note {
             previous.push('\n');
@@ -458,6 +476,11 @@ impl Retrieved {
                 row.stop(SearchStatus::Skipped, "补充库已关闭，跳过本次检索。");
             }
         }
+        if let Some((index, reason)) = saved.skipped_secondary {
+            tool.search(index, comparison::index_label(index), SearchKind::Topic)
+                .stop(SearchStatus::Skipped, reason);
+        }
+        self.publish_searches(None);
         if checkpoint.subquestions.is_some() {
             return subquestions::collect(
                 agent,
@@ -567,6 +590,7 @@ impl Retrieved {
                         {
                             row.stop(SearchStatus::Skipped, "补充库已关闭，跳过本次检索。");
                         }
+                        self.publish_searches(None);
                         continue;
                     }
                     Err(message) => {
@@ -575,6 +599,7 @@ impl Retrieved {
                         {
                             row.stop(SearchStatus::Failed, &message);
                         }
+                        self.publish_searches(None);
                         if comparison.pending() || comparison.can_continue() || !primary_available {
                             status = ResearchToolStatus::Failed;
                             break (StopReason::ToolError, Some(message));
@@ -657,9 +682,7 @@ impl Retrieved {
                     }
                 }
                 if !buffered {
-                    if let Some(row) = self.topic_search(database) {
-                        row.begin();
-                    }
+                    self.begin_topic(database);
                     run.tool_calls += 1;
                     pages_fetched = pages_fetched.saturating_add(1);
                     agent.report_progress(run, Phase::Searching, Some(&command));
@@ -678,6 +701,7 @@ impl Retrieved {
                             if let Some(row) = self.topic_search(database) {
                                 row.stop(SearchStatus::Failed, &error);
                             }
+                            self.publish_searches(None);
                             op.finish(Err(&error));
                             status = ResearchToolStatus::Failed;
                             if !checkpoint.secondary_available() {
@@ -704,6 +728,7 @@ impl Retrieved {
                             .is_none_or(|limit| pages_fetched < limit)
                     {
                         if let Call::PubmedSearch(pages, _) = call {
+                            self.publish_searches(None);
                             if revise_pubmed(agent, pages, model, run, true).await {
                                 retried_zero_results = true;
                                 op.no_results("原检索式没有匹配题录，使用调整后的检索词重试。");

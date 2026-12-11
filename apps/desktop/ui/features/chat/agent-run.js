@@ -144,11 +144,15 @@
     }
   }
 
-  function update(view, steps, live, tool) {
+  function followOutput(view, render) {
     const log = view.panel.closest("#chat-log");
     const following = log && log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
-    renderSteps(view, steps, live, tool);
+    render();
     if (following) log.scrollTop = log.scrollHeight;
+  }
+
+  function update(view, steps, live, tool) {
+    followOutput(view, () => renderSteps(view, steps, live, tool));
   }
 
   function publishResearchRun() {
@@ -214,7 +218,7 @@
   }
   function listen() {
     const pending = [subscribe("agent-run-trace", traceEvent), subscribe("agent-run-progress", progressEvent),
-      subscribe("agent-run-control", controlEvent)].filter(Boolean);
+      subscribe("agent-run-control", controlEvent), subscribe("agent-run-database-searches", databaseEvent)].filter(Boolean);
     return pending.length ? Promise.all(pending) : null;
   }
 
@@ -232,9 +236,12 @@
     return [];
   }
 
-  function databaseReceipt(searches) {
+  function databaseReceipt(activity, phase = "complete") {
+    const searches = activity?.database_searches;
     if (!Array.isArray(searches)) return null;
-    const statuses = {planned:"待执行", succeeded:"已完成", failed:"失败", skipped:"已跳过"};
+    const statuses = {planned:"待执行", succeeded:phase === "complete" ? "已完成" : "已返回", failed:"失败", skipped:"已跳过"};
+    const current = phase === "complete" ? null : activity.active_search;
+    const currentStatus = phase === "interrupted" ? states.interrupted : "正在检索";
     const validCount = value => Number.isSafeInteger(value) && value >= 0;
     const panel = element("section", "database-searches");
     for (const [kind, title] of [["topic", "主题检索"], ["citations", "引文追踪"]]) {
@@ -251,11 +258,15 @@
         const line = element("div", "database-search-line");
         const label = element("strong", "", row.label);
         label.translate = false;
-        line.append(label, element("span", "database-search-status", statuses[row.status]));
-        for (const [key, format] of [
-          ["pages_read", n => n + " 页"], ["returned", n => "返回 " + n + " 条"], ["added", n => "去重新增 " + n + " 条"],
-        ]) {
-          if (validCount(row[key])) line.append(element("span", "", format(row[key])));
+        const isCurrent = current?.database === row.database && current.kind === kind;
+        item.dataset.state = isCurrent ? phase : row.status;
+        line.append(label, element("span", "database-search-status", isCurrent ? currentStatus : statuses[row.status]));
+        if (phase === "complete" || row.partial_history || row.pages_read || row.returned || row.added) {
+          for (const [key, format] of [
+            ["pages_read", n => n + " 页"], ["returned", n => "返回 " + n + " 条"], ["added", n => "去重新增 " + n + " 条"],
+          ]) {
+            if (validCount(row[key])) line.append(element("span", "", format(row[key])));
+          }
         }
         item.append(line);
         if (row.partial_history) item.append(element("p", "", "统计从恢复检索起"));
@@ -267,6 +278,20 @@
     if (!panel.childElementCount) return null;
     panel.prepend(element("h4", "", "数据库检索记录（累计）"));
     return panel;
+  }
+
+  function setDatabases(view, panel) {
+    view.databases?.remove();
+    if (panel) view.list.before(panel);
+    view.databases = panel;
+  }
+
+  function databaseEvent({payload}) {
+    if (!active?.id || payload?.request_id !== active.id || !Array.isArray(payload.database_searches) ||
+        !Number.isSafeInteger(payload.revision) || payload.revision <= (active.databaseSnapshot?.revision ?? -1)) return;
+    active.databaseSnapshot = payload;
+    const view = active.view;
+    followOutput(view, () => setDatabases(view, databaseReceipt(payload, "running")));
   }
 
   listen();
@@ -299,6 +324,7 @@
       const {view, trace, started} = active;
       view.panel.className = "agent-run-receipt";
       view.title.textContent = "执行中断";
+      if (active.databaseSnapshot) setDatabases(view, databaseReceipt(active.databaseSnapshot, "interrupted"));
       const steps = (trace?.steps || active.progressSteps).map(step => (step.state === "running" || step.state === "unconfirmed") ?
         {...step, state:"interrupted", result:states.interrupted} : step);
       const message = String(reason);
@@ -316,14 +342,14 @@
       const live = finishLive && active;
       const trace = turn.execution_trace || live?.trace;
       if (turn.mode === "replay" && !trace?.steps?.length) return null;
-      const databases = turn.mode !== "replay" && databaseReceipt(turn.research_tool?.database_searches);
+      const databases = turn.mode === "replay" ? null : databaseReceipt(turn.research_tool);
       const steps = trace?.steps?.length ? trace.steps : legacySteps(turn);
       const reason = interruptions[turn.agent_run?.stop_reason];
       if (!steps.length && !reason && !databases) return null;
       const view = live ? live.view : group(false);
       view.panel.className = "agent-run-receipt";
       view.title.textContent = "执行记录";
-      if (databases) view.list.before(databases);
+      setDatabases(view, databases);
       update(view, steps, false, turn.research_tool);
       const discussion = turn.mode === "model" && turn.action === "discuss" && !turn.research_tool &&
         (!turn.agent_run || (turn.agent_run.stop_reason === "completed" && !turn.agent_run.tool_calls)) &&

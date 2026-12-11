@@ -106,6 +106,7 @@ function mockTransport(deferExtensionPreferences) {
   window.researchCalls = [];
   const eventHandlers = new Map();
   window.emitAgentProgress = payload => eventHandlers.get("agent-run-progress")?.({payload});
+  window.emitDatabaseSearches = payload => eventHandlers.get("agent-run-database-searches")?.({payload});
   window.emitAgentControl = payload => eventHandlers.get("agent-run-control")?.({payload});
   window.stopRequests = [];
   window.emitAgentTrace = payload => eventHandlers.get("agent-run-trace")?.({payload});
@@ -4011,6 +4012,8 @@ test("a narrow bibliography shows the saved retrieval providers for each paper a
 
 test("database search receipts separate topic searches from citation tracking on a narrow screen", () =>
   runConsoleRegression("560,620", checkDatabaseSearchReceipt));
+test("live database searches keep confirmed coverage through completion and interruption", () =>
+  runConsoleRegression("560,620", require("./live-database-searches.cjs")));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
   runConsoleRegression("580,720", checkSynthesisMaterials));
 test("explicit Crossref reviews mark the scoped bibliography separately from simple searches", () =>

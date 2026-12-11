@@ -1,5 +1,5 @@
 use super::preferences::LiteratureSettings;
-use crate::servers::local_console::{Scope, Source};
+use crate::servers::local_console::{trace, Scope, Source};
 use crate::storage::chat::ChatStore;
 use kagent_core::{
     agent::research::{parse, LocalResearch},
@@ -212,13 +212,16 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
             let settings = LiteratureSettings::load(store).await?;
             let operation =
                 scope.start(Source::Research, &format!("Crossref · 检索书目「{query}」"))?;
-            let page = match search(query, settings.clone()).await {
-                Ok(page) => page,
-                Err(error) => {
-                    operation.finish(Err(&error));
-                    return Err(error);
-                }
-            };
+            let page =
+                match trace::topic_query("crossref", "Crossref", search(query, settings.clone()))
+                    .await
+                {
+                    Ok(page) => page,
+                    Err(error) => {
+                        operation.finish(Err(&error));
+                        return Err(error);
+                    }
+                };
             let answer = super::crossref::format_search(&page, &settings);
             if page.empty_result {
                 operation.no_results(&answer);
@@ -361,24 +364,49 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let store = ChatStore::new(data.path().into());
         let console = LocalConsole::default();
-        let turn = handle_with(
-            "检索文献：图神经网络",
-            &store,
-            research_scope(&console),
+        let snapshots = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let capture = snapshots.clone();
+        let recorder = trace::Recorder::with_database_updates(
+            console.clone(),
             None,
-            |_, _| async {
-                Ok(Page {
-                    advanced_by: 5,
-                    records: vec![],
-                    has_more: false,
-                    empty_result: true,
-                })
+            |_| {},
+            move |snapshot| {
+                capture.lock().unwrap().push(serde_json::json!(snapshot));
             },
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        );
+        let turn = recorder
+            .run(async {
+                handle_with(
+                    "检索文献：图神经网络",
+                    &store,
+                    research_scope(&console),
+                    None,
+                    |_, _| async {
+                        Ok(Page {
+                            advanced_by: 5,
+                            records: vec![],
+                            has_more: false,
+                            empty_result: true,
+                        })
+                    },
+                )
+                .await?
+                .ok_or_else(|| "missing local result".to_string())
+            })
+            .await
+            .unwrap();
         let activity = turn.research_tool.unwrap();
+        let snapshots = snapshots.lock().unwrap();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(
+            snapshots[0]["active_search"],
+            serde_json::json!({"database":"crossref","kind":"topic"})
+        );
+        assert!(snapshots[1]["active_search"].is_null());
+        assert_eq!(
+            snapshots[1]["database_searches"],
+            serde_json::json!(activity.database_searches)
+        );
         assert_eq!(
             activity.status,
             kagent_core::agent::research_loop::ResearchToolStatus::NoResults

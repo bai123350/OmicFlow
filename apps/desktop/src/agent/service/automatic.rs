@@ -1208,6 +1208,9 @@ pub(super) async fn execute(
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let fetched = &mut state.collected;
     let prior_source_count = resuming.then_some(fetched.evidence.len());
+    if resuming {
+        fetched.publish_searches(None);
+    }
     if resume_saved_evidence {
         let collected = fetched.evidence.len();
         fetched.note = (collected < requested.min_sources).then(|| {
@@ -1242,7 +1245,7 @@ pub(super) async fn execute(
     };
     let work = async {
         if let Some(call) = call.as_mut().filter(|_| !resume_saved_evidence) {
-            fetched
+            let result = fetched
                 .collect(
                     agent,
                     call,
@@ -1258,7 +1261,9 @@ pub(super) async fn execute(
                     &mut state.search,
                     &pages,
                 )
-                .await?;
+                .await;
+            fetched.publish_searches(None);
+            result?;
         }
         if matches!(call, Some(Call::PubmedSearch(..) | Call::Source(..)))
             && !fetched.evidence.is_empty()
