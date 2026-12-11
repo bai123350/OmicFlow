@@ -36,6 +36,7 @@ pub struct DesktopAgent<'a> {
 }
 
 mod automatic;
+pub(crate) use automatic::ContinuationIntent;
 mod hypothesis;
 mod numbered;
 mod papers;

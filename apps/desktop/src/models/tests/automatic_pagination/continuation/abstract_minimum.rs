@@ -228,6 +228,9 @@ async fn an_unfinished_abstract_review_resumes_after_the_last_bibliography_page(
     assert_bibliography(&first);
     assert!(first.answer.contains("未达到至少 2 篇"));
     assert!(first.research_tool.as_ref().unwrap().can_continue);
+    review
+        .assert_receipt_intent(&first, Some("review_abstracts"))
+        .await;
     assert_no_calls(&review.provider);
     assert_no_calls(&review.connector);
 

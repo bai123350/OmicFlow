@@ -99,6 +99,13 @@ async fn the_interrupted_receipt_delivers_nine_papers_after_both_indexes_are_exh
     let scenario = async {
         let question = "请从 PubMed 和 Crossref 检索 9 篇 liver cancer 论文";
         interrupt_before_reply(&review, question, 5).await;
+        let store = ChatStore::new(review.directory.path().into());
+        let chat = store.active_transcript(None).await.unwrap();
+        let saved = chat.history().last().unwrap();
+        review
+            .assert_receipt_intent(saved, Some("synthesize"))
+            .await;
+        assert!(saved.answer.contains("整理"));
         let model = comparison_model(&review);
         let resumed = review
             .send_from("继续检索", NEXT_TURN, None, Some(FIRST))

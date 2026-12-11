@@ -690,6 +690,12 @@
     }
   }
 
+  const continuationActions = new Map([
+    ["search", ["继续检索", "从上次停下的位置继续检索"]],
+    ["review_abstracts", ["继续核对摘要", "继续核对已收录文献的摘要。"]],
+    ["synthesize", ["整理调研结果", "根据已收录的文献整理调研结果。"]],
+  ]);
+
   function bindContinuation(turn, row) {
     if (continuation && continuation.row === row) return;
     continuation?.button.remove();
@@ -697,9 +703,11 @@
     const origin = turn?.request_id;
     if (turn?.action !== "research" || turn.mode === "replay" || turn.research_tool?.can_continue !== true ||
         typeof origin !== "string" || !receiptId.test(origin)) return;
-    const button = element("button", "research-continue", "继续检索");
+    const [label, description] = continuationActions.get(turn.continuation_intent) ??
+      ["继续调研", "从已保存的进度继续调研。"];
+    const button = element("button", "research-continue", label);
     button.type = "button";
-    button.title = "从上次停下的位置继续检索";
+    button.title = description;
     button.onclick = () => {
       if (!button.disabled && !button.hidden && log.contains(button) && continuation?.button === button) {
         submitTurn("继续检索", true, continuation);

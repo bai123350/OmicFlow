@@ -50,6 +50,28 @@ enum Receipt<'a> {
 }
 
 impl Review {
+    async fn assert_receipt_intent(&self, turn: &ChatTurn, expected: Option<&str>) {
+        use crate::chat_receipt::ChatReceipt;
+        let store = ChatStore::new(self.directory.path().into());
+        let chat = store.active_transcript(None).await.unwrap();
+        let saved = chat
+            .history()
+            .iter()
+            .find(|t| t.request_id == turn.request_id)
+            .unwrap();
+        for receipt in [
+            ChatReceipt::sent(turn.clone(), &store, None).await,
+            ChatReceipt::from_history(saved, &chat, None),
+        ] {
+            let fields = serde_json::to_value(receipt).unwrap();
+            assert_eq!(fields["request_id"], turn.request_id.as_deref().unwrap());
+            assert_eq!(
+                fields.get("continuation_intent"),
+                expected.map(Value::from).as_ref()
+            );
+        }
+    }
+
     async fn configured() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let store = ChatStore::new(directory.path().into());
@@ -706,6 +728,40 @@ async fn empty_quick_pubmed_search_records_a_successful_topic_page() {
 }
 
 #[tokio::test]
+async fn unreadable_or_unsupported_cursor_keeps_the_original_receipt() {
+    use crate::chat_receipt::ChatReceipt;
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (_, mut chat) = store.load().await.unwrap();
+    let turn = chat.history().last().unwrap().clone();
+    for payload in [
+        json!({"status":"ready"}),
+        json!({"status":"unavailable"}),
+        json!({"status":"exhausted","source":"PubMed"}),
+    ] {
+        chat.remember_literature_cursor(None, FIRST, payload);
+        let receipt = ChatReceipt::from_history(&turn, &chat, None);
+        assert!(serde_json::to_value(receipt)
+            .unwrap()
+            .get("continuation_intent")
+            .is_none());
+    }
+    store
+        .run(|conn| {
+            conn.execute("UPDATE conversation SET body = 'false' WHERE id = 1", [])
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .unwrap();
+    assert!(store.load().await.is_err());
+    let receipt = ChatReceipt::sent(turn.clone(), &store, None).await;
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        serde_json::to_value(turn).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn a_continue_button_binds_both_its_source_receipt_and_its_own_request_id() {
     let review = Review::first_page(10).await;
     let wrong = "00000000-0000-4000-8000-000000000099";
@@ -717,6 +773,13 @@ async fn a_continue_button_binds_both_its_source_receipt_and_its_own_request_id(
     let (_, chat) = store.load().await.unwrap();
     assert!(chat.literature_cursor(None).is_some());
     assert_eq!(chat.history().len(), 1);
+    let first = &chat.history()[0];
+    review.assert_receipt_intent(first, Some("search")).await;
+    let other_project = crate::chat_receipt::ChatReceipt::from_history(first, &chat, Some("other"));
+    assert!(serde_json::to_value(other_project)
+        .unwrap()
+        .get("continuation_intent")
+        .is_none());
     assert_no_calls(&review.provider);
     assert_no_calls(&review.connector);
 
@@ -729,6 +792,8 @@ async fn a_continue_button_binds_both_its_source_receipt_and_its_own_request_id(
     provider.join().unwrap();
     mcp.join().unwrap();
     assert_eq!(page.source_urls.len(), 10);
+    review.assert_receipt_intent(first, None).await;
+    review.assert_receipt_intent(&page, None).await;
     // Another user turn becomes latest before the lost IPC reply is retried.
     review.send("继续", LAST, None).await.unwrap();
     let replay = review

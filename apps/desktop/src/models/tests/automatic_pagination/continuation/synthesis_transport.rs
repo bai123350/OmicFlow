@@ -143,6 +143,9 @@ async fn retrying_a_failed_report_after_reopen_uses_its_saved_papers() {
             first.research_tool.as_ref().unwrap().can_continue,
             "failed report must remain resumable"
         );
+        review
+            .assert_receipt_intent(&first, Some("synthesize"))
+            .await;
 
         let model = review.model(vec![ANSWER]);
         let resumed = review
@@ -222,6 +225,9 @@ async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retr
     assert_no_calls(&review.connector);
     assert_no_calls(&review.provider);
     assert!(turn.research_tool.as_ref().unwrap().can_continue);
+    review
+        .assert_receipt_intent(&turn, Some("synthesize"))
+        .await;
     let recovery = review.model(vec![ANSWER]);
     let resumed = review
         .send_from("继续检索", NEXT_TURN, None, Some(FIRST))

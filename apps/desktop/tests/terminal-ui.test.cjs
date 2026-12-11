@@ -1984,16 +1984,20 @@ async function checkResearchContinuation() {
   try {
     await projectDocument();
     window.KagentNavigation.openWorkspace(a);
-    const first = turn("旧的可续查题录", true, a.path), last = turn("最近的题录", true, a.path);
+    const first = turn("旧的可续查题录", true, a.path);
+    const last = {...turn("最近的题录", true, a.path), continuation_intent:"review_abstracts"};
     window.turns.push(first, last);
     await window.KagentChat.selectSession(1, 1);
     check(control()?.hidden, "a local model has no automatic continuation action");
     await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
     await tick();
     const button = control();
-    check(!button.hidden && !button.disabled && button.textContent === "继续检索" &&
+    check(!button.hidden && !button.disabled && button.textContent === "继续核对摘要" && button.title.includes("已收录文献的摘要") &&
       document.querySelectorAll(".research-continue").length === 1 &&
-      button.closest(".chat-turn").querySelector(".chat-user").textContent === last.user, "only the latest resumable receipt has an action");
+      button.closest(".chat-turn").querySelector(".chat-user").textContent === last.user, "the latest resumable receipt names its saved abstract review");
+    window.KagentLocale.setLanguage("en");
+    check(button.textContent === "Continue Abstract Review" && button.title.includes("abstracts"), "the abstract action and description translate together");
+    window.KagentLocale.setLanguage("zh-CN");
     window.KagentNavigation.openWorkspace(b);
     button.click();
     check(button.hidden && !window.chatRequests.length, "a different project cannot reuse the old search");
@@ -2026,16 +2030,25 @@ async function checkResearchContinuation() {
     button.click();
     check(!control() && !window.chatRequests.length && input.value === "保留这份未发送的草稿",
       "an exhausted response removes the old control and preserves the ordinary draft");
-    window.turns.push(turn("可续查的已保存记录", true, a.path));
+    window.turns.push({...turn("可续查的已保存记录", true, a.path), continuation_intent:"search"});
     await window.KagentChat.selectSession(1, 1);
     const original = control();
     await window.KagentChat.selectSession(null, 1);
     original.click();
     check(!control() && !window.chatRequests.length, "a stale action cannot dispatch from another session");
     await window.KagentChat.selectSession(1, 2);
-    check(control() && !control().hidden && control() !== original && !window.chatRequests.length,
-      "restore the saved action without sending a search on reopen");
+    check(control()?.textContent === "继续检索" && !control().hidden && control() !== original && !window.chatRequests.length,
+      "restore the saved search action without sending a search on reopen");
+    for (const intent of [undefined, "future_operation"]) {
+      window.turns.push({...first, request_id:crypto.randomUUID(), continuation_intent:intent});
+      await window.KagentChat.selectSession(1, 1);
+      check(control()?.textContent === "继续调研", "a missing or unknown intent does not promise another database search");
+      window.KagentLocale.setLanguage("en");
+      check(control().textContent === "Continue Research", "the generic action is also localized");
+      window.KagentLocale.setLanguage("zh-CN");
+    }
     for (const latest of [turn("旧回执", undefined, a.path), turn("伪造的输入", "true", a.path),
+      {...turn("本轮已完成整理", false, a.path), continuation_intent:"synthesize"},
       {...last, action:"job_report"}, {...last, mode:"replay"}, {...last, request_id:undefined}, {...last, request_id:"旧问题"}]) {
       window.turns.push(latest);
       await window.KagentChat.selectSession(1, 1);
@@ -2047,20 +2060,32 @@ async function checkResearchContinuation() {
     check(control() && !control().hidden && !control().disabled &&
       control().closest(".chat-turn").textContent.includes("按要求停止"),
       "a checkpoint stopped during retrieval before its first model call remains resumable with the current model");
-    const saved = {...turn("调研肝癌研究进展", true, a.path), source_urls:["https://pubmed.ncbi.nlm.nih.gov/101/"],
+    const saved = {...turn("调研肝癌研究进展", true, a.path), continuation_intent:"synthesize", source_urls:["https://pubmed.ncbi.nlm.nih.gov/101/"],
       agent_run:{iterations:2, tool_calls:1, stop_reason:"checkpoint"}};
     window.turns.push(saved);
     await window.KagentChat.selectSession(2, 1);
     await window.KagentChat.selectSession(1, 2);
     const restored = control()?.closest(".chat-turn");
-    check(restored && !control().hidden && !control().disabled &&
+    check(restored && !control().hidden && !control().disabled && control().textContent === "整理调研结果" &&
+      control().title.includes("已收录的文献") &&
       restored.querySelector(".agent-trace-message")?.textContent === "已保存检索进度",
       "the reopened checkpoint names its saved progress and offers a continuation action");
     check(!restored.querySelector(".literature-summary-card"),
       "a checkpoint without a delivered synthesis does not offer a finished summary document");
     window.KagentLocale.setLanguage("en");
-    check(restored.querySelector(".agent-trace-message").textContent === "Search progress saved",
-      "the saved progress status is localized separately from stopping a run");
+    check(restored.querySelector(".agent-trace-message").textContent === "Search progress saved" &&
+      control().textContent === "Prepare Research Summary" && control().title.includes("papers already collected"),
+      "the saved progress, visible synthesis action and accessible description switch languages together");
+    control().focus();
+    control().click();
+    control().click();
+    await tick();
+    const synthesis = window.chatRequests.shift();
+    check(synthesis?.question === "继续检索" && synthesis.continueFrom === saved.request_id &&
+      synthesis.sessionId === 1 && synthesis.projectPath === a.path && !window.chatRequests.length,
+      "the English synthesis action resumes the exact saved receipt once through the same backend command");
+    synthesis.complete({...turn(synthesis.question, false, a.path), request_id:synthesis.requestId});
+    await tick();
     window.KagentLocale.setLanguage("zh-CN");
     window.turns.push({...turn("PubMed检索：肝癌", undefined, a.path), mode:"local"});
     await window.KagentChat.selectSession(1, 1);

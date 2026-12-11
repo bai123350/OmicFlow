@@ -1,6 +1,6 @@
 use super::{
     citations::LiteratureSearch, comparison, coverage::Coverage, outcome,
-    retrieval::SearchProgress, Delivery, Origin, Retrieved, SynthesisChecks,
+    retrieval::SearchProgress, ContinuationIntent, Delivery, Origin, Retrieved, SynthesisChecks,
 };
 use crate::storage::chat::{ChatStore, ReviewWrites};
 use kagent_core::{
@@ -12,6 +12,7 @@ use serde_json::json;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
     Retrieval,
+    AbstractReview,
     Synthesis,
 }
 
@@ -39,7 +40,7 @@ impl PageCheckpoint<'_> {
     ) -> bool {
         let reached_limit = self.requested.max_sources.is_some_and(|n| count >= n);
         let target_reached =
-            reached_limit || (stage == Stage::Synthesis && count >= self.requested.min_sources);
+            reached_limit || (stage != Stage::Retrieval && count >= self.requested.min_sources);
         let pending_requests = progress
             .subquestions
             .as_ref()
@@ -67,6 +68,13 @@ impl PageCheckpoint<'_> {
         }
         let count = fetched.evidence.len();
         let pending_delivery = self.delivery_is_next(count, progress, stage);
+        let intent = if !pending_delivery {
+            ContinuationIntent::Search
+        } else if stage == Stage::AbstractReview {
+            ContinuationIntent::ReviewAbstracts
+        } else {
+            ContinuationIntent::Synthesize
+        };
         let mut partial = fetched.clone();
         if let (Some((index, reason)), Some(tool)) =
             (self.skipped_secondary, &mut partial.research_tool)
@@ -79,7 +87,8 @@ impl PageCheckpoint<'_> {
             "origin": origin,
             "state": {
                 "collected": partial, "progress": progress, "search": search,
-                "outstanding": self.requested, "pending_delivery": pending_delivery
+                "outstanding": self.requested, "pending_delivery": pending_delivery,
+                "pending_abstract_review": intent == ContinuationIntent::ReviewAbstracts
             }
         });
         partial.prepare_bibliography(search, self.project);
@@ -95,7 +104,7 @@ impl PageCheckpoint<'_> {
                 stop_reason: StopReason::Checkpoint,
                 ..*run
             },
-            Ok(Delivery::Checkpoint),
+            Ok(Delivery::Checkpoint(intent)),
             partial,
             None,
             Vec::new(),

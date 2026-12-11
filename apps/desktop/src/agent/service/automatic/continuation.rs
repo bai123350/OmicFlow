@@ -35,6 +35,25 @@ impl SearchState {
     pub(super) fn resume_abstracts_only(&self) -> bool {
         self.pending_abstract_review && !self.progress.can_continue()
     }
+
+    pub(super) fn next_intent(&self, question: &str) -> Option<ContinuationIntent> {
+        if !self.progress.has_started() {
+            return None;
+        }
+        if self.pending_abstract_review
+            && (self.pending_delivery || !self.progress.can_continue())
+            && coverage::abstract_minimum(question)
+                .is_some_and(|minimum| self.collected.evidence.len() >= minimum)
+        {
+            return Some(ContinuationIntent::ReviewAbstracts);
+        }
+        if self.pending_delivery {
+            return Some(ContinuationIntent::Synthesize);
+        }
+        self.progress
+            .can_continue()
+            .then_some(ContinuationIntent::Search)
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,6 +108,31 @@ enum Saved {
     Ready(Checkpoint),
     Exhausted { source: String },
     Unavailable,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContinuationIntent {
+    Search,
+    ReviewAbstracts,
+    Synthesize,
+}
+
+impl ContinuationIntent {
+    pub(super) fn instruction(self) -> &'static str {
+        match self {
+            Self::Search => "可从这条回执继续检索。",
+            Self::ReviewAbstracts => "可从这条回执继续核对已收录文献的摘要。",
+            Self::Synthesize => "可从这条回执继续整理已保存的检索结果。",
+        }
+    }
+
+    pub(crate) fn from_cursor(payload: &Value) -> Option<Self> {
+        let Saved::Ready(checkpoint) = Saved::deserialize(payload).ok()? else {
+            return None;
+        };
+        checkpoint.state.next_intent(&checkpoint.origin.question)
+    }
 }
 
 pub(super) fn request_binding(
@@ -193,13 +237,7 @@ impl Origin {
             .subquestions
             .as_ref()
             .is_some_and(|p| p.pending_citations());
-        let ready = state.progress.can_continue()
-            || (state.pending_delivery && state.progress.has_started())
-            || (state.resume_abstracts_only()
-                && state.progress.has_started()
-                && coverage::abstract_minimum(&self.question)
-                    .is_some_and(|minimum| count >= minimum));
-        if !ready
+        if state.next_intent(&self.question).is_none()
             || !state.search.valid_for(count)
             || (primary_failed && (!primary.has_more || !primary.pending.is_empty()))
             || (first_page_failed && primary.last_total.is_some())

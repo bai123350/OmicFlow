@@ -2,6 +2,7 @@
 
 mod agent;
 mod agent_hooks;
+mod chat_receipt;
 mod general_notice;
 mod local_environment;
 mod model_credentials;
@@ -26,6 +27,7 @@ use agent::{
     dispatcher::{self, Dispatcher},
     service::DesktopAgent,
 };
+use chat_receipt::ChatReceipt;
 use kagent_core::agent::respond;
 use kagent_core::chat::ChatTurn;
 use kagent_core::monitor::{FleetMonitor, HostStatus};
@@ -104,14 +106,10 @@ async fn chat_history(
     request_id: Option<String>,
     project_path: Option<String>,
     store: State<'_, ChatStore>,
-) -> Result<Vec<ChatTurn>, String> {
+) -> Result<Vec<ChatReceipt>, String> {
     let chat = store.active_transcript(None).await?;
     let project = project_path.as_deref();
-    let project_turn = |turn: &ChatTurn| {
-        let mut turn = turn.clone();
-        research::citation_evidence::scope_history(&chat, &mut turn, project);
-        turn
-    };
+    let project_turn = |turn: &ChatTurn| ChatReceipt::from_history(turn, &chat, project);
     if let Some(id) = request_id {
         let receipt = chat
             .history()
@@ -228,7 +226,7 @@ async fn chat_send(
     session_id: Option<i64>,
     max_iterations: Option<u32>,
     app: tauri::AppHandle,
-) -> Result<ChatTurn, String> {
+) -> Result<ChatReceipt, String> {
     let store = app.state::<ChatStore>();
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
@@ -399,7 +397,7 @@ async fn chat_send(
             serde_json::json!({"request_id":request_id, "can_stop":false}),
         );
     }
-    result
+    Ok(ChatReceipt::sent(result?, &store, project_path.as_deref()).await)
 }
 
 fn main() {

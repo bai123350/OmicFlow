@@ -31,6 +31,7 @@ mod continuation;
 mod followup;
 mod followup_intent;
 use crate::research::coverage;
+pub(crate) use continuation::ContinuationIntent;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
 pub(super) use followup::try_summarize;
 mod relevance;
@@ -799,7 +800,7 @@ enum Delivery {
     Model(models::ResearchAnswer, Value),
     Bibliography,
     SavedBibliography,
-    Checkpoint,
+    Checkpoint(ContinuationIntent),
 }
 
 fn outcome(
@@ -829,10 +830,10 @@ fn outcome(
     }
     let mut excerpt_slots = 0;
     match answer {
-        Ok(Delivery::Checkpoint) => text.push_str(&format!(
-            "检索进度已保存，共 {} 条题录。可从这条回执继续调研。",
-            evidence.len()
-        )),
+        Ok(Delivery::Checkpoint(intent)) => {
+            text.push_str(&format!("检索进度已保存，共 {} 条题录。", evidence.len()));
+            text.push_str(intent.instruction());
+        }
         Ok(Delivery::Bibliography) => {
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
         }
@@ -1023,6 +1024,10 @@ pub(super) async fn execute(
         comparison.prepare_resume(&preferences, retry_secondary);
     }
     let resume_saved_evidence = state.resume_abstracts_only() || state.pending_delivery;
+    let mut interrupted_step = saved_origin
+        .as_ref()
+        .filter(|_| resume_saved_evidence)
+        .and_then(|origin| state.next_intent(&origin.question));
     let required = coverage::only_source(question);
     let pair = if resuming || required.is_some() {
         None
@@ -1379,12 +1384,14 @@ pub(super) async fn execute(
                     &window,
                     &state.progress,
                     &pages,
+                    &mut interrupted_step,
                 )
                 .await?
             {
                 window = make_window(fetched, fresh_abstract);
             }
         }
+        interrupted_step = None;
         if !resuming && !synthesis_evidence::has_content(&window) {
             // A narrow window can contain only titles even though this search
             // already returned an abstract with a paper outside the window.
@@ -1526,7 +1533,7 @@ pub(super) async fn execute(
             if let Some(tool) = &mut fetched.research_tool {
                 tool.status = ResearchToolStatus::Stopped;
             }
-            let message = if fetched.evidence.is_empty() {
+            let mut message = if fetched.evidence.is_empty() {
                 "已停止本次调研。".into()
             } else {
                 format!(
@@ -1534,6 +1541,12 @@ pub(super) async fn execute(
                     fetched.evidence.len()
                 )
             };
+            if let Some(intent) = interrupted_step {
+                state.pending_abstract_review = intent == ContinuationIntent::ReviewAbstracts;
+                state.pending_delivery =
+                    intent == ContinuationIntent::Synthesize || state.progress.can_continue();
+                message.push_str(intent.instruction());
+            }
             Err(message)
         }
     };

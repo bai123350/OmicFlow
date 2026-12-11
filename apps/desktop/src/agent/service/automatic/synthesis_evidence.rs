@@ -2,7 +2,7 @@ use super::{
     checkpoint::{PageCheckpoint, Stage},
     citations::LiteratureSearch,
     retrieval::SearchProgress,
-    Call, DesktopAgent, Evidence, Retrieved, StopReason,
+    Call, ContinuationIntent, DesktopAgent, Evidence, Retrieved, StopReason,
 };
 use crate::research::coverage::{self, Coverage};
 use kagent_core::agent::research_loop::AgentRun;
@@ -150,6 +150,7 @@ impl Depth {
         window: &[Value],
         progress: &SearchProgress,
         saved: &PageCheckpoint<'_>,
+        interrupted_step: &mut Option<ContinuationIntent>,
     ) -> Result<bool, String> {
         if !matches!(self, Self::Cached | Self::Findings(_)) {
             return Ok(false);
@@ -230,14 +231,42 @@ impl Depth {
             .take(minimum.map_or(MAX_ABSTRACTS, |_| usize::MAX))
             .collect();
         let mut changed = reused > 0;
+        let reviewing = !selected.is_empty()
+            && saved.delivery_is_next(fetched.evidence.len(), progress, Stage::Synthesis)
+            && self.can_retry_abstract_review(Some(call), fetched, search, run.max_context_sources);
+        if reviewing {
+            *interrupted_step = Some(ContinuationIntent::ReviewAbstracts);
+            saved
+                .save(fetched, progress, search, run, Stage::AbstractReview)
+                .await?;
+        }
         for batch in selected.chunks(crate::research::pubmed::PAGE_SIZE) {
             let result = fetched
                 .read_abstracts(agent, call, run, search, batch)
                 .await;
+            let read = batch
+                .iter()
+                .filter(|&&id| read_abstract(&fetched.evidence[id - 1]))
+                .count();
+            missing = missing.saturating_sub(read);
+            let mut stage = Stage::Synthesis;
+            if reviewing {
+                if missing == 0 {
+                    *interrupted_step = Some(ContinuationIntent::Synthesize);
+                } else if self.can_retry_abstract_review(
+                    Some(call),
+                    fetched,
+                    search,
+                    run.max_context_sources,
+                ) {
+                    *interrupted_step = Some(ContinuationIntent::ReviewAbstracts);
+                    stage = Stage::AbstractReview;
+                } else {
+                    *interrupted_step = None;
+                }
+            }
             // A batch can retain verified abstracts even if another lookup failed.
-            saved
-                .save(fetched, progress, search, run, Stage::Synthesis)
-                .await?;
+            saved.save(fetched, progress, search, run, stage).await?;
             if let Err(error) = result {
                 if run.stop_reason == StopReason::Completed {
                     run.stop_reason = StopReason::ToolError;
@@ -246,11 +275,6 @@ impl Depth {
                 break;
             }
             changed = true;
-            let read = batch
-                .iter()
-                .filter(|&&id| read_abstract(&fetched.evidence[id - 1]))
-                .count();
-            missing = missing.saturating_sub(read);
             if missing == 0 {
                 break;
             }
