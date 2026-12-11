@@ -971,7 +971,9 @@ impl Retrieved {
                 Ok(record) => record,
                 Err(error) => {
                     op.append(&error);
-                    self.append_note(&error);
+                    if batch.lookup_error.is_none() {
+                        self.append_note(&error);
+                    }
                     continue;
                 }
             };
@@ -987,6 +989,10 @@ impl Retrieved {
             row.text = record.text;
             search.abstracts_attempted.insert(*id);
             op.append(&row.console_output(*id));
+        }
+        if let Some(error) = batch.lookup_error {
+            op.finish(Err(&error));
+            return Err(error);
         }
         op.finish(Ok(""));
         Ok(())

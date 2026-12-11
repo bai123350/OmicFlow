@@ -557,6 +557,39 @@ async fn citation_repair_respects_the_remaining_iteration_budget() {
 }
 
 #[tokio::test]
+async fn a_failed_supplement_keeps_the_selected_cached_abstract() {
+    let (turn, contexts) = run_scenario(
+        "请举例比较几篇肝癌论文的摘要",
+        vec![
+            SELECT_ABSTRACTS,
+            r#"{"action":"read_abstracts","source_ids":[4,5]}"#,
+            r#"{"answer":"已取得的摘要见 [4]。"}"#,
+        ],
+        vec![(0, 5, false)],
+        Some(1),
+        1,
+        Some(json!({"isError":true})),
+        50,
+    )
+    .await;
+    let observations = contexts.last().unwrap()["observations"].as_array().unwrap();
+    assert_eq!(observations[0]["id"], 4);
+    assert_eq!(observations[0]["text"], "Verified abstract for 104");
+    assert_eq!(observations[1]["id"], 5);
+    assert!(observations[1]["text"].is_null());
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+    let step = turn
+        .execution_trace
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|step| step.label.contains("选读摘要"))
+        .unwrap();
+    assert_eq!(step.state, kagent_core::chat::trace::StepState::Failed);
+    assert!(step.output.contains("Verified abstract for 104"));
+}
+
+#[tokio::test]
 async fn missing_abstract_field_triggers_only_the_selected_pmid_and_lookup_errors_keep_the_bibliography(
 ) {
     let read = r#"{"action":"read_abstracts","source_ids":[5]}"#;

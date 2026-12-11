@@ -293,15 +293,7 @@ impl<'a> SearchPages<'a> {
             .filter(|id| !cache.contains_key(*id))
             .collect();
         let fetched = missing.len();
-        let metadata = if missing.is_empty() {
-            Vec::new()
-        } else {
-            let (client, endpoint) = connection()?;
-            let mut session = Session::open(client, &endpoint).await?;
-            let result = articles(&mut session, &missing).await;
-            session.close().await;
-            result?
-        };
+        let metadata = selected_metadata(&missing).await;
         let records = ids
             .iter()
             .map(|&id| {
@@ -312,6 +304,8 @@ impl<'a> SearchPages<'a> {
                     });
                 }
                 let row = metadata
+                    .as_ref()
+                    .map_err(|error| format!("PMID {id} · {error}"))?
                     .iter()
                     .find(|row| row["identifiers"]["pmid"] == id)
                     .ok_or_else(|| format!("PubMed 未返回 PMID {id} 的文献记录。"))?;
@@ -325,13 +319,18 @@ impl<'a> SearchPages<'a> {
             })
             .collect::<Vec<_>>();
         if records.iter().all(Result::is_err) {
+            metadata?;
             let errors = records
                 .into_iter()
                 .filter_map(Result::err)
                 .collect::<Vec<_>>();
             return Err(errors.join("\n"));
         }
-        Ok(AbstractBatch { records, fetched })
+        Ok(AbstractBatch {
+            records,
+            fetched,
+            lookup_error: metadata.err(),
+        })
     }
 
     pub(crate) async fn next(&mut self, limit: usize) -> Result<SearchResult, String> {
@@ -500,11 +499,23 @@ fn groupable_topic(topic: &str) -> bool {
 pub(crate) struct AbstractBatch {
     pub records: Vec<Result<SelectedAbstract, String>>,
     pub fetched: usize,
+    pub lookup_error: Option<String>,
 }
 
 pub(crate) struct SelectedAbstract {
     pub text: Option<String>,
     pub bibliography: BibliographicMetadata,
+}
+
+async fn selected_metadata(ids: &[&str]) -> Result<Vec<Value>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (client, endpoint) = connection()?;
+    let mut session = Session::open(client, &endpoint).await?;
+    let result = articles(&mut session, ids).await;
+    session.close().await;
+    Ok(result?)
 }
 
 async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>, RequestError> {
