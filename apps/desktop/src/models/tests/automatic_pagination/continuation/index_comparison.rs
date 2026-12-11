@@ -4,6 +4,7 @@ mod automatic_survey;
 mod exhaustion;
 mod inflight;
 mod interrupted_pair;
+mod live_pair;
 mod named_pair;
 mod subquestions;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
