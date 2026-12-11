@@ -102,6 +102,73 @@ async fn reopening_a_legacy_document_never_attaches_current_evidence() {
     assert!(!result.has_archived_evidence);
 }
 
+#[test]
+fn archive_preserves_per_database_counts_and_both_providers_of_a_deduplicated_doi() {
+    use kagent_core::agent::research_loop::{SearchKind, SearchStatus, SourceProviders};
+    let project = "test-project";
+    let (_, mut turn) = review(Some(project));
+    let tool = turn.research_tool.as_mut().unwrap();
+    // The second source is a single DOI returned by both indexes. The first has no audited providers.
+    tool.source_providers = vec![SourceProviders {
+        id: 2,
+        providers: vec!["crossref".into(), "openalex".into()],
+    }];
+    let crossref = tool.search("crossref", "Crossref", SearchKind::Topic);
+    crossref.page(2);
+    crossref.added = 2;
+    let openalex = tool.search("openalex", "OpenAlex", SearchKind::Topic);
+    openalex.page(1);
+    let tracing = tool.search("openalex", "OpenAlex", SearchKind::Citations);
+    tracing.partial_history = true;
+    tracing.page(0);
+    tracing.stop(SearchStatus::Failed, "临时中断");
+    let doc = render::render(&turn, 1, &turn.user, Some(project)).unwrap();
+    let html = doc.package.unwrap();
+    let section = |title: &str| {
+        html.split_once(&format!("<h2>{title}</h2><pre>"))
+            .unwrap_or_else(|| panic!("缺少 {title}"))
+            .1
+            .split_once("</pre>")
+            .unwrap()
+            .0
+    };
+    let first = section("主题检索 · Crossref");
+    assert!(first.contains("已完成") && first.contains("已读 1 页 · 返回 2 条 · 去重新增 2 条"));
+    assert!(section("主题检索 · OpenAlex").contains("已读 1 页 · 返回 1 条 · 去重新增 0 条"));
+    let cited = section("引文追踪 · OpenAlex");
+    assert!(
+        cited.contains("失败") && cited.contains("临时中断") && cited.contains("统计从恢复检索起")
+    );
+    assert!(cited.contains("已读 1 页 · 返回 0 条 · 去重新增 0 条"));
+    assert!(!section("来源 [1] 研究 A").contains("检索来源"));
+    let shared = section("来源 [2] 研究 B");
+    assert!(shared.contains(SECOND) && shared.contains("检索来源：crossref、openalex"));
+    assert_eq!(html.matches("<h2>来源 [2]").count(), 1);
+}
+
+#[tokio::test]
+async fn reopens_a_frozen_package_without_rebuilding_its_database_history_or_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().join("data"));
+    let project = "saved-project";
+    let (chat, _) = review(Some(project));
+    let (rev, _) = store.load().await.unwrap();
+    store.save(rev, chat).await.unwrap();
+    store.run(move |conn| {
+        let html = "<main><section><h2>检索记录</h2><pre>收录来源：2</pre></section></main>";
+        let digest = crate::projects::evidence_package::package_digest(html);
+        let markdown = format!("# 原报告\n\n[离线证据](./evidence-{digest}.html)\n");
+        let report_sha256 = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+        let key = format!("id:{ID}");
+        conn.execute("INSERT INTO literature_summaries(session_id,project,receipt,title,markdown,evidence_package) VALUES(1,?1,?2,'原报告',?3,?4)",
+            params![project, key, markdown, html]).map_err(|e| e.to_string())?;
+        let archived = archived_evidence(&conn, 1, Some(project), &key, &report_sha256)?.unwrap();
+        assert_eq!(archived.html, html);
+        assert_eq!(archived.sha256, digest);
+        Ok(())
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn summary_persists_per_project_and_session_and_restores_missing_files_without_overwriting_edits(
 ) {

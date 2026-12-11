@@ -89,11 +89,21 @@ module.exports = async function literatureSummary() {
     const archiveButton = () => [...dialog.querySelectorAll("button")].find(button => button.textContent === "查看归档证据");
     check(!archivedReads.length, "opening a summary does not load the archived evidence");
     check(archiveButton(), "the summary should open its archived evidence");
-    archive = {sha256:"a".repeat(64), html:"<main><h1>离线证据包</h1><section><h2>来源 [1] Graph classification</h2><pre>第 7 页\n固定划分下，两个队列具有相似的表现。&lt;img data-unsafe&gt;</pre></section><section><h2>结论 · 复核</h2><pre>支持证据 [1] 两个队列具有相似的表现。</pre></section></main>"};
+    archive = {sha256:"a".repeat(64), html:`<main><h1>离线证据包</h1>
+      <section><h2>主题检索 · Crossref</h2><pre>已读 1 页 · 返回 1 条 · 去重新增 1 条</pre></section>
+      <section><h2>主题检索 · OpenAlex</h2><pre>已读 1 页 · 返回 1 条 · 去重新增 0 条</pre></section>
+      <section><h2>引文追踪 · OpenAlex</h2><pre>待执行</pre></section>
+      <section><h2>来源 [1] Graph classification</h2><pre>检索来源：crossref、openalex\n第 7 页\n固定划分下，两个队列具有相似的表现。&lt;img data-unsafe&gt;</pre></section>
+      <section><h2>结论 · 复核</h2><pre>支持证据 [1] 两个队列具有相似的表现。</pre></section></main>`};
     archiveButton().click();
     const back = await waitFor(() => [...dialog.querySelectorAll("button")].find(button => button.textContent === "返回总结"), "missing return from archive");
     const source = await waitFor(() => [...dialog.querySelectorAll("details > summary")].find(node => node.textContent === "来源 [1] Graph classification"), "missing archived source");
     source.click();
+    const database = [...dialog.querySelectorAll("details > summary")].find(node => node.textContent === "主题检索 · OpenAlex");
+    database.click();
+    check(database.parentElement.open && database.parentElement.textContent.includes("已读 1 页 · 返回 1 条 · 去重新增 0 条") &&
+      source.parentElement.textContent.includes("检索来源：crossref、openalex") && dialog.textContent.includes("引文追踪 · OpenAlex"),
+      "database retrieval, citation tracing and the shared source's two providers are visible in the frozen record");
     check(source.parentElement.open && source.parentElement.textContent.includes("第 7 页") &&
       source.parentElement.textContent.includes("两个队列具有相似的表现。<img data-unsafe>") && !dialog.querySelector("[data-unsafe]"),
       "inspect the text and page captured in the immutable source, independent of the live review");

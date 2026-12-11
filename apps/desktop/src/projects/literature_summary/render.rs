@@ -4,7 +4,10 @@ use crate::projects::{
     report::{literal, Format},
 };
 use kagent_core::{
-    agent::research_loop::{cites_known_sources, RelationDirection, StopReason},
+    agent::research_loop::{
+        cites_known_sources, DatabaseSearch, RelationDirection, SearchKind, SearchStatus,
+        StopReason,
+    },
     chat::ChatTurn,
 };
 use std::{
@@ -208,6 +211,36 @@ pub(super) fn render(
     })
 }
 
+fn database_section(search: &DatabaseSearch) -> EvidenceSection {
+    let kind = match search.kind {
+        SearchKind::Topic => "主题检索",
+        SearchKind::Citations => "引文追踪",
+    };
+    let status = match search.status {
+        SearchStatus::Planned => "待执行",
+        SearchStatus::Succeeded => "已完成",
+        SearchStatus::Failed => "失败",
+        SearchStatus::Skipped => "已跳过",
+    };
+    let mut text = format!("数据库：{}\n状态：{status}\n", search.database);
+    if search.partial_history {
+        text.push_str("统计从恢复检索起\n");
+    }
+    write!(
+        text,
+        "已读 {} 页 · 返回 {} 条 · 去重新增 {} 条",
+        search.pages_read, search.returned, search.added
+    )
+    .unwrap();
+    if let Some(reason) = search.reason.as_deref().filter(|s| !s.trim().is_empty()) {
+        write!(text, "\n{reason}").unwrap();
+    }
+    EvidenceSection {
+        title: format!("{kind} · {}", search.label),
+        text,
+    }
+}
+
 /// The caller projects the turn to its original project before rendering.
 fn evidence_sections(
     turn: &ChatTurn,
@@ -240,6 +273,7 @@ fn evidence_sections(
         title: "检索记录".into(),
         text: parameters,
     }];
+    sections.extend(tool.database_searches.iter().map(database_section));
     let saved = tool
         .source_evidence
         .as_ref()
@@ -268,6 +302,15 @@ fn evidence_sections(
             material.push(row.details.clone());
         }
         material.extend(row.urls.iter().cloned());
+        let mut providers = tool
+            .source_providers
+            .iter()
+            .filter(|entry| entry.id == row.id);
+        if let Some(entry) = providers.next() {
+            if providers.next().is_none() && !entry.providers.is_empty() {
+                material.push(format!("检索来源：{}", entry.providers.join("、")));
+            }
+        }
         if let Some(source) = source {
             matched.insert(row.id, source);
             let level = match source.level {
