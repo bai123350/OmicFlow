@@ -107,26 +107,54 @@ impl Recorder {
             label: entry.command.clone(),
             output: entry.output.clone(),
         };
-        if start {
+        if let Some(previous) = trace.steps.iter_mut().find(|s| s.id == step.id) {
+            *previous = step;
+        } else {
+            // A call may start while every visible slot is running. Its terminal
+            // error still belongs in the receipt when the call settles.
+            let diagnostic = matches!(step.state, StepState::Failed | StepState::Stopped);
+            if !start && !diagnostic {
+                return;
+            }
             if trace.steps.len() == MAX_STEPS {
-                trace.omitted_steps += 1;
-                let Some(old) = trace
+                if start {
+                    trace.omitted_steps += 1;
+                }
+                let old = trace
                     .steps
                     .iter()
-                    .position(|s| s.state != StepState::Running)
-                else {
+                    .enumerate()
+                    .filter_map(|(index, previous)| {
+                        let priority = match previous.state {
+                            StepState::Succeeded | StepState::NoResults => 0,
+                            StepState::Running if diagnostic => 1,
+                            StepState::Failed | StepState::Stopped
+                                if diagnostic && previous.id < step.id =>
+                            {
+                                2
+                            }
+                            _ => return None,
+                        };
+                        Some((priority, index))
+                    })
+                    .min();
+                let Some((_, old)) = old else {
+                    if start {
+                        self.publish(&mut trace);
+                    }
                     return;
                 };
                 trace.steps.remove(old);
             }
-            trace.steps.push(step);
-        } else if let Some(previous) = trace.steps.iter_mut().find(|s| s.id == step.id) {
-            *previous = step;
-        } else {
-            return;
+            let position = trace.steps.partition_point(|s| s.id < step.id);
+            trace.steps.insert(position, step);
         }
+        self.publish(&mut trace);
+    }
+
+    fn publish(&self, trace: &mut ExecutionTrace) {
         trace.elapsed_ms = self.started.elapsed().as_millis() as u64;
-        (self.notify)(&trace);
+        (self.notify)(trace);
     }
 
     pub(crate) fn start(&self, source: Source, label: &str) -> Result<Activity, String> {
@@ -161,6 +189,95 @@ pub(crate) fn attach(conversation: &mut Conversation) {
 mod tests {
     use super::*;
     use crate::storage::chat::ChatStore;
+
+    #[tokio::test]
+    async fn a_concurrent_failure_can_reenter_a_full_trace() {
+        let recorder = Recorder::new(LocalConsole::default(), None, |_| {});
+        let turn = recorder
+            .clone()
+            .run(async {
+                let mut pending = Vec::new();
+                recorder
+                    .start(Source::Research, "首页")?
+                    .finish(Err("服务不可用"));
+                for _ in 1..MAX_STEPS {
+                    pending.push(recorder.start(Source::Research, "在途查询")?);
+                }
+                recorder
+                    .start(Source::Research, "临时查询")?
+                    .finish(Ok("已返回"));
+                recorder
+                    .start(Source::Research, "并发查询")?
+                    .finish(Err("连接中断"));
+                pending.remove(0).finish(Err("超时"));
+                for op in pending {
+                    op.finish(Ok("已返回"));
+                }
+                Ok(Conversation::default().record_research("检索", "部分完成".into()))
+            })
+            .await
+            .unwrap();
+        let trace = turn.execution_trace.unwrap();
+        assert_eq!(trace.omitted_steps, 2);
+        assert_eq!(trace.steps.len(), MAX_STEPS);
+        assert!(trace.steps.windows(2).all(|pair| pair[0].id < pair[1].id));
+        let errors: Vec<_> = trace
+            .steps
+            .iter()
+            .filter(|s| s.state == StepState::Failed)
+            .map(|s| s.output.as_str())
+            .collect();
+        assert_eq!(errors, ["服务不可用", "超时", "连接中断"]);
+    }
+
+    #[tokio::test]
+    async fn a_long_research_trace_keeps_the_tool_failure_after_reopening() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(directory.path().into());
+        let console = LocalConsole::default();
+        let request = Recorder::new(console.clone(), None, |_| {});
+        let reason = "数据库连接超时，请稍后重试。";
+        let turn = request
+            .clone()
+            .run(async {
+                let (revision, mut chat) = store.load().await?;
+                let op = request.start(Source::Research, "检索第二页")?;
+                op.append(&"文".repeat(super::super::MAX_OUTPUT));
+                op.finish(Err(reason));
+                for _ in 0..MAX_STEPS + 4 {
+                    request.start(Source::Model, "核对材料")?.finish(Ok("完成"));
+                }
+                let turn = chat.record_research("检索并核对", "已取得部分资料".into());
+                store.save(revision, chat).await?;
+                Ok(turn)
+            })
+            .await
+            .unwrap();
+
+        let saved = ChatStore::new(directory.path().into())
+            .load()
+            .await
+            .unwrap()
+            .1;
+        for trace in [
+            turn.execution_trace.as_ref(),
+            saved.history()[0].execution_trace.as_ref(),
+        ] {
+            let trace = trace.unwrap();
+            assert_eq!(trace.steps.len(), MAX_STEPS);
+            assert_eq!(trace.omitted_steps, 5);
+            let failure = trace
+                .steps
+                .iter()
+                .find(|s| s.state == StepState::Failed)
+                .expect("tool failure");
+            assert_eq!(failure.label, "检索第二页");
+            assert!(failure.output.starts_with("文"));
+            assert!(failure.output.ends_with(reason));
+            assert!(trace.steps.windows(2).all(|pair| pair[0].id < pair[1].id));
+        }
+        assert!(console.snapshot(None)[0].output.ends_with(reason));
+    }
 
     #[tokio::test]
     async fn concurrent_chats_and_manual_commands_have_separate_output() {

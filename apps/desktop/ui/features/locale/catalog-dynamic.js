@@ -69,7 +69,7 @@ window.KagentDynamicEnglish = Object.freeze({
   "执行记录": "Activity",
   "等待输出…": "Waiting for output…",
   "此步骤没有附加输出。": "This step has no additional output.",
-  "较早的步骤已省略": "Earlier steps omitted",
+  "部分步骤已省略": "Some steps omitted",
   "正在检索资料": "Searching for sources",
   "正在整理结果": "Organizing results",
   "正在分析请求": "Analyzing the request",

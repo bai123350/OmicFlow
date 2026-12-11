@@ -12,6 +12,7 @@ pub(crate) mod trace;
 
 const MAX_ENTRIES: usize = 96;
 const MAX_OUTPUT: usize = 8192;
+const TRUNCATED: &str = "\n〔输出已截断〕";
 
 #[derive(Clone, Serialize)]
 pub struct Entry {
@@ -127,7 +128,7 @@ impl Activity {
                     end -= 1;
                 }
                 entry.output.push_str(&text[..end]);
-                entry.output.push_str("\n〔输出已截断〕");
+                entry.output.push_str(TRUNCATED);
             }
         });
     }
@@ -144,11 +145,43 @@ impl Activity {
     }
 
     fn complete(mut self, status: Status, text: &str) {
-        if !text.is_empty() {
-            self.append(text);
+        if status == Status::Failed {
+            let reason = display_text(text, &self.credentials);
+            self.update(|entry| {
+                append_terminal_reason(&mut entry.output, reason);
+                entry.state = status;
+            });
+        } else {
+            if !text.is_empty() {
+                self.append(text);
+            }
+            self.update(|entry| entry.state = status);
         }
-        self.update(|entry| entry.state = status);
         self.finished = true;
+    }
+}
+
+// Reserve room for the terminal diagnostic even when the tool filled its output buffer.
+fn append_terminal_reason(output: &mut String, reason: &str) {
+    if reason.is_empty() {
+        return;
+    }
+    let detail = crate::research::byte_prefix(reason, MAX_OUTPUT);
+    if reason.len() >= MAX_OUTPUT {
+        output.clear();
+    } else if !output.is_empty() {
+        let room = MAX_OUTPUT - detail.len() - 1;
+        if output.len() > room {
+            let previous = output.strip_suffix(TRUNCATED).unwrap_or(output);
+            let retained = crate::research::byte_prefix(previous, room).len();
+            output.truncate(retained);
+            output.push_str(TRUNCATED);
+        }
+        output.push('\n');
+    }
+    output.push_str(detail);
+    if detail.len() < reason.len() {
+        output.push_str(TRUNCATED);
     }
 }
 
@@ -161,10 +194,10 @@ impl Drop for Activity {
             if entry.state == Status::Running {
                 if crate::agent::research_stop::stopping() {
                     entry.state = Status::Stopped;
-                    entry.output.push_str("\n用户已停止本次调研。");
+                    append_terminal_reason(&mut entry.output, "用户已停止本次调研。");
                 } else {
                     entry.state = Status::Failed;
-                    entry.output.push_str("\n操作中断。");
+                    append_terminal_reason(&mut entry.output, "操作中断。");
                 }
             }
         });

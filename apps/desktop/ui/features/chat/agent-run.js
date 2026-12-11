@@ -104,6 +104,7 @@
 
   function renderSteps(view, steps, live, tool) {
     const ids = new Set();
+    let previous = null;
     for (const entry of steps) {
       if (entry.id == null || !entry.label || !Object.hasOwn(states, entry.state)) continue;
       const id = String(entry.id);
@@ -119,10 +120,12 @@
         const output = element("pre", "agent-trace-output");
         summary.append(label, status);
         details.append(summary, output);
-        view.list.append(details);
+        const next = previous ? previous.nextElementSibling : view.list.firstElementChild;
+        view.list.insertBefore(details, next);
         row = {details, label, status, output};
         view.rows.set(id, row);
       }
+      previous = row.details;
       const source = outputView.sourceOf(entry.source, entry.label, tool);
       const state = outputView.stateOf(entry, source, tool);
       row.details.dataset.source = source;
@@ -168,7 +171,7 @@
       showTime(active.view, performance.now() - active.started);
     }
     update(active.view, payload.steps, true);
-    note(active.view, payload.omitted_steps ? "较早的步骤已省略" : "");
+    note(active.view, payload.omitted_steps ? "部分步骤已省略" : "");
     publishResearchRun();
     document.dispatchEvent(new Event("kagent:console-updated"));
   }
@@ -334,7 +337,7 @@
         }
       }
       const duplicateError = turn.agent_run?.stop_reason === "tool_error" && steps.some(step => step.state === "failed");
-      const notes = [trace?.omitted_steps && "较早的步骤已省略", !duplicateError && reason].filter(Boolean);
+      const notes = [trace?.omitted_steps && "部分步骤已省略", !duplicateError && reason].filter(Boolean);
       note(view, notes.join(" · "));
       const run = turn.agent_run;
       if (run?.stop_reason === "iteration_limit" || run?.stop_reason === "search_page_limit") {

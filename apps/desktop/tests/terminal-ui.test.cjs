@@ -1135,6 +1135,15 @@ async function checkFirstRun() {
   const liveQuery = namedStep(queryStep.id);
   check(liveQuery?.open && liveQuery.querySelector("pre")?.textContent === queryStep.output,
     "show the running tool and its actual input inside the conversation");
+  const lateFailure = {id:0,label:"先前的查询",source:"research",state:"failed",output:"查询超时"};
+  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:1201,omitted_steps:1,steps:[lateFailure,decisionStep,queryStep]});
+  check(pendingTrace.querySelector(".agent-trace-step") === namedStep(0) && namedStep(0).textContent.includes("查询超时") &&
+    namedStep(queryStep.id) === liveQuery && pendingTrace.textContent.includes("部分步骤已省略"),
+    "a restored failure appears at its original position without replacing a running row");
+  const focused = liveQuery.querySelector("summary");
+  focused.focus();
+  window.emitAgentTrace({request_id:review.requestId,elapsed_ms:1202,steps:[decisionStep,queryStep]});
+  check(document.activeElement === focused, "evicting an unrelated row preserves keyboard focus");
   check(getComputedStyle(liveQuery.querySelector(".agent-trace-state")).color !==
     getComputedStyle(namedStep(decisionStep.id).querySelector(".agent-trace-state")).color,
     "the currently running tool has a distinct status color from a completed model request");

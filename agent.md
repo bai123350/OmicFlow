@@ -204,6 +204,7 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 
 | 上游代码中可以核对的行为 | Kagent 的实现决定 |
 |---|---|
+| **OpenAI Agents SDK · 工具追踪。** 函数工具开始执行时，把调用 ID 交给追踪器。每个 span 可以记录自身错误。[工具调用实现](https://github.com/openai/openai-agents-python/blob/82a58166a54666fd5c9db9b0667d82bd40371ef2/src/agents/run_internal/tool_execution.py#L1849-L1867) · [span 错误接口](https://openai.github.io/openai-agents-python/ref/tracing/spans/) | 桌面回执用本次执行的步骤 ID 关联工具和错误。超过 32 步时优先保留失败和停止项。长日志为最后的错误原因留出空间，重开会话仍能查看。 |
 | **Goose · Rust Agent 循环。** `build_state_machine` 按次序装配上下文处理、最终输出和工具审批，并查询模型供应商是否管理自己的上下文。[状态机组装](https://github.com/aaif-goose/goose/blob/059fee25f13fa92be561a7d42cdd04ececef5a98/crates/goose/src/agents/state_machine_builder.rs#L132-L182) | 将“恢复、组装上下文、验证提案、执行、验收”设为显式阶段，各阶段可替换为假实现做回放。把恢复置于新推理之前，防止待核对作业被重新规划。 |
 | **Goose · 上下文压缩。** `tool_ids_to_summarize` 保护近期调用并选出较早的一批；`agent_visible_tool_pair` 按 ID 查找模型可见的请求和响应，缺一方即报错。[压缩候选与请求响应配对](https://github.com/aaif-goose/goose/blob/059fee25f13fa92be561a7d42cdd04ececef5a98/crates/goose/src/context_mgmt/mod.rs#L239-L304) | 以已闭合的工具往返为压缩单位，保留操作 ID、退出状态、证据和遗留问题。尚待核对的变更始终留在上下文内。 |
 | **Vercel AI SDK · 工具协议。** `doParseToolCall` 对注册工具按输入结构解析参数。流式执行器先排队，在 `model-call-end` 检查结束原因后才开始执行。[参数校验](https://github.com/vercel/ai/blob/fac1d6a5882903594278edef0d58859d25c80ae8/packages/ai/src/generate-text/parse-tool-call.ts#L226-L264) · [流式执行边界](https://github.com/vercel/ai/blob/fac1d6a5882903594278edef0d58859d25c80ae8/packages/ai/src/generate-text/execute-tools-from-stream.ts#L224-L250) | 在“参数完整”和“模型正常结束”两个条件都满足后，再检查节点、目录、版本与授权。即使参数合法，本机也只能执行允许的调研工具。 |
