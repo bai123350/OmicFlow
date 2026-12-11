@@ -21,7 +21,7 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 ## Windows 本机监测与任务分工
 
 - Windows 桌面端启动时自动订阅本机。标题栏常驻本机入口，展开可查看 CPU、可用逻辑处理器数、物理内存和采样状态。最小化时继续采集，退出或休眠期间记录监测空档。多处理器组设备暂缺整机 CPU 百分比，磁盘与 GPU 指标列入后续探针。
-- 本机承担文献调研，可按题名或关键词查询 Crossref，也可以按指定目录整理已有论文和书目文件。引用内容核对和综述撰写属于后续扩展。模型讨论使用对话中选定的供应商。
+- 本机可以整理指定目录中的论文和书目，按启用的数据库检索、读摘要、追踪引文，并生成附来源编号的文献总结。读者可从保存的总结重开当时归档的证据。每条记录能支持的结论取决于实际取得的题录、摘要或原文片段。
 - 训练、本地模型推理、仿真、批量数据处理等计算任务仅调度至符合条件的远端服务器。调度器按实际步骤和工具能力过滤候选，执行前再次校验。本机空闲、手动选机或远端全部离线都不能放宽此规则；没有合适的远端时，计算步骤保持待分配。
 - 混合任务按步骤分配，例如本机整理文献，远端运行实验，本机取得经授权的结果后撰写总结。未能判定用途的步骤先澄清或拆分，再决定执行位置。
 
@@ -75,6 +75,30 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 | 任务账本与依赖 | 会话答复、主机名单、有序步骤和每项操作一起提交。某一步所有目标主机均返回匹配的退出码 0 后，下一步才排队。失败会阻止后续步骤，结果未知时继续等待。[作业存储](apps/desktop/src/storage/jobs.rs) · [SQLite 脚本](apps/desktop/src/storage/sql/) |
 | 观察与验收 | Rust 按操作和字节偏移跟进两条输出流。`workflow::assess_workflow` 核对合同中每个“步骤、主机”的唯一回执、依赖顺序与退出码。桌面将结果和关键行送回对话框。[输出证据](apps/desktop/src/storage/evidence.rs) · [作业诊断](apps/desktop/src/agent/diagnosis.rs) |
 | 调研迭代 | 每次模型决策计一轮，初始上限为 10。任务读取项目专属或继承的应用预算，再用发送框指定的轮数覆盖本次上限。检索页数和每轮可见的书目条数也在任务启动时确定。已收录的 DOI 沿用原编号，完整来源随最终回执保存。[循环代码](crates/kagent-core/src/agent/research_loop.rs) · [预算与停止条件](architecture/agent/settings/iterations.md) |
+
+### 从一次提问追到工具回执
+
+```mermaid
+flowchart TD
+    Q[桌面会话和项目] --> I[chat_send 绑定本次请求]
+    I --> R[respond 解释普通提问]
+    I --> T[指定的专家、工作流模板或外部 Agent]
+    R --> L[文献工具目录和参数校验]
+    R --> P[任务计划和节点分配]
+    L --> S[数据库检索、读摘要、引文追踪]
+    S --> C[合并来源、保存游标和检查覆盖范围]
+    C -->|需要补查且预算允许| S
+    C --> E[按已取得的证据生成文献总结]
+    P --> J[已绑定的本地步骤或 SSH 远端作业]
+    J --> A[按操作编号观察和验收]
+    E --> D[SQLite 回执和项目产物]
+    A --> D
+    D --> Q
+```
+
+- **模型与工具的分工。** 普通提问进入共享 Rust 驱动器。明确的本地命令可直接执行，需要模型判断时由桌面适配器征询提案。文献工具目录从当前启用的数据库、MCP 和科研技能组装，执行前核对提案和参数。界面将各次真实工具调用挂到本次请求。[桌面路由](apps/desktop/src/main.rs) · [共享驱动](crates/kagent-core/src/agent/runtime.rs) · [工具目录与执行](apps/desktop/src/agent/service/automatic.rs)
+- **怎样读多库检索记录。** 按主题搜题录、按编号读摘要、沿已有论文追踪引文是三种动作。一次 PubMed 主题检索加一次 OpenAlex 引文追踪，只能证明一个库做了主题检索。双库综述分别保存主库和补库的游标、剩余记录；分题综述还记录各分题进度。报告使用本轮可见的证据编号，用户可从会话内的总结重开当时的证据包。[分页](apps/desktop/src/agent/service/automatic/retrieval.rs) · [分题](apps/desktop/src/agent/service/automatic/subquestions.rs) · [检查点](apps/desktop/src/agent/service/automatic/checkpoint.rs) · [归档读取](apps/desktop/src/projects/literature_summary.rs)
+- **三种编排各自负责什么。** 工作流模板按依赖层运行独立的文本分析。混合科研计划由后台驱动器推进登记过的检索、实验或指标步骤。远端执行器在操作落盘后派发作业，失联重开时先按原编号核对。桌面后台驱动依赖应用进程，已启动的远端 tmux 作业可独立运行。[模板执行器](apps/desktop/src/agent/templates/runtime.rs) · [混合计划](apps/desktop/src/agent/plans.rs) · [后台驱动](apps/desktop/src/agent/mixed.rs) · [作业生命周期](crates/kagent-core/src/agent/execution.rs)
 
 例如发送“在所有服务器的 /srv/experiment 先盘点实验文件，再汇总实验指标”。如果有两台远端通过预检，界面会出现四张按步骤编号的回执。Windows 本机承担文献调研。追问“任务状态”可看整批验收数，问“node-a 刚才为什么报错”可查该主机各步的本地证据。已领取作业若在 SSH 确认前失联，重开桌面后按原操作 ID 查询。应用崩溃恰好发生在领取和发送之间时，缺少可验证的远端回执，界面会保留待核对状态。按 ID 查询异步结果参考了 Ansible 的实现，整批门槛使用 SQLite 展开合同中的主机名单进行核对。[Ansible 异步作业查询](https://github.com/ansible/ansible/blob/v2.19.0/lib/ansible/modules/async_status.py#L133-L165) · [SQLite JSON 表函数](https://www.sqlite.org/json1.html#jeach)
 
@@ -201,6 +225,15 @@ Rust 将一条对话答复及其所有主机的操作记录放入同一 SQLite �
 例如远端已完成评测，但模型服务在接收工具结果前中断。核心先把远端回执与校验过的产物写入本地事件。一旦该批所有工具调用均有本地结果，就可以用另一家已授权的模型开启新一轮，把实验产物作为证据交给综述步骤。若仍有不明结果，驱动器先核对该操作；供应商返回的新调用编号不能触发第二次实验。
 
 ### 6. 开源代码对照与采用理由
+
+近期核对了以下科研 Agent 的实现。对应关系以源码中的具体行为和本仓库的执行结果为准。
+
+| 参考项目与行为 | 在 Kagent 中的取舍 |
+|---|---|
+| Wisp Science 的论文工作区可重开已保存的证据版本，查看选择理由与核验信息。[证据工作区](https://github.com/xuzhougeng/wisp-science/blob/b905a48f12eda0268cabcdf4be843af9170afce5/docs/publication-evidence.md) | 从文献总结直接打开与该项目、会话和回执绑定的证据快照。读取时同时核对报告和证据包摘要，项目目录中的副本缺失时仍可查阅本机归档。 |
+| Stanford STORM 的 My Articles 枚举已落盘文章，点选即可重开。首次使用时提供创建入口。[文章列表与首次使用](https://github.com/stanford-oval/storm/blob/068c9b9922f9dbb27c834df44f1b5b0b465bc045/frontend/demo_light/pages_util/MyArticles.py#L22-L97) | 首页从本机最近项目记录生成列表，按名称或路径筛选，点选后验证目录并恢复工作台。首次进入会话可以起草研究问题或选择项目文件。 |
+| GPT Researcher 汇总同一层各查询结果，整层无成功分支时交付先前积累的材料。[查询汇总和停止条件](https://github.com/assafelovic/gpt-researcher/blob/81259b41462468ceda73a65f594ebcd38bec5d96/gpt_researcher/skills/deep_research.py#L503-L531) | 将“这个来源连续无新增”和“整轮调查可结束”分开判断。重复 DOI 仍计入该库的实际返回量，补库有下一页且仍有预算时可以继续找到新文献。 |
+| LangChain Open Deep Research 分别记录研究完成、迭代上限和并发名额，超出本轮名额的提案会收到单独的未执行回执。[监督器分派](https://github.com/langchain-ai/open_deep_research/blob/6532a4176a93cc9bb2102b3d825dcefa560c85d9/src/open_deep_research/deep_researcher.py#L240-L321) | 当前模板对就绪文本步骤使用两个并发名额，有空位再派发。调研另有分页预算、工具回执和停止原因。上游对超额提案逐条返回未执行状态的做法可供今后扩展模型并行提案时参考。 |
 
 | 上游代码中可以核对的行为 | Kagent 的实现决定 |
 |---|---|
