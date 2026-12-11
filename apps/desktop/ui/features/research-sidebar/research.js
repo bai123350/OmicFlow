@@ -14,6 +14,7 @@
     blocked:["受阻", "Blocked"], unknown:["待核对", "Needs verification"], paused:["已暂停", "Paused"],
     cancelling:["正在取消", "Cancelling"], cancelled:["已取消", "Cancelled"], stopped:["已停止", "Stopped"],
     no_results:["未找到匹配资料", "No matching sources"], interrupted:["状态待确认", "Status unconfirmed"],
+    unconfirmed:["等待回执", "Awaiting receipt"],
     literature:["文献调研", "Literature research"], metrics:["实验指标", "Experiment metrics"],
     join:["汇总研究证据", "Synthesize evidence"], report:["研究报告", "Research report"],
   };

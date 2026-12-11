@@ -11,7 +11,7 @@
     user_stopped:"调研已按要求停止",
   };
   const outcomes = {succeeded:"已返回结果", no_results:"未找到匹配资料", failed:"检索失败", stopped:"已停止"};
-  const states = {running:"运行中", succeeded:"已完成", no_results:"未找到匹配资料", failed:"失败", interrupted:"状态待确认", stopped:"已停止"};
+  const states = {running:"运行中", unconfirmed:"等待回执", succeeded:"已完成", no_results:"未找到匹配资料", failed:"失败", interrupted:"状态待确认", stopped:"已停止"};
   const outputView = window.KagentExecutionOutput;
   const subscriptions = new Map();
   const stop = document.getElementById("chat-stop");
@@ -133,7 +133,8 @@
       if (row.label.textContent !== entry.label) row.label.textContent = entry.label;
       const status = entry.result || states[state];
       if (row.status.textContent !== status) row.status.textContent = status;
-      const output = entry.output || (entry.state === "running" ? "等待输出…" : "此步骤没有附加输出。");
+      const awaitingOutput = entry.state === "running" || entry.state === "unconfirmed";
+      const output = entry.output || (awaitingOutput ? "等待输出…" : "此步骤没有附加输出。");
       outputView.render(row.output, output, source, state);
     }
     for (const [id, row] of view.rows) {
@@ -183,13 +184,13 @@
     if (payload.phase === "searching") {
       const label = payload.tool || "正在检索资料";
       if (previous?.state === "running" && previous.label === label) return;
-      if (previous?.state === "running") previous.state = "succeeded";
+      if (previous?.state === "running") previous.state = "unconfirmed";
       progressSteps.push({id:"search-" + (progressSteps.length + 1), source:"research", label, state:"running"});
       update(view, progressSteps, true);
       note(view, "");
     } else if (payload.phase === "thinking") {
       if (previous?.state === "running") {
-        previous.state = "succeeded";
+        previous.state = "unconfirmed";
         update(view, progressSteps, true);
       }
       note(view, previous ? "正在整理结果" : "正在分析请求");
@@ -298,7 +299,7 @@
       const {view, trace, started} = active;
       view.panel.className = "agent-run-receipt";
       view.title.textContent = "执行中断";
-      const steps = (trace?.steps || active.progressSteps).map(step => step.state === "running" ?
+      const steps = (trace?.steps || active.progressSteps).map(step => (step.state === "running" || step.state === "unconfirmed") ?
         {...step, state:"interrupted", result:states.interrupted} : step);
       const message = String(reason);
       let error = steps.findLast(step => step.state === "failed" && step.output?.includes(message));

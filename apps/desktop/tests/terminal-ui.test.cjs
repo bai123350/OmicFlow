@@ -1120,8 +1120,12 @@ async function checkFirstRun() {
   check(!progressText().includes("Crossref"), "do not assume a source for an unnamed search");
   window.emitAgentProgress({...event, phase:"searching", tool:"Crossref", tool_calls:2});
   checkProgress("Crossref", "identify the actual source while it runs");
+  check(pendingTrace.querySelector('[data-step-id="search-1"]')?.dataset.state === "unconfirmed",
+    "a different search starting cannot certify the previous search succeeded");
   window.emitAgentProgress({...event, tool_calls:2});
   checkProgress("正在整理结果", "show synthesis after a named search");
+  check(pendingTrace.querySelector('[data-step-id="search-2"]')?.dataset.state === "unconfirmed" &&
+    !pendingTrace.querySelector('[data-state="succeeded"]'), "a thinking event carries no tool result");
   check(progressText().includes("Crossref"), "keep the source visible while organizing its results");
   const nextPage = {...event, phase:"searching", tool:"Crossref · 第 2 批", tool_calls:3};
   window.emitAgentProgress(nextPage);

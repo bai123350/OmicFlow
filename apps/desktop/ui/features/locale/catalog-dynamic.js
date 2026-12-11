@@ -63,6 +63,7 @@ window.KagentDynamicEnglish = Object.freeze({
   "已完成": "Completed",
   "失败": "Failed",
   "状态待确认": "Status unconfirmed",
+  "等待回执": "Awaiting receipt",
   "正在停止调研…": "Stopping research…",
   "正在等候本次调研的回执…": "Waiting for the research receipt…",
   "正在执行": "Running",
