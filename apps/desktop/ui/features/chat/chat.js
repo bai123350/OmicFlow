@@ -1172,10 +1172,14 @@
     }
     const choice = event.target.closest("button[data-draft]");
     if (!choice || templateToggle.disabled) return;
-    question.setRangeText(choice.dataset.draft, question.selectionStart, question.selectionEnd, "end");
+    const draft = choice.dataset.draftEn ? window.KagentLocale.text(choice.dataset.draft, choice.dataset.draftEn) : choice.dataset.draft;
+    question.setRangeText(draft, question.selectionStart, question.selectionEnd, "end");
     setTemplatesOpen(false);
     question.focus();
     question.dispatchEvent(new Event("input", {bubbles: true}));
+    if (choice.hasAttribute("data-requires-model") && (!selectedModel || selectedModel.provider === "local")) {
+      setModelPickerOpen(true);
+    }
   }
   projectFile.addEventListener("click", () => {
     if (!projectFile.disabled) window.KagentFiles.pickForChat();

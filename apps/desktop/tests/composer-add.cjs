@@ -137,6 +137,49 @@ module.exports = async function checkComposerAdd() {
     check(input.value === `请${project.path}后核对` && document.activeElement === input &&
       !visible(popup) && !window.chatRequests.length && !nativeCalls.length,
       "adding the current project directory inserts its exact path into the editable draft without sending or opening a native chooser");
+
+    type("前文\n替换主题\n后文");
+    input.setSelectionRange(3, 7);
+    open();
+    exampleOpener.click();
+    const pair = [...examples.querySelectorAll("button")].find(item => item.textContent.includes("PubMed + Crossref"));
+    check(pair && example.textContent.includes("Crossref 单库检索") && examples.querySelector("[data-iterate]").textContent.includes("Crossref"),
+      "the examples distinguish both Crossref-only commands from the PubMed and Crossref search");
+    pair.scrollIntoView({block:"nearest"});
+    const pairBox = pair.getBoundingClientRect();
+    check(pair.contains(document.elementFromPoint(pairBox.left + pairBox.width / 2, pairBox.top + pairBox.height / 2)),
+      "the dual-database example can be clicked in the visible part of the submenu");
+    pair.click();
+    const picker = get("chat-model-picker");
+    const draft = input.value;
+    check(draft.startsWith("前文\n请用 PubMed 和 Crossref 检索") && draft.endsWith("\n后文") && !draft.includes("替换主题") &&
+      !visible(popup) && visible(picker) && !window.chatRequests.length,
+      "local mode inserts the natural-language request at the selected range, then offers a model");
+    const model = await waitFor(() => picker.querySelector('[data-provider="deepseek"][data-model="deepseek-chat"]'),
+      "the existing model picker lists the fixture model");
+    model.click();
+    (await waitFor(() => window.modelWrites.shift(), "choosing a model saves the selection")).save();
+    await waitFor(() => !visible(picker), "the model picker closes after selection");
+    check(input.value === draft && document.activeElement === input && !window.chatRequests.length,
+      "selecting a model returns to the editable draft without submitting it");
+
+    type("");
+    window.KagentLocale.setLanguage("en");
+    open();
+    exampleOpener.click();
+    check(pair.textContent.includes("Search PubMed") && example.textContent.includes("Search Crossref"), "database examples have English labels");
+    pair.click();
+    check(input.value.startsWith("Search PubMed and Crossref for ") && !visible(picker) && document.activeElement === input &&
+      !window.chatRequests.length, "the English example inserts a real search question directly when a model is selected");
+    input.setSelectionRange(input.value.indexOf(" for ") + 5, input.value.length);
+    input.setRangeText("studies of open data sharing.", input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+    get("chat-send").click();
+    const request = await waitFor(() => window.chatRequests.shift(), "send the edited search through the conversation");
+    check(request.question === "Search PubMed and Crossref for studies of open data sharing." &&
+      request.modelSelection.model === "deepseek-chat" && request.projectPath === project.path && request.sessionId === 1,
+      "the edited topic reaches normal chat with both databases, its model and the current project and session");
+    request.complete({user:request.question, request_id:request.requestId, mode:"model", action:"research", answer:"Done."});
     await fetch("/report", {method:"POST",body:"ok"});
   } catch (error) {
     await fetch("/report", {method:"POST",body:String(error.stack || error)});

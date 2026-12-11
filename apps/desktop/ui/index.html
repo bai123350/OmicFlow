@@ -1174,8 +1174,11 @@
                   <div id="chat-add-examples" data-add-page="examples" role="menu" aria-label="任务示例" data-en-aria-label="Task examples" hidden>
                     <button type="button" role="menuitem" tabindex="-1" data-add-back><span aria-hidden="true">‹</span><span data-en="Back">返回</span></button>
                     <button type="button" role="menuitem" tabindex="-1" data-local-catalog data-draft='在本机的 "C:\papers" 整理文献目录'><i class="task-icon icon-folder" aria-hidden="true"></i>整理本机文献</button>
-                    <button type="button" role="menuitem" tabindex="-1" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i>检索公开文献</button>
-                    <button type="button" role="menuitem" tabindex="-1" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i>迭代调研</button>
+                    <button type="button" role="menuitem" tabindex="-1" data-draft="检索文献：graph neural networks"><i class="task-icon icon-search" aria-hidden="true"></i><span data-en="Search Crossref only">Crossref 单库检索</span></button>
+                    <button type="button" role="menuitem" tabindex="-1" data-iterate><i class="task-icon icon-research" aria-hidden="true">↻</i><span data-en="Iterative Crossref search">Crossref 单库迭代调研</span></button>
+                    <button type="button" role="menuitem" tabindex="-1" data-requires-model
+                      data-draft="请用 PubMed 和 Crossref 检索开放获取期刊的论文处理费，并汇总研究发现。"
+                      data-draft-en="Search PubMed and Crossref for studies of article processing charges in open-access journals and summarize the findings."><i class="task-icon icon-search" aria-hidden="true"></i><span data-en="Search PubMed + Crossref">PubMed + Crossref 双库检索</span></button>
                     <button type="button" role="menuitem" tabindex="-1" data-draft="在 /srv/experiment 汇总实验指标"><i class="task-icon icon-metrics" aria-hidden="true"></i>汇总实验指标</button>
                     <button type="button" role="menuitem" tabindex="-1" data-draft="提出竞争假设："><i class="task-icon icon-research" aria-hidden="true">⑂</i><span data-en="Compare hypotheses">比较假设</span></button>
                     <button type="button" role="menuitem" tabindex="-1" data-draft="科研计划：核对两组实验的准确率；文献：graph neural network benchmarks；数据库：Crossref、OpenAlex；指标：accuracy；node-a /srv/exp-a；node-b /srv/exp-b"><i class="task-icon icon-research" aria-hidden="true">↗</i>跨节点研究</button>
