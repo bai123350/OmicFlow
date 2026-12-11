@@ -43,16 +43,25 @@ fn relative_file(value: &str) -> bool {
         && value.split('/').next() != Some(".omicflow-runs")
 }
 
+fn script_language(script: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(script).extension()?.to_str()?;
+    [("py", "Python"), ("r", "R")]
+        .into_iter()
+        .find_map(|(suffix, language)| ext.eq_ignore_ascii_case(suffix).then_some(language))
+}
+
+fn dataset_format(path: &str) -> Option<&'static str> {
+    let (_, suffix) = path.rsplit_once('.')?;
+    ["csv", "tsv", "parquet", "arrow", "feather", "rds"]
+        .into_iter()
+        .find(|format| suffix.eq_ignore_ascii_case(format))
+}
+
 pub(super) fn validate_script(root: &str, script: &str) -> Result<(), String> {
     if root.len() > 4096 || !root.strip_prefix('/').is_some_and(relative_file) {
         return Err("实验根目录须为 Linux 绝对目录，不能包含空路径段、. 或 ..。".into());
     }
-    let ext = std::path::Path::new(script)
-        .extension()
-        .and_then(|ext| ext.to_str());
-    if !relative_file(script)
-        || !ext.is_some_and(|ext| ext.eq_ignore_ascii_case("py") || ext.eq_ignore_ascii_case("r"))
-    {
+    if !relative_file(script) || script_language(script).is_none() {
         return Err("请选择实验根目录下的 .py 或 .R 脚本。".into());
     }
     Ok(())
@@ -68,6 +77,17 @@ fn identifier(value: &str) -> bool {
 }
 
 impl Recipe {
+    pub(super) fn selection_fields(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "language": script_language(&self.script),
+            "dataset_format": self.dataset_output.as_deref().and_then(dataset_format),
+            "inputs": self.inputs.keys().collect::<Vec<_>>(),
+            "parameters": self.parameters,
+            "max_seconds": self.max_seconds,
+        })
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.name.trim() != self.name
             || self.name.is_empty()
@@ -82,15 +102,10 @@ impl Recipe {
             return Err("脚本 SHA-256 须为从实验主机核验取得的 64 位小写十六进制摘要。".into());
         }
         if let Some(path) = &self.dataset_output {
-            let supported = path.rsplit_once('.').is_some_and(|(_, suffix)| {
-                ["csv", "tsv", "parquet", "arrow", "feather", "rds"]
-                    .iter()
-                    .any(|ext| suffix.eq_ignore_ascii_case(ext))
-            });
             if !relative_file(path)
                 || path.split('/').any(|part| part.starts_with('.'))
                 || path.eq_ignore_ascii_case("metrics.csv")
-                || !supported
+                || dataset_format(path).is_none()
             {
                 return Err("输出数据集须为运行目录内的 CSV、TSV、Parquet、Arrow、Feather 或 RDS 文件，不能使用隐藏路径或根目录中的 metrics.csv。".into());
             }

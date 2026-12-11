@@ -57,8 +57,138 @@ fn result(packet: &Value) -> Value {
     json!({
         "run_id":packet["run_id"],"run_dir":format!("/srv/stations/.omicflow-runs/{}",packet["run_id"].as_str().unwrap()),
         "status":"succeeded","script_sha256":packet["spec"]["script_sha256"],"input_sha256":"b".repeat(64),
-        "artifacts":[{"name":OUT,"sha256":"c".repeat(64)}],"metrics":{},"stdout_tail":"","stderr_tail":""
+        "artifacts":[{"name":packet["spec"]["dataset_output"],"sha256":"c".repeat(64)}],"metrics":{},"stdout_tail":"","stderr_tail":""
     })
+}
+
+#[tokio::test]
+async fn natural_language_chooses_a_registered_language_and_output_without_sending_paths() {
+    use crate::models::{self, catalog::ModelProvider, picker::ModelPicker, ModelSelection};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let projects = ProjectStore::new(dir.path().into());
+    let project = projects.test_project(dir.path(), "catalog");
+    let choices = [
+        ("Batch 1", "internal/entry.PY", "tables/private.ArRoW", "a"),
+        ("Batch 2", "internal/entry.r", "tables/private.FeaTher", "b"),
+    ];
+    for (name, script, output, hash) in choices {
+        let mut form = recipe(output).unwrap();
+        form.name = name.into();
+        form.script = script.into();
+        form.script_sha256 = hash.repeat(64);
+        catalog::save_recipe(&store, &project, form).await.unwrap();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let model = ModelPicker::default()
+        .add(
+            &store,
+            ModelSelection {
+                provider: ModelProvider::Custom,
+                model: Some("fixture".into()),
+                base_url: Some(format!("http://{}/v1/", listener.local_addr().unwrap())),
+            },
+        )
+        .await
+        .unwrap();
+    let planner = std::thread::spawn(move || {
+        for _ in 0..3 {
+            models::mock_exchange(&listener, "200 OK", |_, wire| {
+                let fields: Value =
+                    serde_json::from_str(wire["messages"][1]["content"].as_str().unwrap()).unwrap();
+                let fields = &fields["context"];
+                for private in [
+                    "/srv/stations",
+                    "internal/entry",
+                    "tables/private",
+                    "observations.csv",
+                    "node-a",
+                ] {
+                    assert!(!wire.to_string().contains(private), "{private}");
+                }
+                let question = fields["question"].as_str().unwrap();
+                let selected = fields["experiments"].as_array().unwrap().iter().find(|r| {
+                    r["language"].as_str().is_some_and(|s| question.contains(s))
+                        && r["dataset_format"]
+                            .as_str()
+                            .is_some_and(|s| question.contains(s))
+                });
+                let answer = selected.map_or_else(
+                    || json!({"clarify":"请选择语言和输出格式。"}),
+                    |r| json!({"name":r["name"],"input":r["inputs"][0],"params":{"subset":"all"},"timeout_seconds":10}),
+                );
+                json!({"choices":[{"message":{"role":"assistant","content":answer.to_string()},"finish_reason":"stop"}]}).to_string()
+            });
+        }
+    });
+    let routes = Dispatcher::default();
+    routes
+        .subscriptions
+        .lock()
+        .unwrap()
+        .insert(1, ("node-a".into(), "remote/kagent_tmux.py".into()));
+    let console = LocalConsole::default();
+    let agent = DesktopAgent {
+        store: &store,
+        projects: &projects,
+        session_id: Some(1),
+        fleet: &FleetMonitor::new(),
+        routes: &routes,
+        model_selection: Some(&model),
+        max_iterations: None,
+        progress: None,
+        console: Scope {
+            console: &console,
+            project: Some(&project),
+        },
+    };
+
+    for ((name, script, output, hash), request) in choices.into_iter().zip([
+        "数据集计算：用 Python 生成 arrow 文件",
+        "数据集计算：用 R 生成 feather 文件",
+    ]) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let turn = transport::TEST_CALL
+            .scope(
+                |action, packet| {
+                    assert_eq!(action, "start");
+                    let spec = &packet["spec"];
+                    assert_eq!(spec["input"], "observations.csv");
+                    assert!(matches!(
+                        (spec["script"].as_str(), spec["dataset_output"].as_str()),
+                        (Some("internal/entry.PY"), Some("tables/private.ArRoW"))
+                            | (Some("internal/entry.r"), Some("tables/private.FeaTher"))
+                    ));
+                    Ok(result(packet))
+                },
+                respond(&agent, request, Some(&id)),
+            )
+            .await
+            .unwrap();
+        assert!(turn.answer.contains(output), "{}", turn.answer);
+        let run = records::get(&store, &project, 1, &id).await.unwrap();
+        assert_eq!(run.recipe.name, name);
+        assert_eq!(run.recipe.script, script);
+        assert_eq!(run.receipt.unwrap()["script_sha256"], hash.repeat(64));
+    }
+    let clarify = transport::TEST_CALL
+        .scope(
+            |_, _| panic!("clarifying a request started a run"),
+            respond(
+                &agent,
+                "数据集计算：按地区汇总",
+                Some(&uuid::Uuid::new_v4().to_string()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        clarify.answer.contains("请选择语言") && clarify.answer.contains("「数据集计算：」"),
+        "{}",
+        clarify.answer
+    );
+    assert_eq!(records::list(&store, &project, 1).await.unwrap().len(), 2);
+    planner.join().unwrap();
 }
 
 #[tokio::test]

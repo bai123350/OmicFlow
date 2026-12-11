@@ -4,7 +4,7 @@ use kagent_core::chat::ChatTurn;
 use serde_json::{json, Value};
 
 const SAME_DATA: &str = "用同一批数据再跑一次对照";
-const PLAN: &str = "用户在项目中明确请求运行一个科学计算实验。选择一项已登记的脚本、输入别名、每个参数的一个已登记选项和合适的整数秒预算。只做一项与问题相符的计算。previous 是同会话上次运行的选择，可供同数据对照使用。禁止提供代码、命令、路径、自创新参数或输入。用途或参数不清楚时返回 {\"clarify\":\"具体问题\"}。否则只返回 {\"name\":\"...\",\"input\":\"...\",\"params\":{},\"timeout_seconds\":60}。";
+const PLAN: &str = "用户在项目中明确请求运行一个科学计算实验。选择一项已登记的脚本、输入别名、每个参数的一个已登记选项和合适的整数秒预算。按用户指定的脚本语言和输出文件格式匹配候选的 language 和 dataset_format。previous 是同会话上次运行的选择，可供同数据对照使用。禁止提供代码、命令、路径、自创新参数或输入。没有匹配项或用途、参数不清楚时返回 {\"clarify\":\"具体问题\"}。否则只返回 {\"name\":\"...\",\"input\":\"...\",\"params\":{},\"timeout_seconds\":60}。";
 
 fn launch_request(question: &str) -> Option<&str> {
     for prefix in ["运行实验", "计算实验", "数据集计算"] {
@@ -274,7 +274,10 @@ pub(in crate::agent) async fn chat(
         if models::contains_provider_key(request) {
             return Err("研究问题包含凭据，请移除后重试。".into());
         }
-        let catalog:Vec<_>=choices.iter().map(|r|json!({"name":r.name,"inputs":r.inputs.keys().collect::<Vec<_>>(),"parameters":r.parameters,"max_seconds":r.max_seconds})).collect();
+        let catalog: Vec<_> = choices
+            .iter()
+            .map(catalog::Recipe::selection_fields)
+            .collect();
         let previous=baseline.as_ref().map(|r|json!({"name":r.recipe.name,"input":r.input,"params":r.params,"timeout_seconds":r.timeout_seconds}));
         let fields = json!({"question":request,"experiments":catalog,"previous":previous});
         if models::contains_provider_key(&fields.to_string()) {
@@ -289,10 +292,15 @@ pub(in crate::agent) async fn chat(
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
+            let prefix = if dataset_only {
+                "数据集计算"
+            } else {
+                "运行实验"
+            };
             return reply(
                 agent,
                 question,
-                format!("{clarify}\n请用「运行实验：」带上补充条件，或在实验面板选择参数。"),
+                format!("{clarify}\n请用「{prefix}：」带上补充条件，或在实验面板选择参数。"),
             )
             .await;
         }
