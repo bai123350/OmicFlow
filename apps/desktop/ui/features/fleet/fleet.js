@@ -301,12 +301,12 @@ function monitorNode(host, root, terminal) {
   return panel;
 }
 
-function addHost(host, helper) {
+function addHost({host, helper, generation}) {
   if (panels.has(host)) return;
   const root = template.content.firstElementChild.cloneNode(true);
   const find = selector => root.querySelector(selector);
   const panel = monitorNode(host, root, {
-    card: root, helper, timer: null, busy: false, jobs: [], shownId: null,
+    card: root, helper, generation, timer: null, busy: false, jobs: [], shownId: null,
     screen: find(".screen"), state: find(".state"), failure: find(".failure"),
     time: find(".sample-time"), picker: find(".jobs"), select: find("select"),
     info: find(".command"), directory: find(".directory"), command: find(".command code"),
@@ -337,7 +337,13 @@ function addHost(host, helper) {
 async function removeHost(host) {
   const panel = panels.get(host);
   if (!panel || panel.local) return;
-  try { await window.__TAURI__.core.invoke("update_fleet_host", {host, helper:null}); }
+  panel.pendingRemoval ??= removePanel(panel).finally(() => { panel.pendingRemoval = null; });
+  return panel.pendingRemoval;
+}
+
+async function removePanel(panel) {
+  const {host, generation} = panel;
+  try { await window.__TAURI__.core.invoke("update_fleet_host", {host, helper:null, expectedGeneration:generation}); }
   catch (error) { return String(error); }
   if (panels.get(host) !== panel) return;
   const restoreFocus = panel.card.contains(document.activeElement);
@@ -357,11 +363,12 @@ async function connectHost(host, helper) {
   if (!host || !helper) return "请填写 SSH 主机和远端路径。";
   if (!/^[a-z\d._@:\[\]-]{1,255}$/i.test(host) || host.startsWith("-")) return "请输入 SSH 别名、主机名或 user@host。";
   if (helper.length > 4096 || /[\u0000-\u001f\u007f]/.test(helper)) return "远端程序路径无效。";
+  let generation;
   try {
     await restoreHosts();
-    await window.__TAURI__.core.invoke("update_fleet_host", {host, helper});
+    generation = await window.__TAURI__.core.invoke("update_fleet_host", {host, helper});
   } catch (error) { return String(error); }
-  if (panels.has(localHost)) addHost(host, helper);
+  if (panels.has(localHost)) addHost({host, helper, generation});
   return "";
 }
 
@@ -512,7 +519,7 @@ function restoreHosts() {
   restoringHosts = window.__TAURI__.core.invoke("load_fleet_hosts", {legacy:legacyHosts()})
     .then(hosts => {
       if (!panels.has(localHost)) return;
-      for (const item of hosts) addHost(item.host, item.helper);
+      for (const item of hosts) addHost(item);
       hostsLoaded = true;
       document.dispatchEvent(new Event("kagent:fleet-loaded"));
       document.querySelector("#fleet-load-error").hidden = true;

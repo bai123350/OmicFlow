@@ -135,15 +135,26 @@ function mockTransport(deferExtensionPreferences) {
         });
       }
       const saved = JSON.parse(sessionStorage.getItem("fixture.fleet"));
-      const hosts = saved ?? args.legacy;
+      const hosts = (saved ?? args.legacy).map(item => ({...item, generation:item.generation || crypto.randomUUID()}));
       if (hosts.length) sessionStorage.setItem("fixture.fleet", JSON.stringify(hosts));
       return Promise.resolve(hosts);
     }
     if (name === "update_fleet_host") {
-      const saved = JSON.parse(sessionStorage.getItem("fixture.fleet") || "[]").filter(item => item.host !== args.host);
-      if (args.helper !== null) saved.push(args);
+      const saved = JSON.parse(sessionStorage.getItem("fixture.fleet") || "[]");
+      const index = saved.findIndex(item => item.host === args.host);
+      let generation = null;
+      if (args.helper === null) {
+        if (!args.expectedGeneration) return Promise.reject("Missing host registration");
+        if (index < 0) return Promise.resolve(null);
+        if (saved[index].generation !== args.expectedGeneration) return Promise.reject("Host registration changed");
+        saved.splice(index, 1);
+      } else {
+        if (index >= 0) return Promise.reject("Host already registered");
+        generation = crypto.randomUUID();
+        saved.push({host:args.host, helper:args.helper, generation});
+      }
       sessionStorage.setItem("fixture.fleet", JSON.stringify(saved));
-      return Promise.resolve();
+      return Promise.resolve(generation);
     }
     if (name === "quick_action_list" || name === "quick_action_save") {
       const saved = JSON.parse(sessionStorage.getItem("fixture.quickActions") || "null") ??
@@ -3812,6 +3823,8 @@ test("collapsed terminals keep the latest output and preserve manual scrolling",
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
 test("late SSH registrations preserve the active project, session and connection form", () =>
   runConsoleRegression("1200,820", require("./fleet-connection.cjs")));
+test("SSH removal coalesces clicks and targets the original registration across reloads", () =>
+  runConsoleRegression("1200,820", require("./fleet-removal.cjs")));
 test("desktop language updates settings and home, preserves drafts and survives reload", () =>
   runConsoleRegression("960,720", require("./locale.cjs")));
 test("desktop command menus carry out file, edit, view, help and history actions", () =>
