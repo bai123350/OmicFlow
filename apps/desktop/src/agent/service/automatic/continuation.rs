@@ -175,7 +175,8 @@ impl Origin {
         let primary = &state.progress.primary;
         let primary_failed = state.progress.primary_page_error.is_some();
         let first_page_failed = primary_failed && primary.next_page == 0;
-        let using_secondary = primary_failed && state.progress.secondary_available();
+        let using_secondary =
+            (primary_failed || !primary.available()) && state.progress.secondary_available();
         let ready = state.progress.can_continue()
             || (state.resume_abstracts_only()
                 && state.progress.has_started()

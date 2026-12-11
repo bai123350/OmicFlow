@@ -92,7 +92,7 @@ async fn an_empty_primary_uses_three_crossref_pages_to_meet_the_requested_total(
 }
 
 #[tokio::test]
-async fn an_empty_primary_resumes_crossref_page_two_after_the_per_turn_budget() {
+async fn an_exhausted_disabled_primary_allows_crossref_to_resume_after_the_page_budget() {
     let review = configured(2).await;
     PAGES
         .scope(
@@ -113,6 +113,10 @@ async fn an_empty_primary_resumes_crossref_page_two_after_the_per_turn_budget() 
                 assert_crossref_receipt(&first, 5);
                 assert_logged_pages(&first, &[1]);
 
+                let store = ChatStore::new(review.directory.path().into());
+                ExtensionPreferences::set(&store, "pubmed", false)
+                    .await
+                    .unwrap();
                 let model = comparison_model(&review);
                 // send() constructs a new host and ChatStore over the saved SQLite database.
                 let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
