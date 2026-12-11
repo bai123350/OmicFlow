@@ -18,6 +18,7 @@ module.exports = async function registeredExperiments() {
   const other = {name:"独立项目",path:"C:\\Research\\Other"};
   const digest = "a".repeat(64), artifactHash = "b".repeat(64);
   const recipes = [], runs = [], starts = [], inspections = [];
+  let checkStatus;
   let hold = false, finishList;
   const invoke = window.__TAURI__.core.invoke;
   window.__TAURI__.core.invoke = async (cmd, args) => {
@@ -59,6 +60,7 @@ module.exports = async function registeredExperiments() {
     }
     if (cmd === "refresh_registered_experiment") {
       const run = runs.find(row => row.run_id === args.requestId);
+      if (checkStatus) return checkStatus(run);
       if (run.recipe.dataset_output) {
         run.receipt = {...run.receipt, status:"succeeded", artifacts:[{name:run.recipe.dataset_output,sha256:artifactHash}],
           metrics:{}, input_sha256:"c".repeat(64), script_sha256:digest};
@@ -185,6 +187,78 @@ module.exports = async function registeredExperiments() {
     check(reopenedDataset.textContent.includes("tables/result.tsv") && reopenedDataset.textContent.includes(artifactHash) &&
       !reopenedDataset.querySelector("dd[data-metric]"), "show the verified path and digest for a dataset-only run");
     get("experiment-close").click();
+    await wait(() => !get("registered-experiments").open, "close before testing reconnect");
+    const original = runs.find(run => run.recipe.dataset_output);
+    const offline = {...original, run_id:crypto.randomUUID(), receipt:{...original.receipt,status:"running",artifacts:[], stdout_tail:"batch 1"}};
+    const unacknowledged = {...original, run_id:crypto.randomUUID(), receipt:null};
+    for (const run of runs) if (run.receipt?.status === "running") run.receipt.status = "succeeded";
+    runs.push(offline, unacknowledged);
+    const checks = [];
+    let available = false, complete = false;
+    checkStatus = run => {
+      checks.push(run.run_id);
+      if (!available) throw Error("SSH temporarily offline");
+      run.receipt = complete ? original.receipt : {...run.receipt, stdout_tail:"batch 2"};
+      return run;
+    };
+    const timers = new Map(), realTimeout = window.setTimeout, realClear = window.clearTimeout;
+    let timerId = 0;
+    window.setTimeout = (fn, ms, ...args) => {
+      if (![5000,10000,20000,40000,60000].includes(ms)) return realTimeout(fn, ms, ...args);
+      timers.set(--timerId, {ms, fire:() => fn(...args)});
+      return timerId;
+    };
+    window.clearTimeout = id => { if (!timers.delete(id)) realClear(id); };
+    const tick = ms => {
+      for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fire(); }
+    };
+    const offlineRow = () => history.querySelector('[data-run-id="' + offline.run_id + '"]');
+    try {
+      await open();
+      await wait(offlineRow, "offline run restored");
+      for (const delay of [5000,10000,20000,40000,60000,60000]) {
+        const count = checks.length;
+        tick(delay);
+        await wait(() => checks.length === count + 1 && !offlineRow().querySelector(".experiment-refresh")?.disabled &&
+          offlineRow().textContent.includes("SSH temporarily offline"), "automatic status retry at " + delay);
+        check(offlineRow().textContent.includes("batch 1"), "preserve the last measured output while offline");
+      }
+      available = true;
+      tick(60000);
+      await wait(() => offlineRow().textContent.includes("batch 2") && !offlineRow().textContent.includes("SSH temporarily offline"),
+        "network recovery updates the last known log without reopening the panel");
+      available = false;
+      tick(5000);
+      await wait(() => offlineRow().textContent.includes("SSH temporarily offline") && offlineRow().textContent.includes("10 秒后"),
+        "a successful status read resets the retry interval");
+      available = true;
+      offlineRow().querySelector(".experiment-refresh").click();
+      await wait(() => offlineRow().textContent.includes("batch 2") && !offlineRow().textContent.includes("SSH temporarily offline"), "manual recovery bypasses the backoff");
+      const recovered = checks.length;
+      tick(10000);
+      check(checks.length === recovered, "manual refresh invalidates the pending slow retry");
+      complete = true;
+      tick(5000);
+      await wait(() => offlineRow().textContent.includes("已核验输出数据集"), "healthy polling resumes at its usual interval");
+      tick(5000);
+      tick(60000);
+      check(checks.length === recovered + 1 && checks.every(id => id === offline.run_id),
+        "terminal runs stop polling and unacknowledged single runs are not retried automatically");
+      offline.receipt = {...original.receipt,status:"running"};
+      get("experiment-close").click();
+      await open();
+      await wait(offlineRow, "reopen the running fixture");
+      const scheduled = [...timers.values()].filter(timer => timer.ms === 5000);
+      check(scheduled.length > 0, "running view scheduled a status check");
+      get("experiment-close").click();
+      await new Promise(resolve => realTimeout(resolve, 30));
+      for (const timer of scheduled) timer.fire();
+      check(checks.length === recovered + 1, "closing the panel fences queued status checks");
+    } finally {
+      window.setTimeout = realTimeout;
+      window.clearTimeout = realClear;
+      checkStatus = null;
+    }
     hold = true;
     await open();
     await wait(() => finishList, "hold a read in the first conversation");

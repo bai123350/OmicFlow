@@ -7,10 +7,11 @@
   const invoke = (name, args) => window.KagentNavigation.invoke(name, args);
   const tr = (zh, en) => window.KagentLocale.text(zh, en);
   const unconfirmed = new Map();
+  const pollInterval = 5000;
+  const maxRetryDelay = 60000;
   let active = null;
   let inspection = 0;
   let verified = null;
-  let poll;
 
   function node(tag, value, literal = false) {
     const el = document.createElement(tag);
@@ -42,8 +43,8 @@
     const here = scope();
     entry.hidden = !(here.projectPath && Number.isSafeInteger(here.sessionId));
     if (active && !current(active)) {
+      for (const timer of active.timers.values()) clearTimeout(timer);
       active = null;
-      clearTimeout(poll);
       if (dialog.open) dialog.close();
       get("runs").replaceChildren();
       get("recipe").replaceChildren();
@@ -314,6 +315,7 @@
   }
   const states = {running:["运行中","Running"],succeeded:["已完成","Succeeded"],failed:["失败","Failed"],timed_out:["已超时","Timed out"]};
   const pending = run => !run.receipt || run.receipt.status === "running";
+  const autoRefresh = run => run.receipt?.status === "running" || (run.replication_id && !run.receipt);
   function action(css, zh, en, click) {
     const button = node("button", tr(zh, en));
     button.type = "button";
@@ -394,7 +396,12 @@
       for (const [label,value] of [[tr("stdout 末尾","stdout tail"),receipt?.stdout_tail],[tr("stderr 末尾","stderr tail"),receipt?.stderr_tail]]) {
         if (value) row.append(node("strong",label,true),node("pre",value,true));
       }
-      if (receipt?.error || view.errors.has(run.run_id)) row.append(node("pre",[receipt?.error,view.errors.get(run.run_id)].filter(Boolean).join("\n"),true));
+      const error = view.errors.get(run.run_id);
+      if (receipt?.error || error) row.append(node("pre",[receipt?.error,error?.message].filter(Boolean).join("\n"),true));
+      if (error && autoRefresh(run) && !view.refreshing.has(run.run_id)) {
+        const seconds = error.delay / 1000;
+        row.append(node("p",tr(`${seconds} 秒后自动查询，也可立即刷新。`, `Checking again in ${seconds} s. You can also refresh now.`)));
+      }
       const actions = node("div","");
       actions.className = "experiment-actions";
       if (pending(run)) {
@@ -416,32 +423,43 @@
   }
   async function refreshRun(view, id) {
     if (!current(view) || view.refreshing.has(id)) return;
+    clearTimeout(view.timers.get(id));
+    view.timers.delete(id);
     view.refreshing.add(id);
-    view.errors.delete(id);
     renderRuns(view);
     try {
       const run = await invoke("refresh_registered_experiment", {...view.scope, requestId:id});
       if (!current(view)) return;
       if (run.run_id !== id || run.project !== view.scope.projectPath || run.session_id !== view.scope.sessionId) throw Error(tr("实验回执与请求不符。","The receipt did not match the requested run."));
+      view.errors.delete(id);
       view.runs = view.runs.map(item => item.run_id === id ? run : item);
     } catch (error) {
-      if (current(view)) view.errors.set(id,String(error));
+      if (current(view)) {
+        const delay = Math.min((view.errors.get(id)?.delay || pollInterval) * 2, maxRetryDelay);
+        view.errors.set(id,{message:String(error), delay});
+      }
     } finally {
       view.refreshing.delete(id);
       if (current(view)) { renderRuns(view); schedule(view); }
     }
   }
   function schedule(view) {
-    clearTimeout(poll);
-    const next = view.runs.filter(run => (run.receipt?.status === "running" || (run.replication_id && !run.receipt)) && !view.errors.has(run.run_id));
-    if (next.length) poll = setTimeout(() => { for (const run of next) void refreshRun(view,run.run_id); }, 5000);
+    const pendingIds = new Set(view.runs.filter(autoRefresh).map(run => run.run_id));
+    for (const [id,timer] of view.timers) if (!pendingIds.has(id)) {
+      clearTimeout(timer);
+      view.timers.delete(id);
+    }
+    for (const id of pendingIds) if (!view.timers.has(id) && !view.refreshing.has(id)) {
+      const delay = view.errors.get(id)?.delay || pollInterval;
+      view.timers.set(id, setTimeout(() => void refreshRun(view,id), delay));
+    }
   }
   function openExperiments(focusRun, expected) {
     sync();
     const here = scope();
     if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Set()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Set(),timers:new Map()};
     refreshHosts();
     dialog.showModal();
     void load(active);
