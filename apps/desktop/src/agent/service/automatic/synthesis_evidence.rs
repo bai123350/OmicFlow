@@ -309,26 +309,26 @@ impl Depth {
         self,
         evidence: &[Evidence],
         preferred: &[usize],
+        ranked: &[usize],
     ) -> Vec<usize> {
+        let mut seen = std::collections::HashSet::new();
+        let all = preferred
+            .iter()
+            .chain(ranked)
+            .copied()
+            .filter(|&id| seen.insert(id))
+            .collect::<Vec<_>>();
         let Some(minimum) = self.minimum_abstracts() else {
-            return preferred.to_vec();
+            return all;
         };
-        let mut selected = preferred
+        let mut selected: Vec<_> = all
             .iter()
             .copied()
-            .filter(|id| read_abstract(&evidence[id - 1]))
-            .chain(
-                (1..=evidence.len())
-                    .rev()
-                    .filter(|id| !preferred.contains(id) && read_abstract(&evidence[id - 1])),
-            )
+            .filter(|&id| read_abstract(&evidence[id - 1]))
             .take(minimum)
-            .collect::<Vec<_>>();
-        for &id in preferred {
-            if !selected.contains(&id) {
-                selected.push(id);
-            }
-        }
+            .collect();
+        let required: std::collections::HashSet<_> = selected.iter().copied().collect();
+        selected.extend(all.into_iter().filter(|id| !required.contains(id)));
         selected
     }
 

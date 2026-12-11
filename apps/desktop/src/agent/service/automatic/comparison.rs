@@ -229,16 +229,17 @@ impl IndexComparison {
     /// synthesis slots for both actual indexes after honoring the explicit picks.
     pub(super) fn synthesis_priority(
         &self,
-        primary: Option<&Call<'_>>,
+        primary: Option<&str>,
         evidence: &[Evidence],
         kept: &[usize],
         limit: Option<u32>,
+        ranked: &[usize],
     ) -> Vec<usize> {
         let mut selected = kept.to_vec();
         let IndexResult::Searched { source_ids, .. } = &self.result else {
             return selected;
         };
-        let Some((primary, _)) = primary.and_then(primary_topic) else {
+        let Some(primary) = primary else {
             return selected;
         };
         let remaining = limit
@@ -271,11 +272,12 @@ impl IndexComparison {
             if !need_primary && !need_secondary {
                 break;
             }
-            let candidate = evidence
+            let candidate = ranked
                 .iter()
+                .copied()
                 .enumerate()
-                .filter_map(|(i, row)| {
-                    let id = i + 1;
+                .filter_map(|(rank, id)| {
+                    let row = &evidence[id - 1];
                     let (first, second) = coverage(id, row);
                     let hits =
                         usize::from(need_primary && first) + usize::from(need_secondary && second);
@@ -289,7 +291,7 @@ impl IndexComparison {
                             remaining == 1 && hits == 2,
                             abstract_read,
                             first != second,
-                            id,
+                            std::cmp::Reverse(rank),
                         ),
                         id,
                         first,
@@ -673,7 +675,13 @@ mod tests {
             paper(&["openalex"], true),
         ];
         let picks = |kept: &[usize], limit| {
-            comparison.synthesis_priority(Some(&primary), &evidence, kept, Some(limit))
+            comparison.synthesis_priority(
+                primary_topic(&primary).map(|(id, _)| id),
+                &evidence,
+                kept,
+                Some(limit),
+                &relevance::ordered(&evidence, "sleep", None),
+            )
         };
         assert_eq!(picks(&[], 1), [1]);
         assert_eq!(picks(&[], 2), [4, 2]);

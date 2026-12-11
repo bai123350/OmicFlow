@@ -33,6 +33,7 @@ mod followup_intent;
 use crate::research::coverage;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
 pub(super) use followup::try_summarize;
+mod relevance;
 mod retrieval;
 mod retrieval_progress;
 mod synthesis_evidence;
@@ -590,15 +591,17 @@ fn observations(
     let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead + extra_bytes);
     let mut window = Vec::new();
     let kept: std::collections::HashSet<_> = priority_ids.iter().copied().collect();
-    let recent = (1..=evidence.len()).rev().filter(|id| !kept.contains(id));
-    let has_abstract = |id: &usize| {
-        synthesis && evidence[*id - 1].level == "摘要" && evidence[*id - 1].text.is_some()
+    let remaining_ids = if kept.len() == evidence.len() {
+        Vec::new()
+    } else if synthesis {
+        relevance::ordered(evidence, question, None)
+    } else {
+        (1..=evidence.len()).rev().collect()
     };
     let ordered = priority_ids
         .iter()
         .copied()
-        .chain(recent.clone().filter(has_abstract))
-        .chain(recent.filter(|id| !has_abstract(id)));
+        .chain(remaining_ids.into_iter().filter(|id| !kept.contains(id)));
     for id in ordered {
         if window.len() >= limit.map_or(usize::MAX, |n| n as usize) {
             break;
@@ -1272,21 +1275,45 @@ pub(super) async fn execute(
                 limit,
             )
         });
-        let picks_for = |records: &Retrieved,
-                         primary: Option<&Call<'_>>,
-                         readable: Option<usize>| {
+        let primary_index = call
+            .as_ref()
+            .and_then(Call::topic_database)
+            .map(|(id, _)| id.to_owned());
+        let search_terms = match call.as_ref() {
+            Some(Call::PubmedSearch(pages, _)) => Some(pages.query().terms()),
+            Some(Call::Source(_, query, _)) => Some(
+                state
+                    .progress
+                    .primary
+                    .source_terms
+                    .as_deref()
+                    .unwrap_or(query),
+            ),
+            _ => None,
+        }
+        .map(str::to_owned);
+        let make_window = |records: &Retrieved, readable: Option<usize>| {
+            let ranked = relevance::ordered(
+                &records.evidence,
+                &research_question,
+                search_terms.as_deref(),
+            );
             let mut picks = records.kept_sources.clone();
             if let Some(id) = readable {
                 picks.retain(|&other| other != id);
                 picks.insert(0, id);
             }
             if let Some(comparison) = &state.progress.comparison {
-                picks = comparison.synthesis_priority(primary, &records.evidence, &picks, limit);
+                picks = comparison.synthesis_priority(
+                    primary_index.as_deref(),
+                    &records.evidence,
+                    &picks,
+                    limit,
+                    &ranked,
+                );
             }
-            picks
-        };
-        let make_window = |records: &Retrieved, picks: &[usize]| {
-            let priorities = evidence_depth.synthesis_priorities(&records.evidence, picks);
+            let priorities =
+                evidence_depth.synthesis_priorities(&records.evidence, &picks, &ranked);
             observations(
                 &records.evidence,
                 limit,
@@ -1296,8 +1323,7 @@ pub(super) async fn execute(
                 records.relations(),
             )
         };
-        let picks = picks_for(fetched, call.as_ref(), fresh_abstract);
-        let mut window = make_window(fetched, &picks);
+        let mut window = make_window(fetched, fresh_abstract);
         let mut secondary_pubmed = None;
         if evidence_depth.minimum_abstracts().is_some()
             && !matches!(call, Some(Call::PubmedSearch(..)))
@@ -1324,7 +1350,7 @@ pub(super) async fn execute(
                 )
                 .await?
             {
-                window = make_window(fetched, &picks);
+                window = make_window(fetched, fresh_abstract);
             }
         }
         if !resuming && !synthesis_evidence::has_content(&window) {
@@ -1337,8 +1363,7 @@ pub(super) async fn execute(
                 0,
                 limit,
             ) {
-                let picks = picks_for(fetched, abstract_call.as_deref(), Some(id));
-                window = make_window(fetched, &picks);
+                window = make_window(fetched, Some(id));
             }
         }
         if let Some(message) = evidence_depth.findings_limit(&window, !fetched.evidence.is_empty())
