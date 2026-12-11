@@ -242,7 +242,7 @@ impl AgentServices for DesktopAgent<'_> {
     async fn propose(
         &self,
         question: &str,
-        context: Value,
+        mut context: Value,
         conversation: &Conversation,
         revision: i64,
         request_id: Option<&str>,
@@ -259,10 +259,10 @@ impl AgentServices for DesktopAgent<'_> {
         if selected.provider == models::catalog::ModelProvider::Local {
             return Ok(None);
         }
-        let mut context = memory::augment_context(question, context, self.store).await?;
         context["recent_dialogue"] = conversation
             .recent_dialogue(crate::session_context::dialogue())
             .into();
+        let mut context = memory::augment_context(question, context, self.store).await?;
         let preferences = ExtensionPreferences::load(self.store).await?;
         let scoped = kagent_core::agent::memory::is_scoped_discussion(question);
         let material = papers::model_material(question, conversation, self.console.project);

@@ -8,6 +8,86 @@ use kagent_core::{agent::respond, chat::Action, monitor::FleetMonitor};
 const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[tokio::test]
+async fn scoped_model_requests_keep_project_memory_and_exclude_general_dialogue() {
+    use crate::models::{
+        catalog::ModelProvider, mock_exchange, picker::ModelPicker, ModelSelection,
+    };
+    use serde_json::{json, Value};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(directory.path().into());
+    store
+        .write_research_setting(
+            "session_context_preferences",
+            json!({"dialogue":1,"compact":true}),
+        )
+        .await
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let selection = ModelPicker::default()
+        .add(
+            &store,
+            ModelSelection {
+                provider: ModelProvider::Custom,
+                model: Some("fixture".into()),
+                base_url: Some(format!("http://{}/v1/", listener.local_addr().unwrap())),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        projects: &crate::projects::ProjectStore::new(directory.path().into()),
+        session_id: None,
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        model_selection: Some(&selection),
+        console: crate::servers::local_console::Scope {
+            console: &Default::default(),
+            project: None,
+        },
+    };
+    let questions = [
+        "什么是均值？",
+        "什么是方差？",
+        "什么是中位数？",
+        "关于 node-a 的 /papers，报告如何组织？",
+    ];
+    let model = std::thread::spawn(move || {
+        questions.map(|_| {
+            let (_, packet) = mock_exchange(&listener, "200 OK", |_, _| {
+                json!({"choices":[{"message":{"role":"assistant","content":r#"{"action":"discuss","message":"示例答复"}"#},"finish_reason":"stop"}]}).to_string()
+            });
+            let input: Value = serde_json::from_str(packet["messages"][1]["content"].as_str().unwrap()).unwrap();
+            input["context"].clone()
+        })
+    });
+    respond(
+        &agent,
+        "记住 node-a 的 /papers 的偏好：报告末尾列出 DOI",
+        None,
+    )
+    .await
+    .unwrap();
+    crate::session_context::scope(&store, async {
+        for question in questions {
+            assert_eq!(respond(&agent, question, None).await?.mode, "model");
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let [_, _, general, scoped] = model.join().unwrap();
+    let history = general["recent_dialogue"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["question"], questions[1]);
+    assert!(scoped.get("recent_dialogue").is_none());
+    assert_eq!(scoped["project_preference"]["value"], "报告末尾列出 DOI");
+}
+
+#[tokio::test]
 async fn paper_commands_validate_input_before_any_external_work() {
     use crate::{
         models::{picker::ModelPicker, ModelSelection},
