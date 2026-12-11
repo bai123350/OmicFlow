@@ -30,11 +30,36 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
     }
 }
 
-pub(super) fn requested_index(call: &Call<'_>, question: &str) -> Option<String> {
-    let (primary, _) = primary_topic(call)?;
-    coverage::requested_secondary_source(question, primary)
-        .filter(|id| is_paper_index(id))
-        .map(str::to_owned)
+pub(super) fn requested_indexes(
+    question: &str,
+    proposal: Option<&ResearchTool>,
+    prefs: &ExtensionPreferences,
+    requested_on: NaiveDate,
+) -> Result<Option<[&'static str; 2]>, String> {
+    let Some(mut pair) = coverage::requested_source_pair(question)
+        .filter(|pair| pair.iter().all(|id| is_paper_index(id)))
+    else {
+        return Ok(None);
+    };
+    let proposed = match proposal {
+        Some(ResearchTool::PubmedSearch { .. }) => "pubmed",
+        Some(ResearchTool::SourceSearch { source, .. }) => source,
+        Some(ResearchTool::WispStudySearch { .. }) => "wisp-study",
+        Some(ResearchTool::PubmedAbstract { .. }) | None => {
+            return Err("双库检索需要可用于两个索引的公开主题检索词。".into())
+        }
+    };
+    let years = PublicationYears::from_question_on(question, requested_on)?;
+    let available = |id| {
+        prefs.enabled(id)
+            && (!years.is_restricted()
+                || id == "pubmed"
+                || sources::find(id).is_some_and(sources::supports_publication_years))
+    };
+    if available(pair[1]) && (proposed == pair[1] || !available(pair[0])) {
+        pair.swap(0, 1);
+    }
+    Ok(Some(pair))
 }
 
 pub(super) fn default_survey_index(

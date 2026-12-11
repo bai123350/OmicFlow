@@ -73,7 +73,7 @@ pub(crate) fn named_sources(question: &str) -> impl Iterator<Item = &'static str
 /// Match a pair listed together as search sources. Restrict the surrounding
 /// clause to affirmative search language so exclusions and alternatives stay
 /// with the routing model.
-pub(crate) fn requested_secondary_source(question: &str, primary: &str) -> Option<&'static str> {
+pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]> {
     let text = question.to_ascii_lowercase();
     let mentions = source_mentions(&text);
     let &[(start, first_end, first), (second_start, end, second)] = mentions.as_slice() else {
@@ -118,14 +118,7 @@ pub(crate) fn requested_secondary_source(question: &str, primary: &str) -> Optio
         }
         _ => false,
     };
-    if !positive {
-        return None;
-    }
-    match primary {
-        id if id == first => Some(second),
-        id if id == second => Some(first),
-        _ => None,
-    }
+    positive.then_some([first, second])
 }
 
 /// Recognise an explicitly exclusive database. A bare database name is a
@@ -693,22 +686,25 @@ mod tests {
     }
 
     #[test]
-    fn explicitly_requested_search_pair_must_include_the_primary() {
+    fn explicitly_requested_search_pair_preserves_the_named_order() {
         for request in [
             "请分别从 PubMed 和 OpenAlex 检索肝癌文献",
             "调研肝癌。只用 PubMed、OpenAlex 查题录",
-            "请在 OpenAlex 与 PubMed 上查文献",
             "请在 PubMed 和 OpenAlex 中分别检索肝癌论文",
             "请用 PubMed 和 OpenAlex 分别查相关文献",
             "Search both PubMed and OpenAlex for melanoma",
-            "Please search OpenAlex and PubMed only.",
         ] {
             assert_eq!(
-                requested_secondary_source(request, "pubmed"),
-                Some("openalex"),
+                requested_source_pair(request),
+                Some(["pubmed", "openalex"]),
                 "{request}"
             );
-            assert_eq!(requested_secondary_source(request, "crossref"), None);
+        }
+        for request in [
+            "请在 OpenAlex 与 PubMed 上查文献",
+            "Please search OpenAlex and PubMed only.",
+        ] {
+            assert_eq!(requested_source_pair(request), Some(["openalex", "pubmed"]));
         }
         for request in [
             "从 PubMed 或 OpenAlex 检索",
@@ -720,11 +716,7 @@ mod tests {
             "Use PubMed instead of OpenAlex",
             "Search PubMed, OpenAlex and Crossref for melanoma",
         ] {
-            assert_eq!(
-                requested_secondary_source(request, "pubmed"),
-                None,
-                "{request}"
-            );
+            assert_eq!(requested_source_pair(request), None, "{request}");
         }
     }
 

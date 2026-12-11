@@ -4,9 +4,20 @@ const QUESTION: &str = "请从 PubMed 和 OpenAlex 查 7 篇肝癌相关论文";
 
 #[tokio::test]
 async fn a_named_openalex_pair_searches_both_indexes_when_the_model_selects_only_pubmed() {
+    assert_named_pair_requests(SELECT).await;
+}
+
+#[tokio::test]
+async fn an_unrequested_primary_cannot_replace_either_named_index() {
+    assert_named_pair_requests(
+        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"肝癌"},"secondary_index":"arxiv"}"#,
+    ).await;
+}
+
+async fn assert_named_pair_requests(route: &'static str) {
     let review = configured(2).await;
     let primary = pubmed(&review, 0, 5, 5, 5);
-    let model = comparison_model_with_route(&review, SELECT);
+    let model = comparison_model_with_route(&review, route);
     let turn = SEARCH_PAGE_FIXTURE
         .scope(
             |source, args| {
@@ -46,21 +57,33 @@ async fn a_named_openalex_pair_searches_both_indexes_when_the_model_selects_only
 
 #[tokio::test]
 async fn a_disabled_named_index_is_reported_and_the_other_database_supplies_its_papers() {
+    // The router proposes an enabled substitute outside the user's pair.
+    assert_disabled_named_index_skipped(
+        QUESTION,
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌"},"secondary_index":"crossref"}"#,
+    ).await;
+}
+
+#[tokio::test]
+async fn a_disabled_named_primary_yields_to_the_other_requested_database() {
+    assert_disabled_named_index_skipped(
+        "请从 OpenAlex 和 PubMed 查 7 篇肝癌相关论文",
+        r#"{"action":"research","tool":{"name":"source_search","source":"openalex","query":"肝癌"}}"#,
+    ).await;
+}
+
+async fn assert_disabled_named_index_skipped(question: &str, route: &'static str) {
     let review = configured(2).await;
     let store = ChatStore::new(review.directory.path().into());
     ExtensionPreferences::set(&store, "openalex", false)
         .await
         .unwrap();
     let primary = pubmed(&review, 0, 5, 5, 5);
-    // The router proposes an enabled substitute outside the user's pair.
-    let model = comparison_model_with_route(
-        &review,
-        r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌"},"secondary_index":"crossref"}"#,
-    );
+    let model = comparison_model_with_route(&review, route);
     let turn = SEARCH_PAGE_FIXTURE
         .scope(
             |source, _| panic!("unexpected search in {source}"),
-            review.send(QUESTION, FIRST, None),
+            review.send(question, FIRST, None),
         )
         .await
         .unwrap();

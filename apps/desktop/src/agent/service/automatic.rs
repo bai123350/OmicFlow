@@ -984,7 +984,12 @@ pub(super) async fn execute(
     let resuming = saved_origin.is_some();
     let resume_abstracts_only = state.resume_abstracts_only();
     let required = coverage::only_source(question);
-    let tool = match (required, tool) {
+    let pair = if resuming || required.is_some() {
+        None
+    } else {
+        comparison::requested_indexes(question, tool.as_ref(), &preferences, requested_on)?
+    };
+    let tool = match (required.or_else(|| pair.map(|[primary, _]| primary)), tool) {
         (Some(source), Some(proposal)) => Some(single_source_tool(source, proposal, survey)?),
         (_, proposal) => proposal,
     };
@@ -1018,8 +1023,7 @@ pub(super) async fn execute(
     let secondary_index = if resuming || required.is_some() {
         None
     } else {
-        call.as_ref()
-            .and_then(|call| comparison::requested_index(call, question))
+        pair.map(|[_, secondary]| secondary.to_owned())
             .or(secondary_index)
             .or_else(|| {
                 if run.max_search_pages == Some(1) {
