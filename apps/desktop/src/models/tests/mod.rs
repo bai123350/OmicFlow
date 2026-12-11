@@ -89,6 +89,87 @@ fn reply(content: &str, end: &str) -> Value {
     json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":end}]})
 }
 
+#[tokio::test]
+async fn conversation_budget_covers_the_final_provider_context() {
+    use kagent_core::agent::memory::CONTEXT_BYTES;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::storage::chat::ChatStore::new(directory.path().into());
+    store
+        .write_research_setting(
+            "global_user_habits",
+            json!({"revision":1,"enabled":true,
+            "entries":[{"id":"units","text":"Use SI units"}]}),
+        )
+        .await
+        .unwrap();
+    let dialogue: Vec<_> = (0..10)
+        .map(|index| json!({"question":index.to_string(),"reply":"答".repeat(400)}))
+        .collect();
+    let extensions = json!([{"name":"paper_search","description":"文".repeat(1500)}]);
+    let fields = json!({"recent_dialogue":dialogue,"research_extensions":extensions});
+    assert!(fields.to_string().len() > CONTEXT_BYTES);
+    let (url, witness) = mock(
+        Provider::Custom,
+        "200 OK",
+        reply(r#"{"action":"help"}"#, "stop").to_string(),
+    );
+    let selected = ModelSelection {
+        provider: Provider::Custom,
+        model: Some("test".into()),
+        base_url: Some(url.strip_suffix("chat/completions").unwrap().into()),
+    };
+    crate::session_context::scope(
+        &store,
+        crate::user_habits::scope(&store, async {
+            propose("当前问题", fields, &selected, || {}).await?;
+            Ok(())
+        }),
+    )
+    .await
+    .unwrap();
+    let (_, packet) = witness.join().unwrap();
+    assert!(packet.to_string().len() <= MAX_REQUEST_BYTES);
+    let user: Value =
+        serde_json::from_str(packet["messages"][1]["content"].as_str().unwrap()).unwrap();
+    let context = &user["context"];
+    assert!(context.to_string().len() <= CONTEXT_BYTES);
+    assert_eq!(user["question"], "当前问题");
+    assert_eq!(context["research_extensions"], extensions);
+    let retained = context["recent_dialogue"].as_array().unwrap();
+    assert!(!retained.is_empty() && retained.len() < dialogue.len());
+    assert_eq!(retained, &dialogue[dialogue.len() - retained.len()..]);
+}
+
+#[tokio::test]
+async fn conversation_budget_respects_disabled_history_compaction() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::storage::chat::ChatStore::new(directory.path().into());
+    store
+        .write_research_setting(
+            "session_context_preferences",
+            json!({"dialogue":16, "compact":false}),
+        )
+        .await
+        .unwrap();
+    let settings = Settings {
+        provider: Provider::Custom,
+        model: "test",
+        key: "",
+        base_url: None,
+    };
+    let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+    let history = vec![json!({"reply":"答".repeat(400)}); 16];
+    crate::session_context::scope(&store, async {
+        let context = ModelContext::conversation(json!({"recent_dialogue": history}));
+        let error = body_with_prompt("当前问题", context, &settings, &keys, SYSTEM).unwrap_err();
+        assert!(error.contains("16 KiB"));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 #[test]
 fn paper_screening_only_accepts_verbatim_evidence_from_the_paper() {
     let material = "摘要\n受试者采用随机分组。结果需要复核。";

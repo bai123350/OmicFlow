@@ -30,15 +30,22 @@ impl<'a> PaperMaterial<'a> {
         ModelContext {
             fields,
             abstract_start,
-            include_background: true,
+            kind: ContextKind::Task,
         }
     }
+}
+
+#[derive(PartialEq)]
+pub(super) enum ContextKind {
+    Conversation,
+    Task,
+    ScopedTask,
 }
 
 pub(super) struct ModelContext {
     pub(super) fields: Value,
     abstract_start: Option<usize>,
-    pub(super) include_background: bool,
+    pub(super) kind: ContextKind,
 }
 
 impl From<Value> for ModelContext {
@@ -46,15 +53,22 @@ impl From<Value> for ModelContext {
         Self {
             fields,
             abstract_start: None,
-            include_background: true,
+            kind: ContextKind::Task,
         }
     }
 }
 
 impl ModelContext {
+    pub(super) fn conversation(fields: Value) -> Self {
+        Self {
+            kind: ContextKind::Conversation,
+            ..Self::from(fields)
+        }
+    }
+
     pub(super) fn scoped(fields: Value) -> Self {
         Self {
-            include_background: false,
+            kind: ContextKind::ScopedTask,
             ..Self::from(fields)
         }
     }

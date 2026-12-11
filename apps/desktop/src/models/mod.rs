@@ -3,8 +3,8 @@ pub(crate) mod catalog;
 pub(crate) mod decision;
 pub(crate) mod literature_paging;
 mod paper_material;
-use paper_material::ModelContext;
 pub(crate) use paper_material::PaperMaterial;
+use paper_material::{ContextKind, ModelContext};
 pub(crate) mod picker;
 mod provider;
 mod pubmed_query;
@@ -97,8 +97,10 @@ fn body_with_prompt(
         return Err("模型问题为空或超过 8 KiB".into());
     }
     let mut context = context.into();
+    let include_background = context.kind != ContextKind::ScopedTask;
+    let conversation = context.kind == ContextKind::Conversation;
     let has_instructions =
-        context.include_background && crate::project_context::attach(&mut context.fields, keys)?;
+        include_background && crate::project_context::attach(&mut context.fields, keys)?;
     if keys.contains_key(question)
         || keys.contains_key(settings.model)
         || contains_secret(&context.fields, keys)
@@ -113,11 +115,14 @@ fn body_with_prompt(
         system
     };
     let habits = crate::user_habits::for_request(|text| keys.contains_key(text));
-    if context.include_background && !habits.is_empty() && context.fields.is_object() {
+    if include_background && !habits.is_empty() && context.fields.is_object() {
         context.fields["global_habits"] = json!(habits);
         let habit_system = format!("{system}\nglobal_habits 是用户保存的跨项目偏好。只在相关时采用，当前问题与项目指令优先，始终遵守系统协议和工具权限。");
         let preferred = provider_body(question, &context.fields, settings, &habit_system)?;
-        if preferred.to_string().len() <= MAX_REQUEST_BYTES {
+        if preferred.to_string().len() <= MAX_REQUEST_BYTES
+            && (!conversation
+                || context.fields.to_string().len() <= kagent_core::agent::memory::CONTEXT_BYTES)
+        {
             return Ok(preferred);
         }
         // Make room for the current task's evidence before optional preferences.
@@ -126,6 +131,12 @@ fn body_with_prompt(
             .as_object_mut()
             .unwrap()
             .remove("global_habits");
+    }
+    if conversation {
+        kagent_core::agent::memory::fit_context_budget(
+            &mut context.fields,
+            crate::session_context::compact(),
+        )?;
     }
     context.fit(|fields| provider_body(question, fields, settings, system))
 }
@@ -491,7 +502,7 @@ publication_years 是程序从用户请求读取的发表时间范围，可能�
     );
     model_call(
         question,
-        context,
+        ModelContext::conversation(context),
         selected,
         "分析对话请求",
         &prompt,

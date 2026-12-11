@@ -253,6 +253,17 @@ pub fn model_context(
 }
 
 pub fn model_context_with_memories(
+    base: Value,
+    project: Option<(&ProjectScope, Option<&Preference>)>,
+    memories: &[NamedMemory],
+) -> Result<Value, String> {
+    let mut fields = model_context_fields(base, project, memories)?;
+    fit_context_budget(&mut fields, true)?;
+    Ok(fields)
+}
+
+/// Select the permitted fields before the desktop appends its per-turn context.
+pub fn model_context_fields(
     mut base: Value,
     project: Option<(&ProjectScope, Option<&Preference>)>,
     memories: &[NamedMemory],
@@ -291,11 +302,16 @@ pub fn model_context_with_memories(
             )
         });
     }
+    Ok(base)
+}
+
+/// Fit the serialized conversation fields while preserving required task inputs.
+pub fn fit_context_budget(base: &mut Value, compact_dialogue: bool) -> Result<(), String> {
     while base.to_string().len() > CONTEXT_BYTES {
         if let Some(dialogue) = base
             .get_mut("recent_dialogue")
             .and_then(Value::as_array_mut)
-            .filter(|v| !v.is_empty())
+            .filter(|v| compact_dialogue && !v.is_empty())
         {
             dialogue.remove(0);
         } else if let Some(hosts) = base
@@ -314,7 +330,7 @@ pub fn model_context_with_memories(
             return Err("对话上下文超过 16 KiB 预算。".into());
         }
     }
-    Ok(base)
+    Ok(())
 }
 
 #[cfg(test)]

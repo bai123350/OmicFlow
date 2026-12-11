@@ -157,7 +157,7 @@ pub async fn augment_context(
     store: &ChatStore,
 ) -> Result<Value, String> {
     let Some(scope) = memory::discussion_scope(question) else {
-        return memory::model_context(context, None);
+        return memory::model_context_fields(context, None, &[]);
     };
     store
         .run(move |mut conn| {
@@ -165,7 +165,7 @@ pub async fn augment_context(
             let pref = preference(&tx, &scope)?;
             let memories = named_memories(&tx, &scope, memory::MAX_CONTEXT_MEMORIES as i64)?;
             tx.commit().map_err(database_error)?;
-            memory::model_context_with_memories(context, Some((&scope, pref.as_ref())), &memories)
+            memory::model_context_fields(context, Some((&scope, pref.as_ref())), &memories)
         })
         .await
 }
