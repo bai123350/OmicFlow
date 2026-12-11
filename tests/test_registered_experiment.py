@@ -242,6 +242,34 @@ time.sleep(10)
         time.sleep(1.5)
         self.assertFalse((Path(receipt["run_dir"]) / "escaped").exists())
 
+    def test_reopened_status_shows_python_progress_before_completion(self):
+        req = self.request("""import sys, time
+from pathlib import Path
+print("processing observations")
+print("checking inputs", file=sys.stderr)
+Path("started").touch()
+while not Path("release").exists():
+    time.sleep(0.02)
+print("finished")
+Path("metrics.csv").write_text("count\\n1\\n")
+""")
+        # start and status each run in a separate client process.
+        run = Path(self.invoke("start", req)["run_dir"])
+        try:
+            deadline = time.monotonic() + 5
+            while not (run / "started").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue((run / "started").exists())
+            running = self.invoke("status", req)
+        finally:
+            (run / "release").touch()
+            finished = self.finish(req)
+        self.assertEqual(running["status"], "running")
+        self.assertEqual(running["stdout_tail"], "processing observations\n")
+        self.assertEqual(running["stderr_tail"], "checking inputs\n")
+        self.assertEqual(finished["status"], "succeeded", finished)
+        self.assertEqual(finished["stdout_tail"], "processing observations\nfinished\n")
+
     def test_oversized_unicode_artifact_receipt_is_persisted_as_readable_failure(self):
         code = """from pathlib import Path
 Path("metrics.csv").write_text("score\\n42\\n")

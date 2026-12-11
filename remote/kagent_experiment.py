@@ -323,6 +323,8 @@ def execute(root, spec, receipt, deadline):
     binary = sys.executable if py else shutil.which("Rscript")
     if not binary:
         raise ValueError("Rscript was not found on the node")
+    command = [binary, "-u"] if py else [binary]
+    command.extend(str(path.absolute()) for path in (entry, inputs, Path("params.json")))
     prctl = become_subreaper()
     owner = os.getpid()
 
@@ -333,8 +335,7 @@ def execute(root, spec, receipt, deadline):
 
     with open("stdout.log", "xb") as out, open("stderr.log", "xb") as err:
         deadline_check(deadline)
-        process = subprocess.Popen([binary, str(entry.absolute()), str(inputs.absolute()),
-                                    str(Path("params.json").absolute())], stdin=subprocess.DEVNULL,
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                    stdout=out, stderr=err, start_new_session=True, preexec_fn=bind_to_worker)
         try:
             try:
