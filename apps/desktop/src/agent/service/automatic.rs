@@ -36,6 +36,7 @@ pub(super) use followup::try_summarize;
 mod relevance;
 mod retrieval;
 mod retrieval_progress;
+mod subquestions;
 mod synthesis_evidence;
 use continuation::{Checkpoint, Origin, SearchState};
 use retrieval::{Page, Retrieved};
@@ -74,6 +75,7 @@ impl Catalog {
             skill: None,
             survey,
             secondary_index: None,
+            subquestions: Vec::new(),
         })
     }
 
@@ -941,6 +943,7 @@ pub(super) struct Request<'a> {
     pub skill: Option<String>,
     pub survey: bool,
     pub secondary_index: Option<String>,
+    pub subquestions: Vec<String>,
     pub resume: Option<Checkpoint>,
     pub continue_from: Option<&'a str>,
     pub requested_on: NaiveDate,
@@ -987,6 +990,7 @@ pub(super) async fn execute(
         skill,
         survey,
         secondary_index,
+        subquestions,
         resume,
         continue_from,
         requested_on,
@@ -1111,6 +1115,16 @@ pub(super) async fn execute(
             .and_then(|call| Origin::from_call(call, question, skill.clone(), survey, requested_on))
     };
     let origin = saved_origin.as_ref().or(new_origin.as_ref());
+    if !resuming {
+        state.progress.subquestions = call.as_ref().and_then(|call| {
+            subquestions::Plan::new(
+                question,
+                call,
+                &subquestions,
+                state.progress.comparison.is_some(),
+            )
+        });
+    }
     let allows_openalex_citations = coverage::allows_openalex_citations(
         origin.map_or(question, |origin| origin.question.as_str()),
     );
@@ -1238,7 +1252,7 @@ pub(super) async fn execute(
                     &mut run,
                     requested,
                     primary_enabled,
-                    evidence_depth.minimum_abstracts().is_some(),
+                    evidence_depth,
                     &mut state.progress,
                     &mut state.search,
                     &pages,
@@ -1303,7 +1317,9 @@ pub(super) async fn execute(
                 picks.retain(|&other| other != id);
                 picks.insert(0, id);
             }
-            if let Some(comparison) = &state.progress.comparison {
+            if let Some(plan) = &state.progress.subquestions {
+                plan.prioritize(&mut picks, &records.evidence, &ranked, limit);
+            } else if let Some(comparison) = &state.progress.comparison {
                 picks = comparison.synthesis_priority(
                     primary_index.as_deref(),
                     &records.evidence,
@@ -1324,18 +1340,24 @@ pub(super) async fn execute(
             )
         };
         let mut window = make_window(fetched, fresh_abstract);
-        let mut secondary_pubmed = None;
-        if evidence_depth.minimum_abstracts().is_some()
+        let mut saved_pubmed = None;
+        if let Some(plan) = state.progress.subquestions.as_ref() {
+            if preferences.enabled("pubmed")
+                && matches!(evidence_depth, synthesis_evidence::Depth::Findings(_))
+            {
+                saved_pubmed = plan.abstract_call()?;
+            }
+        } else if evidence_depth.minimum_abstracts().is_some()
             && !matches!(call, Some(Call::PubmedSearch(..)))
         {
             if let Some(comparison) = state.progress.comparison.as_ref() {
                 match comparison.pubmed_abstract_call() {
-                    Ok(secondary) => secondary_pubmed = secondary,
+                    Ok(secondary) => saved_pubmed = secondary,
                     Err(error) => fetched.append_note(&error),
                 }
             }
         }
-        let mut abstract_call = secondary_pubmed.as_mut().or(call.as_mut());
+        let mut abstract_call = saved_pubmed.as_mut().or(call.as_mut());
         if let Some(call) = abstract_call.as_deref_mut() {
             if evidence_depth
                 .enrich(
@@ -1434,7 +1456,9 @@ pub(super) async fn execute(
         if let Some(note) = &fetched.note {
             context["retrieval_note"] = json!(note);
         }
-        if let Some(comparison) = &state.progress.comparison {
+        if let Some(plan) = &state.progress.subquestions {
+            context["subquestions"] = plan.context(&window);
+        } else if let Some(comparison) = &state.progress.comparison {
             context["index_comparison"] = comparison.model_context(&window);
         }
         pages
@@ -1518,8 +1542,9 @@ pub(super) async fn execute(
             }
         }
     }
-    state.outstanding =
-        (state.collected.evidence.len() < requested.min_sources).then_some(requested);
+    state.outstanding = (state.collected.evidence.len() < requested.min_sources
+        || (state.progress.subquestions.is_some() && state.progress.comparison_pending()))
+    .then_some(requested);
     let checkpoint = origin
         .filter(|_| state.progress.has_started())
         .map(|origin| {
@@ -1548,6 +1573,9 @@ pub(super) async fn execute(
         .collected
         .prepare_bibliography(&state.search, agent.console.project);
     capture_source_evidence(&mut state.collected, agent.console.project);
+    if let Some(plan) = &state.progress.subquestions {
+        state.collected.append_note(&plan.summary(&state.collected));
+    }
     let excerpts = followup::excerpts(&state.collected.evidence);
     let turn = chat.record_paper_reading(
         id,

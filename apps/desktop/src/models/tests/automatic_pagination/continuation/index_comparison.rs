@@ -5,6 +5,7 @@ mod exhaustion;
 mod inflight;
 mod interrupted_pair;
 mod named_pair;
+mod subquestions;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
 use std::cell::RefCell;
 

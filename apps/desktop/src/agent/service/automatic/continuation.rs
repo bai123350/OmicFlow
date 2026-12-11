@@ -174,10 +174,25 @@ impl Origin {
             ));
         }
         let count = state.collected.evidence.len();
+        if state.progress.subquestions.as_ref().is_some_and(|plan| {
+            !plan.valid(
+                &self.question,
+                &self.query,
+                state.progress.comparison.is_some(),
+                count,
+            )
+        }) {
+            return Err("保存的分题检索计划与原问题或文献编号不符。".into());
+        }
         let primary = &state.progress.primary;
         let primary_failed = state.progress.primary_page_error.is_some();
         let first_page_failed = primary_failed && primary.next_page == 0;
         let using_secondary = state.progress.secondary_available();
+        let reviewing_citations = state
+            .progress
+            .subquestions
+            .as_ref()
+            .is_some_and(|p| p.pending_citations());
         let ready = state.progress.can_continue()
             || (state.pending_delivery && state.progress.has_started())
             || (state.resume_abstracts_only()
@@ -197,8 +212,17 @@ impl Origin {
             return Err("保存的文献续检位置无效，请重新发送原检索主题。".into());
         }
         if self.source == "pubmed" {
-            if !catalog.pubmed && !using_secondary && !state.pending_delivery {
+            if !catalog.pubmed
+                && !using_secondary
+                && !reviewing_citations
+                && !state.pending_delivery
+            {
                 return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
+            }
+            if state.progress.subquestions.is_some() {
+                let pages = pubmed::SearchPages::new(pubmed::Query::new(&self.query)?)
+                    .with_publication_years(years);
+                return Ok(Call::PubmedSearch(pages, pubmed::PAGE_SIZE));
             }
             let cursor = primary
                 .pubmed_cursor
@@ -230,7 +254,7 @@ impl Origin {
             .copied()
             .find(|s| s.id == self.source)
             .or_else(|| {
-                if using_secondary || state.pending_delivery {
+                if using_secondary || reviewing_citations || state.pending_delivery {
                     sources::find(&self.source)
                 } else {
                     None
@@ -510,6 +534,7 @@ pub(in crate::agent::service) async fn try_continue(
                     skill: None,
                     survey: checkpoint.origin.survey,
                     secondary_index: None,
+                    subquestions: Vec::new(),
                     resume: Some(checkpoint),
                     continue_from: expected_source,
                     requested_on: local_today(),

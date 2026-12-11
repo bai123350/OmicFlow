@@ -375,7 +375,7 @@ fn automatic_research_only_accepts_the_published_tool_contract() {
         |text: &str| decode_chat(Provider::Custom, reply(text, "stop").to_string().as_bytes());
     assert!(matches!(
         parse(r#"{"action":"research","tool":{"name":"pubmed_search","query":"spatial statistics"},"skill":"literature-evidence"}"#).unwrap(),
-        ChatDecision::Research { tool: Some(ResearchTool::PubmedSearch { query, count: None, include_abstracts: false }), skill: Some(skill), survey: false, secondary_index: None }
+        ChatDecision::Research { tool: Some(ResearchTool::PubmedSearch { query, count: None, include_abstracts: false }), skill: Some(skill), survey: false, secondary_index: None, .. }
             if query == "spatial statistics" && skill == "literature-evidence"
     ));
     assert!(matches!(
@@ -388,7 +388,7 @@ fn automatic_research_only_accepts_the_published_tool_contract() {
     ));
     assert!(matches!(
         parse(r#"{"action":"research","skill":"search-strategy"}"#).unwrap(),
-        ChatDecision::Research { tool: None, skill: Some(skill), survey: false, secondary_index: None } if skill == "search-strategy"
+        ChatDecision::Research { tool: None, skill: Some(skill), survey: false, secondary_index: None, .. } if skill == "search-strategy"
     ));
     assert!(matches!(
         parse(r#"{"action":"research","tool":{"name":"source_search","source":"datacite","query":"surface temperature"},"survey":true}"#).unwrap(),

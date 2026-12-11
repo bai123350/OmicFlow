@@ -50,6 +50,29 @@ impl SearchPages<'_> {
 }
 
 impl SearchPages<'static> {
+    /// Restrict abstract lookups to PMIDs actually returned by these searches.
+    /// This view is exhausted and is never used as a query's pagination cursor.
+    pub(crate) fn abstract_reader<'a>(
+        cursors: impl IntoIterator<Item = &'a SearchCursor>,
+    ) -> Result<Option<Self>, String> {
+        let mut cursors = cursors.into_iter();
+        let Some(first) = cursors.next() else {
+            return Ok(None);
+        };
+        let mut reader = Self::resume(first)?;
+        for cursor in cursors {
+            let page = Self::resume(cursor)?;
+            if page.publication_years != reader.publication_years {
+                return Err("各分题 PMID 的发表时间范围不一致。".into());
+            }
+            reader.seen.extend(page.seen);
+        }
+        reader.offset = reader.seen.len() as u64;
+        reader.finished = true;
+        reader.enable_abstracts();
+        Ok(Some(reader))
+    }
+
     pub(crate) fn resume(cursor: &SearchCursor) -> Result<Self, String> {
         let mut query = Query::new(cursor.query())?;
         if cursor.reformulated {

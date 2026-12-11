@@ -172,6 +172,29 @@ impl LiteratureSearch {
         let id = if let Some(existing) = existing {
             let stored = &mut evidence[existing - 1];
             stored.bibliography.fill_missing(&row.bibliography);
+            // A PubMed facet can deliver the first abstract for an earlier
+            // catalog entry. A display locator alone cannot transfer a passage.
+            let stored_has_passage = matches!(stored.level.as_str(), "摘要" | "全文节选")
+                && stored
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty());
+            if !stored_has_passage
+                && row.level == "摘要"
+                && row.pmid.is_some()
+                && row.providers.iter().any(|id| id == "pubmed")
+                && row
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                && keys.iter().any(|key| {
+                    sources::citation_seed_supported(key)
+                        && self.identities.get(key) == Some(&existing)
+                })
+            {
+                stored.level = row.level;
+                stored.text = row.text;
+            }
             // A work first found via OpenAlex can later enter the PubMed
             // cursor's metadata cache and become eligible for abstract reading.
             if let Some(pmid) = row.pmid {
@@ -482,6 +505,53 @@ pub(super) fn tracing_requested(question: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_identifier_keeps_the_verified_facet_abstract_across_admission_order() {
+        let record = |provider: &str, level: &str, text: &str| Evidence {
+            bibliography: Default::default(),
+            wisp_study: None,
+            identity_urls: Vec::new(),
+            providers: vec![provider.into()],
+            pmid: (provider == "pubmed").then(|| "12345".into()),
+            locator: format!("{provider} work"),
+            level: level.into(),
+            title: "Verified work".into(),
+            text: Some(text.into()),
+            urls: vec!["https://doi.org/10.1234/shared".into()],
+        };
+        let metadata = record("crossref", "目录元数据", "Journal catalog details.");
+        let abstract_row = record(
+            "pubmed",
+            "摘要",
+            "Measured outcomes in the validation cohort.",
+        );
+        let deeper = record(
+            "publisher",
+            "全文节选",
+            "Observed table and full-text passage.",
+        );
+        for (first, second, expected) in [
+            (&metadata, &abstract_row, &abstract_row),
+            (&abstract_row, &metadata, &abstract_row),
+            (&deeper, &abstract_row, &deeper),
+        ] {
+            let mut search = LiteratureSearch::default();
+            let mut evidence = Vec::new();
+            assert_eq!(search.add(&mut evidence, first.clone(), [], 1), Some(1));
+            assert_eq!(search.add(&mut evidence, second.clone(), [], 1), Some(1));
+            assert_eq!(evidence[0].text, expected.text);
+            assert_eq!(evidence[0].level, expected.level);
+        }
+        let mut unverified = metadata.clone();
+        unverified.urls.clear();
+        unverified.locator.clone_from(&abstract_row.locator);
+        let mut search = LiteratureSearch::default();
+        let mut evidence = Vec::new();
+        search.add(&mut evidence, unverified, [], 1);
+        search.add(&mut evidence, abstract_row, [], 1);
+        assert_eq!(evidence[0].text, metadata.text);
+    }
 
     #[test]
     fn graph_doi_and_keyword_openalex_url_identify_one_work_in_either_order() {

@@ -48,8 +48,14 @@ impl PageCheckpoint<'_> {
         let count = fetched.evidence.len();
         let target_reached = self.requested.max_sources.is_some_and(|n| count >= n)
             || (stage == Stage::Synthesis && count >= self.requested.min_sources);
-        let pending_delivery =
-            !progress.can_continue() || (target_reached && !progress.comparison_pending());
+        let pending_requests = progress
+            .subquestions
+            .as_ref()
+            .is_some_and(|plan| plan.has_pending_requests());
+        let pending_delivery = !progress.can_continue()
+            || (target_reached
+                && !progress.comparison_pending()
+                && (!pending_requests || self.requested.max_sources.is_some_and(|n| count >= n)));
         let mut partial = fetched.clone();
         if let (Some((index, reason)), Some(tool)) =
             (self.skipped_secondary, &mut partial.research_tool)
@@ -66,6 +72,9 @@ impl PageCheckpoint<'_> {
             }
         });
         partial.prepare_bibliography(search, self.project);
+        if let Some(plan) = &progress.subquestions {
+            partial.append_note(&plan.summary(&partial));
+        }
         if let Some(tool) = partial.research_tool.as_mut() {
             tool.can_continue = true;
             tool.continuation_project = self.project.map(str::to_owned);

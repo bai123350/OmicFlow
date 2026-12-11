@@ -22,7 +22,7 @@ pub(super) fn index_label(id: &str) -> &'static str {
     }
 }
 
-fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
+pub(super) fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
     match call {
         Call::PubmedSearch(pages, _) => Some(("pubmed", pages.query().original())),
         Call::Source(source, query, _) if is_paper_index(source.id) => Some((source.id, query)),

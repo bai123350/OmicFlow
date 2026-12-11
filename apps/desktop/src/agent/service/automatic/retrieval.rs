@@ -66,6 +66,8 @@ pub(super) struct SearchProgress {
     pub primary: IndexCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<comparison::IndexComparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subquestions: Option<subquestions::Plan>,
     #[serde(
         default,
         alias = "primary_first_page_error",
@@ -100,10 +102,16 @@ impl Default for IndexCursor {
 
 impl SearchProgress {
     pub(super) fn has_started(&self) -> bool {
+        if let Some(plan) = &self.subquestions {
+            return plan.started();
+        }
         self.primary.next_page > 0 || self.primary_page_error.is_some()
     }
 
     pub(super) fn can_continue(&self) -> bool {
+        if let Some(plan) = &self.subquestions {
+            return plan.started() && (plan.available(None) || plan.pending_citations());
+        }
         self.has_started()
             && (self.primary_available(self.primary.next_page > 0)
                 || self.comparison.as_ref().is_some_and(|c| c.resumable()))
@@ -126,12 +134,20 @@ impl SearchProgress {
     }
 
     pub(super) fn secondary_available(&self) -> bool {
+        if let Some(plan) = &self.subquestions {
+            return self.comparison.as_ref().is_some_and(|c| !c.paused())
+                && plan.available(Some(true));
+        }
         self.comparison
             .as_ref()
             .is_some_and(|c| c.pending() || c.can_continue())
     }
 
     pub(super) fn comparison_pending(&self) -> bool {
+        if let Some(plan) = &self.subquestions {
+            return self.comparison.as_ref().is_some_and(|c| !c.paused())
+                && plan.pending_secondary();
+        }
         self.comparison
             .as_ref()
             .is_some_and(comparison::IndexComparison::pending)
@@ -326,7 +342,7 @@ impl Retrieved {
         run: &mut AgentRun,
         requested: Coverage,
         primary_enabled: bool,
-        capture_comparison_abstracts: bool,
+        evidence_depth: synthesis_evidence::Depth,
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
         saved: &checkpoint::PageCheckpoint<'_>,
@@ -410,6 +426,22 @@ impl Retrieved {
                 row.stop(SearchStatus::Skipped, "补充库已关闭，跳过本次检索。");
             }
         }
+        if checkpoint.subquestions.is_some() {
+            return subquestions::collect(
+                agent,
+                call,
+                question,
+                model,
+                run,
+                requested,
+                evidence_depth,
+                checkpoint,
+                search,
+                self,
+                saved,
+            )
+            .await;
+        }
         let mut pages_read: u32 = 0;
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
@@ -490,7 +522,7 @@ impl Retrieved {
                         self,
                         maximum,
                         size,
-                        capture_comparison_abstracts,
+                        evidence_depth.minimum_abstracts().is_some(),
                     )
                     .await;
                 let added = match result {
@@ -812,6 +844,44 @@ impl Retrieved {
         Ok(())
     }
 
+    pub(super) async fn review_facet_citations(
+        &mut self,
+        agent: &DesktopAgent<'_>,
+        call: &mut Call<'_>,
+        model: &ModelSelection,
+        run: &mut AgentRun,
+        question: &str,
+        requested: Coverage,
+        topic_pages: u32,
+        initial_citation_pages: u32,
+        search: &mut LiteratureSearch,
+        checkpoint: &SearchProgress,
+        saved: &checkpoint::PageCheckpoint<'_>,
+    ) -> (StopReason, Option<String>) {
+        let progress = PageProgress {
+            requested,
+            pages_read: topic_pages,
+            pages_fetched: topic_pages,
+            initial_citation_pages,
+            new_sources: 0,
+            total: None,
+            has_more: false,
+            next_is_buffered: false,
+            next_uses_comparison: false,
+            allows_openalex_citations: true,
+            explore_citations: true,
+        };
+        match self
+            .review_page(
+                agent, call, run, question, model, progress, search, checkpoint, saved,
+            )
+            .await
+        {
+            Next::Finish(reason, note) => (reason, note),
+            Next::Page(_) => unreachable!("this phase only reviews citation candidates"),
+        }
+    }
+
     async fn review_page(
         &mut self,
         agent: &DesktopAgent<'_>,
@@ -896,6 +966,9 @@ impl Retrieved {
             } else {
                 Vec::new()
             };
+            if let Some(plan) = &checkpoint.subquestions {
+                citation_sources.retain(|candidate| plan.topic_seed(candidate.id));
+            }
             if !citation_sources.is_empty()
                 && !ExtensionPreferences::load(agent.store)
                     .await
@@ -941,7 +1014,9 @@ impl Retrieved {
                 "max_context_sources":run.max_context_sources, "kept_sources":self.kept_sources,
                 "observations":window,
             });
-            if let Some(comparison) = comparison {
+            if let Some(plan) = &checkpoint.subquestions {
+                context["subquestions"] = plan.context(&window);
+            } else if let Some(comparison) = comparison {
                 context["index_comparison"] = comparison.model_context(&window);
             }
             let years = call.publication_years();
