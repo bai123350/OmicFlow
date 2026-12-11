@@ -8,6 +8,7 @@
 
   const find = id => document.getElementById(id);
   const list = find("project-list");
+  const search = find("project-search");
   const workspaceTab = find("workspace-tab");
   const dialog = find("project-dialog");
   const form = find("project-form");
@@ -22,6 +23,7 @@
   let formVersion = 0;
   let parentEdited = false;
   let formDefault = Promise.resolve(null);
+  let recentProjects = [];
 
   function message(id, content = "") {
     const box = find(id);
@@ -32,6 +34,7 @@
   function setBusy(value) {
     busy = value;
     workspaceTab.disabled = value;
+    search.disabled = value;
     for (const id of ["project-new", "project-open", "project-manual", "project-browse",
       "project-submit", "project-cancel", "project-name", "project-path"]) {
       find(id).disabled = value;
@@ -40,8 +43,11 @@
     form.setAttribute("aria-busy", String(value));
   }
 
-  function render(projects) {
-    const rows = projects.map(project => {
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const rows = recentProjects.filter(project =>
+      !query || project.name.toLowerCase().includes(query) || project.path.toLowerCase().includes(query)
+    ).map(project => {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "project-row";
@@ -55,13 +61,31 @@
       location.className = "project-path";
       location.textContent = project.path;
       info.append(title, location);
-      row.append(info);
+      const icon = document.createElement("span");
+      icon.className = "row-icon";
+      icon.setAttribute("aria-hidden", "true");
+      const folder = document.createElement("i");
+      folder.className = "folder-icon";
+      icon.append(folder);
+      row.append(icon, info);
+      if (project === recentProjects[0]) {
+        const last = document.createElement("span");
+        last.className = "recent-label";
+        last.dataset.en = "Last opened";
+        last.textContent = "上次打开";
+        row.append(last);
+      }
+      const arrow = document.createElement("i");
+      arrow.className = "arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      row.append(arrow);
       row.title = project.path;
       row.addEventListener("click", () => openRecent(project.path, row));
       return row;
     });
     list.replaceChildren(...rows);
-    find("project-empty").hidden = rows.length > 0;
+    find("project-empty").hidden = recentProjects.length > 0;
+    find("project-no-match").hidden = !recentProjects.length || rows.length > 0;
   }
 
   async function refresh() {
@@ -70,9 +94,18 @@
     message("project-error");
     try {
       const projects = await invoke("project_list");
-      if (version === listVersion) render(projects);
+      if (version === listVersion) {
+        recentProjects = projects;
+        find("project-filter").hidden = projects.length < 2;
+        if (projects.length < 2) search.value = "";
+        render();
+      }
     } catch (error) {
       if (version === listVersion) {
+        recentProjects = [];
+        list.replaceChildren();
+        find("project-filter").hidden = true;
+        find("project-no-match").hidden = true;
         find("project-empty").hidden = true;
         message("project-error", `无法读取最近项目 · ${error}`);
       }
@@ -181,7 +214,12 @@
   dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   workspaceTab.addEventListener("click", () => window.parent.KagentNavigation.openWorkspace());
   find("home-settings").addEventListener("click", () => window.parent.KagentSettings.open("mcp"));
+  for (const button of document.querySelectorAll("[data-home-settings]")) {
+    button.addEventListener("click", () => window.parent.KagentSettings.open(button.dataset.homeSettings));
+  }
+  search.addEventListener("input", render);
   window.addEventListener("kagent:home-shown", () => {
+    search.value = "";
     refresh();
     find("project-heading").focus();
   });

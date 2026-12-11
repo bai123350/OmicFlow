@@ -765,6 +765,15 @@ async function checkProjectHome() {
     check(rect.height > 0 && button.contains(home.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
       "home action must be reachable at this window size: " + id);
   }
+  check(sel("project-filter").hidden, "the empty project list has no search field");
+  for (const tab of ["workflows", "skills"]) {
+    home.querySelector('[data-home-settings="' + tab + '"]').click();
+    await settle();
+    check(workspace("workspace-settings").open &&
+      document.querySelector('[data-settings-tab="' + tab + '"]').getAttribute("aria-current") === "page",
+      "home opens the matching research settings page for " + tab);
+    workspace("settings-back").click();
+  }
   sel("home-settings").click(); await settle();
   check(workspace("workspace-settings").open && workspace("extension-pubmed").checked &&
     workspace("extensions-refresh").disabled, "home settings exposes the global PubMed switch without a project");
@@ -927,7 +936,19 @@ async function checkProjectHome() {
   check(terminal.textContent.includes(window.chosenFolder) && !terminal.textContent.includes("论文.pdf"),
     "the new project does not inherit the previous local transcript");
   await backToHome();
-  const recent = [...sel("project-list").querySelectorAll("button")];
+  const filter = sel("project-search");
+  const searchProjects = query => {
+    filter.value = query;
+    filter.dispatchEvent(new Event("input"));
+    return [...sel("project-list").querySelectorAll("button")];
+  };
+  check(!sel("project-filter").hidden && searchProjects("rESeaRch")[0]?.title === folder &&
+    !sel("project-list").querySelector(".recent-label"), "filter matches a path regardless of case and keeps last-opened identity");
+  check(searchProjects("课题二").length === 1 && sel("project-list").querySelector(".recent-label"),
+    "filter by project name retains the last-opened label");
+  check(searchProjects("不存在的项目").length === 0 && !sel("project-no-match").hidden && sel("project-empty").hidden,
+    "empty filter results are distinct from a new user's empty library");
+  const recent = searchProjects("");
   check(recent.length === 2 && recent[1].title === folder, "reopened folders appear once in most-recent order");
   recent[1].click();
   await settle();

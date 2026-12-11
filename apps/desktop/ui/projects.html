@@ -9,44 +9,60 @@
   <script src="features/locale/locale.js"></script>
   <script src="features/settings/theme.js"></script>
   <link rel="stylesheet" href="styles/workspace.css">
-  <link rel="stylesheet" href="features/projects/home.css">
   <link rel="stylesheet" href="features/settings/theme.css">
+  <link rel="stylesheet" href="features/projects/home.css">
   <script src="features/projects/home.js" defer></script>
 </head>
 <body>
   <header class="home-header">
-    <span class="brand"><span class="brand-mark" aria-hidden="true">O</span>OmicFlow</span>
-    <nav aria-label="项目首页操作">
-      <button id="home-settings" type="button" aria-haspopup="dialog">设置</button>
-      <button id="workspace-tab" type="button">进入工作台<span class="arrow" aria-hidden="true"></span></button>
-    </nav>
-  </header>
-  <main id="project-home" aria-labelledby="project-heading">
-    <header class="project-intro">
-      <h1 id="project-heading" tabindex="-1">科研项目</h1>
-      <p>项目资料保存在本机文件夹，各项目共用科研对话和服务器。</p>
-    </header>
-    <div class="project-actions">
-      <button id="project-new" class="project-action" type="button" aria-haspopup="dialog">
-        <span class="action-icon" aria-hidden="true">＋</span>
-        <span><strong>新建项目</strong><small>选择位置，创建项目文件夹</small></span>
-        <span class="arrow" aria-hidden="true"></span>
-      </button>
-      <button id="project-open" class="project-action" type="button">
-        <span class="action-icon" aria-hidden="true"><i class="folder-icon"></i></span>
-        <span><strong>打开文件夹</strong><small>使用已有的研究资料</small></span>
-        <span class="arrow" aria-hidden="true"></span>
-      </button>
+    <div class="home-width home-bar">
+      <span class="brand"><i class="brand-mark" aria-hidden="true"></i>OmicFlow</span>
+      <nav aria-label="项目首页操作" data-en-aria-label="Project home actions">
+        <button id="home-settings" type="button" aria-haspopup="dialog"><i class="controls-icon" aria-hidden="true"></i><span>设置</span></button>
+        <button id="workspace-tab" type="button"><span>进入工作台</span><i class="arrow" aria-hidden="true"></i></button>
+      </nav>
     </div>
-    <p id="project-error" role="alert" hidden></p>
-    <section class="project-library" aria-labelledby="recent-projects-heading">
-      <header>
-        <h2 id="recent-projects-heading">最近项目</h2>
-        <button id="project-manual" type="button" aria-haspopup="dialog">输入文件夹路径</button>
-      </header>
-      <div id="project-list"></div>
-      <p id="project-empty" hidden><i class="folder-icon" aria-hidden="true"></i>还没有打开过项目</p>
+  </header>
+  <main id="project-home" class="home-width" aria-labelledby="project-heading">
+    <section class="project-intro" aria-labelledby="project-heading">
+      <div class="intro-content">
+        <h1 id="project-heading" tabindex="-1">科研项目</h1>
+        <p data-en="Open a local project to explore the literature, check evidence, and review experiments.">从本机项目开始，检索文献、核对证据、复核实验。</p>
+        <div class="project-actions">
+          <button id="project-new" type="button" aria-haspopup="dialog"><i class="plus-icon" aria-hidden="true"></i><span>新建项目</span></button>
+          <button id="project-open" type="button"><i class="folder-icon" aria-hidden="true"></i><span>打开文件夹</span></button>
+        </div>
+      </div>
     </section>
+    <p id="project-error" role="alert" hidden></p>
+    <div class="home-columns">
+      <section class="project-library" aria-labelledby="recent-projects-heading">
+        <header class="section-heading">
+          <h2 id="recent-projects-heading">最近项目</h2>
+          <label id="project-filter" class="project-filter" hidden>
+            <i class="search-icon" aria-hidden="true"></i>
+            <input id="project-search" type="search" autocomplete="off" placeholder="查找项目" data-en-placeholder="Find a project" aria-label="按项目名或路径查找" data-en-aria-label="Find a project by name or path">
+          </label>
+        </header>
+        <div class="library-surface">
+          <div id="project-list"></div>
+          <div id="project-empty" class="empty-library" hidden>
+            <span class="empty-folder" aria-hidden="true"><i class="folder-icon"></i></span>
+            <strong>还没有打开过项目</strong>
+            <p data-en="Folders you open will appear here for your next session.">打开过的文件夹会出现在这里，方便下次继续。</p>
+          </div>
+          <p id="project-no-match" class="empty-library" role="status" data-en="No matching projects" hidden>没有匹配的项目</p>
+          <footer><button id="project-manual" type="button" aria-haspopup="dialog"><i class="path-icon" aria-hidden="true">~/</i><span>输入文件夹路径</span></button></footer>
+        </div>
+      </section>
+      <section class="method-library" aria-labelledby="methods-heading">
+        <header class="section-heading"><h2 id="methods-heading" data-en="Research tools">研究工具</h2></header>
+        <div class="method-list">
+          <button type="button" data-home-settings="workflows" aria-haspopup="dialog"><span class="method-icon"><svg aria-hidden="true"><use href="features/research-sidebar/icons.svg#context"></use></svg></span><span><strong data-en="Workflow templates">工作流模板</strong><small data-en="Plan a multi-step research task">编排多步研究任务</small></span><i class="arrow" aria-hidden="true"></i></button>
+          <button type="button" data-home-settings="skills" aria-haspopup="dialog"><span class="method-icon"><svg aria-hidden="true"><use href="features/research-sidebar/icons.svg#evidence"></use></svg></span><span><strong data-en="Research skills">科研技能</strong><small data-en="Manage reading and evidence review skills">管理文献审读与证据核对技能</small></span><i class="arrow" aria-hidden="true"></i></button>
+        </div>
+      </section>
+    </div>
   </main>
   <dialog id="project-dialog" aria-labelledby="project-form-title">
     <form id="project-form">

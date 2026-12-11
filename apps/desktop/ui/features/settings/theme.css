@@ -11,13 +11,8 @@
   --amber: #8c4a15;
   scrollbar-color: #bbb7c5 transparent;
 
-  body:has(#project-home) { background: radial-gradient(ellipse at 18% -28%, #ede7f6, transparent 53%), var(--bg); }
-  #project-new { background: linear-gradient(110deg, #f0eaf8, #faf8fc); border-color: #cbbbdc; }
-  #project-new:hover:enabled { background: #eee6f7; }
-  #project-dialog, #project-form input, .project-action { background: var(--panel); border-color: var(--line); }
-  #home-settings, #workspace-tab, .project-action small, #project-manual, #project-dialog label { color: var(--dim); }
   #project-error, #project-form-error { color: #a63739; }
-  .action-icon, #job-count, #total { background: #e8e4ee; color: var(--accent); }
+  #job-count, #total { background: #e8e4ee; color: var(--accent); }
   #fleet-workspace { --mint: #247051; }
   .wordmark { color: var(--text); }
   .sidebar-icon, .task-icon, .model-empty { color: var(--dim); }
