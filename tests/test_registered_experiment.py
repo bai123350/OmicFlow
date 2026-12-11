@@ -93,6 +93,83 @@ class RegisteredExperiment(unittest.TestCase):
         for op in ["start", "status"]:
             self.assertNotEqual(self.invoke(op, req, check=False).returncode, 0)
 
+    def interrupt_submission(self, req, phase):
+        # End the real submitting client at the Popen boundary. The gated
+        # child keeps exactly the descriptors and session that Popen gave it.
+        wrapper = """
+import os, runpy, subprocess, sys
+phase, helper, token = sys.argv[1:]
+popen = subprocess.Popen
+def interrupted(cmd, **kwargs):
+    if phase == "after_spawn":
+        gate = '''import os, pathlib, sys, time
+pathlib.Path("spawned").touch()
+deadline = time.monotonic() + 8
+while not pathlib.Path("release").exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+os.execv(sys.executable, [sys.executable, "-B", *sys.argv[1:]])
+'''
+        popen([*cmd[:2], "-c", gate, *cmd[2:]], **kwargs)
+    os._exit(73)
+subprocess.Popen = interrupted
+sys.argv = [helper, "start", token]
+runpy.run_path(helper, run_name="__main__")
+"""
+        token = base64.urlsafe_b64encode(json.dumps(req).encode()).decode().rstrip("=")
+        proc = subprocess.run([sys.executable, "-B", "-c", wrapper, phase, str(HELPER), token],
+                              capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 73, proc.stderr)
+
+    def test_submission_interrupted_before_spawn_resumes_the_reserved_id(self):
+        req = self.request("with open('starts','a') as f: f.write('x')\n" + PROGRAM)
+        run = self.root / ".omicflow-runs" / req["run_id"]
+        self.interrupt_submission(req, "before_spawn")
+        self.assertEqual(self.invoke("lookup", req), {"run_id":req["run_id"], "missing":True})
+        self.assertNotEqual(self.invoke("status", req, False).returncode, 0)
+        conflict = dict(req, spec=dict(req["spec"], timeout_seconds=1))
+        self.assertNotEqual(self.invoke("start", conflict, False).returncode, 0)
+        self.assertFalse((run / "starts").exists())
+        self.invoke("start", req)
+        final = self.finish(req)
+        self.assertEqual(final["status"], "succeeded", final)
+        self.assertEqual(self.invoke("start", req), final)
+        self.assertEqual((run / "starts").read_text(), "x")
+
+    def test_spawned_worker_keeps_the_handoff_locked_after_client_exits(self):
+        import fcntl
+        req = self.request("with open('starts','a') as f: f.write('x')\n" + PROGRAM)
+        run = self.root / ".omicflow-runs" / req["run_id"]
+        self.interrupt_submission(req, "after_spawn")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                deadline = time.monotonic() + 4
+                while not (run / "spawned").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue((run / "spawned").exists())
+                with (run / ".start.lock").open("rb") as lock, self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                reopened = [pool.submit(self.invoke, action, req) for action in ("lookup", "start")]
+            finally:
+                (run / "release").touch()
+            for reply in reopened:
+                self.assertIn(reply.result()["status"], ["running", "succeeded"])
+        self.assertEqual(self.finish(req)["status"], "succeeded")
+        self.assertEqual((run / "starts").read_text(), "x")
+
+    def test_existing_running_receipt_without_a_worker_is_never_relaunched(self):
+        req = self.request("open('started','w').close()\n" + PROGRAM)
+        run = self.root / ".omicflow-runs" / req["run_id"]
+        run.parent.mkdir(mode=0o700)
+        run.mkdir(mode=0o700)
+        (run / ".request.json").write_text(json.dumps(req))
+        (run / ".receipt.json").write_text(json.dumps({
+            "run_id":req["run_id"], "status":"running", "run_dir":str(run), "metrics":{},
+            "artifacts":[], "stdout_tail":"", "stderr_tail":""}))
+        stopped = self.invoke("lookup", req)
+        self.assertEqual(stopped["status"], "failed")
+        self.assertEqual(stopped, self.invoke("start", req))
+        self.assertFalse((run / "started").exists())
+
     def test_registered_dataset_freezes_its_digest_and_optional_metrics(self):
         # A primary CSV is tabular data; it may have more rows than a metrics file.
         for produce_metrics in (False, True):

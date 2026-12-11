@@ -371,18 +371,37 @@ def worker(root, lease):
     os.close(lease)
 
 
-def guard_worker(root, lease):
+def guard_worker(root, lease, lock=None, ready=None):
     # If the worker itself is killed, its script's descendants can outlive both
     # their original parent and their process group. An independent subreaper
     # holds the same run lease and collects them before sealing a failed receipt.
     become_subreaper()
     pid = os.fork()
     if pid == 0:
+        if lock is not None:
+            # A durable first receipt means a worker claimed this ID. Before
+            # this point a fresh start may finish the reserved request.
+            obj = read_json(".request.json")
+            write_json(".receipt.json", {"run_id":obj["run_id"], "status":"running", "run_dir":os.getcwd(),
+                                         "metrics":{}, "artifacts":[], "stdout_tail":"", "stderr_tail":""})
+            os.close(lock)
+            try:
+                os.write(ready, b"1")
+            except BrokenPipeError:
+                pass  # The submitting SSH client may already have exited.
+            finally:
+                os.close(ready)
         worker(root, lease)
         return
+    if lock is not None:
+        os.close(lock)
+        os.close(ready)
     os.waitpid(pid, 0)
     stop_children()
-    receipt = read_json(".receipt.json")
+    try:
+        receipt = read_json(".receipt.json")
+    except FileNotFoundError:
+        return  # The worker exited before claiming the request.
     if receipt["status"] == "running":
         write_json(".receipt.json", with_logs(dict(receipt, status="failed",
                                                   error="experiment worker was interrupted")))
@@ -435,22 +454,26 @@ def start_or_status(command, obj, root, stack):
     if prior is None:
         write_json(".request.json", obj)
     fcntl.flock(lease, fcntl.LOCK_EX)
-    receipt = {"run_id":obj["run_id"], "status":"running", "run_dir":os.getcwd(),
-               "metrics":{}, "artifacts":[], "stdout_tail":"", "stderr_tail":""}
-    write_json(".receipt.json", receipt)
-    try:
-        subprocess.Popen([sys.executable, "-B", HELPER, "_worker", str(root), str(lease)],
-                         pass_fds=(root, lease), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as e:
-        receipt.update(status="failed", error=f"could not start worker: {e}")
-        write_json(".receipt.json", receipt)
-    return receipt
+    # The child retains the launch lock even if this client disconnects inside
+    # Popen. A retry can see an absent receipt only after that handoff ends.
+    read_end, write_end = os.pipe()
+    with os.fdopen(read_end, "rb") as ready:
+        try:
+            subprocess.Popen([sys.executable, "-B", HELPER, "_worker", str(root), str(lease),
+                              str(lock), str(write_end)], pass_fds=(root, lease, lock, write_end),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            os.close(write_end)
+        if not ready.read(1):
+            raise ValueError("worker did not acknowledge the run; retry the same run ID")
+    return read_json(".receipt.json")
 
 
 def main(args):
-    if len(args) == 3 and args[0] == "_worker":
-        guard_worker(int(args[1]), int(args[2]))
+    if len(args) in (3, 5) and args[0] == "_worker":
+        # The older local launch form already persisted the first receipt.
+        guard_worker(*map(int, args[1:]))
         return
     if len(args) != 2 or args[0] not in ("inspect", "start", "status", "lookup"):
         raise ValueError("expected inspect, start, status or lookup and one encoded request")
