@@ -104,7 +104,8 @@ impl SearchProgress {
 
     pub(super) fn can_continue(&self) -> bool {
         self.has_started()
-            && (self.primary_available(self.primary.next_page > 0) || self.secondary_available())
+            && (self.primary_available(self.primary.next_page > 0)
+                || self.comparison.as_ref().is_some_and(|c| c.resumable()))
     }
 
     fn primary_available(&self, retry_failed_primary: bool) -> bool {
@@ -376,6 +377,9 @@ impl Retrieved {
         let mut retried_zero_results = false;
         let (reason, note) = loop {
             let primary_available = checkpoint.primary_available(retry_failed_primary);
+            if !primary_available && checkpoint.comparison.as_ref().is_some_and(|c| c.paused()) {
+                break (StopReason::EvidenceExhausted, None);
+            }
             let started = checkpoint.has_started();
             let pending = checkpoint
                 .comparison
@@ -423,7 +427,8 @@ impl Retrieved {
                     )
                     .await;
                 let added = match result {
-                    Ok(added) => added,
+                    Ok(Some(added)) => added,
+                    Ok(None) => continue,
                     Err(message) => {
                         if comparison.pending() || comparison.can_continue() || !primary_available {
                             status = ResearchToolStatus::Failed;
@@ -689,6 +694,12 @@ impl Retrieved {
         };
         if let Some(note) = note {
             self.append_note(&note);
+        }
+        if let Some(comparison) = checkpoint.comparison.as_ref().filter(|c| c.paused()) {
+            self.append_note(&format!(
+                "{} 已关闭，已跳过本轮补充检索。重新启用后可继续。",
+                comparison.label()
+            ));
         }
         if let Some(tool) = &mut self.research_tool {
             tool.status = status;

@@ -488,6 +488,89 @@ async fn a_one_page_budget_explains_why_the_named_secondary_database_was_skipped
 }
 
 #[tokio::test]
+async fn disabling_and_reenabling_a_deferred_index_preserves_both_cursors() {
+    const ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"葡萄膜炎"},"secondary_index":"openalex"}"#;
+    let review = configured(1).await;
+    let store = ChatStore::new(review.directory.path().into());
+    fn pages(source: &str, args: &Value) -> Value {
+        let page = args["page_index"].as_u64().unwrap_or(0);
+        let records = match (source, page) {
+            ("crossref", 0 | 1) => {
+                assert_eq!(args["query"], "葡萄膜炎");
+                let ids = if page == 0 { 1..=2 } else { 3..=3 };
+                ids.map(|id| {
+                    json!({"id":id.to_string(), "title":format!("Paper {id}"),
+                    "url":format!("https://doi.org/10.1234/primary-{id}"), "detail":null})
+                })
+                .collect()
+            }
+            ("openalex", 0) => {
+                assert_eq!(args["query"], "uveitis");
+                vec![
+                    json!({"id":"W33", "title":"OpenAlex 33", "url":"https://openalex.org/W33", "detail":null}),
+                ]
+            }
+            _ => panic!("unexpected {source} page {page}"),
+        };
+        json!({"records":records, "has_more":source == "crossref" && page == 0})
+    }
+
+    SEARCH_PAGE_FIXTURE
+        .scope(pages, async {
+            let model = review.model(vec![
+                ROUTE,
+                r#"{"query":null}"#,
+                r#"{"answer":"已收录 [1]。"}"#,
+            ]);
+            let first = review
+                .send(
+                    "请用 Crossref 和 OpenAlex 检索葡萄膜炎，找 1 篇文献",
+                    FIRST,
+                    None,
+                )
+                .await
+                .unwrap();
+            model.join().unwrap();
+            assert_eq!(first.source_urls, ["https://doi.org/10.1234/primary-1"]);
+
+            ExtensionPreferences::set(&store, "openalex", false)
+                .await
+                .unwrap();
+            let model = comparison_model_with_route(&review, ROUTE);
+            let second = review.send("再查2篇", NEXT_TURN, None).await.unwrap();
+            let requests = model.join().unwrap();
+            assert_eq!(
+                second.source_urls,
+                [
+                    "https://doi.org/10.1234/primary-1",
+                    "https://doi.org/10.1234/primary-2",
+                    "https://doi.org/10.1234/primary-3",
+                ]
+            );
+            assert!(requests
+                .iter()
+                .all(|request| request["context"].get("previous_query").is_none()));
+            assert_eq!(second.agent_run.unwrap().tool_calls, 1);
+            assert!(second.answer.contains("OpenAlex") && second.answer.contains("关闭"));
+            assert!(second.research_tool.unwrap().can_continue);
+
+            ExtensionPreferences::set(&store, "openalex", true)
+                .await
+                .unwrap();
+            let model = review.model(vec![
+                r#"{"query":"uveitis"}"#,
+                r#"{"answer":"补充检索得到 [4]。"}"#,
+            ]);
+            let third = review.send("继续检索", LAST, None).await.unwrap();
+            model.join().unwrap();
+            assert_eq!(third.source_urls.len(), 4);
+            assert_eq!(third.source_urls[3], "https://openalex.org/W33");
+            assert!(!third.research_tool.unwrap().can_continue);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn continue_runs_a_deferred_comparison_even_when_the_primary_returned_no_records() {
     let review = configured(1).await;
     CROSSREF_CALLS

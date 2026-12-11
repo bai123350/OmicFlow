@@ -217,8 +217,23 @@ async fn a_failed_primary_can_defer_the_secondary_until_the_next_page_budget() {
                 assert!(first.research_tool.as_ref().unwrap().can_continue);
                 PAGES.with(|p| assert!(p.borrow().is_empty()));
 
+                let store = ChatStore::new(review.directory.path().into());
+                ExtensionPreferences::set(&store, "crossref", false)
+                    .await
+                    .unwrap();
+                let paused = review.send("继续", NEXT_TURN, None).await.unwrap();
+                assert!(paused.answer.contains("Crossref") && paused.answer.contains("关闭"));
+                assert!(paused.research_tool.unwrap().can_continue);
+                assert_eq!(paused.agent_run.unwrap().tool_calls, 0);
+                PAGES.with(|p| assert!(p.borrow().is_empty()));
+                assert_no_calls(&review.provider);
+                assert_no_calls(&review.connector);
+
+                ExtensionPreferences::set(&store, "crossref", true)
+                    .await
+                    .unwrap();
                 let model = comparison_model(&review);
-                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                let resumed = review.send("继续", LAST, None).await.unwrap();
                 model.join().unwrap();
                 assert_crossref_receipt(&resumed, 5);
                 assert_eq!(resumed.agent_run.unwrap().tool_calls, 1);

@@ -25,6 +25,8 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
 #[derive(Serialize, Deserialize)]
 pub(super) struct IndexComparison {
     index: String,
+    #[serde(skip)]
+    disabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     used_pubmed_terms: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +67,7 @@ impl IndexComparison {
         }
         Ok(Self {
             index,
+            disabled: false,
             used_pubmed_terms: false,
             result: IndexResult::Pending,
             cursor: None,
@@ -72,7 +75,20 @@ impl IndexComparison {
     }
 
     pub(super) fn pending(&self) -> bool {
-        matches!(self.result, IndexResult::Pending)
+        !self.disabled && matches!(self.result, IndexResult::Pending)
+    }
+
+    pub(super) fn update_enabled(&mut self, prefs: &ExtensionPreferences) {
+        self.disabled = !prefs.enabled(&self.index);
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.disabled && self.resumable()
+    }
+
+    // A disabled source is skipped for this turn, but keeps its durable cursor.
+    pub(super) fn resumable(&self) -> bool {
+        matches!(self.result, IndexResult::Pending) || self.has_next_page()
     }
 
     fn topic<'a>(&mut self, primary: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
@@ -95,6 +111,10 @@ impl IndexComparison {
     // A legacy comparison may report more matches without having saved a
     // usable cursor. Only continue from a page actually committed by an adapter.
     pub(super) fn can_continue(&self) -> bool {
+        !self.disabled && self.has_next_page()
+    }
+
+    fn has_next_page(&self) -> bool {
         matches!(self.result, IndexResult::Searched { .. })
             && self.cursor.as_ref().is_some_and(|c| {
                 c.next_page > 0
@@ -228,6 +248,9 @@ impl IndexComparison {
     /// this exact model request can be inspected or cited.
     pub(super) fn model_context(&self, window: &[Value]) -> Value {
         match &self.result {
+            IndexResult::Pending if self.disabled => {
+                json!({"index":self.index,"status":"disabled"})
+            }
             IndexResult::Pending => json!({"index":self.index,"status":"pending"}),
             IndexResult::Failed { message } => {
                 json!({"index":self.index,"status":"failed","message":message})
@@ -263,7 +286,11 @@ impl IndexComparison {
         maximum: usize,
         page_size: usize,
         capture_abstracts: bool,
-    ) -> Result<usize, String> {
+    ) -> Result<Option<usize>, String> {
+        self.update_enabled(&ExtensionPreferences::load(agent.store).await?);
+        if self.disabled {
+            return Ok(None);
+        }
         let (first, query) = self.topic(primary).ok_or("原文献索引不能用于跨库检索。")?;
         let query = primary_terms.unwrap_or(query);
         let years = primary.publication_years();
@@ -328,9 +355,11 @@ impl IndexComparison {
         let cursor = self.cursor.get_or_insert_with(IndexCursor::default);
         cursor.prepare_source_terms(&call, agent, model, run).await;
         op.append(&call.input());
-        if let Err(message) = call.recheck_source(agent).await {
-            op.finish(Err(&message));
-            return Err(format!("{label}未完成。{message}"));
+        let prefs = ExtensionPreferences::load(agent.store).await?;
+        if !prefs.enabled(&self.index) {
+            self.disabled = true;
+            op.finish(Err("补充来源已关闭。"));
+            return Ok(None);
         }
         let result = async {
             if buffered {
@@ -432,7 +461,7 @@ impl IndexComparison {
             *total_matches = cursor.last_total;
             *has_more = Some(cursor.has_more);
         }
-        Ok(added)
+        Ok(Some(added))
     }
 }
 

@@ -1020,6 +1020,9 @@ pub(super) async fn execute(
             )?);
         }
     }
+    if let Some(comparison) = state.progress.comparison.as_mut() {
+        comparison.update_enabled(&preferences);
+    }
     let skill = saved_origin.as_ref().map_or(skill, |origin| {
         origin.skill.clone().filter(|name| {
             (preferences.enabled(name) && catalog.builtin.iter().any(|s| s.name == name))
