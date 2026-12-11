@@ -66,6 +66,8 @@ pub(super) struct SearchProgress {
     pub primary: IndexCursor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<comparison::IndexComparison>,
+    #[serde(default)]
+    primary_pages_without_new: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subquestions: Option<subquestions::Plan>,
     #[serde(
@@ -119,6 +121,16 @@ impl SearchProgress {
 
     fn primary_available(&self, retry_failed_primary: bool) -> bool {
         (self.primary_page_error.is_none() || retry_failed_primary) && self.primary.available()
+    }
+
+    fn alternative_after_duplicate_pages(&self) -> Option<&str> {
+        self.comparison
+            .as_ref()
+            .filter(|index| {
+                self.primary_pages_without_new >= MAX_PAGES_WITHOUT_NEW_RECORDS
+                    && index.can_continue()
+            })
+            .map(comparison::IndexComparison::label)
     }
 
     fn stop_reason(&self, reason: StopReason) -> StopReason {
@@ -455,6 +467,7 @@ impl Retrieved {
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
         let mut consecutive_empty_pages = 0;
+        let mut primary_stalled = checkpoint.alternative_after_duplicate_pages().is_some();
         if !checkpoint.has_started() {
             checkpoint
                 .primary
@@ -473,8 +486,9 @@ impl Retrieved {
         };
         let mut retried_zero_results = false;
         let (reason, note) = loop {
-            let primary_available =
-                primary_enabled && checkpoint.primary_available(retry_failed_primary);
+            let primary_available = primary_enabled
+                && !primary_stalled
+                && checkpoint.primary_available(retry_failed_primary);
             if !primary_enabled && !checkpoint.secondary_available() {
                 break (StopReason::EvidenceExhausted, None);
             }
@@ -702,6 +716,16 @@ impl Retrieved {
                 let has_more = checkpoint.primary.available();
                 let collected = self.evidence.len();
                 let added = collected - previous;
+                if !buffered && checkpoint.comparison.is_some() {
+                    checkpoint.primary_pages_without_new = if added == 0 {
+                        checkpoint
+                            .primary_pages_without_new
+                            .saturating_add(1)
+                            .min(MAX_PAGES_WITHOUT_NEW_RECORDS)
+                    } else {
+                        0
+                    };
+                }
                 if let Some(row) = self.topic_search(database) {
                     row.added += added;
                 }
@@ -709,6 +733,12 @@ impl Retrieved {
                     .save(self, checkpoint, search, run, Stage::Retrieval)
                     .await?;
                 if added == 0 {
+                    if let Some(index) = checkpoint.alternative_after_duplicate_pages() {
+                        primary_stalled = true;
+                        consecutive_empty_pages = 0;
+                        op.no_results(&format!("主库连续 {MAX_PAGES_WITHOUT_NEW_RECORDS} 批没有新增题录，下一批改查 {index}。"));
+                        continue;
+                    }
                     if checkpoint.comparison_pending()
                         || (!has_more && checkpoint.secondary_available())
                     {
@@ -778,8 +808,9 @@ impl Retrieved {
                 }
                 added
             };
-            let primary_available =
-                primary_enabled && checkpoint.primary_available(retry_failed_primary);
+            let primary_available = primary_enabled
+                && !primary_stalled
+                && checkpoint.primary_available(retry_failed_primary);
             let next_secondary = checkpoint
                 .comparison
                 .as_ref()

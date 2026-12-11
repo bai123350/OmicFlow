@@ -4,6 +4,71 @@ use kagent_core::agent::research_loop::ResearchToolStatus;
 const TWELVE: &str = "请从 PubMed 和 Crossref 检索 liver cancer 文献，要 12 篇";
 const REVERSE_ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"secondary_index":"pubmed"}"#;
 
+#[tokio::test]
+async fn repeated_primary_pages_leave_the_other_index_a_chance_to_complete_the_target() {
+    const ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"secondary_index":"openalex"}"#;
+    const QUESTION: &str = "请从 Crossref 和 OpenAlex 检索 liver cancer 文献，总共只要3篇。";
+    fn page(source: &str, args: &Value) -> Value {
+        let page = args.get("page_index").and_then(Value::as_u64).unwrap_or(0);
+        let (id, url) = match (source, page) {
+            ("crossref", _) => ("10.1234/shared", "https://doi.org/10.1234/shared"),
+            ("openalex", 0) => ("W2", "https://openalex.org/W2"),
+            ("openalex", 1) => ("W3", "https://openalex.org/W3"),
+            _ => panic!("unexpected {source} page {page}"),
+        };
+        json!({"records":[{"id":id,"title":format!("Paper {id}"),"url":url}], "total":50, "has_more":true})
+    }
+
+    for budget in [6, 5, 4] {
+        let review = configured(budget).await;
+        let model = comparison_model_with_route(&review, ROUTE);
+        let mut turn = SEARCH_PAGE_FIXTURE
+            .scope(page, review.send(QUESTION, FIRST, None))
+            .await
+            .unwrap();
+        model.join().unwrap();
+        if budget < 6 {
+            assert_eq!(
+                turn.agent_run.unwrap().stop_reason,
+                StopReason::SearchPageLimit
+            );
+            assert_eq!(turn.agent_run.unwrap().tool_calls, budget);
+            let model = comparison_model_with_route(&review, ROUTE);
+            turn = SEARCH_PAGE_FIXTURE
+                .scope(page, review.send("继续", NEXT_TURN, None))
+                .await
+                .unwrap();
+            model.join().unwrap();
+            assert_eq!(turn.agent_run.unwrap().tool_calls, 6 - budget);
+        } else {
+            assert_eq!(turn.agent_run.unwrap().tool_calls, 6);
+        }
+        assert_eq!(
+            turn.agent_run.unwrap().stop_reason,
+            StopReason::Completed,
+            "{}",
+            turn.answer
+        );
+        assert_eq!(
+            turn.source_urls,
+            [
+                "https://doi.org/10.1234/shared",
+                "https://openalex.org/W2",
+                "https://openalex.org/W3"
+            ]
+        );
+        let rows = &turn.research_tool.as_ref().unwrap().database_searches;
+        assert_eq!(
+            (rows[0].pages_read, rows[0].returned, rows[0].added),
+            (4, 4, 1)
+        );
+        assert_eq!(
+            (rows[1].pages_read, rows[1].returned, rows[1].added),
+            (2, 2, 2)
+        );
+    }
+}
+
 tokio::task_local! {
     static PAGES: RefCell<Vec<u64>>;
 }
