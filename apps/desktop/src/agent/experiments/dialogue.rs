@@ -1,5 +1,5 @@
 use super::{advance, catalog, records, replication, start, Choice, Run};
-use crate::{agent::service::DesktopAgent, models};
+use crate::{agent::service::DesktopAgent, models, storage::chat::ChatStore};
 use kagent_core::chat::ChatTurn;
 use serde_json::{json, Value};
 
@@ -81,6 +81,59 @@ fn summary(run: &Run) -> String {
     answer
 }
 
+fn byte_match(left: &str, right: &str) -> &'static str {
+    if left == right {
+        "相同"
+    } else {
+        "不同"
+    }
+}
+
+fn compared_dataset(run: &Run) -> Result<(&str, &str, String), String> {
+    if run.recipe.dataset_output.is_none() {
+        return Err(format!("运行 {} 没有登记输出数据集。", run.run_id));
+    }
+    let (path, output) = run.dataset_artifact().ok_or_else(|| {
+        format!(
+            "运行 {} 缺少成功的数据集回执。可用「实验结果 {}」查看状态。",
+            run.run_id, run.run_id
+        )
+    })?;
+    let input = run
+        .receipt
+        .as_ref()
+        .and_then(|r| r["input_sha256"].as_str())
+        .filter(|s| super::transport::digest(s))
+        .ok_or("回执缺少有效的输入 SHA-256。")?;
+    let evidence = format!(
+        "{} · {} · {}\n输入 {} · SHA-256 {input}\n输出 {path} · SHA-256 {output}",
+        run.run_id, run.recipe.name, run.recipe.script, run.input
+    );
+    Ok((input, output, evidence))
+}
+
+async fn compare_datasets(
+    store: &ChatStore,
+    project: &str,
+    session: i64,
+    selection: &str,
+) -> Result<String, String> {
+    let mut ids = selection.split_whitespace();
+    let (Some(first), Some(second), None) = (ids.next(), ids.next(), ids.next()) else {
+        return Err("用法：比较数据集 <运行编号一> <运行编号二>。".into());
+    };
+    if first == second {
+        return Err("请选择两个不同的运行编号。".into());
+    }
+    let left = records::get(store, project, session, first).await?;
+    let right = records::get(store, project, session, second).await?;
+    let (left_input, left_output, left_details) = compared_dataset(&left)?;
+    let (right_input, right_output, right_details) = compared_dataset(&right)?;
+    let inputs = byte_match(left_input, right_input);
+    let outputs = byte_match(left_output, right_output);
+    Ok(format!("按完成回执核对 SHA-256，输入文件字节{inputs}，输出数据集字节{outputs}。\n\n{left_details}\n\n{right_details}"))
+}
+
 async fn report(agent: &DesktopAgent<'_>, run: &Run) -> String {
     let mut answer = summary(run);
     let (Some(id), Some(r)) = (&run.baseline_id, &run.receipt) else {
@@ -92,11 +145,21 @@ async fn report(agent: &DesktopAgent<'_>, run: &Run) -> String {
     let Ok(base) = records::get(agent.store, &run.project, run.session_id, id).await else {
         return answer;
     };
-    let (Some(old), Some(metrics)) = (base.receipt, r["metrics"].as_object()) else {
+    let (Some(old), Some(metrics)) = (&base.receipt, r["metrics"].as_object()) else {
         return answer;
     };
     if old["input_sha256"] != r["input_sha256"] || old["script_sha256"] != r["script_sha256"] {
         return answer;
+    }
+    if let (Some((base_path, before)), Some((path, after))) =
+        (base.dataset_artifact(), run.dataset_artifact())
+    {
+        if base_path == path {
+            answer.push_str(&format!(
+                "\n与基线相比，输出数据集字节{}。基线 SHA-256 {before}",
+                byte_match(before, after)
+            ));
+        }
     }
     for (name, value) in metrics {
         let (Some(a), Some(b)) = (old["metrics"][name].as_f64(), value.as_f64()) else {
@@ -142,7 +205,10 @@ pub(in crate::agent) async fn chat(
     let request = launch_request(question);
     let lookup = question.strip_prefix("实验结果 ");
     let group_lookup = question.strip_prefix("复核结果 ");
-    if request.is_none() && lookup.is_none() && group_lookup.is_none() {
+    let comparison = question
+        .strip_prefix("比较数据集")
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace));
+    if request.is_none() && lookup.is_none() && group_lookup.is_none() && comparison.is_none() {
         return Ok(None);
     }
     let dataset_only = question.starts_with("数据集计算");
@@ -150,6 +216,10 @@ pub(in crate::agent) async fn chat(
     agent.projects.registered_name(project.to_owned()).await?;
     let session = agent.session_id.ok_or("请在当前项目会话中发起实验。")?;
     agent.store.verify_session(Some(session)).await?;
+    if let Some(ids) = comparison {
+        let answer = compare_datasets(agent.store, project, session, ids).await?;
+        return reply(agent, question, answer).await;
+    }
     if let Some(id) = group_lookup {
         let group = replication::refresh(agent.store, project, session, id.trim()).await?;
         return reply(agent, question, replication::summary(&group)).await;

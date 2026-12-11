@@ -284,4 +284,101 @@ async fn dataset_chat_runs_a_registered_script_and_reopens_its_verified_output()
         &BTreeMap::from([("subset".into(), "paired".into())])
     )
     .is_err());
+
+    // Compare independently registered R and Python recipes using only the archived receipts.
+    let mut r_recipe = form;
+    r_recipe.name = "station-r".into();
+    r_recipe.script = "station.R".into();
+    r_recipe.script_sha256 = "d".repeat(64);
+    catalog::save_recipe(&reopened, &project, r_recipe)
+        .await
+        .unwrap();
+    let second = uuid::Uuid::new_v4().to_string();
+    let request = question.replace("\"station\"", "\"station-r\"");
+    transport::TEST_CALL
+        .scope(
+            |action, packet| {
+                assert_eq!(action, "start");
+                assert_eq!(packet["spec"]["script"], "station.R");
+                Ok(result(packet))
+            },
+            respond(&fresh_agent, &request, Some(&second)),
+        )
+        .await
+        .unwrap();
+    let compare = format!("比较数据集 {id} {second}");
+    let compared = transport::TEST_CALL
+        .scope(
+            |_, _| panic!("comparing archived receipts contacted the remote"),
+            respond(&fresh_agent, &compare, None),
+        )
+        .await
+        .unwrap();
+    assert!(
+        compared
+            .answer
+            .contains("输入文件字节相同，输出数据集字节相同"),
+        "{}",
+        compared.answer
+    );
+    for fragment in [id.as_str(), second.as_str(), "station.py", "station.R", OUT] {
+        assert!(compared.answer.contains(fragment));
+    }
+    let variant = uuid::Uuid::new_v4().to_string();
+    transport::TEST_CALL
+        .scope(
+            |action, packet| {
+                assert_eq!(action, "start");
+                assert_eq!(packet["spec"]["expected_input_sha256"], "b".repeat(64));
+                let mut receipt = result(packet);
+                receipt["artifacts"][0]["sha256"] = json!("f".repeat(64));
+                Ok(receipt)
+            },
+            respond(
+                &fresh_agent,
+                "数据集计算：用同一批数据再跑一次对照",
+                Some(&variant),
+            ),
+        )
+        .await
+        .unwrap();
+    let reports = async {
+        let report = respond(&fresh_agent, &format!("实验结果 {variant}"), None)
+            .await
+            .unwrap();
+        assert!(
+            report.answer.contains("与基线相比，输出数据集字节不同"),
+            "{}",
+            report.answer
+        );
+        let different = respond(&fresh_agent, &format!("比较数据集 {id} {variant}"), None)
+            .await
+            .unwrap();
+        assert!(different
+            .answer
+            .contains("输入文件字节相同，输出数据集字节不同"));
+        let identical_id = respond(&fresh_agent, &format!("比较数据集 {id} {id}"), None)
+            .await
+            .unwrap_err();
+        assert!(identical_id.contains("两个不同"));
+        let unknown = uuid::Uuid::new_v4();
+        assert!(
+            respond(&fresh_agent, &format!("比较数据集 {id} {unknown}"), None)
+                .await
+                .is_err()
+        );
+    };
+    transport::TEST_CALL
+        .scope(|_, _| panic!("receipt lookup dispatched a run"), reports)
+        .await;
+    let other_project = projects.test_project(dir.path(), "other");
+    let outside = DesktopAgent {
+        console: Scope {
+            console: &console,
+            project: Some(&other_project),
+        },
+        ..fresh_agent
+    };
+    let error = respond(&outside, &compare, None).await.unwrap_err();
+    assert!(error.contains("当前项目或会话"), "{error}");
 }
