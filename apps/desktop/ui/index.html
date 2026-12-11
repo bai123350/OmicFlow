@@ -1061,9 +1061,9 @@
           <button id="files-refresh" class="files-icon-button" type="button" aria-label="刷新目录" data-en-aria-label="Refresh folder" title="刷新目录" data-en-title="Refresh folder">↻</button>
           <button id="files-pick" class="files-icon-button" type="button" aria-label="选择文件夹" data-en-aria-label="Choose folder" title="选择文件夹" data-en-title="Choose folder"><span class="file-icon folder-icon" aria-hidden="true"></span></button>
         </form>
-        <input id="files-filter" type="search" aria-label="筛选当前目录" data-en-aria-label="Filter current folder" placeholder="筛选当前目录" data-en-placeholder="Filter current folder" autocomplete="off" spellcheck="false">
+        <input id="files-filter" type="search" aria-label="筛选已展开的文件树" data-en-aria-label="Filter expanded file tree" placeholder="筛选文件树" data-en-placeholder="Filter file tree" autocomplete="off" spellcheck="false">
       </div>
-      <ul id="files-list" aria-label="目录内容" data-en-aria-label="Folder contents"></ul>
+      <ul id="files-list" role="tree" aria-label="文件树" data-en-aria-label="File tree"></ul>
       <p id="files-status" class="files-status" role="status" translate="no"></p>
       <section id="files-preview" aria-labelledby="files-preview-name" hidden>
         <header class="files-heading">

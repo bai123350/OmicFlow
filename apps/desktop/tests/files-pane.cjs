@@ -20,7 +20,8 @@ module.exports = async function checkFilesPane() {
   const file = (name, path) => ({name, path, kind:"file", size:24, modified:1700000000000});
   const listings = new Map([
     [project, {parent:"C:\\Research", entries:[directory("notes", notes), file("README.md", project + "\\README.md")]}],
-    [notes, {parent:project, entries:[file("笔记.txt", notes + "\\笔记.txt")]}],
+    [notes, {parent:project, entries:[directory("data", notes + "\\data"), file("笔记.txt", notes + "\\笔记.txt")]}],
+    [notes + "\\data", {parent:notes, entries:[file("counts.csv", notes + "\\data\\counts.csv")]}],
     [pickerFolder, {parent:"C:\\Research", entries:[file("archive.csv", pickerFolder + "\\archive.csv")]}],
     [remoteHome, {parent:"/home", entries:[directory("analyses", remoteFolder)]}],
     [remoteFolder, {parent:"/srv", entries:[file("结果.txt", remoteFile)]}],
@@ -29,6 +30,8 @@ module.exports = async function checkFilesPane() {
   let pickerStart;
   let delayLocalRefresh = false;
   let releaseLocalRefresh;
+  let delayNotes = false;
+  let releaseNotes;
   const invoke = window.__TAURI__.core.invoke;
   window.__TAURI__.core.invoke = async (command, args) => {
     if (command === "workspace_list_files") {
@@ -40,6 +43,10 @@ module.exports = async function checkFilesPane() {
         throw Error("Unknown fixture listing " + JSON.stringify(args));
       }
       const response = {path:target, ...listing, truncated:false};
+      if (delayNotes && target === notes) {
+        delayNotes = false;
+        return new Promise(resolve => { releaseNotes = () => resolve(response); });
+      }
       if (delayLocalRefresh && host === null && target === pickerFolder) {
         delayLocalRefresh = false;
         return new Promise(resolve => { releaseLocalRefresh = () => resolve(response); });
@@ -150,7 +157,34 @@ module.exports = async function checkFilesPane() {
       check(row("README.md") && !row("notes") && listCalls.length === readsBeforeFilter,
         "filter matches case-insensitively without another listing");
       setField(filter, "");
+      check(row("README.md").querySelector('[data-kind="markdown"]') && row("notes").getAttribute("aria-expanded") === "false",
+        "Markdown and collapsed directories have distinct file-tree icons");
       row("notes").click();
+      await show("笔记.txt", project);
+      check(row("README.md") && row("notes").getAttribute("aria-expanded") === "true" &&
+        row("笔记.txt").getAttribute("aria-level") === "2", "opening a folder keeps its siblings and reveals indented children");
+      selectWithKey(row("data"), "ArrowRight");
+      await show("counts.csv", project);
+      check(row("counts.csv").querySelector('[data-kind="table"]') && row("counts.csv").getAttribute("aria-level") === "3",
+        "nested data files have a distinct table icon");
+      selectWithKey(row("counts.csv"), "ArrowLeft");
+      check(document.activeElement === row("data"), "Left on a leaf returns focus to its parent");
+      const expandedReads = listCalls.length;
+      setField(filter, "counts");
+      check(row("notes") && row("data") && row("counts.csv") && !row("README.md") && !row("笔记.txt") &&
+        listCalls.length === expandedReads, "filter keeps matching paths across expanded folders without network reads");
+      setField(filter, "");
+      delayNotes = true;
+      get("files-refresh").click();
+      await waitFor(() => releaseNotes && row("notes"), "refresh reloads an expanded folder lazily");
+      selectWithKey(row("notes"), "ArrowLeft");
+      releaseNotes();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      check(!row("data") && !row("笔记.txt") && row("README.md"), "collapsing a branch hides only its descendants");
+      selectWithKey(row("notes"), "ArrowRight");
+      await show("counts.csv", project);
+      setField(path, notes);
+      path.form.requestSubmit();
       await show("笔记.txt", notes);
       get("files-parent").click();
       await show("notes", project);

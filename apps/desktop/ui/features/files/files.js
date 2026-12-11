@@ -20,6 +20,8 @@
   let {projectPath:project = history.state?.project?.path ?? null, sessionId = null, host = ""} = tools.state();
   let scope = scopeKey(project, sessionId);
   let directory = null;
+  const expanded = new Set();
+  const branches = new Map();
   let selected = null;
   let listingRequest = 0;
   let previewRequest = 0;
@@ -51,7 +53,7 @@
   function clearPreview() {
     previewRequest++;
     selected = null;
-    list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+    list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
     preview.hidden = true;
     previewName.textContent = "";
     previewName.removeAttribute("title");
@@ -63,6 +65,8 @@
   function resetLocation() {
     listingRequest++;
     directory = null;
+    expanded.clear();
+    branches.clear();
     clearPreview();
     list.removeAttribute("aria-busy");
     list.replaceChildren();
@@ -85,59 +89,163 @@
     return values.join(" · ");
   }
 
+  const fileTypes = [
+    ["markdown", "M↓", ["md", "markdown", "mdx"]],
+    ["script", "Py", ["py", "pyw", "ipynb"]],
+    ["script", "R", ["r", "rmd"]],
+    ["javascript", "JS", ["js", "jsx", "mjs", "cjs"]],
+    ["code", "TS", ["ts", "tsx"]],
+    ["code", "Rs", ["rs"]],
+    ["code", "<>", ["html", "htm", "xml", "vue", "css", "scss", "c", "cpp", "h", "java", "go"]],
+    ["config", "{}", ["json", "jsonl", "yaml", "yml", "toml", "ini", "cfg"]],
+    ["shell", ">_", ["sh", "bash", "ps1", "cmd", "bat"]],
+    ["table", "▦", ["csv", "tsv", "xls", "xlsx", "parquet"]],
+    ["image", "▧", ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff"]],
+    ["document", "P", ["pdf"]],
+    ["document", "W", ["doc", "docx", "rtf"]],
+    ["archive", "Z", ["zip", "gz", "tar", "bz2", "xz", "7z", "rar"]],
+    ["text", "≡", ["txt", "log"]],
+  ];
+  const iconsByExtension = new Map(fileTypes.flatMap(([type, glyph, extensions]) =>
+    extensions.map(extension => [extension, {type, glyph}])));
+
+  function toggleFolder(path) {
+    if (expanded.has(path)) {
+      expanded.delete(path);
+    } else {
+      expanded.add(path);
+      const branch = branches.get(path);
+      if (branch?.listing) loadExpanded(branch.listing);
+      else {
+        if (branch?.error) branches.delete(path);
+        loadBranch(path);
+      }
+    }
+    renderEntries();
+  }
+
+  async function loadBranch(path) {
+    if (branches.has(path)) return;
+    const branch = {};
+    branches.set(path, branch);
+    try {
+      const result = await invoke("workspace_list_files", {host:host || null, path, projectPath:project});
+      if (branches.get(path) !== branch) return;
+      branch.listing = result;
+      if (expanded.has(path)) loadExpanded(result);
+    } catch (error) {
+      if (branches.get(path) !== branch) return;
+      branch.error = String(error);
+    }
+    renderEntries();
+  }
+
+  function loadExpanded(listing) {
+    for (const entry of listing.entries) {
+      if (entry.kind === "directory" && expanded.has(entry.path)) loadBranch(entry.path);
+    }
+  }
+
+  function treeRows(listing, term, depth = 1, parentPath = null) {
+    const rows = [];
+    const siblings = [];
+    for (const entry of listing.entries) {
+      const open = entry.kind === "directory" && expanded.has(entry.path);
+      const branch = open && branches.get(entry.path);
+      const children = branch?.listing ? treeRows(branch.listing, term, depth + 1, entry.path) : [];
+      if (term && !entry.name.toLocaleLowerCase().includes(term) && !children.length) continue;
+      const item = {entry, depth, parentPath, open, position:siblings.length + 1};
+      siblings.push(item);
+      rows.push(item);
+      for (const child of children) rows.push(child);
+      if (open) {
+        let message;
+        if (branch?.error) message = locale.text("无法读取目录", "Could not read folder") + " · " + branch.error;
+        else if (!branch?.listing) message = locale.text("正在读取…", "Loading…");
+        else if (branch.listing.truncated) message = locale.text("仅显示部分条目", "Showing part of this folder");
+        else if (!branch.listing.entries.length) message = locale.text("空文件夹", "Empty folder");
+        if (message) rows.push({message, depth:depth + 1});
+      }
+    }
+    for (const item of siblings) item.setSize = siblings.length;
+    return rows;
+  }
+
   function renderEntries() {
     if (!directory) return;
     const term = filter.value.trim().toLocaleLowerCase();
     const formatDate = new Intl.DateTimeFormat(locale.language, {dateStyle:"short", timeStyle:"short"});
     const formatNumber = new Intl.NumberFormat(locale.language, {maximumFractionDigits:1});
-    const previous = list.contains(document.activeElement) ? document.activeElement.dataset.path : null;
+    const restoreFocus = list.contains(document.activeElement);
+    const previous = list.querySelector('.file-entry[tabindex="0"]')?.dataset.path;
     let focused;
-    const rows = [];
-    for (const entry of directory.entries) {
-      if (term && !entry.name.toLocaleLowerCase().includes(term)) continue;
+    const fragment = document.createDocumentFragment();
+    for (const {entry, depth, parentPath, open, message, position, setSize} of treeRows(directory, term)) {
       const row = document.createElement("li");
+      row.setAttribute("role", "none");
+      row.style.setProperty("--file-depth", depth - 1);
+      if (message) {
+        row.className = "file-tree-note";
+        row.textContent = message;
+        fragment.append(row);
+        continue;
+      }
       const button = document.createElement("button");
+      const chevron = document.createElement("span");
       const icon = document.createElement("span");
-      const labels = document.createElement("span");
       const name = document.createElement("span");
-      const meta = document.createElement("small");
       const folder = entry.kind === "directory";
       button.type = "button";
       button.className = "file-entry";
       button.dataset.path = entry.path;
-      button.title = entry.path;
+      if (parentPath !== null) button.dataset.parent = parentPath;
+      button.title = [entry.path, metadata(entry, formatDate, formatNumber)].filter(Boolean).join("\n");
       button.translate = false;
       button.tabIndex = -1;
-      if (!folder) button.setAttribute("aria-pressed", String(selected?.path === entry.path));
-      button.addEventListener("click", () => folder ? browse(entry.path) : showPreview(entry, button));
-      icon.className = folder ? "file-icon folder-icon" : "file-icon";
+      button.setAttribute("role", "treeitem");
+      button.setAttribute("aria-level", depth);
+      button.setAttribute("aria-posinset", position);
+      button.setAttribute("aria-setsize", setSize);
+      if (folder) button.setAttribute("aria-expanded", String(open));
+      else button.setAttribute("aria-selected", String(selected?.path === entry.path));
+      button.addEventListener("click", () => folder ? toggleFolder(entry.path) : showPreview(entry, button));
+      chevron.className = "file-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      icon.className = folder ? "file-icon folder-icon" : "file-type-icon";
+      if (!folder) {
+        const extension = entry.name.match(/\.([^.]+)$/u)?.[1].toLowerCase();
+        const type = entry.kind === "file" && iconsByExtension.get(extension);
+        if (type) {
+          icon.dataset.kind = type.type;
+          icon.dataset.glyph = type.glyph;
+        }
+      }
       icon.setAttribute("aria-hidden", "true");
       if (folder) button.setAttribute("aria-label", locale.text(`文件夹 ${entry.name}`, `Folder ${entry.name}`));
       name.className = "file-name";
       name.textContent = entry.name;
-      meta.className = "file-meta";
-      meta.textContent = metadata(entry, formatDate, formatNumber);
-      labels.append(name, meta);
-      button.append(icon, labels);
+      button.append(chevron, icon, name);
       row.append(button);
-      rows.push(row);
+      fragment.append(row);
       if (entry.path === previous) focused = button;
     }
-    const first = focused ?? rows[0]?.firstElementChild;
+    const first = focused ?? fragment.querySelector(".file-entry");
     if (first) first.tabIndex = 0;
-    list.replaceChildren(...rows);
-    focused?.focus({preventScroll:true});
+    list.replaceChildren(fragment);
+    if (restoreFocus) first?.focus({preventScroll:true});
     if (directory.truncated) notice("status", "目录条目超过显示上限，筛选仅在已加载条目中查找。", "This folder exceeds the display limit. Filtering searches the loaded entries.");
-    else if (!rows.length && term) notice("status", "当前目录没有匹配的文件。", "No matching files in this folder.");
-    else if (!rows.length) notice("status", "此文件夹为空。", "This folder is empty.");
+    else if (!first && term) notice("status", "文件树中没有匹配项。", "No matches in the file tree.");
+    else if (!first) notice("status", "此文件夹为空。", "This folder is empty.");
     else notice("status");
   }
 
-  async function browse(path = directoryScopes.get(scope)?.get(host) ?? (host ? null : project), file = null) {
+  async function browse(path = directoryScopes.get(scope)?.get(host) ?? (host ? null : project), file = null, refresh = false) {
     const requestedScope = scope;
     const requestedHost = host;
     const request = ++listingRequest;
     const current = () => request === listingRequest;
+    if (!refresh || path !== directory?.path) expanded.clear();
+    branches.clear();
     directory = null;
     clearPreview();
     if (list.contains(document.activeElement)) pathInput.focus({preventScroll:true});
@@ -158,6 +266,7 @@
       directoryScopes.get(requestedScope).set(requestedHost, result.path);
       if (pathInput.value === (path ?? "")) pathInput.value = result.path;
       parent.disabled = !result.parent;
+      loadExpanded(result);
       renderEntries();
       if (file) {
         const entry = result.entries.find(item => item.path === file.path) ?? file;
@@ -176,7 +285,7 @@
     clearPreview();
     const request = previewRequest;
     selected = entry;
-    button?.setAttribute("aria-pressed", "true");
+    button?.setAttribute("aria-selected", "true");
     preview.hidden = false;
     previewName.textContent = entry.name;
     previewName.title = entry.path;
@@ -221,7 +330,7 @@
   }
 
   get("preview-close").addEventListener("click", () => {
-    const button = list.querySelector('[aria-pressed="true"]');
+    const button = list.querySelector('[aria-selected="true"]');
     clearPreview();
     (button ?? filter).focus({preventScroll:true});
   });
@@ -229,7 +338,7 @@
     event.preventDefault();
     void browse(pathInput.value || (host ? null : project));
   });
-  get("refresh").addEventListener("click", () => browse(pathInput.value || (host ? null : project)));
+  get("refresh").addEventListener("click", () => browse(pathInput.value || (host ? null : project), null, true));
   parent.addEventListener("click", () => { if (directory?.parent) void browse(directory.parent); });
   get("pick").addEventListener("click", async () => {
     const request = listingRequest;
@@ -246,8 +355,16 @@
     if (!button) return;
     const buttons = Array.from(list.querySelectorAll(".file-entry"));
     const index = buttons.indexOf(button);
+    const open = button.getAttribute("aria-expanded");
+    if ((event.key === "ArrowRight" && open === "false") || (event.key === "ArrowLeft" && open === "true")) {
+      event.preventDefault();
+      toggleFolder(button.dataset.path);
+      return;
+    }
     const next = {
       ArrowDown:buttons[index + 1], ArrowUp:buttons[index - 1],
+      ArrowRight:buttons[index + 1]?.dataset.parent === button.dataset.path ? buttons[index + 1] : null,
+      ArrowLeft:buttons.find(item => item.dataset.path === button.dataset.parent),
       Home:buttons[0], End:buttons[buttons.length - 1],
     }[event.key];
     if (!next || !(next instanceof HTMLButtonElement)) return;
