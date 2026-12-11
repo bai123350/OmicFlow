@@ -1203,10 +1203,15 @@ impl Retrieved {
         search: &mut LiteratureSearch,
         source_ids: &[usize],
     ) -> Result<(), String> {
-        call.recheck_source(agent).await?;
         let Call::PubmedSearch(pages, _) = call else {
             return Err("当前来源无法读取 PubMed 摘要。".into());
         };
+        if !ExtensionPreferences::load(agent.store)
+            .await?
+            .enabled("pubmed")
+        {
+            return Err("PubMed MCP 已关闭，摘要补读已暂停。".into());
+        }
         let pmids = source_ids
             .iter()
             .map(|id| {
