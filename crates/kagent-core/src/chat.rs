@@ -17,6 +17,18 @@ type Fleet = BTreeMap<String, HostStatus>;
 const HISTORY: usize = 16;
 const DISPLAY_HOSTS: usize = 8;
 
+fn dialogue_excerpt(text: &str, limit: usize) -> String {
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let head_len = limit / 2;
+    let mut excerpt: String = text.chars().take(head_len).collect();
+    let tail: Vec<_> = text.chars().rev().take(limit - head_len - 1).collect();
+    excerpt.push('…');
+    excerpt.extend(tail.into_iter().rev());
+    excerpt
+}
+
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -861,8 +873,8 @@ impl Conversation {
             })
             .take(count)
             .map(|t| {
-                json!({"question":t.user.chars().take(160).collect::<String>(),
-                "reply":t.answer.chars().take(400).collect::<String>()})
+                json!({"question":dialogue_excerpt(&t.user, 160),
+                "reply":dialogue_excerpt(&t.answer, 400)})
             })
             .collect();
         dialogue.into_iter().rev().collect()

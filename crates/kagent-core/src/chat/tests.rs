@@ -321,6 +321,31 @@ fn model_context_is_bounded_and_leaves_tool_contents_on_the_device() {
 }
 
 #[test]
+fn dialogue_excerpts_keep_followup_references_at_the_end() {
+    let mut chat = Conversation::default();
+    let question = format!("请解释{}，关注编号 Q-172。", "测".repeat(155));
+    let reply = format!("实验结论：{}，最终编号 R-401。", "🧪".repeat(410));
+    chat.local_turn(Action::Discuss, &question, reply);
+    let recent = chat.recent_dialogue(1);
+    for (field, start, end, limit) in [
+        ("question", "请解释", "Q-172。", 160),
+        ("reply", "实验结论", "R-401。", 400),
+    ] {
+        let excerpt = recent[0][field].as_str().unwrap();
+        assert!(excerpt.starts_with(start));
+        assert!(excerpt.ends_with(end));
+        assert!(excerpt.contains('…'));
+        assert_eq!(excerpt.chars().count(), limit);
+    }
+    let exact = "🧪".repeat(400);
+    chat.local_turn(Action::Discuss, "简短问题", exact.clone());
+    assert_eq!(
+        chat.recent_dialogue(1)[0],
+        json!({"question":"简短问题","reply":exact})
+    );
+}
+
+#[test]
 fn provider_history_excludes_legacy_discussion_that_used_local_research_or_report_commands() {
     let mut chat = Conversation::default();
     chat.local_turn(
