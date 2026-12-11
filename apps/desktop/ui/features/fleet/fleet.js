@@ -21,6 +21,7 @@ const form = document.querySelector("#connect-form");
 const formatTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 const formatDateTime = new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", timeStyle: "medium", hour12: false});
 let terminalView = {open:false, host:localHost, overview:false};
+let pendingConnection;
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
@@ -407,6 +408,10 @@ document.addEventListener("kagent:tools-changing", () => {
   for (const panel of panels.values()) rememberTerminalScroll(panel.screen);
 });
 document.addEventListener("kagent:tools-updated", event => {
+  if (pendingConnection && (event.detail.projectPath !== pendingConnection.projectPath ||
+      event.detail.sessionId !== pendingConnection.sessionId || event.detail.host !== pendingConnection.host)) {
+    showConnection(false, false);
+  }
   const next = {
     open: event.detail.open && event.detail.tab === "terminals",
     host: event.detail.host || localHost,
@@ -442,6 +447,7 @@ grid.addEventListener("scroll", event => {
 document.addEventListener("kagent:project-opened", restoreVisibleScreens);
 
 function showConnection(open, restoreFocus = true) {
+  pendingConnection = null;
   if (open) window.KagentWorkspaceTools.open("terminals", {focus:false});
   if (open && connection.hidden) {
     form.reset();
@@ -476,11 +482,17 @@ function cancelConnection(event) {
 }
 form.onkeydown = cancelConnection;
 add.onkeydown = cancelConnection;
+form.oninput = () => { pendingConnection = null; };
 form.onsubmit = async event => {
   event.preventDefault();
+  if (pendingConnection) return;
   const host = form.elements.host.value.trim();
   const helper = form.elements.helper.value.trim();
+  const submission = window.KagentWorkspaceTools.state();
+  pendingConnection = submission;
   const error = await connectHost(host, helper);
+  if (pendingConnection !== submission) return;
+  pendingConnection = null;
   if (error) {
     text(document.querySelector("#form-error"), error);
     return;

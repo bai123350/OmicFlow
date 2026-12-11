@@ -3810,6 +3810,8 @@ test("compact composer returns from Files with paths and restores them per draft
   runConsoleRegression("560,440", require("./composer-files.cjs")));
 test("collapsed terminals keep the latest output and preserve manual scrolling", () =>
   runConsoleRegression("1200,820", checkCollapsedTerminalScroll));
+test("late SSH registrations preserve the active project, session and connection form", () =>
+  runConsoleRegression("1200,820", require("./fleet-connection.cjs")));
 test("desktop language updates settings and home, preserves drafts and survives reload", () =>
   runConsoleRegression("960,720", require("./locale.cjs")));
 test("desktop command menus carry out file, edit, view, help and history actions", () =>
