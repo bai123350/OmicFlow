@@ -20,16 +20,18 @@
       history.state?.project?.path === view.target.project && window.KagentChat.sessionId === view.target.sessionId;
   }
 
-  function sourceCard(source, notice) {
+  function sourceCard(source, notice, id) {
     const card = document.createElement("details");
     const anchored = source.level === "abstract" && typeof source.quote === "string" && source.quote.trim() &&
       typeof source.excerpt === "string" && source.excerpt.includes(source.quote);
     const supports = source.relation === "supports";
-    const verified = anchored && (supports || source.relation === "contradicts");
+    const incomparable = source.relation === "incomparable" && typeof source.condition === "string" &&
+      source.condition.trim() && source.excerpt?.includes(source.condition);
+    const verified = anchored && (supports || incomparable || source.relation === "contradicts");
     const heading = el("summary", verified
-      ? (supports ? tr("支持", "Supporting") : tr("反证", "Contrary"))
+      ? (incomparable ? tr("条件不可比", "Incomparable conditions") : supports ? tr("支持", "Supporting") : tr("反证", "Contrary"))
       : source.level === "bibliography" ? tr("仅有题录", "Bibliographic record only") : tr("摘要", "Abstract"));
-    heading.append(" · ", el("span", source.title, true));
+    heading.append(` · [${id}] `, el("span", source.title, true));
     card.append(heading);
     card.open = Boolean(verified);
     if (verified) card.append(el("blockquote", source.quote, true));
@@ -75,10 +77,20 @@
     }
     log.append(list);
     fragment.append(log);
+    const gain = result.counterevidence_gain;
+    if (Array.isArray(gain?.contradicts) && Array.isArray(gain.incomparable)) {
+      const sourcesFor = ids => ids.map(id => `[${id}]`).join(" ");
+      const opposing = gain.contradicts.length, differing = gain.incomparable.length;
+      fragment.append(el("p", [
+        tr("反证检索独有论文", "Papers found only by the counterevidence search"),
+        tr(`相反结果 ${opposing} 篇`, `Contrary results: ${opposing}`) + " " + sourcesFor(gain.contradicts),
+        tr(`条件不可比 ${differing} 篇`, `Incomparable conditions: ${differing}`) + " " + sourcesFor(gain.incomparable),
+      ].map(s => s.trim()).join(" · ")));
+    }
     const notice = el("p", "");
     notice.hidden = true;
     notice.setAttribute("role", "alert");
-    for (const source of sources) fragment.append(sourceCard(source, notice));
+    sources.forEach((source, index) => fragment.append(sourceCard(source, notice, index + 1)));
     fragment.append(notice);
     return fragment;
   }

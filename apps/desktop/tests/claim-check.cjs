@@ -27,14 +27,15 @@ module.exports = async function checkClaimFollowup() {
   const reads = [], runs = [], links = [], histories = [], saved = new Map();
   const native = window.__TAURI__.core.invoke;
   const quoted = "<i>样本中出现相反结果</i>。";
-  const result = {verdict:"mixed",summary:"两种场景的观测方向不同。",queries:[
+  const result = {verdict:"mixed",summary:"两种场景的观测方向不同。",counterevidence_gain:{contradicts:[2],incomparable:[4]},queries:[
     {provider:"pubmed",purpose:"neutral",query:"paired sample",returned:2},
-    {provider:"arxiv",purpose:"counterevidence",query:"negative sample",returned:1},
+    {provider:"arxiv",purpose:"counterevidence",query:"negative sample",returned:2},
   ],sources:[
     {title:"原研究",level:"abstract",excerpt:source,quote:source,relation:"supports",condition:"同一地点",
       previously_seen:true,new_evidence:true,query_indices:[1],url:"https://pubmed.ncbi.nlm.nih.gov/257/",pmid:"257"},
     {title:"复现实验",level:"abstract",excerpt:"在外部样本里"+quoted,quote:quoted,relation:"contradicts",url:"https://arxiv.org/abs/2501.12345",query_indices:[2]},
     {title:"只有题录的文献",level:"bibliography",quote:"不能作为引文的伪造文字",relation:"supports",query_indices:[1]},
+    {title:"儿童队列",level:"abstract",excerpt:"本研究只招募儿童。",quote:"本研究只招募儿童。",condition:"只招募儿童",relation:"incomparable",query_indices:[2]},
   ]};
   window.__TAURI__.core.invoke = async (name,args) => {
     if (name === "chat_history") histories.push(args?.projectPath);
@@ -109,7 +110,9 @@ module.exports = async function checkClaimFollowup() {
       query.target.claimText === second, "bind the host request to exactly one original claim and receipt");
     query.complete({status:"completed",result});
     await waitFor(() => box.textContent.includes("证据混合"), "display the completed assessment");
-    check(box.textContent.includes("实际检索 2 次") && box.textContent.includes("收录 3 条来源") &&
+    check(box.textContent.includes("实际检索 2 次") && box.textContent.includes("收录 4 条来源") &&
+      box.textContent.includes("反证检索独有论文") && box.textContent.includes("相反结果 1 篇") &&
+      box.textContent.includes("条件不可比 1 篇") && box.textContent.includes("只招募儿童") &&
       box.textContent.includes("原综述已收录") && box.textContent.includes("同一地点") &&
       box.textContent.includes("查找反证") && !box.textContent.includes("不能作为引文的伪造文字") &&
       [...box.querySelectorAll("blockquote")].some(b => b.textContent === quoted) && !box.querySelector("blockquote i"),

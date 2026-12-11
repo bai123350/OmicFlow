@@ -53,6 +53,62 @@ fn audit(purpose: &str) -> QueryAudit {
 }
 
 #[test]
+fn counterevidence_gain_counts_verified_results_unique_to_the_second_search() {
+    const CHILDREN: &str = "Only children were eligible for this validation.";
+    let mut result = CheckResult::unresolved();
+    result.queries.push(audit("neutral"));
+    merge_rows(
+        &mut result,
+        vec![source("Overlap", "1", Some(CONTRARY))],
+        &[],
+    );
+    result.queries.push(audit("counterevidence"));
+    merge_rows(
+        &mut result,
+        vec![
+            source("Overlap", "1", Some(CONTRARY)),
+            source("Replication", "2", Some(CONTRARY)),
+            source("Different population", "3", Some(CHILDREN)),
+            source("Title only", "4", None),
+            source("Unexplained difference", "5", Some(CHILDREN)),
+        ],
+        &[],
+    );
+    let mut different = quote(3, "incomparable", CHILDREN);
+    different.condition = Some("Only children".into());
+    apply_judgment(
+        &mut result,
+        Judgment {
+            evidence: vec![
+                quote(1, "contradicts", CONTRARY),
+                quote(2, "contradicts", CONTRARY),
+                different,
+                quote(4, "incomparable", CHILDREN),
+                quote(5, "incomparable", CHILDREN),
+            ],
+        },
+        &claim(),
+        &[],
+    );
+    summarize(&mut result);
+    assert_eq!(result.sources[2].relation.as_deref(), Some("incomparable"));
+    assert!(result.sources[3..].iter().all(|s| s.relation.is_none()));
+    assert_eq!(
+        json!(result)["counterevidence_gain"],
+        json!({"contradicts":[2],"incomparable":[3]})
+    );
+    result
+        .sources
+        .retain(|s| s.relation.as_deref() == Some("incomparable"));
+    summarize(&mut result);
+    assert_eq!(result.verdict, "unresolved");
+    assert!(!result.summary.contains("已在原材料中保存"));
+    result.queries[0].error = Some("neutral search failed".into());
+    summarize(&mut result);
+    assert!(json!(result)["counterevidence_gain"].is_null());
+}
+
+#[test]
 fn new_passages_of_old_papers_count_but_already_saved_text_does_not() {
     for (level, text, is_new) in [
         (EvidenceLevel::Bibliography, None, true),

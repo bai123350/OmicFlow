@@ -11,6 +11,15 @@ use kagent_core::agent::research_loop::AgentSettings;
 // Neither listener contacts a public endpoint. The test also counts actual searches.
 #[tokio::test]
 async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
+    scoped_check(1).await;
+}
+
+#[tokio::test]
+async fn paired_claim_searches_persist_their_verified_increment_on_reopen() {
+    scoped_check(2).await;
+}
+
+async fn scoped_check(pages: u32) {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());
     let provider = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -40,12 +49,13 @@ async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
     const REQUEST: &str = "12345678-1234-4123-8123-123456789022";
     const ARTICLE: &str = "https://arxiv.org/abs/2401.12345";
     const RESULT: &str = "External accuracy did not improve on the independent dataset.";
+    const INTERNAL: &str = "Only the internal training dataset was evaluated.";
     store
         .set_project_agent_settings(
             PROJECT.into(),
             Some(AgentSettings {
-                max_search_pages: Some(1),
-                max_context_sources: Some(2),
+                max_search_pages: Some(pages),
+                max_context_sources: Some(2 * pages),
                 ..Default::default()
             }),
         )
@@ -83,9 +93,14 @@ async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
     };
 
     let model = thread::spawn(move || {
+        let mut evidence =
+            vec![json!({"id":1,"relation":"contradicts","quote":RESULT,"condition":null})];
+        if pages == 2 {
+            evidence.push(json!({"id":2,"relation":"incomparable","quote":INTERNAL,"condition":"internal training dataset"}));
+        }
         for response in [
             json!({"neutral":"external accuracy", "counterevidence":"independent validation"}),
-            json!({"evidence":[{"id":1,"relation":"contradicts","quote":RESULT,"condition":null}]}),
+            json!({"evidence":evidence}),
         ] {
             let (_, packet) = mock_exchange(&provider, "200 OK", |_, _| {
                 reply(&response.to_string(), "stop").to_string()
@@ -96,23 +111,36 @@ async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
         }
     });
     let api = thread::spawn(move || {
-        let (mut socket, _) = index.accept().unwrap();
-        let mut lines = BufReader::new(&socket).lines();
-        let request = lines.next().unwrap().unwrap();
-        assert!(request.starts_with("GET /atom?") && request.contains("max_results=2"));
-        assert!(
-            request.contains("sortBy=submittedDate")
-                && request.contains("202301010000")
-                && request.contains("202412312359")
-        );
-        assert!(!request.contains("private-"));
-        for line in lines {
-            if line.unwrap().is_empty() {
-                break;
+        for page in 0..pages {
+            let (mut socket, _) = index.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            let request = lines.next().unwrap().unwrap();
+            assert!(request.starts_with("GET /atom?") && request.contains("max_results=2"));
+            assert!(
+                request.contains("sortBy=submittedDate")
+                    && request.contains("202301010000")
+                    && request.contains("202412312359")
+            );
+            assert!(!request.contains("private-"));
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
             }
+            let (id, title, passage, expected_term) = if page == 0 {
+                (ARTICLE, "Validation of the method", RESULT, "external")
+            } else {
+                (
+                    "https://arxiv.org/abs/2401.22345",
+                    "Internal assessment",
+                    INTERNAL,
+                    "independent",
+                )
+            };
+            assert!(request.contains(expected_term));
+            let body = format!("<feed><entry><id>{id}</id><title>{title}</title><summary>{passage}</summary><published>2024-01-01T00:00:00Z</published></entry></feed>");
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
-        let body = format!("<feed><entry><id>{ARTICLE}</id><title>Validation of the method</title><summary>{RESULT}</summary><published>2024-01-01T00:00:00Z</published></entry></feed>");
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
     let record = ARXIV_FIXTURE_ENDPOINT
         .scope(
@@ -124,7 +152,13 @@ async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
     assert_eq!(record.status, "completed", "{:?}", record.error);
     let result = record.result.unwrap();
     assert_eq!(result.verdict, "contradicted", "{result:?}");
-    assert_eq!(result.queries.len(), 1);
+    assert_eq!(result.queries.len(), pages as usize);
+    let gain = if pages == 2 {
+        json!({"contradicts":[],"incomparable":[2]})
+    } else {
+        Value::Null
+    };
+    assert_eq!(json!(result)["counterevidence_gain"], gain);
     assert_eq!(result.sources[0].quote.as_deref(), Some(RESULT));
     assert!(result.sources[0].previously_seen && result.sources[0].new_evidence);
     api.join().unwrap();
@@ -137,7 +171,9 @@ async fn scoped_claim_check_uses_new_passage_and_replays_without_network() {
             .request_id,
         REQUEST
     );
-    assert_eq!(reopened.claim_check_history(key).await.unwrap().len(), 1);
+    let history = reopened.claim_check_history(key).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(json!(history[0].result)["counterevidence_gain"], gain);
     let (_, chat) = reopened.load().await.unwrap();
     assert_eq!(chat.history().last().unwrap().answer, answer);
 }
