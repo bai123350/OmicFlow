@@ -1,0 +1,89 @@
+use super::{
+    citations::LiteratureSearch, comparison, coverage::Coverage, outcome,
+    retrieval::SearchProgress, Delivery, Origin, Retrieved, SynthesisChecks,
+};
+use crate::storage::chat::{ChatStore, ReviewWrites};
+use kagent_core::{
+    agent::research_loop::{AgentRun, SearchKind, SearchStatus, StopReason},
+    chat::Conversation,
+};
+use serde_json::json;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Retrieval,
+    Synthesis,
+}
+
+/// Every page and the final receipt replace the same request in the original
+/// transcript. Until final delivery, the saved bibliography is directly resumable.
+pub(super) struct PageCheckpoint<'a> {
+    pub store: &'a ChatStore,
+    pub writes: &'a ReviewWrites,
+    pub chat: &'a Conversation,
+    pub id: &'a str,
+    pub binding: &'a str,
+    pub project: Option<&'a str>,
+    pub question: &'a str,
+    pub origin: Option<&'a Origin>,
+    pub skipped_secondary: Option<(&'a str, &'a str)>,
+    pub requested: Coverage,
+}
+
+impl PageCheckpoint<'_> {
+    pub(super) async fn save(
+        &self,
+        fetched: &Retrieved,
+        progress: &SearchProgress,
+        search: &LiteratureSearch,
+        run: &AgentRun,
+        stage: Stage,
+    ) -> Result<(), String> {
+        let Some(origin) = self.origin else {
+            return Ok(());
+        };
+        if !progress.has_started() {
+            return Ok(());
+        }
+        let count = fetched.evidence.len();
+        let target_reached = self.requested.max_sources.is_some_and(|n| count >= n)
+            || (stage == Stage::Synthesis && count >= self.requested.min_sources);
+        let pending_delivery =
+            !progress.can_continue() || (target_reached && !progress.comparison_pending());
+        let mut partial = fetched.clone();
+        if let (Some((index, reason)), Some(tool)) =
+            (self.skipped_secondary, &mut partial.research_tool)
+        {
+            tool.search(index, comparison::index_label(index), SearchKind::Topic)
+                .stop(SearchStatus::Skipped, reason);
+        }
+        let cursor = json!({
+            "status": "ready",
+            "origin": origin,
+            "state": {
+                "collected": partial, "progress": progress, "search": search,
+                "outstanding": self.requested, "pending_delivery": pending_delivery
+            }
+        });
+        partial.prepare_bibliography(search, self.project);
+        if let Some(tool) = partial.research_tool.as_mut() {
+            tool.can_continue = true;
+            tool.continuation_project = self.project.map(str::to_owned);
+        }
+        let receipt = outcome(
+            AgentRun {
+                stop_reason: StopReason::Checkpoint,
+                ..*run
+            },
+            Ok(Delivery::Checkpoint),
+            partial,
+            None,
+            Vec::new(),
+            SynthesisChecks::default(),
+        );
+        let mut chat = self.chat.clone();
+        chat.record_paper_reading(self.id, self.binding.to_owned(), self.question, receipt);
+        chat.remember_literature_cursor(self.project, self.id, cursor);
+        self.writes.save(self.store, chat, false).await
+    }
+}

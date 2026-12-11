@@ -9,6 +9,58 @@ use tokio::sync::watch;
 
 mod legacy_pubmed;
 
+/// All snapshots of one research turn derive from the same initial transcript.
+/// Advance its optimistic revision inside the database operation: cancelling a
+/// caller can drop its future while SQLite is still committing the last page.
+pub(crate) struct ReviewWrites {
+    initial: i64,
+    next: Arc<Mutex<Option<i64>>>,
+}
+
+impl ReviewWrites {
+    pub(crate) fn new(revision: i64) -> Self {
+        Self {
+            initial: revision,
+            next: Arc::new(Mutex::new(Some(revision))),
+        }
+    }
+
+    pub(crate) async fn save(
+        &self,
+        store: &ChatStore,
+        mut chat: Conversation,
+        final_receipt: bool,
+    ) -> Result<(), String> {
+        if final_receipt {
+            crate::servers::local_console::trace::attach(&mut chat);
+        }
+        let initial = self.initial;
+        let next = self.next.clone();
+        store
+            .run(move |mut conn| {
+                let mut next = next.lock().map_err(|_| "检索回执写入已中断。")?;
+                let Some(revision) = *next else {
+                    // A stop receipt can commit before an abandoned page write runs.
+                    return Ok(());
+                };
+                if revision != initial {
+                    // The first snapshot archived the turn displaced from the bounded history.
+                    chat.take_evicted_turns();
+                }
+                let tx = conn.transaction().map_err(|e| e.to_string())?;
+                save_snapshot(&tx, revision, &mut chat)?;
+                tx.commit().map_err(|e| e.to_string())?;
+                *next = if final_receipt {
+                    None
+                } else {
+                    Some(revision + 1)
+                };
+                Ok(())
+            })
+            .await
+    }
+}
+
 pub(crate) fn load_snapshot(conn: &Connection) -> Result<(i64, Conversation), String> {
     let (revision, body): (i64, String) = conn
         .query_row(
@@ -138,6 +190,10 @@ impl ChatStore {
             id,
             active: &self.active_reviews,
         })
+    }
+
+    pub(crate) fn review_is_active(&self, id: &str) -> bool {
+        self.active_reviews.lock().unwrap().contains_key(id)
     }
 
     pub(crate) fn can_stop_research(&self, id: &str) -> bool {
@@ -404,3 +460,6 @@ mod tests {
         assert!(first.load().await.unwrap().1.history().is_empty());
     }
 }
+
+#[cfg(test)]
+mod review_writes_tests;

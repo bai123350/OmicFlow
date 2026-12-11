@@ -47,6 +47,7 @@ impl AgentSettings {
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     Completed,
+    Checkpoint,
     UserStopped,
     IterationLimit,
     SearchPageLimit,

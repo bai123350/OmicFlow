@@ -2,6 +2,7 @@
 
 (() => {
   const interruptions = {
+    checkpoint:"已保存检索进度",
     iteration_limit:"已达到运行上限",
     search_page_limit:"已达到检索范围上限",
     insufficient_evidence:"可用于综述的证据不足",
@@ -214,6 +215,7 @@
   }
 
   function legacySteps(turn) {
+    if (turn.agent_run?.stop_reason === "checkpoint") return [];
     const tool = turn.research_tool;
     if (tool?.label && Object.hasOwn(outcomes, tool.status)) {
       return [{id:"search", source:"research", label:tool.label, state:tool.status,

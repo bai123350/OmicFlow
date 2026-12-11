@@ -2032,6 +2032,21 @@ async function checkResearchContinuation() {
     check(control() && !control().hidden && !control().disabled &&
       control().closest(".chat-turn").textContent.includes("按要求停止"),
       "a checkpoint stopped during retrieval before its first model call remains resumable with the current model");
+    const saved = {...turn("调研肝癌研究进展", true, a.path), source_urls:["https://pubmed.ncbi.nlm.nih.gov/101/"],
+      agent_run:{iterations:2, tool_calls:1, stop_reason:"checkpoint"}};
+    window.turns.push(saved);
+    await window.KagentChat.selectSession(2, 1);
+    await window.KagentChat.selectSession(1, 2);
+    const restored = control()?.closest(".chat-turn");
+    check(restored && !control().hidden && !control().disabled &&
+      restored.querySelector(".agent-trace-message")?.textContent === "已保存检索进度",
+      "the reopened checkpoint names its saved progress and offers a continuation action");
+    check(!restored.querySelector(".literature-summary-card"),
+      "a checkpoint without a delivered synthesis does not offer a finished summary document");
+    window.KagentLocale.setLanguage("en");
+    check(restored.querySelector(".agent-trace-message").textContent === "Search progress saved",
+      "the saved progress status is localized separately from stopping a run");
+    window.KagentLocale.setLanguage("zh-CN");
     window.turns.push({...turn("PubMed检索：肝癌", undefined, a.path), mode:"local"});
     await window.KagentChat.selectSession(1, 1);
     check(!control(), "a simple local search with no saved continuation does not show the automatic action");

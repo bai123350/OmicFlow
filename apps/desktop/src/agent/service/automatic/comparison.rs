@@ -221,7 +221,7 @@ impl IndexComparison {
         &self.index
     }
 
-    pub(super) fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &'static str {
         index_label(&self.index)
     }
 

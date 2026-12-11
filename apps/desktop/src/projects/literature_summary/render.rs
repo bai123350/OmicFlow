@@ -52,6 +52,7 @@ pub(super) fn render(
     if let Some(run) = turn.agent_run {
         let reason = match run.stop_reason {
             StopReason::Completed => "完成本轮调研",
+            StopReason::Checkpoint => return None,
             StopReason::IterationLimit => "达到模型轮数上限",
             StopReason::SearchPageLimit => "达到检索页数上限",
             StopReason::EvidenceExhausted => "本轮可取得的证据已用尽",

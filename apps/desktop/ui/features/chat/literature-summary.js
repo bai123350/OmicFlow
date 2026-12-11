@@ -12,7 +12,7 @@
   function attach(row, turn) {
     const tool = turn.research_tool;
     const localLiterature = tool?.source_providers?.some(row => row.providers?.includes("wisp-study"));
-    if (turn.mode === "replay" || !["literature_search", "research"].includes(turn.action) ||
+    if (turn.mode === "replay" || turn.agent_run?.stop_reason === "checkpoint" || !["literature_search", "research"].includes(turn.action) ||
         (!turn.source_urls?.length && !localLiterature) || tool?.pubmed_read) return;
 
     const panel = document.createElement("section");

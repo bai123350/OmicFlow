@@ -27,6 +27,8 @@ pub(super) struct SearchState {
     pub outstanding: Option<Coverage>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_abstract_review: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_delivery: bool,
 }
 
 impl SearchState {
@@ -177,6 +179,7 @@ impl Origin {
         let first_page_failed = primary_failed && primary.next_page == 0;
         let using_secondary = state.progress.secondary_available();
         let ready = state.progress.can_continue()
+            || (state.pending_delivery && state.progress.has_started())
             || (state.resume_abstracts_only()
                 && state.progress.has_started()
                 && coverage::abstract_minimum(&self.question)
@@ -194,7 +197,7 @@ impl Origin {
             return Err("保存的文献续检位置无效，请重新发送原检索主题。".into());
         }
         if self.source == "pubmed" {
-            if !catalog.pubmed && !using_secondary {
+            if !catalog.pubmed && !using_secondary && !state.pending_delivery {
                 return Err("PubMed MCP 已关闭，启用后可从原位置继续。".into());
             }
             let cursor = primary
@@ -227,7 +230,7 @@ impl Origin {
             .copied()
             .find(|s| s.id == self.source)
             .or_else(|| {
-                if using_secondary {
+                if using_secondary || state.pending_delivery {
                     sources::find(&self.source)
                 } else {
                     None
@@ -348,7 +351,7 @@ pub(super) fn coverage(
             min_pages: 1,
         };
     }
-    if prior.min_sources > collected
+    if (outstanding.is_some() || prior.min_sources > collected)
         && matches!(
             command(followup),
             Some(Followup::Continue | Followup::Topic(_))
@@ -378,6 +381,20 @@ pub(in crate::agent::service) async fn try_continue(
     let (revision, mut chat) = agent.store.load().await?;
     let project = agent.console.project;
     let payload = chat.literature_cursor(project);
+    if let Some(turn) = chat.history().last().filter(|turn| {
+        payload.is_some()
+            && turn
+                .agent_run
+                .is_some_and(|run| run.stop_reason == StopReason::Checkpoint)
+    }) {
+        if turn
+            .request_id
+            .as_deref()
+            .is_some_and(|id| agent.store.review_is_active(id))
+        {
+            return Err("这次文献检索仍在运行，请等待本轮答复。".into());
+        }
+    }
     let last_is_bibliography = chat.history().last().is_some_and(|turn| {
         turn.action == Action::LiteratureSearch
             || (turn.action == Action::Research
@@ -462,7 +479,12 @@ pub(in crate::agent::service) async fn try_continue(
         .transpose()
         .map_err(|_| "无法读取保存的续检位置，请重新发送原文献主题。")?;
     let message = match saved {
-        Some(Saved::Ready(checkpoint)) => {
+        Some(Saved::Ready(mut checkpoint)) => {
+            if checkpoint.state.progress.can_continue()
+                && matches!(followup, Followup::OnePage | Followup::Additional(_))
+            {
+                checkpoint.state.pending_delivery = false;
+            }
             if checkpoint.state.resume_abstracts_only()
                 && matches!(followup, Followup::OnePage | Followup::Additional(_))
             {

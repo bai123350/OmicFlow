@@ -23,6 +23,7 @@ use kagent_core::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod checkpoint;
 mod citations;
 mod claim_review;
 mod comparison;
@@ -789,6 +790,7 @@ enum Delivery {
     Model(models::ResearchAnswer, Value),
     Bibliography,
     SavedBibliography,
+    Checkpoint,
 }
 
 fn outcome(
@@ -818,6 +820,10 @@ fn outcome(
     }
     let mut excerpt_slots = 0;
     match answer {
+        Ok(Delivery::Checkpoint) => text.push_str(&format!(
+            "检索进度已保存，共 {} 条题录。可从这条回执继续调研。",
+            evidence.len()
+        )),
         Ok(Delivery::Bibliography) => {
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
         }
@@ -1004,7 +1010,7 @@ pub(super) async fn execute(
     if let Some(comparison) = state.progress.comparison.as_mut() {
         comparison.update_enabled(&preferences);
     }
-    let resume_abstracts_only = state.resume_abstracts_only();
+    let resume_saved_evidence = state.resume_abstracts_only() || state.pending_delivery;
     let required = coverage::only_source(question);
     let pair = if resuming || required.is_some() {
         None
@@ -1023,11 +1029,14 @@ pub(super) async fn execute(
             .transpose()?,
     };
     state.pending_abstract_review = false;
+    state.pending_delivery = false;
     let mut requested = saved_origin.as_ref().map_or_else(
         || coverage::from_question(question, survey),
         |origin| {
-            if resume_abstracts_only {
-                coverage::from_question(&origin.question, origin.survey)
+            if resume_saved_evidence {
+                state
+                    .outstanding
+                    .unwrap_or_else(|| coverage::from_question(&origin.question, origin.survey))
             } else {
                 continuation::coverage(
                     origin,
@@ -1103,7 +1112,7 @@ pub(super) async fn execute(
         origin.map_or(question, |origin| origin.question.as_str()),
     );
     let research_question = if let Some(prior) = &saved_origin {
-        let instruction = if resume_abstracts_only {
+        let instruction = if resume_saved_evidence {
             "请用已收录文献的核对结果整理答复。"
         } else {
             "请结合本次新增和此前收录的可见资料整理答复。"
@@ -1181,7 +1190,7 @@ pub(super) async fn execute(
     let skill_label = skill.as_ref().map(|(title, _)| title.as_str());
     let fetched = &mut state.collected;
     let prior_source_count = resuming.then_some(fetched.evidence.len());
-    if resume_abstracts_only {
+    if resume_saved_evidence {
         let collected = fetched.evidence.len();
         fetched.note = (collected < requested.min_sources).then(|| {
             format!(
@@ -1200,8 +1209,21 @@ pub(super) async fn execute(
     }
     let mut visible = Vec::new();
     let flag = running.allow_stop();
+    let writes = crate::storage::chat::ReviewWrites::new(revision);
+    let pages = checkpoint::PageCheckpoint {
+        store: agent.store,
+        writes: &writes,
+        chat: &chat,
+        id,
+        binding: &binding,
+        project: agent.console.project,
+        question,
+        origin,
+        skipped_secondary: secondary_index.as_deref().zip(skipped_secondary.as_deref()),
+        requested,
+    };
     let work = async {
-        if let Some(call) = call.as_mut().filter(|_| !resume_abstracts_only) {
+        if let Some(call) = call.as_mut().filter(|_| !resume_saved_evidence) {
             fetched
                 .collect(
                     agent,
@@ -1216,6 +1238,7 @@ pub(super) async fn execute(
                     evidence_depth.minimum_abstracts().is_some(),
                     &mut state.progress,
                     &mut state.search,
+                    &pages,
                 )
                 .await?;
         }
@@ -1289,8 +1312,17 @@ pub(super) async fn execute(
         let mut abstract_call = secondary_pubmed.as_mut().or(call.as_mut());
         if let Some(call) = abstract_call.as_deref_mut() {
             if evidence_depth
-                .enrich(agent, call, &mut run, fetched, &mut state.search, &window)
-                .await
+                .enrich(
+                    agent,
+                    call,
+                    &mut run,
+                    fetched,
+                    &mut state.search,
+                    &window,
+                    &state.progress,
+                    &pages,
+                )
+                .await?
             {
                 window = make_window(fetched, &picks);
             }
@@ -1380,6 +1412,15 @@ pub(super) async fn execute(
         if let Some(comparison) = &state.progress.comparison {
             context["index_comparison"] = comparison.model_context(&window);
         }
+        pages
+            .save(
+                fetched,
+                &state.progress,
+                &state.search,
+                &run,
+                checkpoint::Stage::Synthesis,
+            )
+            .await?;
         synthesize(
             agent,
             &research_question,
@@ -1478,22 +1519,9 @@ pub(super) async fn execute(
                 json!({"status":"exhausted","source":source})
             }
         });
-    if let Some(tool) = state.collected.research_tool.as_mut() {
-        tool.source_providers = state
-            .collected
-            .evidence
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| !row.providers.is_empty())
-            .map(|(index, row)| SourceProviders {
-                id: index + 1,
-                providers: row.providers.clone(),
-            })
-            .collect();
-        tool.pubmed_bibliography = state
-            .search
-            .pubmed_bibliography(agent.console.project, &state.collected.evidence);
-    }
+    state
+        .collected
+        .prepare_bibliography(&state.search, agent.console.project);
     capture_source_evidence(&mut state.collected, agent.console.project);
     let excerpts = followup::excerpts(&state.collected.evidence);
     let turn = chat.record_paper_reading(
@@ -1511,7 +1539,7 @@ pub(super) async fn execute(
     if let Some(paper) = paper {
         chat.remember_pubmed_paper_source(agent.console.project, paper);
     }
-    agent.store.save(revision, chat).await?;
+    writes.save(agent.store, chat, true).await?;
     Ok(turn)
 }
 

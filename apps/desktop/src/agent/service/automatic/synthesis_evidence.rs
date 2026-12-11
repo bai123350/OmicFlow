@@ -1,4 +1,9 @@
-use super::{citations::LiteratureSearch, Call, DesktopAgent, Evidence, Retrieved, StopReason};
+use super::{
+    checkpoint::{PageCheckpoint, Stage},
+    citations::LiteratureSearch,
+    retrieval::SearchProgress,
+    Call, DesktopAgent, Evidence, Retrieved, StopReason,
+};
 use crate::research::coverage::{self, Coverage};
 use kagent_core::agent::research_loop::AgentRun;
 use serde_json::Value;
@@ -143,9 +148,11 @@ impl Depth {
         fetched: &mut Retrieved,
         search: &mut LiteratureSearch,
         window: &[Value],
-    ) -> bool {
+        progress: &SearchProgress,
+        saved: &PageCheckpoint<'_>,
+    ) -> Result<bool, String> {
         if !matches!(self, Self::Cached | Self::Findings(_)) {
-            return false;
+            return Ok(false);
         }
         let minimum = self.minimum_abstracts();
         let window_capacity = run.max_context_sources.map_or(usize::MAX, |n| n as usize);
@@ -153,10 +160,10 @@ impl Depth {
             needed.saturating_sub(abstract_count(window))
         });
         if missing == 0 {
-            return false;
+            return Ok(false);
         }
         let Call::PubmedSearch(pages, _) = call else {
-            return false;
+            return Ok(false);
         };
         let visible_ids: Vec<_> = window
             .iter()
@@ -196,13 +203,18 @@ impl Depth {
         } else if reused > 0 {
             missing = 0;
         }
+        if reused > 0 {
+            saved
+                .save(fetched, progress, search, run, Stage::Synthesis)
+                .await?;
+        }
         if missing == 0
             || !matches!(self, Self::Findings(_))
             || minimum.is_some_and(|needed| needed > window_capacity)
             || run.iterations >= run.max_iterations
             || run.stop_reason == StopReason::ToolError
         {
-            return reused > 0;
+            return Ok(reused > 0);
         }
         let selected: Vec<_> = candidates
             .into_iter()
@@ -219,10 +231,14 @@ impl Depth {
             .collect();
         let mut changed = reused > 0;
         for batch in selected.chunks(crate::research::pubmed::PAGE_SIZE) {
-            if let Err(error) = fetched
+            let result = fetched
                 .read_abstracts(agent, call, run, search, batch)
-                .await
-            {
+                .await;
+            // A batch can retain verified abstracts even if another lookup failed.
+            saved
+                .save(fetched, progress, search, run, Stage::Synthesis)
+                .await?;
+            if let Err(error) = result {
                 if run.stop_reason == StopReason::Completed {
                     run.stop_reason = StopReason::ToolError;
                 }
@@ -239,7 +255,7 @@ impl Depth {
                 break;
             }
         }
-        changed
+        Ok(changed)
     }
 
     pub(super) fn minimum_abstracts(self) -> Option<usize> {

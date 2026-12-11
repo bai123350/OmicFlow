@@ -2,6 +2,8 @@ use super::*;
 mod abstracts;
 mod automatic_survey;
 mod exhaustion;
+mod inflight;
+mod interrupted_pair;
 mod named_pair;
 use crate::research::sources::SEARCH_PAGE_FIXTURE;
 use std::cell::RefCell;

@@ -1,4 +1,5 @@
 use super::{
+    checkpoint::Stage,
     citations::{tracing_requested, LiteratureSearch},
     coverage::Coverage,
     *,
@@ -245,7 +246,7 @@ enum Next {
     Finish(StopReason, Option<String>),
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Retrieved {
     pub evidence: Vec<Evidence>,
     pub research_tool: Option<ResearchToolActivity>,
@@ -255,6 +256,26 @@ pub(super) struct Retrieved {
 }
 
 impl Retrieved {
+    pub(super) fn prepare_bibliography(
+        &mut self,
+        search: &LiteratureSearch,
+        project: Option<&str>,
+    ) {
+        if let Some(tool) = self.research_tool.as_mut() {
+            tool.source_providers = self
+                .evidence
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.providers.is_empty())
+                .map(|(index, row)| SourceProviders {
+                    id: index + 1,
+                    providers: row.providers.clone(),
+                })
+                .collect();
+            tool.pubmed_bibliography = search.pubmed_bibliography(project, &self.evidence);
+        }
+    }
+
     pub(super) fn topic_search(
         &mut self,
         database: Option<(&str, &str)>,
@@ -308,6 +329,7 @@ impl Retrieved {
         capture_comparison_abstracts: bool,
         checkpoint: &mut SearchProgress,
         search: &mut LiteratureSearch,
+        saved: &checkpoint::PageCheckpoint<'_>,
     ) -> Result<(), String> {
         // Once the secondary is exhausted, a later turn can retry a committed
         // primary offset without spending the same turn's failover budget on it.
@@ -333,6 +355,7 @@ impl Retrieved {
         if requested
             .max_sources
             .is_some_and(|n| self.evidence.len() >= n)
+            && !checkpoint.comparison_pending()
         {
             run.stop_reason = checkpoint.stop_reason(StopReason::Completed);
             return Ok(());
@@ -343,7 +366,7 @@ impl Retrieved {
             _ => pubmed::PAGE_SIZE,
         };
         let maximum = requested.max_sources.unwrap_or(usize::MAX);
-        let mut count = first_count.min(maximum - self.evidence.len());
+        let mut count = first_count.min(maximum.saturating_sub(self.evidence.len()));
         // Leave space in a small requested bibliography for an observation
         // from the second index. A one-page budget is entirely for the primary.
         let first_maximum = if checkpoint.primary.next_page == 0
@@ -496,25 +519,30 @@ impl Retrieved {
                 };
                 pages_fetched += u32::from(remote_page);
                 pages_read += 1;
-                if added == 0 && !primary_available && comparison.can_continue() {
+                let secondary_available = comparison.can_continue();
+                let secondary_label = comparison.label();
+                saved
+                    .save(self, checkpoint, search, run, Stage::Retrieval)
+                    .await?;
+                if added == 0 && !primary_available && secondary_available {
                     consecutive_empty_pages += 1;
                     if consecutive_empty_pages >= MAX_PAGES_WITHOUT_NEW_RECORDS {
                         break (
                             StopReason::EvidenceExhausted,
                             Some(format!(
                                 "{} 连续 {consecutive_empty_pages} 批未取得新题录。",
-                                comparison.label()
+                                secondary_label
                             )),
                         );
                     }
                 } else {
                     consecutive_empty_pages = 0;
                 }
-                if self.evidence.is_empty() && !primary_available && !comparison.can_continue() {
+                if self.evidence.is_empty() && !primary_available && !secondary_available {
                     if checkpoint.primary_page_error.is_some() {
                         break (
                             StopReason::ToolError,
-                            Some(format!("{} 未返回匹配题录。", comparison.label())),
+                            Some(format!("{secondary_label} 未返回匹配题录。")),
                         );
                     }
                     status = ResearchToolStatus::NoResults;
@@ -636,6 +664,9 @@ impl Retrieved {
                 if let Some(row) = self.topic_search(database) {
                     row.added += added;
                 }
+                saved
+                    .save(self, checkpoint, search, run, Stage::Retrieval)
+                    .await?;
                 if added == 0 {
                     if checkpoint.comparison_pending()
                         || (!has_more && checkpoint.secondary_available())
@@ -731,14 +762,7 @@ impl Retrieved {
             };
             match self
                 .review_page(
-                    agent,
-                    call,
-                    run,
-                    question,
-                    model,
-                    progress,
-                    search,
-                    checkpoint.comparison.as_ref(),
+                    agent, call, run, question, model, progress, search, checkpoint, saved,
                 )
                 .await
             {
@@ -797,10 +821,12 @@ impl Retrieved {
         model: &ModelSelection,
         mut progress: PageProgress,
         search: &mut LiteratureSearch,
-        comparison: Option<&comparison::IndexComparison>,
+        checkpoint: &SearchProgress,
+        saved: &checkpoint::PageCheckpoint<'_>,
     ) -> Next {
         let requested = progress.requested;
         loop {
+            let comparison = checkpoint.comparison.as_ref();
             let collected = self.evidence.len();
             let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
             let needs_more =
@@ -956,9 +982,13 @@ impl Retrieved {
                             Some("模型选择的摘要编号无效、不可见或已读取。".into()),
                         );
                     }
-                    if let Err(error) = self
+                    let result = self
                         .read_abstracts(agent, call, run, search, &source_ids)
+                        .await;
+                    if let Err(error) = saved
+                        .save(self, checkpoint, search, run, Stage::Retrieval)
                         .await
+                        .and(result)
                     {
                         return Next::Finish(StopReason::ToolError, Some(error));
                     }
@@ -977,7 +1007,7 @@ impl Retrieved {
                             Some("引文来源编号或方向不可用、已查询或超出本次预算。".into()),
                         );
                     }
-                    if let Err(error) = search
+                    let result = search
                         .follow(
                             agent,
                             self,
@@ -987,7 +1017,11 @@ impl Retrieved {
                             requested.max_sources.unwrap_or(usize::MAX),
                             call.publication_years(),
                         )
+                        .await;
+                    if let Err(error) = saved
+                        .save(self, checkpoint, search, run, Stage::Retrieval)
                         .await
+                        .and(result)
                     {
                         return Next::Finish(StopReason::ToolError, Some(error));
                     }

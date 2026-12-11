@@ -1,7 +1,10 @@
 use super::*;
+mod inflight;
 
 const QUESTION: &str = "请调研两篇肝癌论文，先读至少两篇相关摘要，再总结主要发现。";
 const SECOND_ABSTRACT: &str = "Verified second abstract.";
+const EIGHT_ABSTRACTS: &str =
+    "请在 PubMed 调研八篇肝癌论文，先读至少八篇相关摘要，再总结主要发现。";
 
 fn two_pubmed_papers(review: &Review, supplement: Option<Value>) -> thread::JoinHandle<()> {
     let connector = review.connector.try_clone().unwrap();
@@ -123,8 +126,7 @@ async fn a_partial_abstract_response_keeps_the_verifiable_abstracts() {
     }
 }
 
-#[tokio::test]
-async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
+async fn review_for_eight_abstracts() -> Review {
     let review = Review::configured().await;
     ChatStore::new(review.directory.path().into())
         .write_research_setting(
@@ -136,6 +138,41 @@ async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
         )
         .await
         .unwrap();
+    review
+}
+
+fn supplemental_metadata(pmids: &[&str]) -> Value {
+    let articles = pmids
+        .iter()
+        .map(|pmid| {
+            json!({"identifiers":{"pmid":pmid},"abstract":format!("Verified abstract for PMID {pmid}.")})
+        })
+        .collect::<Vec<_>>();
+    json!({"structuredContent":{"articles":articles}})
+}
+
+fn serve_first_seven_abstracts(connector: TcpListener) {
+    let supplement = ["102", "103", "105", "106", "107"];
+    serve_pages(
+        connector,
+        vec![(0, 5, false), (5, 3, false)],
+        Some((&supplement, supplemental_metadata(&supplement))),
+        8,
+    );
+}
+
+fn serve_last_abstract(connector: TcpListener) {
+    serve_pages(
+        connector,
+        vec![],
+        Some((&["108"], supplemental_metadata(&["108"]))),
+        8,
+    );
+}
+
+#[tokio::test]
+async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
+    let review = review_for_eight_abstracts().await;
     let model = review.model(vec![
         SELECT,
         r#"{"action":"read_next","count":3}"#,
@@ -143,33 +180,11 @@ async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
     ]);
     let connector = review.connector.try_clone().unwrap();
     let mcp = thread::spawn(move || {
-        let metadata = |pmids: &[&str]| {
-            let articles = pmids
-                .iter()
-                .map(|pmid| {
-                    json!({"identifiers":{"pmid":pmid},"abstract":format!("Verified abstract for PMID {pmid}.")})
-                })
-                .collect::<Vec<_>>();
-            json!({"structuredContent":{"articles":articles}})
-        };
-        let first = ["102", "103", "105", "106", "107"];
-        serve_pages(
-            connector.try_clone().unwrap(),
-            vec![(0, 5, false), (5, 3, false)],
-            Some((&first, metadata(&first))),
-            8,
-        );
-        serve_pages(connector, vec![], Some((&["108"], metadata(&["108"]))), 8);
+        serve_first_seven_abstracts(connector.try_clone().unwrap());
+        serve_last_abstract(connector);
     });
 
-    let turn = review
-        .send(
-            "请在 PubMed 调研八篇肝癌论文，先读至少八篇相关摘要，再总结主要发现。",
-            FIRST,
-            None,
-        )
-        .await
-        .unwrap();
+    let turn = review.send(EIGHT_ABSTRACTS, FIRST, None).await.unwrap();
     mcp.join().unwrap();
     let requests = model.join().unwrap();
     let context = &requests[2]["context"];
