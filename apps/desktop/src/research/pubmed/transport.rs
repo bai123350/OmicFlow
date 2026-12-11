@@ -13,6 +13,7 @@ const BAD_REPLY: &str = "PubMed MCP 返回了无效的协议响应。";
 pub(crate) enum RequestError {
     Timeout,
     Http(u16),
+    Tool(String),
     Other(String),
 }
 
@@ -27,6 +28,7 @@ impl std::fmt::Display for RequestError {
         match self {
             Self::Timeout => f.write_str("PubMed MCP 请求超时。"),
             Self::Http(status) => write!(f, "PubMed MCP 请求失败（HTTP {status}）。"),
+            Self::Tool(name) => write!(f, "PubMed MCP 工具 {name} 无法完成本次查询。"),
             Self::Other(message) => f.write_str(message),
         }
     }
@@ -258,9 +260,7 @@ impl<'a> Session<'a> {
             .request("tools/call", json!({"name":name,"arguments":args}))
             .await?;
         if result["isError"] == true {
-            return Err(RequestError::Other(format!(
-                "PubMed MCP 工具 {name} 无法完成本次查询。"
-            )));
+            return Err(RequestError::Tool(name.to_owned()));
         }
         if result["structuredContent"].is_object() {
             return Ok(result["structuredContent"].clone());

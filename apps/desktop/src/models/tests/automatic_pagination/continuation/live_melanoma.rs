@@ -143,12 +143,11 @@ async fn live_pubmed_chinese_melanoma_continuation_keeps_verified_papers() {
         .iter()
         .any(|row| {
             let fields = &row["bibliography"];
-            row["title"]
-                .as_str()
-                .is_some_and(|title| !title.is_empty() && title != "PubMed 未提供题名")
-                && fields["authors"]
-                    .as_array()
-                    .is_some_and(|names| !names.is_empty())
+            row["title"].as_str().is_some_and(|title| {
+                !matches!(title, "" | "PubMed 未提供题名" | "PubMed 未能取得题录详情")
+            }) && fields["authors"]
+                .as_array()
+                .is_some_and(|names| !names.is_empty())
                 && fields["journal"].is_string()
                 && fields["publication_date"].is_string()
         }));

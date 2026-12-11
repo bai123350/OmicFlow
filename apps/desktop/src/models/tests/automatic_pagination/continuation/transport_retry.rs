@@ -1,25 +1,33 @@
 use super::*;
 
-// Fail metadata after the connector has already returned the second page's IDs.
-fn fail_second_page(listener: &TcpListener, status: &str) {
-    let rpc = |method: &str, result: Value| {
-        mock_exchange(listener, "200 OK", |_, packet| {
-            assert_eq!(packet["method"], method);
-            json!({"jsonrpc":"2.0","id":packet["id"],"result":result}).to_string()
-        })
-        .1
-    };
+fn rpc(listener: &TcpListener, method: &str, result: Value) -> Value {
+    mock_exchange(listener, "200 OK", |_, packet| {
+        assert_eq!(packet["method"], method);
+        json!({"jsonrpc":"2.0","id":packet["id"],"result":result}).to_string()
+    })
+    .1
+}
+
+fn initialize(listener: &TcpListener) {
     rpc(
+        listener,
         "initialize",
         json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
     );
-    rpc("notifications/initialized", Value::Null);
+    rpc(listener, "notifications/initialized", Value::Null);
     rpc(
+        listener,
         "tools/list",
         json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
     );
+}
+
+// Fail metadata after the connector has already returned the second page's IDs.
+fn fail_second_page(listener: &TcpListener, status: &str) {
+    initialize(listener);
     let ids = ["106", "107", "108", "109", "110"];
     let search = rpc(
+        listener,
         "tools/call",
         json!({"structuredContent":{"pmids":ids,"total_count":10}}),
     );
@@ -34,6 +42,95 @@ fn fail_second_page(listener: &TcpListener, status: &str) {
         );
         "invalid JSON".into()
     });
+}
+
+#[tokio::test]
+async fn fifth_page_metadata_tool_error_recovers_by_pmid_or_keeps_the_saved_cursor() {
+    use crate::research::pubmed::{SearchCursor, SearchPages};
+    const IDS: [&str; 5] = ["125", "122", "124", "123", "121"];
+    let seen: Vec<_> = (101..=120).map(|n| n.to_string()).collect();
+    let cursor: SearchCursor = serde_json::from_value(json!({
+        "original_query":"虚拟细胞", "sent_query":"virtual cell", "reformulated":true,
+        "offset":20, "seen_pmids":seen, "finished":false, "include_abstracts":true
+    }))
+    .unwrap();
+    for all_fail in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let connector = listener.try_clone().unwrap();
+        let (done, completed) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            initialize(&connector);
+            let search = rpc(
+                &connector,
+                "tools/call",
+                json!({
+                    "structuredContent":{"pmids":IDS,"total_count":30}
+                }),
+            );
+            assert_eq!(
+                search["params"],
+                json!({"name":"search_articles","arguments":{
+                    "query":"virtual cell","max_results":5,"retstart":20
+                }})
+            );
+            let metadata = |ids: &[&str], result| {
+                let request = rpc(&connector, "tools/call", result);
+                assert_eq!(
+                    request["params"],
+                    json!({"name":"get_article_metadata","arguments":{"pmids":ids}})
+                );
+            };
+            metadata(&IDS, json!({"isError":true}));
+            for id in IDS {
+                let result = if all_fail || id == "124" {
+                    json!({"isError":true})
+                } else {
+                    json!({"structuredContent":{"articles":[
+                        {"identifiers":{"pmid":"124"},"title":"Unrelated title","abstract":"Unrelated abstract"},
+                        {"identifiers":{"pmid":id},"title":format!("Article {id}"),"abstract":format!("Abstract {id}")}
+                    ]}})
+                };
+                metadata(&[id], result);
+            }
+            done.send(()).unwrap();
+        });
+        let mut pages = SearchPages::resume(&cursor).unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(6),
+            FIXTURE_ENDPOINT.scope(endpoint, pages.next_with_retry(5, |_| {})),
+        )
+        .await
+        .expect("additional PubMed request beyond the expected metadata calls");
+        if all_fail {
+            assert!(result.is_err());
+            assert_eq!(pages.cursor(), cursor);
+        } else {
+            let result = result.unwrap();
+            assert!(result.has_more);
+            assert_eq!(result.articles.len(), IDS.len());
+            for (article, id) in result.articles.iter().zip(IDS) {
+                assert_eq!(article.id, id);
+                assert_eq!(
+                    article.url,
+                    format!("https://pubmed.ncbi.nlm.nih.gov/{id}/")
+                );
+                if id == "124" {
+                    assert!(article.title.contains("未能取得题录详情"));
+                    assert!(pages.needs_abstract_lookup(id));
+                } else {
+                    assert_eq!(article.title, format!("Article {id}"));
+                    assert_eq!(pages.cached_abstract(id).unwrap(), format!("Abstract {id}"));
+                }
+            }
+            assert_eq!(pages.cursor().offset(), 25);
+        }
+        completed
+            .recv_timeout(Duration::from_secs(1))
+            .expect("missing individual PMID lookup");
+        server.join().unwrap();
+        assert_no_calls(&listener);
+    }
 }
 
 #[tokio::test]

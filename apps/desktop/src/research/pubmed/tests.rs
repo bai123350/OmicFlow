@@ -692,10 +692,11 @@ async fn live_pubmed_open_ended_publication_years_return_verifiable_citations() 
         .iter()
         .any(|a| next.articles.iter().any(|b| b.id == a.id)));
     for (index, batch) in [first, next].iter().enumerate() {
-        assert!(batch
-            .articles
-            .iter()
-            .all(|a| valid_pmid(&a.id) && a.title != "PubMed 未提供题名"));
+        assert!(batch.articles.iter().all(|a| valid_pmid(&a.id)
+            && !matches!(
+                a.title.as_str(),
+                "PubMed 未提供题名" | "PubMed 未能取得题录详情"
+            )));
         eprintln!(
             "PubMed batch {}: {:?}",
             index + 1,

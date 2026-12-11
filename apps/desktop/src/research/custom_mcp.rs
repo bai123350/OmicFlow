@@ -159,7 +159,7 @@ fn source_error(e: RequestError) -> String {
         RequestError::Timeout => "自定义 MCP 请求超时。".into(),
         RequestError::Http(401 | 403) => "自定义 MCP 拒绝访问，请核对授权和 Bearer 凭据。".into(),
         RequestError::Http(code) => format!("自定义 MCP 返回 HTTP {code}。"),
-        RequestError::Other(message) => message.replace("PubMed MCP", "自定义 MCP"),
+        other => other.to_string().replace("PubMed MCP", "自定义 MCP"),
     }
 }
 async fn connect(p: &Profile) -> Result<(Session<'_>, Vec<Tool>), String> {

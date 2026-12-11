@@ -68,7 +68,10 @@ impl Evidence {
                 .and_then(|a| a["title"].as_str())
                 .map(|s| plain_text(s, 500))
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "PubMed 未提供题名".into()),
+                .unwrap_or_else(|| match article {
+                    Some(_) => "PubMed 未提供题名".into(),
+                    None => "PubMed 未能取得题录详情".into(),
+                }),
             text: None,
             bibliography: article
                 .map(BibliographicMetadata::from_article)
@@ -443,7 +446,7 @@ impl<'a> SearchPages<'a> {
         }
         let mut records = Vec::with_capacity(ids.len());
         if !ids.is_empty() {
-            let metadata = articles(session, &ids).await?;
+            let metadata = search_metadata(session, &ids).await?;
             for id in ids {
                 let article = metadata
                     .iter()
@@ -512,6 +515,34 @@ async fn articles(session: &mut Session<'_>, ids: &[&str]) -> Result<Vec<Value>,
         .as_array_mut()
         .map(std::mem::take)
         .ok_or_else(|| "PubMed 未返回有效的文献元数据。".into())
+}
+
+async fn search_metadata(
+    session: &mut Session<'_>,
+    ids: &[&str],
+) -> Result<Vec<Value>, RequestError> {
+    match articles(session, ids).await {
+        Err(RequestError::Tool(_)) if (2..=PAGE_SIZE).contains(&ids.len()) => {}
+        result => return result,
+    }
+
+    // The search already confirmed these PMIDs. Isolate a rejected batch
+    // without repeating the search or trusting rows returned for another PMID.
+    let mut recovered = Vec::new();
+    for &id in ids {
+        match articles(session, &[id]).await {
+            Ok(rows) => recovered.extend(
+                rows.into_iter()
+                    .find(|row| row["identifiers"]["pmid"] == id),
+            ),
+            Err(RequestError::Tool(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if recovered.is_empty() {
+        return Err("PubMed MCP 批量读取题录失败，逐个 PMID 补查后仍未取得本批题录详情。".into());
+    }
+    Ok(recovered)
 }
 
 async fn article_in(
