@@ -42,5 +42,5 @@
 [data-output-role="citation"],.citation-title,.doi-source { color: var(--execution-tool); }
 [data-output-role="count"] { color: var(--cyan); }
 [data-output-role="notice"],.research-answer-empty { color: var(--amber); }
-[data-output-role="error"],.research-answer-error { color: var(--execution-error); }
+[data-output-role="error"] { color: var(--execution-error); }
 .research-answer-heading { color: var(--execution-tool); font-weight: 600; }

@@ -20,7 +20,10 @@ module.exports = async function checkClaimFollowup() {
         {text:first,evidence:[{source_id:1,relation:"supports",quote:source}]},
         {text:second,evidence:[],missing_source_ids:[1]},
       ]}}};
-  const old = {...main,user:"旧版综述",request_id:undefined};
+  const old = {...main,user:"旧版综述",request_id:undefined,
+    research_tool:{...main.research_tool,status:"failed"},
+    execution_trace:{elapsed_ms:900,steps:[{id:5,source:"research",label:"PubMed MCP · 查题录 · 第 5 批",
+      state:"failed",output:"PubMed MCP 工具 get_article_metadata 无法完成本次查询。"}]}};
   const reads = [], runs = [], links = [], histories = [], saved = new Map();
   const native = window.__TAURI__.core.invoke;
   const quoted = "<i>样本中出现相反结果</i>。";
@@ -80,6 +83,20 @@ module.exports = async function checkClaimFollowup() {
     await window.KagentChat.selectSession(1, 1);
     check(reads.length === 0, "closed claims do not fetch history or consume a search");
     const row = reply(main.user);
+    const partial = reply(old.user);
+    const themeRoot = document.documentElement;
+    const previousTheme = themeRoot.dataset.theme;
+    for (const theme of ["dark", "light"]) {
+      themeRoot.dataset.theme = theme;
+      const color = node => getComputedStyle(node).color;
+      const bodyInk = color(row.querySelector(".answer-prose"));
+      check(color(partial.querySelector(".answer-prose")) === bodyInk &&
+        color(partial.querySelector(".claim-jump")) === bodyInk &&
+        color(partial.querySelector('[data-state="failed"] .agent-trace-state')) !== bodyInk,
+        "a failed research step retains a distinct status while the synthesis and claims use normal text in " + theme);
+    }
+    if (previousTheme === undefined) delete themeRoot.dataset.theme;
+    else themeRoot.dataset.theme = previousTheme;
     const box = await expand(row, 1);
     check(reads.length === 1 && runs.length === 0 && box.querySelector(".claim-check-hint").textContent.includes("最多检索两次"),
       "opening the claim discloses external sources and loads only its saved attempts");

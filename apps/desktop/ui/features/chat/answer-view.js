@@ -216,9 +216,7 @@
     }
     const sources = bib && sourceSection(bib, link, activity, readAbstract);
     const prose = element("div", "answer-prose");
-    const status = turn.research_tool?.status;
-    if (status === "no_results") prose.classList.add("research-answer-empty");
-    if (status === "failed") prose.classList.add("research-answer-error");
+    if (turn.research_tool?.status === "no_results") prose.classList.add("research-answer-empty");
     const text = (bib ? bib.intro : lines).join("\n");
     if (turn.mode === "local" && !link) {
       // Ordinary filesystem and host reports can contain literal Markdown characters.
