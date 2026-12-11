@@ -80,7 +80,11 @@
     message.hidden = true;
     summary.append(title, time);
     panel.append(summary, list, message);
-    return {panel, title, time, list, message, rows:new Map()};
+    const view = {panel, title, time, list, message, rows:new Map(), disclosureChanged:false};
+    if (live) panel.addEventListener("click", event => {
+      if (event.target.closest("summary")) view.disclosureChanged = true;
+    });
+    return view;
   }
 
   function showTime(view, milliseconds) {
@@ -276,6 +280,18 @@
       view.panel.className = "agent-run-receipt";
       view.title.textContent = "执行记录";
       update(view, steps, false, turn.research_tool);
+      const discussion = turn.mode === "model" && turn.action === "discuss" && !turn.research_tool &&
+        (!turn.agent_run || (turn.agent_run.stop_reason === "completed" && !turn.agent_run.tool_calls)) &&
+        !trace?.omitted_steps && steps.every(step =>
+          step.state === "succeeded" && outputView.sourceOf(step.source, step.label) === "model");
+      if (discussion) {
+        view.panel.dataset.discussion = "";
+        if (!view.disclosureChanged) {
+          view.panel.open = false;
+          // For a single model call, opening the receipt should reveal its output directly.
+          if (view.rows.size === 1) view.list.firstElementChild.open = true;
+        }
+      }
       const duplicateError = turn.agent_run?.stop_reason === "tool_error" && steps.some(step => step.state === "failed");
       const notes = [trace?.omitted_steps && "较早的步骤已省略", !duplicateError && reason].filter(Boolean);
       note(view, notes.join(" · "));

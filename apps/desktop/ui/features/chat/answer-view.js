@@ -197,6 +197,11 @@
   function render(turn, sourceControl, readAbstract, projectPath) {
     const body = element("div", "chat-body answer-content");
     const lines = turn.answer.replace(/\r\n?/gu, "\n").split("\n");
+    // The host prepends this line when recording an ordinary model discussion.
+    const hasDiscussionNote = turn.mode === "model" && turn.action === "discuss" &&
+      lines[0] === "一般说明（本轮未读取主机数据）" && Boolean(lines[1]) &&
+      (!turn.agent_run || turn.agent_run.stop_reason === "completed");
+    if (hasDiscussionNote) lines.shift();
     if (turn.action === "research" && /^科研回答(?: · |$)/u.test(lines[0])) {
       body.append(element("div", "answer-provenance research-answer-heading", lines.shift()));
     }
@@ -231,6 +236,11 @@
       prose.append(window.KagentAnswerMarkup.render(text, link, citation));
     }
     if (prose.hasChildNodes()) body.append(prose);
+    if (hasDiscussionNote) {
+      const note = element("p", "answer-provenance", "本轮未读取主机数据");
+      note.dataset.en = "This reply uses no host data.";
+      body.append(note);
+    }
     const review = window.KagentClaimReview.render(turn, projectPath, bib, prose, (id, label) => {
       const control = sources.citation(id, label, undefined, (number, button) => openCitation(turn, number, button));
       if (control) cited.add(id);

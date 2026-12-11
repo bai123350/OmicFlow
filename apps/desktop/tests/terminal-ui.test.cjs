@@ -468,7 +468,7 @@ async function exercise() {
       const reopened = [...document.querySelectorAll(".chat-turn")];
       const continuation = reopened.find(row => row.querySelector(".chat-user").textContent === "继续");
       const savedTrace = continuation?.querySelector("details.agent-run-receipt");
-      check(savedTrace?.querySelector(".agent-trace-time")?.textContent &&
+      check(savedTrace?.hasAttribute("data-discussion") && !savedTrace.open && savedTrace.querySelector(".agent-trace-time")?.textContent &&
         savedTrace.querySelector("details.agent-trace-step")?.textContent.includes("已生成方向说明"),
         "the ordinary continuation keeps its actual model output and duration after reopening");
       check(reopened.some(row => row.querySelector("details.agent-run-receipt pre") &&
@@ -1202,7 +1202,7 @@ async function checkFirstRun() {
   check(old?.textContent.includes("整理结果失败") && !hasCounters(old.textContent),
     "older runs keep an explanatory stop reason without an invented tool or counters");
   const oldChat = findTurn("旧版普通对话")?.querySelector("details.agent-run-receipt");
-  check(oldChat?.textContent.includes("模型回复") && !oldChat.textContent.includes("用时") &&
+  check(oldChat?.hasAttribute("data-discussion") && !oldChat.open && oldChat.textContent.includes("模型回复") && !oldChat.textContent.includes("用时") &&
     !oldChat.textContent.includes("Crossref"), "legacy ordinary turns convey model work without inventing timing or tools");
   window.emitAgentProgress(event);
   check(!log.querySelector(".agent-run-progress"), "ignore progress delivered after completion");
@@ -1279,7 +1279,7 @@ async function checkFirstRun() {
   const stop = sel("#chat-stop");
   check(stop.hidden, "a normal model or remote task has no automatic research stop control");
   check(log.querySelector("details.agent-run-progress")?.open, "a plain continuation has a console from the start");
-  const modelStep = {id:1,label:"生成模型回复",state:"succeeded",output:"已生成方向说明"};
+  const modelStep = {id:1,source:"model",label:"分析对话请求 · OpenAI · model",state:"succeeded",output:"已生成方向说明"};
   // A completed console command starts a fresh one-second polling interval.
   sel("#local-list").click();
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -1298,10 +1298,27 @@ async function checkFirstRun() {
   await new Promise(resolve => setTimeout(resolve, 0));
   const ordinary = findTurn(discussion.question);
   const modelReceipt = ordinary?.querySelector("details.agent-run-receipt");
-  check(ordinary?.querySelector(".chat-body:not(.chat-user)").textContent.includes("关注的方向") &&
+  const ordinaryAnswer = ordinary?.querySelector(".chat-body:not(.chat-user)");
+  check(ordinaryAnswer?.textContent.includes("关注的方向") &&
+    modelReceipt?.hasAttribute("data-discussion") && !modelReceipt.open &&
+    (ordinaryAnswer.compareDocumentPosition(modelReceipt) & Node.DOCUMENT_POSITION_FOLLOWING) &&
     modelReceipt?.querySelector("details.agent-trace-step pre")?.textContent === modelStep.output &&
     !modelReceipt.textContent.includes("PubMed") && !hasCounters(modelReceipt.textContent),
     "ordinary replies keep their real model-only transcript without fabricating a research call");
+  modelReceipt.querySelector("summary").click();
+  check(modelReceipt.open && modelReceipt.querySelector("pre").checkVisibility(),
+    "expanding the completed discussion shows its original model output");
+
+  input.value = "解释一下这个术语"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
+  const inspected = window.chatRequests.shift();
+  const running = log.querySelector(".agent-run-progress");
+  running.querySelector("summary").click();
+  running.querySelector("summary").click();
+  inspected.complete({request_id:inspected.requestId, user:inspected.question, action:"discuss", mode:"model",
+    answer:"已给出术语说明。", execution_trace:{elapsed_ms:300,steps:[modelStep]}});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(findTurn(inspected.question)?.querySelector(".agent-run-receipt[data-discussion]") === running && running.open,
+    "finishing a discussion preserves the disclosure the user opened while waiting");
 
   input.value = "接着查找睡眠研究"; input.dispatchEvent(new Event("input")); sel("#chat-send").click();
   const controlled = window.chatRequests.shift();
@@ -1423,6 +1440,25 @@ function checkCitationRoundTrip(jump, reference) {
 
 async function checkResearchAnswerLayout() {
   const check = (ok, why) => { if (!ok) throw Error(why); };
+  const scopeHeading = "一般说明（本轮未读取主机数据）";
+  const savedAnswer = scopeHeading + "\r\n**模型**可以用来描述细胞。";
+  const savedDiscussion = {action:"discuss", mode:"model", answer:savedAnswer};
+  const discussionBody = window.KagentAnswerView.render(savedDiscussion);
+  const discussionProse = discussionBody.querySelector(".answer-prose");
+  check(discussionProse.textContent === "模型可以用来描述细胞。" &&
+    discussionProse.querySelector("strong")?.textContent === "模型" &&
+    discussionProse.nextElementSibling?.textContent.includes("本轮未读取主机数据") &&
+    savedDiscussion.answer === savedAnswer,
+    "a saved model discussion leads with its Markdown and places the host scope below the reply");
+  for (const other of [
+    {...savedDiscussion, action:"research"},
+    {...savedDiscussion, mode:"local"},
+    {...savedDiscussion, agent_run:{stop_reason:"model_error"}},
+    {...savedDiscussion, answer:scopeHeading + "是这里的字面示例。"},
+  ]) {
+    check(window.KagentAnswerView.render(other).querySelector(".answer-prose").textContent.startsWith(scopeHeading),
+      "only the exact host heading on a model discussion moves out of the prose");
+  }
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const input = document.querySelector("#chat-question");
   const user = "请整理肝癌文献的阅读顺序";

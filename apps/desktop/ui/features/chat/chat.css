@@ -177,6 +177,8 @@ details[open] > .agent-trace-summary::before,details[open] > .agent-trace-action
 }
 .agent-trace-summary:hover,.agent-trace-action:hover { color: var(--text); }
 .agent-trace-title { color: var(--text); font-weight: 550; }
+.agent-run-receipt[data-discussion] .agent-trace-summary { font-size: 12px; }
+.agent-run-receipt[data-discussion] .agent-trace-title { color: inherit; font-weight: 450; }
 .agent-trace-time,.agent-trace-state { font-size: 12px; }
 .agent-trace-time { font-variant-numeric: tabular-nums; }
 .agent-trace-steps:not(:empty),.agent-trace-message {

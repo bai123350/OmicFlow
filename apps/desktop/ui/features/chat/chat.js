@@ -600,7 +600,7 @@
     const activity = runView.receipt(turn, finishLive);
     if (activity) row.append(activity);
     window.KagentLiteratureSummary.attach(row, turn);
-    row.append(body);
+    row.insertBefore(body, activity?.hasAttribute("data-discussion") ? activity : null);
     const plan = turn.mode === "research_plan" && turn.request_id;
     let provenance = "";
     if (replay) {
