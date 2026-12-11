@@ -14,12 +14,27 @@ pub(super) fn is_paper_index(id: &str) -> bool {
     )
 }
 
+pub(super) fn index_label(id: &str) -> &'static str {
+    if id == "pubmed" {
+        "PubMed"
+    } else {
+        sources::find(id).map_or("未知论文索引", |source| source.title)
+    }
+}
+
 fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
     match call {
         Call::PubmedSearch(pages, _) => Some(("pubmed", pages.query().original())),
         Call::Source(source, query, _) if is_paper_index(source.id) => Some((source.id, query)),
         _ => None,
     }
+}
+
+pub(super) fn requested_index(call: &Call<'_>, question: &str) -> Option<String> {
+    let (primary, _) = primary_topic(call)?;
+    coverage::requested_secondary_source(question, primary)
+        .filter(|id| is_paper_index(id))
+        .map(str::to_owned)
 }
 
 pub(super) fn default_survey_index(
@@ -178,11 +193,7 @@ impl IndexComparison {
     }
 
     pub(super) fn label(&self) -> &str {
-        if self.index == "pubmed" {
-            "PubMed"
-        } else {
-            sources::find(&self.index).map_or("未知论文索引", |source| source.title)
-        }
+        index_label(&self.index)
     }
 
     /// A paged primary search can supply many newer papers. Reserve the remaining

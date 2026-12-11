@@ -1018,12 +1018,15 @@ pub(super) async fn execute(
     let secondary_index = if resuming || required.is_some() {
         None
     } else {
-        secondary_index.or_else(|| {
-            if run.max_search_pages == Some(1) {
-                return None;
-            }
-            comparison::default_survey_index(call.as_ref()?, question, requested, &preferences)
-        })
+        call.as_ref()
+            .and_then(|call| comparison::requested_index(call, question))
+            .or(secondary_index)
+            .or_else(|| {
+                if run.max_search_pages == Some(1) {
+                    return None;
+                }
+                comparison::default_survey_index(call.as_ref()?, question, requested, &preferences)
+            })
     };
     if let Some(index) = secondary_index {
         let years = call
@@ -1034,7 +1037,12 @@ pub(super) async fn execute(
             .then(|| sources::find(&index))
             .flatten()
             .filter(|source| !sources::supports_publication_years(source));
-        if let Some(source) = unsupported {
+        if comparison::is_paper_index(&index) && !preferences.enabled(&index) {
+            skipped_secondary = Some(format!(
+                "{} 已关闭，已跳过该补充来源。",
+                comparison::index_label(&index)
+            ));
+        } else if let Some(source) = unsupported {
             skipped_secondary = Some(format!(
                 "{} 无法限定{}，已跳过该补充来源。",
                 source.title,

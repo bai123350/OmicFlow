@@ -70,6 +70,64 @@ pub(crate) fn named_sources(question: &str) -> impl Iterator<Item = &'static str
         .map(|(_, _, id)| id)
 }
 
+/// Match a pair listed together as search sources. Restrict the surrounding
+/// clause to affirmative search language so exclusions and alternatives stay
+/// with the routing model.
+pub(crate) fn requested_secondary_source(question: &str, primary: &str) -> Option<&'static str> {
+    let text = question.to_ascii_lowercase();
+    let mentions = source_mentions(&text);
+    let &[(start, first_end, first), (second_start, end, second)] = mentions.as_slice() else {
+        return None;
+    };
+    if first == second
+        || !matches!(
+            text[first_end..second_start].trim(),
+            "和" | "与" | "及" | "以及" | "、" | "and" | "&" | "+"
+        )
+    {
+        return None;
+    }
+    let mut lead = text[..start]
+        .rsplit(['，', ',', '。', '；', ';', '：', ':', '\n'])
+        .next()?
+        .trim();
+    for modifier in ["请", "帮我", "please ", "分别", "同时", "只", "仅"] {
+        lead = lead.strip_prefix(modifier).unwrap_or(lead).trim_start();
+    }
+    let lead = lead
+        .strip_suffix(" both")
+        .or_else(|| lead.strip_suffix(" only"))
+        .unwrap_or(lead);
+    let tail = text[end..].trim_start();
+    let search = tail.strip_prefix(['中', '上']).unwrap_or(tail).trim_start();
+    let search = search.strip_prefix("分别").unwrap_or(search).trim_start();
+    let search_follows = ["检索", "查", "搜索", "找", "调研"]
+        .iter()
+        .any(|verb| search.starts_with(verb));
+    let end_of_clause = tail.trim_end_matches(['。', '.', '！', '!']).trim_end();
+    let complete = end_of_clause.is_empty() || end_of_clause == "only";
+    let positive = match lead {
+        "" | "从" | "在" | "用" | "使用" => search_follows || (!lead.is_empty() && complete),
+        "查" | "查询" | "检索" | "搜索" | "search" | "search in" | "search across" | "query"
+        | "use" => {
+            complete
+                || search_follows
+                || ["for ", "to search ", "to find ", "中的文献", "中的论文"]
+                    .iter()
+                    .any(|rest| tail.starts_with(rest))
+        }
+        _ => false,
+    };
+    if !positive {
+        return None;
+    }
+    match primary {
+        id if id == first => Some(second),
+        id if id == second => Some(first),
+        _ => None,
+    }
+}
+
 /// Recognise an explicitly exclusive database. A bare database name is a
 /// routing hint, and a list of databases is not an exclusive single source.
 pub(crate) fn only_source(question: &str) -> Option<&'static str> {
@@ -630,6 +688,42 @@ mod tests {
                 named_sources(question).any(|id| id != "pubmed"),
                 expected,
                 "{question}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicitly_requested_search_pair_must_include_the_primary() {
+        for request in [
+            "请分别从 PubMed 和 OpenAlex 检索肝癌文献",
+            "调研肝癌。只用 PubMed、OpenAlex 查题录",
+            "请在 OpenAlex 与 PubMed 上查文献",
+            "请在 PubMed 和 OpenAlex 中分别检索肝癌论文",
+            "请用 PubMed 和 OpenAlex 分别查相关文献",
+            "Search both PubMed and OpenAlex for melanoma",
+            "Please search OpenAlex and PubMed only.",
+        ] {
+            assert_eq!(
+                requested_secondary_source(request, "pubmed"),
+                Some("openalex"),
+                "{request}"
+            );
+            assert_eq!(requested_secondary_source(request, "crossref"), None);
+        }
+        for request in [
+            "从 PubMed 或 OpenAlex 检索",
+            "不要从 PubMed 和 OpenAlex 检索",
+            "在 PubMed 和 OpenAlex 中任选一个检索",
+            "在 PubMed 检索，不用 OpenAlex",
+            "Compare PubMed and OpenAlex",
+            "Do not search PubMed and OpenAlex",
+            "Use PubMed instead of OpenAlex",
+            "Search PubMed, OpenAlex and Crossref for melanoma",
+        ] {
+            assert_eq!(
+                requested_secondary_source(request, "pubmed"),
+                None,
+                "{request}"
             );
         }
     }
