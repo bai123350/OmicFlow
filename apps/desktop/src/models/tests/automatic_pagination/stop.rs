@@ -42,12 +42,7 @@ async fn stop_during(second_page: bool) {
     });
     let root = tempfile::tempdir().unwrap();
     let store = ChatStore::new(root.path().into());
-    if !second_page {
-        // The exhausted PubMed page should lead straight to the synthesis we hold open.
-        crate::research::extensions::ExtensionPreferences::set(&store, "openalex", false)
-            .await
-            .unwrap();
-    }
+    disable_other_indexes(&store).await;
     let model = ModelPicker::default()
         .add(
             &store,

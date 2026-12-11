@@ -25,18 +25,18 @@ async fn first_page_only_is_a_real_limit_even_if_the_provider_has_more_results()
 #[tokio::test]
 async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliography() {
     let (turn, contexts) = run(
-        "帮我调研一下肝癌相关文献",
-        vec![FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
+        "只查 PubMed，帮我调研一下肝癌相关文献",
+        vec![SELECT, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
     )
     .await;
 
-    assert_eq!(contexts[0]["pages_read"], 1);
-    assert_eq!(contexts[1]["pages_read"], 2);
-    assert_eq!(contexts[1]["source_count"], 10);
-    assert_eq!(contexts[2]["minimum_sources"], 15);
-    assert_eq!(contexts[2]["source_count"], 15);
+    assert_eq!(contexts[1]["pages_read"], 1);
+    assert_eq!(contexts[2]["pages_read"], 2);
+    assert_eq!(contexts[2]["source_count"], 10);
+    assert_eq!(contexts[3]["minimum_sources"], 15);
+    assert_eq!(contexts[3]["source_count"], 15);
     let materials = contexts.last().unwrap()["observations"].as_array().unwrap();
     assert_eq!(materials.len(), 2);
     assert!(materials
@@ -50,7 +50,7 @@ async fn broad_review_rejects_early_finish_until_it_collects_the_survey_bibliogr
 #[tokio::test]
 async fn a_rejected_five_paper_limit_keeps_the_pubmed_survey_paging() {
     let (turn, contexts) = run(
-        "帮我调研肝癌相关文献，不要只给我5篇",
+        "只查 PubMed，帮我调研肝癌相关文献，不要只给我5篇",
         vec![SELECT_FIVE, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,
@@ -67,7 +67,7 @@ async fn a_rejected_five_paper_limit_keeps_the_pubmed_survey_paging() {
 async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_explicit_target() {
     let survey = r#"{"action":"research","survey":true,"tool":{"name":"pubmed_search","query":"肝癌","count":5}}"#;
     let (open, contexts) = run(
-        "肝癌领域有哪些研究方向和争议？",
+        "只查 PubMed，肝癌领域有哪些研究方向和争议？",
         vec![survey, FINISH, FINISH, FINISH, CITE_SURVEY_ABSTRACT],
         vec![(0, 5, false), (5, 5, false), (10, 5, false)],
         None,

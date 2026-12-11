@@ -36,10 +36,7 @@ pub(crate) fn first_page_only(question: &str) -> bool {
     })
 }
 
-/// Recognise an explicitly exclusive database. A bare database name is a
-/// routing hint, and a list of databases is not an exclusive single source.
-pub(crate) fn only_source(question: &str) -> Option<&'static str> {
-    let text = question.to_ascii_lowercase();
+fn source_mentions(text: &str) -> Vec<(usize, usize, &'static str)> {
     let names = [("pubmed", "PubMed"), ("wisp-study", "WispStudy")]
         .into_iter()
         .chain(super::sources::all().map(|s| (s.id, s.title)));
@@ -64,6 +61,20 @@ pub(crate) fn only_source(question: &str) -> Option<&'static str> {
     }
     mentions.sort_unstable();
     mentions.dedup();
+    mentions
+}
+
+pub(crate) fn mentions_other_source(question: &str, primary: &str) -> bool {
+    source_mentions(&question.to_ascii_lowercase())
+        .into_iter()
+        .any(|(_, _, id)| id != primary)
+}
+
+/// Recognise an explicitly exclusive database. A bare database name is a
+/// routing hint, and a list of databases is not an exclusive single source.
+pub(crate) fn only_source(question: &str) -> Option<&'static str> {
+    let text = question.to_ascii_lowercase();
+    let mentions = source_mentions(&text);
     let joined = |between: &str| {
         matches!(
             between.trim(),
@@ -604,6 +615,23 @@ mod tests {
             from_question("read at least three relevant abstracts", false).min_sources,
             3
         );
+    }
+
+    #[test]
+    fn other_database_mentions_include_exclusions_and_lists() {
+        for (question, expected) in [
+            ("调研肝癌，不用 Crossref", true),
+            ("在 PubMed 与 OpenAlex 查肝癌", true),
+            ("PubMed 上的肝癌研究进展", false),
+            ("调研肝癌", false),
+            ("Research the CrossrefAPI", false),
+        ] {
+            assert_eq!(
+                mentions_other_source(question, "pubmed"),
+                expected,
+                "{question}"
+            );
+        }
     }
 
     #[test]

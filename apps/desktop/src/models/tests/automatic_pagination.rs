@@ -135,6 +135,14 @@ fn serve_pubmed_pages(
     }
 }
 
+async fn disable_other_indexes(store: &ChatStore) {
+    for id in ["crossref", "openalex"] {
+        crate::research::extensions::ExtensionPreferences::set(store, id, false)
+            .await
+            .unwrap();
+    }
+}
+
 async fn run(
     question: &str,
     answers: Vec<&'static str>,
@@ -609,7 +617,7 @@ async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
         sequence.extend(actions);
         sequence.push(answer);
         let (turn, _) = run_scenario(
-            "调研肝癌",
+            "只查 PubMed，调研肝癌",
             sequence,
             vec![(0, 5, false)],
             None,
@@ -626,8 +634,8 @@ async fn invalid_invisible_or_repeated_source_ids_never_reach_pubmed() {
 #[tokio::test]
 async fn later_page_error_preserves_sources_and_their_identifiers() {
     let (turn, _) = run(
-        "帮我调研一下肝癌相关文献",
-        vec![NEXT, NEXT, r#"{"answer":"已取得的摘要见 [1]。"}"#],
+        "只查 PubMed，帮我调研一下肝癌相关文献",
+        vec![SELECT, NEXT, NEXT, r#"{"answer":"已取得的摘要见 [1]。"}"#],
         vec![(0, 5, false), (5, 2, false), (7, 2, true)],
         None,
     )

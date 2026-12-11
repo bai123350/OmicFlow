@@ -270,7 +270,9 @@ async fn findings_without_readable_abstracts_return_evidence_limits_without_mode
 #[tokio::test]
 async fn a_survey_can_fetch_more_pages_with_the_last_model_call_reserved_for_synthesis() {
     let review = Review::configured().await;
-    ChatStore::new(review.directory.path().into())
+    let store = ChatStore::new(review.directory.path().into());
+    disable_other_indexes(&store).await;
+    store
         .write_research_setting(
             "agent",
             AgentSettings {
@@ -349,7 +351,9 @@ async fn chinese_pubmed_topic_uses_the_last_round_for_verified_retrieval() {
 #[tokio::test]
 async fn a_chinese_topic_recovers_from_zero_hits_and_reuses_the_accepted_query() {
     let review = Review::configured().await;
-    ChatStore::new(review.directory.path().into())
+    let store = ChatStore::new(review.directory.path().into());
+    disable_other_indexes(&store).await;
+    store
         .write_research_setting(
             "agent",
             AgentSettings {

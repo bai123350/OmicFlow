@@ -22,6 +22,22 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
     }
 }
 
+pub(super) fn default_survey_index(
+    call: &Call<'_>,
+    question: &str,
+    preferences: &ExtensionPreferences,
+) -> Option<String> {
+    let (primary, _) = primary_topic(call)?;
+    // Let the routing decision interpret any named supplemental or excluded source.
+    if coverage::mentions_other_source(question, primary) {
+        return None;
+    }
+    ["crossref", "openalex"]
+        .into_iter()
+        .find(|&id| id != primary && preferences.enabled(id))
+        .map(str::to_owned)
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct IndexComparison {
     index: String,

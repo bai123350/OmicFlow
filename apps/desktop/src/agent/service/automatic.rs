@@ -996,8 +996,33 @@ pub(super) async fn execute(
             .transpose()?,
     };
     state.pending_abstract_review = false;
+    let mut requested = saved_origin.as_ref().map_or_else(
+        || coverage::from_question(question, survey),
+        |origin| {
+            if resume_abstracts_only {
+                coverage::from_question(&origin.question, origin.survey)
+            } else {
+                continuation::coverage(
+                    origin,
+                    state.collected.evidence.len(),
+                    state.outstanding,
+                    question,
+                )
+            }
+        },
+    );
     let mut skipped_secondary = None;
-    if let Some(index) = secondary_index.filter(|_| required.is_none()) {
+    let secondary_index = if resuming || required.is_some() {
+        None
+    } else {
+        secondary_index.or_else(|| {
+            if requested.min_pages <= 1 || run.max_search_pages == Some(1) {
+                return None;
+            }
+            comparison::default_survey_index(call.as_ref()?, question, &preferences)
+        })
+    };
+    if let Some(index) = secondary_index {
         let years = call
             .as_ref()
             .map_or_else(PublicationYears::default, Call::publication_years);
@@ -1055,21 +1080,6 @@ pub(super) async fn execute(
     } else {
         question.to_owned()
     };
-    let mut requested = saved_origin.as_ref().map_or_else(
-        || coverage::from_question(question, survey),
-        |origin| {
-            if resume_abstracts_only {
-                coverage::from_question(&origin.question, origin.survey)
-            } else {
-                continuation::coverage(
-                    origin,
-                    state.collected.evidence.len(),
-                    state.outstanding,
-                    question,
-                )
-            }
-        },
-    );
     if !resuming {
         if coverage::first_page_only(question) {
             run.max_search_pages = Some(1);
