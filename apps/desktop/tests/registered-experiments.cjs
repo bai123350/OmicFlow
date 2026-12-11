@@ -50,7 +50,7 @@ module.exports = async function registeredExperiments() {
       starts.push(args);
       const found = runs.find(row => row.run_id === args.requestId);
       if (found) return found;
-      const run = {run_id:args.requestId, project:args.projectPath, session_id:args.sessionId, recipe:recipes[0],baseline_id:args.baselineId || null,
+      const run = {run_id:args.requestId, project:args.projectPath, session_id:args.sessionId, recipe:args.expectedRecipe,baseline_id:args.baselineId || null,
         input:args.input, params:args.params, timeout_seconds:args.timeoutSeconds, helper:"/opt/probe.py",
         receipt:{status:"running",run_dir:"/srv/stations/out/" + args.requestId,metrics:{},artifacts:[],stdout_tail:"",stderr_tail:""}};
       runs.unshift(run);
@@ -59,6 +59,11 @@ module.exports = async function registeredExperiments() {
     }
     if (cmd === "refresh_registered_experiment") {
       const run = runs.find(row => row.run_id === args.requestId);
+      if (run.recipe.dataset_output) {
+        run.receipt = {...run.receipt, status:"succeeded", artifacts:[{name:run.recipe.dataset_output,sha256:artifactHash}],
+          metrics:{}, input_sha256:"c".repeat(64), script_sha256:digest};
+        return run;
+      }
       const failed = run.params.subset === "paired";
       run.receipt = {...run.receipt,status:failed ? "failed" : "succeeded", metrics:failed ? {} : {rmse:0},
         artifacts:failed ? [] : [{name:"plots/residuals.csv",sha256:artifactHash}],stdout_tail:"computed twelve pairs",stderr_tail:failed ? "missing pairs" : "",
@@ -104,6 +109,7 @@ module.exports = async function registeredExperiments() {
     get("experiment-save").click();
     await wait(() => get("experiment-recipe").value === "station", "saved recipe selected");
     const recipe = recipes[0];
+    check(!Object.hasOwn(recipe,"dataset_output"), "ordinary metric recipes retain their original contract");
     check(inspections.at(-1).host === "node-a" && inspections.at(-1).projectPath === project.path && recipe.script_sha256 === digest &&
       recipe.inputs.observations === "data/stations.csv" && recipe.parameters.subset.join() === "all,paired", "save the verified recipe with declared inputs and parameter choices");
     change("experiment-timeout","60");
@@ -160,6 +166,24 @@ module.exports = async function registeredExperiments() {
     check(get("experiment-budget").textContent.includes("30"), "total budget shown before submission");
     get("experiment-start").click();
     await wait(() => history.textContent.includes("2–6 (n=2)") && history.textContent.includes("seed 2 failed"), "failed seed and range across successful replicates are visible");
+    get("experiment-register-toggle").click();
+    for (const [id,value] of Object.entries({name:"clean",host:"node-a",root:"/srv/stations",script:"clean.R",
+      inputs:"stations=data/stations.csv","dataset-output":"tables/result.tsv",parameters:"",maximum:"60"})) change("experiment-" + id, value);
+    get("experiment-inspect").click();
+    await wait(() => !get("experiment-save").disabled, "verify the R script");
+    get("experiment-save").click();
+    await wait(() => get("experiment-recipe").value === "clean", "select the saved dataset recipe");
+    check(get("experiment-description").textContent.includes("tables/result.tsv"), "show the output file before starting");
+    get("experiment-start").click();
+    const dataset = await wait(() => [...history.querySelectorAll("article")].find(row => row.textContent.includes("clean.R")), "find the dataset run");
+    check(starts.at(-1).expectedRecipe.dataset_output === "tables/result.tsv", "run binds the declared dataset path");
+    dataset.querySelector(".experiment-refresh").click();
+    await wait(() => history.textContent.includes("已核验输出数据集"), "dataset receipt is accepted without metrics");
+    get("experiment-close").click();
+    await open();
+    const reopenedDataset = await wait(() => [...history.querySelectorAll("article")].find(row => row.textContent.includes("已核验输出数据集")), "rehydrate the dataset receipt");
+    check(reopenedDataset.textContent.includes("tables/result.tsv") && reopenedDataset.textContent.includes(artifactHash) &&
+      !reopenedDataset.querySelector("dd[data-metric]"), "show the verified path and digest for a dataset-only run");
     get("experiment-close").click();
     hold = true;
     await open();

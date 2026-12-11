@@ -7,7 +7,7 @@ const SAME_DATA: &str = "用同一批数据再跑一次对照";
 const PLAN: &str = "用户在项目中明确请求运行一个科学计算实验。选择一项已登记的脚本、输入别名、每个参数的一个已登记选项和合适的整数秒预算。只做一项与问题相符的计算。previous 是同会话上次运行的选择，可供同数据对照使用。禁止提供代码、命令、路径、自创新参数或输入。用途或参数不清楚时返回 {\"clarify\":\"具体问题\"}。否则只返回 {\"name\":\"...\",\"input\":\"...\",\"params\":{},\"timeout_seconds\":60}。";
 
 fn launch_request(question: &str) -> Option<&str> {
-    for prefix in ["运行实验", "计算实验"] {
+    for prefix in ["运行实验", "计算实验", "数据集计算"] {
         if let Some(rest) = question
             .strip_prefix(prefix)
             .and_then(|s| s.strip_prefix(['：', ':']))
@@ -58,6 +58,9 @@ fn summary(run: &Run) -> String {
         };
         answer.push_str(&format!("\n状态：{status}"));
         if r["status"] == "succeeded" {
+            if let Some((path, hash)) = run.dataset_artifact() {
+                answer.push_str(&format!("\n输出数据集：{path} · SHA-256 {hash}"));
+            }
             if let Some(metrics) = r["metrics"].as_object() {
                 for (name, value) in metrics {
                     answer.push_str(&format!("\n{name} = {value}"));
@@ -142,6 +145,7 @@ pub(in crate::agent) async fn chat(
     if request.is_none() && lookup.is_none() && group_lookup.is_none() {
         return Ok(None);
     }
+    let dataset_only = question.starts_with("数据集计算");
     let project = agent.console.project.ok_or("请先打开已登记的科研项目。")?;
     agent.projects.registered_name(project.to_owned()).await?;
     let session = agent.session_id.ok_or("请在当前项目会话中发起实验。")?;
@@ -169,12 +173,17 @@ pub(in crate::agent) async fn chat(
             "种子复核需要 input、params、seeds、timeout_seconds 和 budget_seconds。"
         })?;
         let recipe = match records::find(agent.store, project, session, id).await? {
-            Some(prior) if prior.recipe.name == name => prior.recipe,
+            Some(prior)
+                if prior.recipe.name == name
+                    && (!dataset_only || prior.recipe.dataset_output.is_some()) =>
+            {
+                prior.recipe
+            }
             Some(_) => return Err("该编号已绑定其他实验。".into()),
             None => catalog::recipes(agent.store, project)
                 .await?
                 .into_iter()
-                .find(|r| r.name == name)
+                .find(|r| r.name == name && (!dataset_only || r.dataset_output.is_some()))
                 .ok_or("当前项目未登记所选实验。")?,
         };
         let runs = replication::launch(
@@ -200,7 +209,13 @@ pub(in crate::agent) async fn chat(
         return submitted(agent, question, &run).await;
     }
     let request = request.unwrap_or_default();
-    let choices = catalog::recipes(agent.store, project).await?;
+    let mut choices = catalog::recipes(agent.store, project).await?;
+    if dataset_only {
+        choices.retain(|r| r.dataset_output.is_some());
+        if choices.is_empty() {
+            return reply(agent, question, "当前项目尚未登记会生成数据集的脚本。请在「研究 → 运行项目实验」登记脚本、输入和输出数据集路径。".into()).await;
+        }
+    }
     if choices.is_empty() {
         return reply(agent,question,"当前项目还没有登记计算脚本。请打开「研究 → 运行项目实验」登记一个 Python 或 R 脚本及其输入。".into()).await;
     }

@@ -288,6 +288,8 @@
           <label><span data-en="Script path relative to root">脚本相对路径</span><input id="experiment-script" placeholder="analyze.py" required></label>
         </div>
         <label><span data-en="Input files · alias=relative path, one per line">输入文件 · 每行填写 别名=相对路径</span><textarea id="experiment-inputs" placeholder="observations=data/stations.csv" required></textarea></label>
+        <label><span data-en="Output dataset · path relative to the run directory (optional)">输出数据集 · 相对于运行目录的文件路径（可选）</span><input id="experiment-dataset-output" placeholder="result.tsv" aria-describedby="experiment-output-help"></label>
+        <small id="experiment-output-help" data-en="Enter the CSV, TSV, Parquet, Arrow, Feather or RDS file your script produces. Leave blank for scripts that report metrics in metrics.csv.">填写脚本生成的 CSV、TSV、Parquet、Arrow、Feather 或 RDS 文件。仅用 metrics.csv 报告指标时留空。</small>
         <label><span data-en="Allowed parameters · name=value1,value2, one per line (optional)">允许参数 · 每行填写 名称=值1,值2（可选）</span><textarea id="experiment-parameters" placeholder="subset=all,paired"></textarea></label>
         <label><span data-en="Maximum runtime (seconds)">最长运行时间（秒）</span><input id="experiment-maximum" type="number" min="1" max="86400" value="300" required></label>
         <div class="experiment-actions">

@@ -8,6 +8,7 @@ fn recipe(name: &str, seconds: u32) -> Recipe {
         root: "/srv".into(),
         script: "calc.py".into(),
         script_sha256: "a".repeat(64),
+        dataset_output: None,
         inputs: BTreeMap::from([("stations".into(), "sample.csv".into())]),
         parameters: BTreeMap::new(),
         max_seconds: seconds,
@@ -125,6 +126,33 @@ fn rejects_invented_anchors_choices_metrics_and_overlapping_ranges() {
         );
     }
 }
+#[tokio::test]
+async fn latest_baseline_keeps_the_last_measured_run_after_a_dataset_only_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = ChatStore::new(tmp.path().into());
+    let ids = [
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    ];
+    let runs = ids.clone();
+    db.run(move |conn| {
+        records::initialize(&conn)?;
+        let hash = "ab".repeat(32);
+        for (id, metrics) in runs.iter().zip([json!({"score":1.0}), json!({})]) {
+            let spec = json!({"recipe":{"script_sha256":hash}});
+            let receipt = json!({"status":"succeeded","script_sha256":hash,"input_sha256":hash,"metrics":metrics});
+            conn.execute("INSERT INTO desktop_experiment_runs(run_id,project,session_id,spec,receipt) VALUES(?1,'project',1,?2,?3)",
+                rusqlite::params![id, spec.to_string(), receipt.to_string()]).map_err(catalog::db)?;
+        }
+        Ok(())
+    }).await.unwrap();
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        store::reserve(&db, "project", 1, &plan_id, "question", Some("latest")).await.unwrap(),
+        store::Bound::Pending(Some(id)) if id == ids[0]
+    ));
+}
+
 #[tokio::test]
 async fn scoped_plans_survive_reopen_and_clear_retires_late_requests() {
     let temp = tempfile::tempdir().unwrap();

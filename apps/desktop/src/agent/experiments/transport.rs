@@ -112,7 +112,7 @@ pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String
                 .any(|part| part.is_empty() || part == "." || part == "..")
             || a.name.chars().any(char::is_control)
             || !digest(&a.sha256)
-            || !names.insert(&a.name)
+            || !names.insert(a.name.as_str())
     }) || r
         .metrics
         .iter()
@@ -126,11 +126,22 @@ pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String
             || run
                 .expected_input_sha256
                 .as_ref()
-                .is_some_and(|sha| r.input_sha256.as_ref() != Some(sha))
-            || !r.artifacts.iter().any(|a| a.name == "metrics.csv")
-            || r.metrics.is_empty())
+                .is_some_and(|sha| r.input_sha256.as_ref() != Some(sha)))
     {
-        return Err("成功回执缺少固定版本的脚本、输入摘要或可核对的 metrics.csv。".into());
+        return Err("成功回执缺少与登记版本一致的脚本或输入 SHA-256。".into());
+    }
+    if r.status == "succeeded" {
+        let has_metrics = !r.metrics.is_empty();
+        if let Some(output) = &run.recipe.dataset_output {
+            if !names.contains(output.as_str()) {
+                return Err("成功回执缺少已登记的输出数据集及其 SHA-256。".into());
+            }
+        } else if !has_metrics {
+            return Err("成功回执缺少可核对的 metrics.csv 实测指标。".into());
+        }
+        if names.contains("metrics.csv") != has_metrics {
+            return Err("实测指标与产物清单中的 metrics.csv 不一致。".into());
+        }
     }
     serde_json::to_value(r).map_err(|e| e.to_string())
 }

@@ -111,9 +111,13 @@ fn request_packet(
     seconds: u32,
 ) -> Result<serde_json::Value, String> {
     let source = recipe.inputs.get(input).ok_or("所选输入未登记。")?;
-    Ok(json!({ "root":recipe.root,"run_id":id,
+    let mut packet = json!({ "root":recipe.root,"run_id":id,
         "spec":{"script":recipe.script,"script_sha256":recipe.script_sha256,"input":source,
-                "params":params,"timeout_seconds":seconds} }))
+                "params":params,"timeout_seconds":seconds} });
+    if let Some(output) = &recipe.dataset_output {
+        packet["spec"]["dataset_output"] = json!(output);
+    }
+    Ok(packet)
 }
 
 async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {

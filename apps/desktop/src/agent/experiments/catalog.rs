@@ -11,6 +11,8 @@ pub(crate) struct Recipe {
     pub(crate) root: String,
     pub(crate) script: String,
     pub(crate) script_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dataset_output: Option<String>,
     pub(crate) inputs: BTreeMap<String, String>,
     pub(crate) parameters: BTreeMap<String, Vec<String>>,
     pub(crate) max_seconds: u32,
@@ -78,6 +80,20 @@ impl Recipe {
         validate_script(&self.root, &self.script)?;
         if !super::transport::digest(&self.script_sha256) {
             return Err("脚本 SHA-256 须为从实验主机核验取得的 64 位小写十六进制摘要。".into());
+        }
+        if let Some(path) = &self.dataset_output {
+            let supported = path.rsplit_once('.').is_some_and(|(_, suffix)| {
+                ["csv", "tsv", "parquet", "arrow", "feather", "rds"]
+                    .iter()
+                    .any(|ext| suffix.eq_ignore_ascii_case(ext))
+            });
+            if !relative_file(path)
+                || path.split('/').any(|part| part.starts_with('.'))
+                || path.eq_ignore_ascii_case("metrics.csv")
+                || !supported
+            {
+                return Err("输出数据集须为运行目录内的 CSV、TSV、Parquet、Arrow、Feather 或 RDS 文件，不能使用隐藏路径或根目录中的 metrics.csv。".into());
+            }
         }
         if self.inputs.is_empty()
             || self.inputs.len() > 64

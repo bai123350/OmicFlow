@@ -13,6 +13,7 @@ fn recipe() -> Recipe {
         root: "/lab/project A".into(),
         script: "code/evaluate.R".into(),
         script_sha256: "ab".repeat(32),
+        dataset_output: None,
         inputs: [("pilot".into(), "data/pilot.csv".into())].into(),
         parameters: [("seed".into(), vec!["7".into(), "42".into()])].into(),
         max_seconds: 180,
@@ -108,6 +109,7 @@ async fn recipe_edits_are_atomic_with_reservation_and_retries_pin_the_original_r
     changed.host = "node-b".into();
     changed.root = "/other".into();
     changed.script_sha256 = "12".repeat(32);
+    changed.dataset_output = Some("tables/out.tsv".into());
     changed.max_seconds = 15;
     catalog::save_recipe(&store, PROJECT, changed.clone())
         .await

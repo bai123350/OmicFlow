@@ -25,6 +25,24 @@ pub(crate) struct Run {
     pub(crate) receipt: Option<Value>,
 }
 
+impl Run {
+    pub(super) fn dataset_artifact(&self) -> Option<(&str, &str)> {
+        let output = self.recipe.dataset_output.as_deref()?;
+        let receipt = self
+            .receipt
+            .as_ref()
+            .filter(|r| r["status"] == "succeeded")?;
+        let artifact = receipt["artifacts"]
+            .as_array()?
+            .iter()
+            .find(|a| a["name"] == output)?;
+        let digest = artifact["sha256"]
+            .as_str()
+            .filter(|s| super::transport::digest(s))?;
+        Some((output, digest))
+    }
+}
+
 pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS desktop_experiment_runs(
@@ -139,6 +157,7 @@ pub(super) fn baseline_input(
         || previous.root != recipe.root
         || previous.script != recipe.script
         || previous.script_sha256 != recipe.script_sha256
+        || previous.dataset_output != recipe.dataset_output
         || baseline.input != input
         || previous.inputs.get(input) != recipe.inputs.get(input)
     {

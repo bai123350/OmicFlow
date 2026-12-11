@@ -64,11 +64,12 @@ pub(super) async fn reserve(
                  AND (?3='latest' OR run_id=?3) AND json_extract(receipt,'$.status')='succeeded'
                  AND length(json_extract(receipt,'$.input_sha256'))=64
                  AND json_extract(receipt,'$.script_sha256')=json_extract(spec,'$.recipe.script_sha256')
+                 AND EXISTS (SELECT 1 FROM json_each(receipt,'$.metrics'))
                  ORDER BY rowid DESC LIMIT 1",
                 params![project, session, choice], |r| r.get::<_, String>(0),
             ).optional().map_err(db)?;
             if choice != "latest" && found.is_none() {
-                return Err("本会话中没有这条已核验的成功基线。".into());
+                return Err("本会话中没有这条带实测指标的已核验基线。".into());
             }
             found
         } else {

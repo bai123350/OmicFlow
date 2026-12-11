@@ -1,4 +1,5 @@
 use super::*;
+mod dataset;
 
 fn sample_recipe(root: &str, hash: &str) -> Recipe {
     Recipe {
@@ -7,6 +8,7 @@ fn sample_recipe(root: &str, hash: &str) -> Recipe {
         root: root.into(),
         script: "station.py".into(),
         script_sha256: hash.into(),
+        dataset_output: None,
         inputs: BTreeMap::from([("observations".into(), "observations.csv".into())]),
         parameters: BTreeMap::from([("subset".into(), vec!["all".into(), "paired".into()])]),
         max_seconds: 60,

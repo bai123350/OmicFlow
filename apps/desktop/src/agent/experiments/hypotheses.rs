@@ -82,6 +82,7 @@ fn same_script(a: &Recipe, b: &Recipe) -> bool {
         && a.root == b.root
         && a.script == b.script
         && a.script_sha256 == b.script_sha256
+        && a.dataset_output == b.dataset_output
 }
 fn successful(run: &Run) -> Option<&Value> {
     run.receipt.as_ref().filter(|r| {

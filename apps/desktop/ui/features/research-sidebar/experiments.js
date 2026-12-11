@@ -158,6 +158,8 @@
     try {
       const recipe = {name:get("name").value.trim(), ...verification.paths, script_sha256:verification.hash,
         inputs:mapping(get("inputs").value, false), parameters:mapping(get("parameters").value, true), max_seconds:get("maximum").valueAsNumber};
+      const dataset = get("dataset-output").value.trim();
+      if (dataset) recipe.dataset_output = dataset;
       await invoke("save_experiment_recipe", {projectPath:view.scope.projectPath, recipe});
       if (!current(view)) return;
       view.recipes = [...view.recipes.filter(item => item.name !== recipe.name), recipe];
@@ -186,6 +188,7 @@
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     if (!recipe) return;
     get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
+    if (recipe.dataset_output) get("description").textContent += tr(" · 输出数据集 ", " · Output dataset ") + recipe.dataset_output;
     options(get("input"), Object.keys(recipe.inputs));
     for (const option of get("input").options) option.textContent = option.value + " · " + recipe.inputs[option.value];
     if (previous && Object.hasOwn(recipe.inputs, previous.input)) get("input").value = previous.input;
@@ -225,14 +228,14 @@
     if (get("baseline-box").hidden) { control.checked = false; return; }
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     const input = get("input").value;
-    const same = ["host","root","script","script_sha256"].every(k => recipe[k] === base.recipe[k]) &&
+    const same = ["host","root","script","script_sha256","dataset_output"].every(k => recipe[k] === base.recipe[k]) &&
       base.input === input && recipe.inputs[input] === base.recipe.inputs[input] && /^[a-f0-9]{64}$/.test(base.receipt.input_sha256);
     control.disabled = !same;
     if (setDefault || !same) control.checked = same;
     get("baseline-note").textContent = (control.checked
       ? tr("请更改参数。远端将核对输入与此基线的一致性。", "Change a parameter. The server will verify that the input matches this baseline.")
       : same ? tr("将作为独立实验运行。", "This will be an independent run.")
-        : tr("脚本版本或输入与基线不匹配，只能独立运行。", "The script or input differs from the verified baseline. Only an independent run is available.")) +
+        : tr("脚本版本、输入或输出与基线不匹配，只能独立运行。", "The script, input or output differs from the baseline. Only an independent run is available.")) +
       " · " + base.run_id;
   }
   function selectedSeeds() {
@@ -270,7 +273,7 @@
       args.baselineId = view.baseline.run_id;
     }
     const recipe = args.expectedRecipe;
-    const key = JSON.stringify([args.projectPath,args.sessionId,args.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
+    const key = JSON.stringify([args.projectPath,args.sessionId,args.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,recipe.dataset_output,
       args.input,recipe.inputs[args.input],Object.keys(params).sort().map(name => [name,params[name]]),args.timeoutSeconds,args.baselineId,seeds]);
     const requestId = unconfirmed.get(key) || crypto.randomUUID();
     unconfirmed.set(key, requestId);
@@ -357,6 +360,7 @@
       if (run.expected_input_sha256) dataRow(data,tr("基线输入 SHA-256","Baseline input SHA-256"),run.expected_input_sha256);
       dataRow(data, tr("脚本","Script"), recipe.host + " · " + recipe.root + "/" + recipe.script);
       dataRow(data, tr("输入","Input"), run.input + " · " + recipe.inputs[run.input]);
+      if (recipe.dataset_output && receipt?.status !== "succeeded") dataRow(data,tr("预期输出数据集","Expected dataset"),recipe.dataset_output);
       for (const [key,val] of Object.entries(run.params)) dataRow(data,key,val);
       dataRow(data,tr("超时（秒）","Timeout (s)"),run.timeout_seconds);
       if (receipt?.run_dir) dataRow(data,tr("输出目录","Run directory"),receipt.run_dir);
@@ -377,6 +381,7 @@
           const path = safe ? receipt.run_dir.replace(/\/$/,"") + "/" + file.name : file.name;
           const fileRow = node("div","");
           fileRow.className = "experiment-actions";
+          if (receipt.status === "succeeded" && file.name === recipe.dataset_output) fileRow.append(node("strong",tr("已核验输出数据集","Verified output dataset")));
           fileRow.append(node("code",path + " · " + file.sha256,true));
           if (safe && window.KagentFleet.nodes().some(host => !host.local && host.host === recipe.host)) {
             fileRow.append(action("experiment-file","在文件中查看","View in Files",() => {

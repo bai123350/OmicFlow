@@ -65,6 +65,9 @@ pub(super) fn summary(runs: &[Run]) -> String {
         };
         let mut line = format!("seed {} · {state} · {}", run.params["seed"], run.run_id);
         if receipt["status"] == "succeeded" {
+            if let Some((path, hash)) = run.dataset_artifact() {
+                line.push_str(&format!(" · 输出数据集 {path} · SHA-256 {hash}"));
+            }
             if let Some(metrics) = receipt["metrics"].as_object() {
                 for (name, value) in metrics {
                     if let Some(value) = value.as_f64() {
