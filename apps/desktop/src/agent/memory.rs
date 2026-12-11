@@ -1,6 +1,6 @@
 use crate::storage::chat::ChatStore;
 use kagent_core::agent::memory::{self, MemoryOperation, NamedMemory, Preference, ProjectScope};
-use kagent_core::chat::{ChatTurn, Conversation};
+use kagent_core::chat::ChatTurn;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 pub(crate) mod settings;
@@ -128,23 +128,10 @@ pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(database_error)?;
-            let (revision, body): (i64, String) = tx
-                .query_row(
-                    "SELECT revision, body FROM conversation WHERE id = 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(database_error)?;
-            let mut conversation: Conversation =
-                serde_json::from_str(&body).map_err(|e| format!("读取对话失败：{e}"))?;
+            let (revision, mut conversation) = crate::storage::chat::load_snapshot(&tx)?;
             let answer = apply_command(&tx, &scope, name.as_deref(), operation, revision + 1)?;
             let turn = conversation.record_memory(&question, answer);
-            let body = serde_json::to_string(&conversation).map_err(|e| e.to_string())?;
-            tx.execute(
-                "UPDATE conversation SET revision = revision + 1, body = ?1 WHERE id = 1",
-                [body],
-            )
-            .map_err(database_error)?;
+            crate::storage::chat::save_snapshot(&tx, revision, &mut conversation)?;
             tx.commit().map_err(database_error)?;
             Ok(Some(turn))
         })

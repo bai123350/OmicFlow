@@ -12,7 +12,7 @@ use kagent_core::{
         decision::Checkpoint,
         intervention::{metric_additions, ControlAction},
     },
-    chat::{ChatTurn, Conversation},
+    chat::ChatTurn,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -323,15 +323,7 @@ impl ChatStore {
                 return Ok(turn);
             }
             let view = change(&tx, &id, expected, action, &detail, &request)?;
-            let (revision, body): (i64, String) = tx
-                .query_row(
-                    "SELECT revision,body FROM conversation WHERE id=1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(db)?;
-            let mut conversation: Conversation =
-                serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            let (revision, mut conversation) = super::chat::load_snapshot(&tx)?;
             let status = match view.state.as_str() {
                 "paused" => "已暂停",
                 "cancelling" => "取消待确认",

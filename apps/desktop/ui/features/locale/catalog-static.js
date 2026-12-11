@@ -176,7 +176,7 @@ window.KagentStaticEnglish = Object.freeze({
   "绝对工作目录": "Absolute working directory",
   "如 /srv/project": "For example, /srv/project",
   "查看项目记忆": "View project memory",
-  "将当前会话中最近保存的对话导出到项目目录，最多 16 轮。Crossref 检索结果中的 DOI 会随回复一并保留。": "Export up to 16 recent turns saved in the current session to the project folder. Replies retain DOIs from Crossref search results.",
+  "将当前会话已保存的全部问答导出到项目目录。Crossref 检索结果中的 DOI 会随回复一并保留。": "Export all saved turns in the current session to the project folder. Replies retain DOIs from Crossref search results.",
   "文件格式": "File format",
   "纯文本 (.txt)": "Plain text (.txt)",
   "包含原始提问": "Include original questions",

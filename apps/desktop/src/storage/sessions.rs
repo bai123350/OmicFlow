@@ -13,7 +13,13 @@ pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS desktop_chat_session_active
             ON desktop_chat_sessions ((1)) WHERE snapshot IS NULL;
-        INSERT OR IGNORE INTO desktop_chat_sessions(id,title,snapshot) VALUES(1,'',NULL);",
+        INSERT OR IGNORE INTO desktop_chat_sessions(id,title,snapshot) VALUES(1,'',NULL);
+        CREATE TABLE IF NOT EXISTS desktop_chat_archive (
+            id INTEGER PRIMARY KEY,
+            session_id INTEGER NOT NULL REFERENCES desktop_chat_sessions(id) ON DELETE CASCADE,
+            turn TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS desktop_chat_archive_session ON desktop_chat_archive(session_id,id);",
     )
 }
 
@@ -24,20 +30,27 @@ pub struct Session {
     active: bool,
 }
 
-fn title(body: &str) -> Result<String, String> {
-    let context: Conversation = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    Ok(context.history().first().map_or_else(
-        || "新会话".into(),
-        |turn| {
-            turn.user
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(64)
-                .collect()
-        },
-    ))
+fn title(conn: &Connection, session: i64, body: &str) -> Result<String, String> {
+    let archived: Option<String> = conn.query_row(
+        "SELECT json_extract(turn,'$.user') FROM desktop_chat_archive WHERE session_id=?1 ORDER BY id LIMIT 1",
+        [session], |row| row.get(0),
+    ).optional().map_err(db_error)?;
+    let first = if let Some(question) = archived {
+        question
+    } else {
+        let context: Conversation = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let Some(turn) = context.history().first() else {
+            return Ok("新会话".into());
+        };
+        turn.user.clone()
+    };
+    Ok(first
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(64)
+        .collect())
 }
 
 fn db_error(error: rusqlite::Error) -> String {
@@ -49,6 +62,29 @@ pub(crate) fn transcript(conn: &Connection, id: i64) -> Result<Conversation, Str
 }
 
 pub(super) fn read_transcript(conn: &Connection, id: i64) -> Result<Conversation, String> {
+    // NULL sorts first, followed by the archived prefix in arrival order. Both
+    // come from one statement even when another process switches or clears a chat.
+    let mut stmt = conn
+        .prepare(
+            "SELECT NULL AS seq, COALESCE(s.snapshot,c.body) FROM desktop_chat_sessions s
+         LEFT JOIN conversation c ON c.id=1 AND s.snapshot IS NULL WHERE s.id=?1
+         UNION ALL SELECT id,turn FROM desktop_chat_archive WHERE session_id=?1
+         ORDER BY seq",
+        )
+        .map_err(db_error)?;
+    let mut rows = stmt.query([id]).map_err(db_error)?;
+    let row = rows.next().map_err(db_error)?.ok_or("找不到所选会话。")?;
+    let body: String = row.get(1).map_err(db_error)?;
+    let chat: Conversation = serde_json::from_str(&body).map_err(|_| "无法解析所选会话。")?;
+    let mut earlier = Vec::new();
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let json: String = row.get(1).map_err(db_error)?;
+        earlier.push(serde_json::from_str(&json).map_err(|_| "无法解析历史对话。")?);
+    }
+    Ok(chat.with_earlier_turns(earlier))
+}
+
+fn session_tail(conn: &Connection, id: i64) -> Result<Conversation, String> {
     let body: String = conn
         .query_row(
             "SELECT COALESCE(s.snapshot,c.body) FROM desktop_chat_sessions s
@@ -64,19 +100,26 @@ pub(super) fn read_transcript(conn: &Connection, id: i64) -> Result<Conversation
 
 impl ChatStore {
     pub(crate) async fn shared_transcript(&self, id: i64) -> Result<Conversation, String> {
-        self.run(move |conn| transcript(&conn, id)).await
+        self.run(move |conn| session_tail(&conn, id)).await
+    }
+
+    /// The session identity, archive and live tail must come from one snapshot.
+    pub(crate) async fn active_transcript(
+        &self,
+        expected_id: Option<i64>,
+    ) -> Result<Conversation, String> {
+        self.run(move |mut conn| {
+            let tx = conn.transaction().map_err(db_error)?;
+            let id: i64 = tx.query_row(
+                "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL AND (?1 IS NULL OR id=?1)",
+                [expected_id], |row| row.get(0),
+            ).optional().map_err(db_error)?.ok_or("会话已切换，请重新选择要查看的会话。")?;
+            read_transcript(&tx, id)
+        }).await
     }
 
     pub(crate) async fn transcript_for_export(&self, id: i64) -> Result<Conversation, String> {
-        self.run(move |conn| {
-            // The active ID and body come from a single SQLite snapshot, including
-            // when another desktop process switches sessions.
-            let body: String = conn.query_row(
-                "SELECT c.body FROM conversation c JOIN desktop_chat_sessions s ON s.snapshot IS NULL
-                 WHERE c.id=1 AND s.id=?1", [id], |row| row.get(0),
-            ).optional().map_err(db_error)?.ok_or("会话已切换，请重新选择要导出的会话。")?;
-            serde_json::from_str(&body).map_err(|_| "无法解析此会话的记录。".into())
-        }).await
+        self.active_transcript(Some(id)).await
     }
 
     async fn sessions(&self) -> Result<Vec<Session>, String> {
@@ -97,7 +140,7 @@ impl ChatStore {
                 let (id, saved_title, body) = row.map_err(db_error)?;
                 let active = body.is_some();
                 let title = match body {
-                    Some(text) => title(&text)?,
+                    Some(text) => title(&conn, id, &text)?,
                     None => saved_title,
                 };
                 Ok(Session { id, title, active })
@@ -152,7 +195,7 @@ impl ChatStore {
                 .map_err(db_error)?;
             tx.execute(
                 "UPDATE desktop_chat_sessions SET title=?1, snapshot=?2 WHERE id=?3",
-                params![title(&body)?, body, active],
+                params![title(&tx, active, &body)?, body, active],
             )
             .map_err(db_error)?;
             let (id, next) = if let Some(id) = requested {
@@ -207,6 +250,125 @@ pub async fn chat_select_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn long_session_history_survives_rollover_reopen_and_session_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(root.path().into());
+        let (revision, mut initial) = store.load().await.unwrap();
+        let append = |chat: &mut Conversation, i| {
+            let question = format!("question {i}");
+            let fleet = Default::default();
+            let mut plan = chat.local_plan(&question, &fleet);
+            plan.action = kagent_core::chat::Action::Discuss;
+            plan.message = Some(format!("answer {i}"));
+            chat.apply(plan, &question, &fleet, "model").unwrap();
+        };
+        let scope = r#"["crossref","project-a"]"#;
+        initial.record_crossref_search(
+            "review-0",
+            scope.into(),
+            "question 0",
+            "paper A".into(),
+            vec![],
+        );
+        initial.record_crossref_search(
+            "review-1",
+            scope.into(),
+            "question 1",
+            "paper B".into(),
+            vec![],
+        );
+        for i in 2..16 {
+            append(&mut initial, i);
+        }
+        store.save(revision, initial).await.unwrap();
+        // The previous schema only stored the tail in the conversation row.
+        store
+            .run(|conn| {
+                conn.execute_batch("DROP TABLE desktop_chat_archive")
+                    .map_err(db_error)
+            })
+            .await
+            .unwrap();
+        drop(store);
+        let store = ChatStore::new(root.path().into());
+        let (revision, mut chat) = store.load().await.unwrap();
+        for i in 16..20 {
+            append(&mut chat, i);
+        }
+        store
+            .run(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER fail_archive BEFORE INSERT ON desktop_chat_archive
+             BEGIN SELECT RAISE(ABORT,'write failed'); END",
+                )
+                .map_err(db_error)
+            })
+            .await
+            .unwrap();
+        assert!(store.save(revision, chat.clone()).await.is_err());
+        assert_eq!(store.load().await.unwrap().0, revision);
+        store
+            .run(|conn| {
+                conn.execute_batch("DROP TRIGGER fail_archive")
+                    .map_err(db_error)
+            })
+            .await
+            .unwrap();
+        store.save(revision, chat.clone()).await.unwrap();
+        assert!(store.save(revision, chat).await.is_err());
+        assert_eq!(
+            store.load().await.unwrap().1.history()[0].user,
+            "question 4"
+        );
+        assert_eq!(store.sessions().await.unwrap()[0].title, "question 0");
+        let second = store.select(None, 1).await.unwrap();
+        assert_eq!(
+            store
+                .run(|conn| Ok(read_transcript(&conn, 1)?.history().len()))
+                .await
+                .unwrap(),
+            20
+        );
+        assert_eq!(
+            store.shared_transcript(1).await.unwrap().history().len(),
+            16
+        );
+        assert!(store
+            .active_transcript(None)
+            .await
+            .unwrap()
+            .history()
+            .is_empty());
+        store.clear().await.unwrap();
+        store.select(Some(1), second).await.unwrap();
+        drop(store);
+        let store = ChatStore::new(root.path().into());
+        let chat = store.transcript_for_export(1).await.unwrap();
+        assert_eq!(chat.review_binding("review-0"), Some(scope));
+        assert_eq!(
+            store.load().await.unwrap().1.review_binding("review-0"),
+            None
+        );
+        let questions: Vec<_> = chat
+            .history()
+            .iter()
+            .map(|turn| turn.user.clone())
+            .collect();
+        assert_eq!(
+            questions,
+            (0..20).map(|i| format!("question {i}")).collect::<Vec<_>>()
+        );
+        store.clear().await.unwrap();
+        assert!(store
+            .active_transcript(None)
+            .await
+            .unwrap()
+            .history()
+            .is_empty());
+        assert_eq!(store.sessions().await.unwrap()[0].title, "新会话");
+    }
 
     #[tokio::test]
     async fn default_model_applies_only_to_new_sessions() {

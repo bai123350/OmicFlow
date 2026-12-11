@@ -1,5 +1,5 @@
 use kagent_core::chat::Conversation;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -8,6 +8,48 @@ use std::{
 use tokio::sync::watch;
 
 mod legacy_pubmed;
+
+pub(crate) fn load_snapshot(conn: &Connection) -> Result<(i64, Conversation), String> {
+    let (revision, body): (i64, String) = conn
+        .query_row(
+            "SELECT revision,body FROM conversation WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| format!("读取对话失败：{e}"))?;
+    let mut conversation: Conversation = serde_json::from_str(&body)
+        .map_err(|e| format!("对话记录解析失败，可清空对话后重新开始：{e}"))?;
+    conversation.track_evicted_turns();
+    legacy_pubmed::restore_paper_source(&mut conversation);
+    Ok((revision, conversation))
+}
+
+pub(crate) fn save_snapshot(
+    tx: &Transaction<'_>,
+    revision: i64,
+    conversation: &mut Conversation,
+) -> Result<(), String> {
+    let body = serde_json::to_string(&conversation).map_err(|e| e.to_string())?;
+    let changed = tx
+        .execute(
+            "UPDATE conversation SET revision=revision+1, body=?1 WHERE id=1 AND revision=?2",
+            params![body, revision],
+        )
+        .map_err(|e| format!("保存对话失败：{e}"))?;
+    if changed != 1 {
+        return Err("对话已更新，请重新载入对话后再发送。".into());
+    }
+    for turn in conversation.take_evicted_turns() {
+        let json = serde_json::to_string(&turn).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO desktop_chat_archive(session_id,turn)
+             VALUES ((SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL),?1)",
+            [json],
+        )
+        .map_err(|e| format!("保存历史对话失败：{e}"))?;
+    }
+    Ok(())
+}
 
 // Every active review reserves its ID. Only an automatic research operation
 // exposes a stop signal while it is retrieving evidence or calling its model.
@@ -130,37 +172,15 @@ impl ChatStore {
     }
 
     pub async fn load(&self) -> Result<(i64, Conversation), String> {
-        self.run(|conn| {
-            let (revision, body): (i64, String) = conn
-                .query_row(
-                    "SELECT revision, body FROM conversation WHERE id = 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| format!("读取对话失败：{e}"))?;
-            let mut conversation = serde_json::from_str(&body)
-                .map_err(|e| format!("对话记录解析失败，可清空对话后重新开始：{e}"))?;
-            legacy_pubmed::restore_paper_source(&mut conversation);
-            Ok((revision, conversation))
-        })
-        .await
+        self.run(|conn| load_snapshot(&conn)).await
     }
 
     pub async fn save(&self, revision: i64, mut conversation: Conversation) -> Result<(), String> {
         crate::servers::local_console::trace::attach(&mut conversation);
-        self.run(move |conn| {
-            let body = serde_json::to_string(&conversation).map_err(|e| e.to_string())?;
-            let changed = conn
-                .execute(
-                    "UPDATE conversation SET revision = revision + 1, body = ?1
-                 WHERE id = 1 AND revision = ?2",
-                    params![body, revision],
-                )
-                .map_err(|e| format!("保存对话失败：{e}"))?;
-            if changed == 0 {
-                return Err("对话已更新，请重新载入对话后再发送。".into());
-            }
-            Ok(())
+        self.run(move |mut conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            save_snapshot(&tx, revision, &mut conversation)?;
+            tx.commit().map_err(|e| e.to_string())
         })
         .await
     }
@@ -168,6 +188,7 @@ impl ChatStore {
     pub async fn clear(&self) -> Result<(), String> {
         self.run(|mut conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM desktop_chat_archive WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e| e.to_string())?;
             tx.execute("UPDATE job_requests SET turn=NULL WHERE id IN (
                     SELECT request_id FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))", []).map_err(|e|e.to_string())?;
             tx.execute("DELETE FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;

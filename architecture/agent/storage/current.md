@@ -21,6 +21,7 @@
 | 表 | 键与主要字段 | 写入、读取与生命周期 |
 |---|---|---|
 | `conversation` | `id INTEGER PRIMARY KEY CHECK(id=1)`，`revision`、`body` | 会话写入者通过期望版本更新 JSON。保存最近 16 轮、关注主机、指标、最近任务及本会话各项目最近创建的科研计划编号。清空时写入 `{}` 并增加版本，阻止迟到回复覆盖。 |
+| `desktop_chat_archive` | `id`、`session_id`、`turn` | 回合移出最近 16 轮时，在同一事务内按顺序保存原文。桌面历史和报告导出读取该会话的归档及最近问答。清空会话时一并删除其归档。 |
 | `research_report_exports` | 主键 `request_id`，绑定 `session_id, project, task_id, question`，记录 `pending_markdown, sha256, byte_count` | 写文件前保存选定计划的报告正文。交付成功后清掉待写正文并保存摘要，和聊天回执一起提交。相同请求重放时按摘要核对磁盘文件。清空会话会删除该会话的导出绑定，已交付的项目文件可继续使用。[建表 SQL](../../../apps/desktop/src/storage/sql/report_exports.sql) · [交付事务](../../../apps/desktop/src/storage/report_exports.rs) |
 | `job_requests` | `id TEXT PRIMARY KEY`，`turn` 可空 | 调度器保存原始分配回复。相同请求编号和用户原文可重读已有回执。清空对话时保留编号，将回复置空，防止旧请求重新派发。 |
 | `workflow_contracts` | `id TEXT PRIMARY KEY` 对应请求编号，`hosts` 为 JSON 主机名单，`step_count >= 1` | 调度器对已绑定的作业批次写入范围，后续按主机名单核对每一步的回执。 |

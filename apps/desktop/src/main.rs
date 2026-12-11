@@ -105,7 +105,7 @@ async fn chat_history(
     project_path: Option<String>,
     store: State<'_, ChatStore>,
 ) -> Result<Vec<ChatTurn>, String> {
-    let (_, chat) = store.load().await?;
+    let chat = store.active_transcript(None).await?;
     let project = project_path.as_deref();
     let project_turn = |turn: &ChatTurn| {
         let mut turn = turn.clone();

@@ -84,27 +84,15 @@ pub(super) fn previous(
 }
 
 pub(super) fn insert_turn(
-    conn: &Connection,
+    conn: &rusqlite::Transaction<'_>,
     revision: i64,
     conversation: &mut Conversation,
     turn: &ChatTurn,
     id: &str,
 ) -> Result<(), String> {
     crate::servers::local_console::trace::attach(conversation);
+    super::chat::save_snapshot(conn, revision, conversation)?;
     let saved_turn = conversation.history().last().unwrap_or(turn);
-    if conn
-        .execute(
-            "UPDATE conversation SET revision=revision+1,body=?1 WHERE id=1 AND revision=?2",
-            params![
-                serde_json::to_string(conversation).map_err(|e| e.to_string())?,
-                revision
-            ],
-        )
-        .map_err(db_error)?
-        != 1
-    {
-        return Err("对话已更新，请重新读取后发送。".into());
-    }
     conn.execute(
         "INSERT INTO job_requests(id,turn) VALUES (?1,?2)",
         params![

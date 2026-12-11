@@ -379,7 +379,7 @@ impl ChatStore {
 }
 
 fn insert_variant(
-    tx: &Connection,
+    tx: &rusqlite::Transaction<'_>,
     project: String,
     session_id: i64,
     parent_id: &str,
@@ -461,7 +461,7 @@ fn insert_variant(
         params![parent_id, session_id, project],
     )
     .map_err(db)?;
-    let (revision, mut conversation) = report_exports::conversation(tx)?;
+    let (revision, mut conversation) = super::chat::load_snapshot(tx)?;
     let answer = format!(
         "已登记对照实验 {request_id}。\n基线实验：{parent_id}\n变更原因：{}\n按变体目录采集指标结果。",
         changes.reason

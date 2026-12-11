@@ -135,7 +135,7 @@ impl ChatStore {
 }
 
 pub(super) fn insert_plan(
-    tx: &Connection,
+    tx: &rusqlite::Transaction<'_>,
     revision: i64,
     conversation: Conversation,
     turn: &ChatTurn,

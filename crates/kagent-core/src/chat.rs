@@ -118,10 +118,22 @@ pub struct ChatTurn {
     pub evidence: Vec<Evidence>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArchivedTurn {
+    #[serde(flatten)]
+    turn: ChatTurn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_binding: Option<String>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conversation {
     turns: Vec<ChatTurn>,
+    // The desktop commits evicted turns to the session transcript in the same
+    // transaction as the bounded working snapshot.
+    #[serde(skip)]
+    evicted_turns: Option<Vec<ArchivedTurn>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reading_bibliography: Option<ReadingBibliography>,
     focus: Option<String>,
@@ -305,7 +317,21 @@ impl Conversation {
         }
         self.paper_source = None;
         self.turns.push(turn.clone());
-        self.turns.drain(..self.turns.len().saturating_sub(HISTORY));
+        if self.turns.len() > HISTORY {
+            let evicted = self.turns.drain(..self.turns.len() - HISTORY);
+            if let Some(archive) = &mut self.evicted_turns {
+                archive.extend(evicted.map(|turn| {
+                    ArchivedTurn {
+                        review_binding: turn
+                            .request_id
+                            .as_ref()
+                            .and_then(|id| self.review_bindings.get(id))
+                            .cloned(),
+                        turn,
+                    }
+                }));
+            }
+        }
         self.review_bindings.retain(|id, _| {
             self.turns
                 .iter()
@@ -323,6 +349,48 @@ impl Conversation {
     }
     pub fn history(&self) -> &[ChatTurn] {
         &self.turns
+    }
+
+    pub fn track_evicted_turns(&mut self) {
+        self.evicted_turns.get_or_insert_with(Vec::new);
+    }
+
+    pub fn take_evicted_turns(&mut self) -> Vec<ArchivedTurn> {
+        self.evicted_turns
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Reconstruct a read-only transcript for display and export.
+    pub fn with_earlier_turns(mut self, earlier: Vec<ArchivedTurn>) -> Self {
+        if earlier.is_empty() {
+            return self;
+        }
+        let mut turns = Vec::with_capacity(earlier.len() + self.turns.len());
+        let mut conflicting_ids = Vec::new();
+        for archived in earlier {
+            if let (Some(id), Some(binding)) = (&archived.turn.request_id, archived.review_binding)
+            {
+                if self
+                    .review_bindings
+                    .get(id)
+                    .is_some_and(|other| *other != binding)
+                {
+                    conflicting_ids.push(id.clone());
+                } else {
+                    self.review_bindings.insert(id.clone(), binding);
+                }
+            }
+            turns.push(archived.turn);
+        }
+        // A reused ID with different scopes cannot establish ownership.
+        for id in conflicting_ids {
+            self.review_bindings.remove(&id);
+        }
+        turns.append(&mut self.turns);
+        self.turns = turns;
+        self
     }
 
     pub fn review_binding(&self, request_id: &str) -> Option<&str> {

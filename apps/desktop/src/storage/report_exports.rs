@@ -2,7 +2,7 @@
 //! request must never silently export a later version of a running experiment.
 use super::{chat::ChatStore, jobs};
 use crate::projects::evidence_package::FrozenReport;
-use kagent_core::chat::{ChatTurn, Conversation};
+use kagent_core::chat::ChatTurn;
 use rusqlite::{params, Connection, TransactionBehavior};
 
 #[derive(Clone)]
@@ -84,25 +84,11 @@ fn saved(
     }))
 }
 
-pub(super) fn conversation(conn: &Connection) -> Result<(i64, Conversation), String> {
-    let (revision, body): (i64, String) = conn
-        .query_row(
-            "SELECT revision,body FROM conversation WHERE id=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(db)?;
-    Ok((
-        revision,
-        serde_json::from_str(&body).map_err(|e| format!("无法解析当前会话：{e}"))?,
-    ))
-}
-
 fn resolve_task(conn: &Connection, request: &ExportRequest) -> Result<String, String> {
     if let Some(id) = &request.task {
         return Ok(id.clone());
     }
-    let (_, chat) = conversation(conn)?;
+    let (_, chat) = super::chat::load_snapshot(conn)?;
     if let Some(id) = chat.project_plan(&request.project) {
         return Ok(id.into());
     }
@@ -189,7 +175,7 @@ impl ChatStore {
                 ExportState::Delivered { turn, .. } => return Ok(turn),
                 ExportState::Pending { .. } => (),
             }
-            let (revision, mut chat) = conversation(&tx)?;
+            let (revision, mut chat) = super::chat::load_snapshot(&tx)?;
             let turn = chat.record_job_report(&request.question, answer);
             // Replace this request's reservation with the normal idempotent chat receipt.
             tx.execute("DELETE FROM job_requests WHERE id=?1 AND turn IS NULL", [&request.id]).map_err(db)?;
