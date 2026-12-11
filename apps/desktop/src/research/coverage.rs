@@ -64,10 +64,10 @@ fn source_mentions(text: &str) -> Vec<(usize, usize, &'static str)> {
     mentions
 }
 
-pub(crate) fn mentions_other_source(question: &str, primary: &str) -> bool {
+pub(crate) fn named_sources(question: &str) -> impl Iterator<Item = &'static str> {
     source_mentions(&question.to_ascii_lowercase())
         .into_iter()
-        .any(|(_, _, id)| id != primary)
+        .map(|(_, _, id)| id)
 }
 
 /// Recognise an explicitly exclusive database. A bare database name is a
@@ -627,7 +627,7 @@ mod tests {
             ("Research the CrossrefAPI", false),
         ] {
             assert_eq!(
-                mentions_other_source(question, "pubmed"),
+                named_sources(question).any(|id| id != "pubmed"),
                 expected,
                 "{question}"
             );

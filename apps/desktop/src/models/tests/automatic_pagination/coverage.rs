@@ -97,7 +97,7 @@ async fn routed_survey_reads_another_page_for_an_open_question_but_honors_an_exp
 async fn requested_total_survives_early_finish_and_caps_the_last_requested_page() {
     for decision in [FINISH, NEXT_FIVE] {
         let (turn, contexts) = run(
-            "请调研 12 篇肝癌相关文献",
+            "请在 PubMed 调研 12 篇肝癌相关文献",
             vec![SELECT_FIVE, decision, decision, CITE_TWELVE],
             vec![(0, 5, false), (5, 5, false), (10, 2, false)],
             None,
@@ -236,7 +236,7 @@ async fn findings_summary_reads_only_visible_abstracts() {
         {"identifiers":{"pmid":"107"},"abstract":null}
     ]}});
     let (turn, contexts) = run_fixture(
-        "请调研7篇肝癌论文并总结主要发现",
+        "请在 PubMed 调研7篇肝癌论文并总结主要发现",
         vec![
             SELECT,
             r#"{"action":"read_next","count":2}"#,
@@ -290,7 +290,7 @@ async fn fulfilling_the_requested_total_still_allows_selective_abstract_reading(
 
 #[tokio::test]
 async fn partial_results_explain_a_page_limit_or_exhausted_source() {
-    let question = "请调研 12 篇肝癌相关文献";
+    let question = "请在 PubMed 调研 12 篇肝癌相关文献";
     let (limited, _) = run(
         question,
         vec![SELECT, FINISH, CITE_TEN],

@@ -547,7 +547,7 @@ async fn citation_repair_respects_the_remaining_iteration_budget() {
     answers.extend([r#"{"action":"read_next","count":5}"#; 8]);
     answers.push(r#"{"answer":"未验证的结论 [999]。"}"#);
     let pages = (0..9).map(|page| (page * 5, 5, false)).collect();
-    let (turn, contexts) = run("请查45篇肝癌论文", answers, pages, None).await;
+    let (turn, contexts) = run("请在 PubMed 查45篇肝癌论文", answers, pages, None).await;
     let run = turn.agent_run.unwrap();
     assert_eq!(run.iterations, run.max_iterations);
     assert_eq!(run.stop_reason, StopReason::ModelError);

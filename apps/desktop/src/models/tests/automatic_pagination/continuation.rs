@@ -237,7 +237,7 @@ async fn findings_without_readable_abstracts_return_evidence_limits_without_mode
             );
         });
         let turn = review
-            .send("请调研7篇肝癌论文并总结主要发现", FIRST, None)
+            .send("请在 PubMed 调研7篇肝癌论文并总结主要发现", FIRST, None)
             .await
             .unwrap();
         assert_eq!(turn.source_urls.len(), 7);

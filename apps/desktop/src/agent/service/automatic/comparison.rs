@@ -25,11 +25,18 @@ fn primary_topic<'a>(call: &'a Call<'_>) -> Option<(&'a str, &'a str)> {
 pub(super) fn default_survey_index(
     call: &Call<'_>,
     question: &str,
+    requested: coverage::Coverage,
     preferences: &ExtensionPreferences,
 ) -> Option<String> {
     let (primary, _) = primary_topic(call)?;
-    // Let the routing decision interpret any named supplemental or excluded source.
-    if coverage::mentions_other_source(question, primary) {
+    let mut named = coverage::named_sources(question);
+    let compare = if requested.min_pages > 1 {
+        named.all(|id| id == primary)
+    } else {
+        // For a fixed bibliography, keep a named database as its search scope.
+        requested.min_sources > pubmed::PAGE_SIZE && named.next().is_none()
+    };
+    if !compare {
         return None;
     }
     ["crossref", "openalex"]

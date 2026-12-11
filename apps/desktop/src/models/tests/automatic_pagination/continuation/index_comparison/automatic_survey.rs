@@ -112,3 +112,37 @@ async fn an_explicit_pubmed_only_survey_preserves_the_users_scope() {
     pubmed.join().unwrap();
     model.join().unwrap();
 }
+
+#[tokio::test]
+async fn seven_requested_papers_use_two_indexes_and_keep_the_shared_doi_number() {
+    let review = configured(2).await;
+    let primary = pubmed(&review, 0, 5, 5, 15);
+    let model = comparison_model_with_route(&review, SELECT);
+    CROSSREF_CALLS
+        .scope(
+            RefCell::new(0),
+            SEARCH_PAGE_FIXTURE.scope(crossref, async {
+                let turn = review
+                    .send("请调研 7 篇肝癌相关文献", FIRST, None)
+                    .await
+                    .unwrap();
+                CROSSREF_CALLS.with(|calls| assert_eq!(*calls.borrow(), 1));
+                assert_eq!(turn.agent_run.unwrap().tool_calls, 2);
+                assert_eq!(providers(&turn, 1), ["crossref", "pubmed"]);
+                assert_eq!(providers(&turn, 5), ["pubmed"]);
+                assert_eq!(providers(&turn, 6), ["crossref"]);
+                assert_eq!(providers(&turn, 7), ["crossref"]);
+                assert_eq!(
+                    turn.research_tool.as_ref().unwrap().source_providers.len(),
+                    7
+                );
+                assert!(turn.answer.contains("[6] Only in Crossref A"));
+                assert!(turn.answer.contains("[7] Only in Crossref B"));
+            }),
+        )
+        .await;
+    primary.join().unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(requests.last().unwrap()["context"]["source_count"], 7);
+    assert_no_calls(&review.connector);
+}

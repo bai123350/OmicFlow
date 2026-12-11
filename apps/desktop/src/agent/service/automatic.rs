@@ -1012,14 +1012,17 @@ pub(super) async fn execute(
         },
     );
     let mut skipped_secondary = None;
+    if !resuming && coverage::first_page_only(question) {
+        run.max_search_pages = Some(1);
+    }
     let secondary_index = if resuming || required.is_some() {
         None
     } else {
         secondary_index.or_else(|| {
-            if requested.min_pages <= 1 || run.max_search_pages == Some(1) {
+            if run.max_search_pages == Some(1) {
                 return None;
             }
-            comparison::default_survey_index(call.as_ref()?, question, &preferences)
+            comparison::default_survey_index(call.as_ref()?, question, requested, &preferences)
         })
     };
     if let Some(index) = secondary_index {
@@ -1081,9 +1084,6 @@ pub(super) async fn execute(
         question.to_owned()
     };
     if !resuming {
-        if coverage::first_page_only(question) {
-            run.max_search_pages = Some(1);
-        }
         let pageable = match &call {
             Some(Call::PubmedSearch(..)) => true,
             Some(Call::Source(source, ..)) => sources::supports_paging(source),

@@ -69,7 +69,7 @@ async fn dated_references_keep_the_original_scope_and_exclude_unverified_years()
         .scope(
             endpoint,
             run_fixture(
-                "请调研 2024 年至 2025 年发表的 6 篇肝癌论文，包括有价值的参考文献",
+                "请在 PubMed 调研 2024 年至 2025 年发表的 6 篇肝癌论文，包括有价值的参考文献",
                 vec![SELECT, REFERENCES, r#"{"answer":"该时段的引文见 [6]。"}"#],
                 None,
                 2,
@@ -118,7 +118,7 @@ async fn verified_reference_edges_keep_numbering_and_the_original_pubmed_cursor(
         .scope(
             endpoint,
             run_fixture(
-                "请调研8篇肝癌论文，包括有价值的参考文献",
+                "请在 PubMed 调研8篇肝癌论文，包括有价值的参考文献",
                 vec![
                     SELECT,
                     REFERENCES,
@@ -182,7 +182,7 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
         .scope(
             endpoint,
             run_fixture(
-                "请查6篇肝癌相关论文并核对参考文献和引用本文的研究",
+                "请在 PubMed 查6篇肝癌相关论文并核对参考文献和引用本文的研究",
                 vec![
                     SELECT,
                     KEEP_AND_FOLLOW,
@@ -313,7 +313,7 @@ async fn retracted_openalex_neighbors_are_excluded_from_the_model_and_bibliograp
         .scope(
             endpoint,
             run_fixture(
-                "请查6篇肝癌论文并核对参考文献",
+                "请在 PubMed 查6篇肝癌论文并核对参考文献",
                 vec![SELECT, REFERENCES, r#"{"answer":"取得的参考文献见 [6]。"}"#],
                 None,
                 2,

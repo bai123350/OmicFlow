@@ -164,7 +164,7 @@ async fn a_large_abstract_minimum_can_be_met_across_two_supplements() {
 
     let turn = review
         .send(
-            "请调研八篇肝癌论文，先读至少八篇相关摘要，再总结主要发现。",
+            "请在 PubMed 调研八篇肝癌论文，先读至少八篇相关摘要，再总结主要发现。",
             FIRST,
             None,
         )
