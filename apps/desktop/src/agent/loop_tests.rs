@@ -17,6 +17,7 @@ use kagent_core::{
             DispatchError, JobBackend, JobObservation, MetricArtifactReceipt, OperationRef,
             PersistedIntent, Progress, QueryError, Receipt,
         },
+        research_loop::DecisionError,
         respond,
     },
     monitor::FleetMonitor,
@@ -51,7 +52,7 @@ impl DecisionProvider for Model {
         goal: &str,
         context: Value,
         selection: &ModelSelection,
-    ) -> Result<Proposal, String> {
+    ) -> Result<Proposal, DecisionError> {
         assert_eq!(goal, GOAL);
         assert_eq!(selection.model.as_deref(), Some("scripted"));
         assert_eq!(context["topic"], QUERY);

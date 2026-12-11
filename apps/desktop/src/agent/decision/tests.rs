@@ -30,7 +30,7 @@ impl DecisionProvider for Witness {
         goal: &str,
         context: Value,
         model: &ModelSelection,
-    ) -> Result<Proposal, String> {
+    ) -> Result<Proposal, DecisionError> {
         assert_eq!(goal, GOAL);
         assert_eq!(context["topic"], TOPIC);
         assert_eq!(
@@ -52,7 +52,10 @@ impl DecisionProvider for Witness {
             );
         }
         self.requests.lock().unwrap().push((model.clone(), context));
-        serde_json::from_value(self.next.clone()).map_err(|_| "invalid proposal".into())
+        serde_json::from_value(self.next.clone()).map_err(|_| DecisionError {
+            attempted: true,
+            message: "invalid proposal".into(),
+        })
     }
 }
 
@@ -97,7 +100,14 @@ async fn run_one(store: &ChatStore, provider: &Witness) {
 async fn queued_decisions_use_the_owning_projects_current_permission_and_session() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ChatStore::new(tmp.path().into());
-    reserve(&store, 10).await;
+    reserve(&store, 1).await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut selected = model("metered-planner");
+    selected.base_url = Some(format!("http://{}/v1/", listener.local_addr().unwrap()));
+    store
+        .decision_select_model(ID.into(), 1, selected.clone())
+        .await
+        .unwrap();
     let claim = store.decision_claim().await.unwrap().unwrap();
     let session = claim.session.expect("new plan owns a session");
     assert_eq!(claim.project, "C:/private-project");
@@ -120,21 +130,8 @@ async fn queued_decisions_use_the_owning_projects_current_permission_and_session
         .unwrap();
     let decision = store.decision_view(ID.into()).await.unwrap().unwrap();
     assert!(decision.checkpoint.detail.contains("执行权限"));
+    assert_eq!(decision.checkpoint.rounds, 0);
 
-    struct Metered;
-    impl DecisionProvider for Metered {
-        async fn propose(
-            &self,
-            _: &str,
-            _: Value,
-            model: &ModelSelection,
-        ) -> Result<Proposal, String> {
-            token_usage::Call::start(model.provider, "metered-planner")
-                .await
-                .expect("usage scope");
-            Ok(Proposal::Finish {})
-        }
-    }
     store
         .run(|conn| {
             conn.execute("DELETE FROM desktop_capability_settings", [])
@@ -144,11 +141,25 @@ async fn queued_decisions_use_the_owning_projects_current_permission_and_session
         .await
         .unwrap();
     store
-        .decision_select_model(ID.into(), decision.revision, model("planner-a"))
+        .decision_select_model(ID.into(), decision.revision, selected)
         .await
         .unwrap();
     let retry = store.decision_claim().await.unwrap().unwrap();
-    evaluate(&store, retry, &Metered).await.unwrap();
+    let server = std::thread::spawn(move || {
+        models::mock_exchange(&listener, "200 OK", |_, _| {
+            json!({"choices":[{"finish_reason":"stop","message":{
+                "role":"assistant", "content":r#"{"action":"plan","steps":[1]}"#
+            }}]})
+            .to_string()
+        })
+    });
+    assert!(evaluate(&store, retry, &DesktopProvider { store: &store })
+        .await
+        .unwrap());
+    let decision = store.decision_view(ID.into()).await.unwrap().unwrap();
+    assert_eq!(decision.checkpoint.rounds, 1);
+    assert_eq!(decision.checkpoint.approved, vec![1]);
+    server.join().unwrap();
     let owner: i64 = store
         .run(|conn| {
             conn.query_row(
@@ -184,10 +195,22 @@ async fn background_provider_uses_the_saved_route_for_its_api_base() {
         "provider":"custom", "model":"test-planner", "base_url":"https://background-route.invalid/v1"
     }))
     .unwrap();
+    reserve(&store, 1).await;
+    store
+        .decision_select_model(ID.into(), 1, selection)
+        .await
+        .unwrap();
+    let claim = store.decision_claim().await.unwrap().unwrap();
+    let worker_store = store.clone();
     let worker = tokio::spawn(async move {
-        DesktopProvider { store: &store }
-            .propose(GOAL, json!({}), &selection)
-            .await
+        evaluate(
+            &worker_store,
+            claim,
+            &DesktopProvider {
+                store: &worker_store,
+            },
+        )
+        .await
     });
 
     let (stream, _) = tokio::time::timeout(Duration::from_secs(3), proxy.accept())
@@ -206,7 +229,21 @@ async fn background_provider_uses_the_saved_route_for_its_api_base() {
         .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
-    assert!(worker.await.unwrap().is_err());
+    assert!(worker.await.unwrap().unwrap());
+    let failed = store.decision_view(ID.into()).await.unwrap().unwrap();
+    assert_eq!(
+        failed.checkpoint.status,
+        kagent_core::agent::decision::DecisionStatus::ModelError
+    );
+    assert_eq!(failed.checkpoint.rounds, 1);
+    let retried = store
+        .decision_select_model(ID.into(), failed.revision, failed.model)
+        .await
+        .unwrap();
+    assert_eq!(
+        retried.checkpoint.status,
+        kagent_core::agent::decision::DecisionStatus::BudgetExhausted
+    );
 }
 
 #[tokio::test]

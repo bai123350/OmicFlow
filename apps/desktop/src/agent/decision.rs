@@ -9,6 +9,7 @@ use crate::{
 use kagent_core::agent::{
     decision::{missing_metrics, Proposal},
     mixed::{has_evidence, source_urls},
+    research_loop::DecisionError,
 };
 use serde_json::{json, Value};
 use std::future::Future;
@@ -20,7 +21,7 @@ pub(super) trait DecisionProvider: Sync {
         goal: &str,
         context: Value,
         selected: &ModelSelection,
-    ) -> impl Future<Output = Result<Proposal, String>> + Send;
+    ) -> impl Future<Output = Result<Proposal, DecisionError>> + Send;
 }
 
 struct DesktopProvider<'a> {
@@ -33,8 +34,13 @@ impl DecisionProvider for DesktopProvider<'_> {
         goal: &str,
         context: Value,
         selected: &ModelSelection,
-    ) -> Result<Proposal, String> {
-        let routes = crate::network::load(self.store).await?;
+    ) -> Result<Proposal, DecisionError> {
+        let routes = crate::network::load(self.store)
+            .await
+            .map_err(|message| DecisionError {
+                attempted: false,
+                message,
+            })?;
         crate::network::scoped(routes, models::decision::propose(goal, context, selected)).await
     }
 }

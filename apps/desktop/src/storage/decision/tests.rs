@@ -153,6 +153,38 @@ async fn local_model_runs_without_charging_and_switching_waits_for_the_already_a
 }
 
 #[tokio::test]
+async fn an_unsent_call_releases_only_its_live_round_when_evidence_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    reserve(&store, Some((model("first"), 1))).await;
+    let first = store.decision_claim().await.unwrap().unwrap();
+    store
+        .run(|conn| {
+            conn.execute(
+                "UPDATE mixed_steps SET state='failed' WHERE kind='literature'",
+                [],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let denied = || {
+        Err(DecisionError {
+            attempted: false,
+            message: "blocked by project permissions".into(),
+        })
+    };
+    assert!(!store.decision_apply(&first, denied()).await.unwrap());
+    let second = store.decision_claim().await.unwrap().unwrap();
+    assert_eq!(second.state.rounds, 1);
+    assert!(!store.decision_apply(&first, denied()).await.unwrap());
+    let current = store.decision_view(ID.into()).await.unwrap().unwrap();
+    assert!(current.in_flight);
+    assert_eq!(current.checkpoint.rounds, 1);
+}
+
+#[tokio::test]
 async fn stale_evidence_consumes_only_the_claimed_turn_and_expired_calls_require_an_explicit_retry()
 {
     let dir = tempfile::tempdir().unwrap();

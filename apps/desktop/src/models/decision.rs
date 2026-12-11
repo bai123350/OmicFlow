@@ -1,4 +1,4 @@
-use super::{model_call, response_text, ModelSelection, Provider};
+use super::{model_call, response_text, DecisionError, ModelSelection, Provider};
 use kagent_core::agent::decision::Proposal;
 use serde_json::Value;
 
@@ -28,7 +28,8 @@ pub(crate) async fn propose(
     goal: &str,
     context: Value,
     selected: &ModelSelection,
-) -> Result<Proposal, String> {
+) -> Result<Proposal, DecisionError> {
+    let mut attempted = false;
     model_call(
         goal,
         context,
@@ -36,10 +37,14 @@ pub(crate) async fn propose(
         "核对研究计划",
         SYSTEM,
         decode,
-        || (),
+        || attempted = true,
     )
-    .await?
-    .ok_or_else(|| "当前任务使用本地模式。".into())
+    .await
+    .and_then(|proposal| proposal.ok_or_else(|| "当前任务使用本地模式。".into()))
+    .map_err(|error| DecisionError {
+        attempted,
+        message: error.into(),
+    })
 }
 
 #[cfg(test)]

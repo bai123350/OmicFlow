@@ -6,6 +6,7 @@ use kagent_core::{
     agent::{
         decision::{evidence_key, Checkpoint, DecisionStatus, Proposal},
         mixed::MixedStep,
+        research_loop::DecisionError,
     },
     chat::{ChatTurn, Conversation},
 };
@@ -344,7 +345,7 @@ impl ChatStore {
     pub(crate) async fn decision_apply(
         &self,
         claim: &DecisionClaim,
-        result: Result<Proposal, String>,
+        result: Result<Proposal, DecisionError>,
     ) -> Result<bool, String> {
         let id = claim.id.clone();
         let revision = claim.revision;
@@ -369,10 +370,15 @@ impl ChatStore {
             let plan = mixed::read_plan(&tx, &id)?.ok_or("研究计划缺失。")?;
             let captures = super::artifacts::read(&tx, &id)?;
             let matches = evidence == evidence_key(&plan.steps, &captures);
+            // The live lease reserved this round before I/O. Release it even if
+            // the evidence changed while a local check was rejecting the call.
+            if matches!(&result, Err(error) if !error.attempted) {
+                view.checkpoint.rounds = view.checkpoint.rounds.saturating_sub(1);
+            }
             if matches {
                 match result {
                     Ok(proposal) => view.checkpoint.apply(proposal, &plan.steps, &evidence),
-                    Err(error) => view.checkpoint.model_error(error),
+                    Err(error) => view.checkpoint.model_error(error.message),
                 }
             } else {
                 view.checkpoint.discard_stale();
