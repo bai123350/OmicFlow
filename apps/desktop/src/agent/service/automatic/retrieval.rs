@@ -533,7 +533,7 @@ impl Retrieved {
             let pending = checkpoint
                 .comparison
                 .as_mut()
-                .filter(|c| started && (c.pending() || (!primary_available && c.can_continue())));
+                .filter(|c| started && c.should_read_next(primary_available, &checkpoint.primary));
             let added = if let Some(comparison) = pending {
                 let remote_page = !comparison.buffered();
                 if remote_page
@@ -775,8 +775,10 @@ impl Retrieved {
                         op.no_results(&format!("主库连续 {MAX_PAGES_WITHOUT_NEW_RECORDS} 批没有新增题录，下一批改查 {index}。"));
                         continue;
                     }
-                    if checkpoint.comparison_pending()
-                        || (!has_more && checkpoint.secondary_available())
+                    if checkpoint
+                        .comparison
+                        .as_ref()
+                        .is_some_and(|index| index.should_read_next(has_more, &checkpoint.primary))
                     {
                         op.no_results("本批未取得新的可用题录。");
                         continue;
@@ -850,7 +852,7 @@ impl Retrieved {
             let next_secondary = checkpoint
                 .comparison
                 .as_ref()
-                .filter(|c| !primary_available && c.can_continue());
+                .filter(|c| c.should_read_next(primary_available, &checkpoint.primary));
             let progress = PageProgress {
                 requested,
                 pages_read,

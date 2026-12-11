@@ -1,6 +1,7 @@
 use super::*;
 mod abstracts;
 mod automatic_survey;
+mod buffered_pair;
 mod exhaustion;
 mod inflight;
 mod interrupted_pair;

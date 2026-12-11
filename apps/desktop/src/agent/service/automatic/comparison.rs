@@ -192,6 +192,12 @@ impl IndexComparison {
         !self.disabled && self.has_next_page()
     }
 
+    pub(super) fn should_read_next(&self, primary_available: bool, primary: &IndexCursor) -> bool {
+        self.pending()
+            || (self.can_continue()
+                && (!primary_available || (primary.pending.is_empty() && self.buffered())))
+    }
+
     fn has_next_page(&self) -> bool {
         matches!(self.result, IndexResult::Searched { .. })
             && self.cursor.as_ref().is_some_and(|c| {
