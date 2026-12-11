@@ -295,11 +295,13 @@ pub(in crate::agent) async fn chat(
     let mut baseline = None;
     let mut automatic_control = None;
     if same_data {
-        let previous = records::list(agent.store, project, session)
+        let previous = records::latest_for_control(agent.store, project, session, dataset_only)
             .await?
-            .into_iter()
-            .next()
-            .ok_or("此会话还没有可用的基线实验。")?;
+            .ok_or(if dataset_only {
+                "此会话还没有数据集运行可作为对照基线。"
+            } else {
+                "此会话还没有可用的基线实验。"
+            })?;
         let previous = if previous
             .receipt
             .as_ref()

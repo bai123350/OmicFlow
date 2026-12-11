@@ -1,5 +1,6 @@
 use super::*;
 mod dataset;
+mod dataset_baseline;
 
 fn sample_recipe(root: &str, hash: &str) -> Recipe {
     Recipe {

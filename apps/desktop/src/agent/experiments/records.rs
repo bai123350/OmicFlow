@@ -353,6 +353,33 @@ pub(super) async fn list(
         .await
 }
 
+pub(super) async fn latest_for_control(
+    store: &ChatStore,
+    project: &str,
+    session_id: i64,
+    dataset_only: bool,
+) -> Result<Option<Run>, String> {
+    let project = catalog::project_key(project)?;
+    store
+        .run(move |conn| {
+            initialize(&conn)?;
+            let row = conn
+                .query_row(
+                    "SELECT spec,receipt FROM desktop_experiment_runs
+                     WHERE project=?1 AND session_id=?2
+                       AND (NOT ?3 OR json_type(spec,'$.recipe.dataset_output')='text')
+                     ORDER BY rowid DESC LIMIT 1",
+                    params![project, session_id, dataset_only],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()
+                .map_err(db)?;
+            row.map(|(spec, receipt)| decode(&spec, receipt))
+                .transpose()
+        })
+        .await
+}
+
 fn terminal(status: &str) -> bool {
     matches!(status, "succeeded" | "failed" | "timed_out")
 }
