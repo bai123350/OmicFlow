@@ -205,3 +205,8 @@
   .answer-prose { line-height: 1.68; }
   .answer-prose :is(ol,ul),.answer-sources ol { padding-inline-start: 1.45em; }
 }
+
+#literature-summary-location button { margin-block: .25rem; }
+.literature-archive-source { padding-block: .65rem; border-bottom: 1px solid var(--line); }
+.literature-archive-source summary { cursor: pointer; font-weight: 600; }
+.literature-archive-source p { white-space: pre-wrap; overflow-wrap: anywhere; }

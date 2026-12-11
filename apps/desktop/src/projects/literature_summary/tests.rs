@@ -99,6 +99,7 @@ async fn reopening_a_legacy_document_never_attaches_current_evidence() {
     let result = present(&projects, Some(&project), stored).await.unwrap();
     assert_eq!(result.markdown, "旧正文");
     assert!(result.path.is_some() && result.evidence_path.is_none() && result.file_error.is_none());
+    assert!(!result.has_archived_evidence);
 }
 
 #[tokio::test]
@@ -135,6 +136,7 @@ async fn summary_persists_per_project_and_session_and_restores_missing_files_wit
         present(&projects, Some(&project), doc).await.unwrap()
     };
     let result = fetch().await;
+    assert!(result.has_archived_evidence);
     let path = result.path.unwrap();
     let package = result.evidence_path.unwrap();
     let html = std::fs::read_to_string(&package).unwrap();
@@ -172,6 +174,22 @@ async fn summary_persists_per_project_and_session_and_restores_missing_files_wit
         .document(&reopened, false)
         .await
         .is_err());
+    let scope = project.clone();
+    let digest = result.report_sha256;
+    reopened.run(move |conn| {
+        let key = format!("id:{ID}");
+        let read = |session, project| archived_evidence(&conn, session, Some(project), &key, &digest);
+        assert!(read(2, &scope)?.is_none() && read(1, "other project")?.is_none());
+        let found = read(1, &scope)?.unwrap();
+        assert_eq!(found.html, html);
+        assert_eq!(found.sha256, crate::projects::evidence_package::package_digest(&html));
+        assert!(archived_evidence(&conn, 1, Some(&scope), &key, "different report").is_err());
+        conn.execute("UPDATE literature_summaries SET evidence_package=replace(evidence_package,'Scores improved.', 'Changed.') WHERE session_id=1 AND project=?1 AND receipt=?2", params![scope,key]).map_err(|e| e.to_string())?;
+        assert!(read(1, &scope).err().unwrap().contains("证据包与冻结的报告链接不匹配"));
+        conn.execute("UPDATE literature_summaries SET evidence_package=NULL WHERE session_id=1 AND project=?1 AND receipt=?2", params![scope,key]).map_err(|e| e.to_string())?;
+        assert!(read(1, &scope)?.is_none());
+        Ok(())
+    }).await.unwrap();
     store.clear().await.unwrap();
     assert!(record.document(&store, false).await.unwrap().is_none());
 }

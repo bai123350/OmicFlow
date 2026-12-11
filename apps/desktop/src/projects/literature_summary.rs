@@ -25,9 +25,17 @@ struct Stored {
 pub(crate) struct Document {
     title: String,
     markdown: String,
+    report_sha256: String,
+    has_archived_evidence: bool,
     path: Option<String>,
     evidence_path: Option<String>,
     file_error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ArchivedEvidence {
+    sha256: String,
+    html: String,
 }
 
 pub(crate) fn identity(
@@ -129,15 +137,7 @@ impl Lookup {
         c: &rusqlite::Connection,
         live: bool,
     ) -> Result<Option<Stored>, String> {
-        let key = params![
-            self.session,
-            self.project.as_deref().unwrap_or(""),
-            self.key
-        ];
-        let found = c.query_row(
-            "SELECT title,markdown,evidence_package FROM literature_summaries WHERE session_id=?1 AND project=?2 AND receipt=?3",
-            key,|row| Ok(Stored {title: row.get(0)?, markdown: row.get(1)?, package: row.get(2)?}),
-        ).optional().map_err(|e|e.to_string())?;
+        let found = saved_document(c, self.session, self.project.as_deref(), &self.key)?;
         if found.is_some() {
             return Ok(found);
         }
@@ -192,6 +192,41 @@ impl Lookup {
     }
 }
 
+fn saved_document(
+    conn: &rusqlite::Connection,
+    session: i64,
+    project: Option<&str>,
+    key: &str,
+) -> Result<Option<Stored>, String> {
+    conn.query_row(
+        "SELECT title,markdown,evidence_package FROM literature_summaries WHERE session_id=?1 AND project=?2 AND receipt=?3",
+        params![session, project.unwrap_or(""), key],
+        |row| Ok(Stored {title: row.get(0)?, markdown: row.get(1)?, package: row.get(2)?}),
+    ).optional().map_err(|e|e.to_string())
+}
+
+fn archived_evidence(
+    conn: &rusqlite::Connection,
+    session: i64,
+    project: Option<&str>,
+    key: &str,
+    report_sha256: &str,
+) -> Result<Option<ArchivedEvidence>, String> {
+    let Some(doc) = saved_document(conn, session, project, key)? else {
+        return Ok(None);
+    };
+    if doc.package.is_none() {
+        return Ok(None);
+    }
+    if format!("{:x}", Sha256::digest(doc.markdown.as_bytes())) != report_sha256 {
+        return Err("这份总结与打开时的版本不匹配，请重新打开总结。".into());
+    }
+    check_secrets(&doc)?;
+    let html = doc.package.unwrap();
+    let sha256 = super::evidence_package::validate_package_link(&doc.markdown, &html)?;
+    Ok(Some(ArchivedEvidence { sha256, html }))
+}
+
 fn check_secrets(doc: &Stored) -> Result<(), String> {
     let keys = CredentialSnapshot::read();
     let visible = doc
@@ -223,6 +258,8 @@ async fn present(
 ) -> Result<Document, String> {
     check_secrets(&doc)?;
     let mut result = Document {
+        report_sha256: format!("{:x}", Sha256::digest(doc.markdown.as_bytes())),
+        has_archived_evidence: doc.package.is_some(),
         title: doc.title,
         markdown: doc.markdown,
         path: None,
@@ -230,10 +267,13 @@ async fn present(
         file_error: None,
     };
     if let Some(project) = project {
-        let digest = format!("{:x}", Sha256::digest(result.markdown.as_bytes()));
         let verified = async {
             let path = projects
-                .verified_delivery_path(project.into(), digest, result.markdown.len() as u64)
+                .verified_delivery_path(
+                    project.into(),
+                    result.report_sha256.clone(),
+                    result.markdown.len() as u64,
+                )
                 .await?;
             let package = match &doc.package {
                 Some(html) => {
@@ -340,6 +380,39 @@ pub(crate) async fn read_literature_summary(
             .map(Some),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+pub(crate) async fn read_literature_evidence_archive(
+    project_path: Option<String>,
+    session_id: i64,
+    request_id: Option<String>,
+    question: Option<String>,
+    answer: Option<String>,
+    report_sha256: String,
+    store: State<'_, ChatStore>,
+) -> Result<Option<ArchivedEvidence>, String> {
+    let Some(key) = identity(
+        request_id.as_deref(),
+        question.as_deref(),
+        answer.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    if project_path.as_deref() == Some("") {
+        return Err("请选择有效项目。".into());
+    }
+    store
+        .run(move |conn| {
+            archived_evidence(
+                &conn,
+                session_id,
+                project_path.as_deref(),
+                &key,
+                &report_sha256,
+            )
+        })
+        .await
 }
 
 #[cfg(test)]

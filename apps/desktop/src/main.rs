@@ -557,6 +557,7 @@ fn main() {
             projects::report::save_report_settings,
             projects::report::export_session_report,
             projects::literature_summary::read_literature_summary,
+            projects::literature_summary::read_literature_evidence_archive,
             storage::research_settings::reset_research_settings,
             agent::memory::settings::project_named_memories,
             agent::memory::settings::project_forget_named_memory,

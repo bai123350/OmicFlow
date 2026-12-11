@@ -5,7 +5,13 @@ module.exports = async function literatureSummary() {
   const reads = [];
   let finishRead;
   let summary;
+  let archive;
+  const archivedReads = [];
   window.__TAURI__.core.invoke = (name, args) => {
+    if (name === "read_literature_evidence_archive") {
+      archivedReads.push(args);
+      return archive instanceof Error ? Promise.reject(archive.message) : Promise.resolve(archive);
+    }
     if (name !== "read_literature_summary") return original(name, args);
     reads.push(args);
     if (args.projectPath !== project.path || args.sessionId !== 1) return Promise.resolve(null);
@@ -50,7 +56,7 @@ module.exports = async function literatureSummary() {
       "open the report from the saved receipt and current scope");
     const more = find(".research-continue");
     check(!more || more.disabled || more.hidden, "continuation must wait while the current document is being loaded");
-    summary = {title:"文献调研总结", path:"C:\\literature-project\\reports\\literature.md",
+    summary = {title:"文献调研总结", has_archived_evidence:true, report_sha256:"b".repeat(64), path:"C:\\literature-project\\reports\\literature.md",
       evidence_path:"C:\\literature-project\\reports\\literature-evidence.html", file_error:null,
       markdown:"# 文献调研总结\n\n## 主要发现\n\n数据划分会影响评测结果。[1]\n\n## 局限\n\n材料来自摘要。\n\n## 引用\n\n[1] Graph classification <img data-unsafe src=x>"};
     finishRead(summary);
@@ -80,12 +86,38 @@ module.exports = async function literatureSummary() {
     check(sourceReview.open && sourceReview.querySelector("blockquote").textContent === "两种评测结果相近。" &&
       sourceReview.querySelector(".claim-source .claim-conditions").textContent.includes("固定划分下"),
       "original supporting text and its conditions can be inspected inside the summary document");
+    const archiveButton = () => [...dialog.querySelectorAll("button")].find(button => button.textContent === "查看归档证据");
+    check(!archivedReads.length, "opening a summary does not load the archived evidence");
+    check(archiveButton(), "the summary should open its archived evidence");
+    archive = {sha256:"a".repeat(64), html:"<main><h1>离线证据包</h1><section><h2>来源 [1] Graph classification</h2><pre>第 7 页\n固定划分下，两个队列具有相似的表现。&lt;img data-unsafe&gt;</pre></section><section><h2>结论 · 复核</h2><pre>支持证据 [1] 两个队列具有相似的表现。</pre></section></main>"};
+    archiveButton().click();
+    const back = await waitFor(() => [...dialog.querySelectorAll("button")].find(button => button.textContent === "返回总结"), "missing return from archive");
+    const source = await waitFor(() => [...dialog.querySelectorAll("details > summary")].find(node => node.textContent === "来源 [1] Graph classification"), "missing archived source");
+    source.click();
+    check(source.parentElement.open && source.parentElement.textContent.includes("第 7 页") &&
+      source.parentElement.textContent.includes("两个队列具有相似的表现。<img data-unsafe>") && !dialog.querySelector("[data-unsafe]"),
+      "inspect the text and page captured in the immutable source, independent of the live review");
+    check(dialog.textContent.includes(archive.sha256) && dialog.textContent.includes("支持证据 [1]") &&
+      archivedReads[0].requestId === request.requestId && archivedReads[0].reportSha256 === summary.report_sha256 &&
+      archivedReads[0].sessionId === 1 && archivedReads[0].projectPath === project.path,
+      "bind every archive read and fingerprint to this saved report");
+    back.click();
+    check(dialog.contains(sourceReview) && sourceReview.open, "return to the same open claim review");
+    for (const [failed, message] of [[null,"未找到这份总结的归档证据"],[new Error("证据包与冻结的报告链接不匹配。"),"证据包与冻结的报告链接不匹配"]]) {
+      archive = failed;
+      archiveButton().click();
+      await waitFor(() => dialog.textContent.includes(message), "missing archive read status: " + message);
+      [...dialog.querySelectorAll("button")].find(button => button.textContent === "返回总结").click();
+    }
     find("#literature-summary-close").click();
     check(!window.chatRequests.length, "reading or closing the document cannot start another research round");
     window.KagentNavigation.openWorkspace(other);
     await waitFor(() => !reportButton(), "a different project cannot open the saved report");
+    summary = {...summary, evidence_path:null, has_archived_evidence:false};
     window.KagentNavigation.openWorkspace(project);
-    await waitFor(reportButton, "the document can be reopened from its saved receipt");
+    (await waitFor(reportButton, "the document can be reopened from its saved receipt")).click();
+    check(!archiveButton() && dialog.textContent.includes("数据划分会影响评测结果"), "legacy summaries reopen without inventing an archive");
+    find("#literature-summary-close").click();
     await waitFor(() => find(".research-continue:enabled"), "the original continuation is available in the original project");
     find(".research-continue").click();
     const next = await waitFor(() => window.chatRequests.shift(), "explicit continuation starts exactly one round");
