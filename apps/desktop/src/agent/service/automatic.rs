@@ -1085,6 +1085,9 @@ pub(super) async fn execute(
             .and_then(|call| Origin::from_call(call, question, skill.clone(), survey, requested_on))
     };
     let origin = saved_origin.as_ref().or(new_origin.as_ref());
+    let allows_openalex_citations = coverage::allows_openalex_citations(
+        origin.map_or(question, |origin| origin.question.as_str()),
+    );
     let research_question = if let Some(prior) = &saved_origin {
         let instruction = if resume_abstracts_only {
             "请用已收录文献的核对结果整理答复。"
@@ -1190,6 +1193,7 @@ pub(super) async fn execute(
                     agent,
                     call,
                     &research_question,
+                    allows_openalex_citations,
                     survey,
                     model,
                     &mut run,

@@ -65,6 +65,58 @@ async fn a_disabled_named_index_is_reported_and_the_other_database_supplies_its_
 }
 
 #[tokio::test]
+async fn resuming_a_request_ending_with_an_exclusive_pair_keeps_openalex_citations_out() {
+    let review = configured(1).await;
+    CROSSREF_CALLS
+        .scope(
+            RefCell::new(0),
+            SEARCH_PAGE_FIXTURE.scope(crossref, async {
+                let primary = pubmed(&review, 0, 5, 5, 15);
+                let model = comparison_model(&review);
+                let first = review
+                    .send(
+                        "请调研 9 篇 liver cancer 相关论文，只用 PubMed 和 Crossref",
+                        FIRST,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                assert!(first.research_tool.unwrap().can_continue);
+                assert_eq!(first.agent_run.unwrap().tool_calls, 1);
+                primary.join().unwrap();
+                model.join().unwrap();
+
+                ChatStore::new(review.directory.path().into())
+                    .write_research_setting(
+                        "agent",
+                        AgentSettings {
+                            max_search_pages: Some(2),
+                            ..AgentSettings::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let primary = pubmed(&review, 5, 2, 2, 15);
+                let model = comparison_model(&review);
+                let resumed = review.send("继续", NEXT_TURN, None).await.unwrap();
+                assert_eq!(resumed.agent_run.unwrap().tool_calls, 2);
+                primary.join().unwrap();
+                let requests = model.join().unwrap();
+                let context = requests
+                    .iter()
+                    .map(|input| &input["context"])
+                    .find(|ctx| ctx["source_count"] == 7 && ctx["can_read_next"] == true)
+                    .expect("resumed review after the deferred Crossref page");
+                assert_eq!(context["available_citation_sources"], json!([]));
+                assert_eq!(requests.last().unwrap()["context"]["source_count"], 9);
+                CROSSREF_CALLS.with(|calls| assert_eq!(*calls.borrow(), 1));
+                assert_no_calls(&review.connector);
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn a_disabled_named_primary_yields_to_the_other_requested_database() {
     assert_disabled_named_index_skipped(
         "请从 OpenAlex 和 PubMed 查 7 篇肝癌相关论文",

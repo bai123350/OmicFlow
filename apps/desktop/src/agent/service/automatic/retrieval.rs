@@ -236,6 +236,7 @@ struct PageProgress {
     has_more: bool,
     next_is_buffered: bool,
     next_uses_comparison: bool,
+    allows_openalex_citations: bool,
     explore_citations: bool,
 }
 
@@ -286,6 +287,7 @@ impl Retrieved {
         agent: &DesktopAgent<'_>,
         call: &mut Call<'_>,
         question: &str,
+        allows_openalex_citations: bool,
         survey: bool,
         model: &ModelSelection,
         run: &mut AgentRun,
@@ -649,6 +651,7 @@ impl Retrieved {
                 next_is_buffered: !checkpoint.primary.pending.is_empty()
                     || next_secondary.is_some_and(|c| c.buffered()),
                 next_uses_comparison: next_secondary.is_some(),
+                allows_openalex_citations,
                 explore_citations,
             };
             match self
@@ -719,7 +722,6 @@ impl Retrieved {
         comparison: Option<&comparison::IndexComparison>,
     ) -> Next {
         let requested = progress.requested;
-        let can_trace = coverage::allows_openalex_citations(question);
         loop {
             let collected = self.evidence.len();
             let at_maximum = requested.max_sources.is_some_and(|n| collected >= n);
@@ -779,7 +781,7 @@ impl Retrieved {
             } else {
                 Vec::new()
             };
-            let mut citation_sources = if can_trace
+            let mut citation_sources = if progress.allows_openalex_citations
                 && !at_maximum
                 && (can_read_next
                     || !available.is_empty()
