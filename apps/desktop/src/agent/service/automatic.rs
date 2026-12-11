@@ -14,8 +14,9 @@ use crate::{
 use chrono::NaiveDate;
 use kagent_core::{
     agent::research_loop::{
-        cites_known_sources, AgentRun, Phase, ResearchOutcome, ResearchToolActivity,
-        ResearchToolStatus, SourceProviders, StopReason, SynthesisSource, WispStudyLocation,
+        cites_known_sources, AgentRun, DatabaseSearch, Phase, ResearchOutcome,
+        ResearchToolActivity, ResearchToolStatus, SearchKind, SearchStatus, SourceProviders,
+        StopReason, SynthesisSource, WispStudyLocation,
     },
     chat::ChatTurn,
 };
@@ -285,6 +286,16 @@ enum Call<'a> {
 }
 
 impl<'a> Call<'a> {
+    fn topic_database(&self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::PubmedSearch(..) => Some(("pubmed", "PubMed")),
+            Self::Source(source, ..) => Some((source.id, source.title)),
+            Self::WispStudy(..) => Some(("wisp-study", "WispStudy")),
+            Self::Custom(tool, _) => Some((&tool.source, &tool.title)),
+            Self::PubmedAbstract(_) | Self::PubmedBibliography(_) => None,
+        }
+    }
+
     fn publication_years(&self) -> PublicationYears {
         match self {
             Self::PubmedSearch(pages, _) => pages.publication_years(),
@@ -1043,7 +1054,7 @@ pub(super) async fn execute(
                 comparison::default_survey_index(call.as_ref()?, question, requested, &preferences)
             })
     };
-    if let Some(index) = secondary_index {
+    if let Some(index) = secondary_index.as_ref() {
         let years = call
             .as_ref()
             .map_or_else(PublicationYears::default, Call::publication_years);
@@ -1065,7 +1076,7 @@ pub(super) async fn execute(
             ));
         } else {
             state.progress.comparison = Some(comparison::IndexComparison::new(
-                index,
+                index.clone(),
                 call.as_ref(),
                 &preferences,
             )?);
@@ -1216,8 +1227,8 @@ pub(super) async fn execute(
                 total: fetched.evidence.len(),
             });
         }
-        if let Some(skipped) = skipped_secondary {
-            fetched.append_note(&skipped);
+        if let Some(skipped) = &skipped_secondary {
+            fetched.append_note(skipped);
         }
         if fetched.evidence.is_empty() {
             if let Some(error) = fetched.note.take() {
@@ -1389,6 +1400,7 @@ pub(super) async fn execute(
             fetched.note = None;
             if fetched.research_tool.is_none() {
                 fetched.research_tool = call.as_ref().map(|call| ResearchToolActivity {
+                    database_searches: Vec::new(),
                     source_providers: Vec::new(),
                     pubmed_bibliography: None,
                     pubmed_read: None,
@@ -1424,6 +1436,22 @@ pub(super) async fn execute(
     } else {
         None
     };
+    if let Some(tool) = &mut fetched.research_tool {
+        if let (Some(index), Some(reason)) = (&secondary_index, skipped_secondary) {
+            tool.search(index, comparison::index_label(index), SearchKind::Topic)
+                .stop(SearchStatus::Skipped, &reason);
+        }
+        for search in &mut tool.database_searches {
+            if search.status == SearchStatus::Planned {
+                let reason = match run.stop_reason {
+                    StopReason::UserStopped => "调研已停止，尚未取得本次查询回执。",
+                    StopReason::SearchPageLimit => "已达到本次检索页数上限。",
+                    _ => "本次调研结束前未取得该查询的结果。",
+                };
+                search.stop(SearchStatus::Skipped, reason);
+            }
+        }
+    }
     state.outstanding =
         (state.collected.evidence.len() < requested.min_sources).then_some(requested);
     let checkpoint = origin
@@ -1535,6 +1563,7 @@ mod tests {
         };
         let run = AgentRun::single_decision(AgentSettings::default());
         let tool = ResearchToolActivity {
+            database_searches: Vec::new(),
             source_providers: Vec::new(),
             pubmed_bibliography: None,
             pubmed_read: None,

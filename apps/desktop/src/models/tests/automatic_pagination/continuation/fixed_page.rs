@@ -69,6 +69,8 @@ async fn continues_a_fixed_page_tail_and_receives_a_fresh_network_page_budget() 
         assert_eq!(requests[1]["context"], json!({"previous_query": null}));
         assert_eq!(first.source_urls.len(), 2);
         assert_eq!(first.agent_run.unwrap().tool_calls, 1);
+        let search = &first.research_tool.as_ref().unwrap().database_searches[0];
+        assert_eq!((search.pages_read, search.returned, search.added), (1, 5, 2));
         assert!(first.research_tool.unwrap().can_continue);
 
         let model = review.model(vec![r#"{"action":"read_next"}"#,
@@ -89,6 +91,8 @@ async fn continues_a_fixed_page_tail_and_receives_a_fresh_network_page_budget() 
         let last = review.send("继续检索", LAST, None).await.unwrap();
         model.join().unwrap();
         assert_eq!(last.agent_run.unwrap().tool_calls, 0);
+        let search = &last.research_tool.as_ref().unwrap().database_searches[0];
+        assert_eq!((search.pages_read, search.returned, search.added), (2, 10, 10));
         assert_eq!(last.source_urls.len(), 10);
         assert!(last.answer.contains("[10] Fixed 10"));
         assert!(!last.research_tool.unwrap().can_continue);

@@ -6,7 +6,8 @@ mod tests;
 pub mod trace;
 
 use crate::agent::research_loop::{
-    PubmedBibliography, ResearchToolActivity, ResearchToolStatus, SourceProviders,
+    DatabaseSearch, PubmedBibliography, ResearchToolActivity, ResearchToolStatus, SearchKind,
+    SourceProviders,
 };
 use crate::monitor::{Availability, HostStatus};
 use serde::{Deserialize, Serialize};
@@ -740,9 +741,18 @@ impl Conversation {
         answer: String,
         source_urls: Vec<String>,
     ) -> ChatTurn {
-        let tool = (!source_urls.is_empty()).then(|| ResearchToolActivity {
+        // Crossref supplies one validated, unique DOI URL for each accepted record.
+        let mut search = DatabaseSearch::planned("crossref", "Crossref", SearchKind::Topic);
+        search.page(source_urls.len());
+        search.added = source_urls.len();
+        let tool = ResearchToolActivity {
             label: "Crossref".into(),
-            status: ResearchToolStatus::Succeeded,
+            status: if source_urls.is_empty() {
+                ResearchToolStatus::NoResults
+            } else {
+                ResearchToolStatus::Succeeded
+            },
+            database_searches: vec![search],
             source_providers: (1..=source_urls.len())
                 .map(|id| SourceProviders::single(id, "crossref"))
                 .collect(),
@@ -753,7 +763,7 @@ impl Conversation {
             source_relations: Vec::new(),
             synthesis_sources: None,
             source_evidence: None,
-        });
+        };
         self.review_bindings.insert(request_id.to_owned(), binding);
         self.remember(ChatTurn {
             action: Action::LiteratureSearch,
@@ -762,7 +772,7 @@ impl Conversation {
             user: question.to_owned(),
             answer,
             source_urls,
-            research_tool: tool,
+            research_tool: Some(tool),
             evidence: Vec::new(),
             execution_trace: None,
             agent_run: None,

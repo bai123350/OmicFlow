@@ -631,6 +631,13 @@ async fn a_quick_pubmed_receipt_without_a_cursor_gets_a_research_specific_reply(
     page.join().unwrap();
     assert!(quick.answer.starts_with("PubMed 文献检索"));
     let activity = quick.research_tool.unwrap();
+    assert_eq!(
+        serde_json::to_value(&activity.database_searches).unwrap(),
+        json!([{
+            "database":"pubmed", "label":"PubMed", "kind":"topic", "status":"succeeded",
+            "pages_read":1, "returned":5, "added":5
+        }])
+    );
     assert!(!activity.can_continue);
     let bibliography = activity.pubmed_bibliography.unwrap();
     assert_eq!(bibliography.project, None);
@@ -649,6 +656,28 @@ async fn a_quick_pubmed_receipt_without_a_cursor_gets_a_research_specific_reply(
     assert!(turn.answer.contains("文献") && turn.answer.contains("分页"));
     assert_no_calls(&review.connector);
     assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn empty_quick_pubmed_search_records_a_successful_topic_page() {
+    let review = Review::configured().await;
+    let page = review.page(0, 5, 0);
+    let turn = review.send("PubMed检索：肝癌", FIRST, None).await.unwrap();
+    page.join().unwrap();
+    let activity = turn.research_tool.unwrap();
+    assert_eq!(
+        activity.status,
+        kagent_core::agent::research_loop::ResearchToolStatus::NoResults
+    );
+    assert_eq!(
+        serde_json::to_value(activity.database_searches).unwrap(),
+        json!([{
+            "database":"pubmed", "label":"PubMed", "kind":"topic", "status":"succeeded",
+            "pages_read":1, "returned":0, "added":0
+        }])
+    );
+    assert!(activity.pubmed_bibliography.is_none());
+    assert!(!activity.can_continue);
 }
 
 #[tokio::test]

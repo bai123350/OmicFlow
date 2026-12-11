@@ -61,6 +61,13 @@ async fn a_routed_survey_with_no_model_secondary_searches_crossref_for_the_same_
         .await
         .unwrap();
     assert_keyword_searches(&turn, "crossref", "Crossref", 6);
+    assert_eq!(
+        json!(turn.research_tool.as_ref().unwrap())["database_searches"],
+        json!([
+            {"database":"pubmed","label":"PubMed","kind":"topic","status":"succeeded","pages_read":1,"returned":5,"added":5},
+            {"database":"crossref","label":"Crossref","kind":"topic","status":"succeeded","pages_read":1,"returned":1,"added":1}
+        ])
+    );
     pubmed.join().unwrap();
     let requests = model.join().unwrap();
     assert!(requests[0]["context"].get("research_extensions").is_some());

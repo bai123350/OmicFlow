@@ -13,8 +13,9 @@ use kagent_core::{
     agent::{
         research::{self, PaperCommand},
         research_loop::{
-            AgentRun, AgentSettings, Phase, PubmedBibliography, PubmedSource, ResearchOutcome,
-            ResearchToolActivity, ResearchToolStatus, SourceEvidence,
+            AgentRun, AgentSettings, DatabaseSearch, Phase, PubmedBibliography, PubmedSource,
+            ResearchOutcome, ResearchToolActivity, ResearchToolStatus, SearchKind, SourceEvidence,
+            SourceProviders,
         },
     },
     chat::{ChatTurn, Conversation},
@@ -138,7 +139,7 @@ pub(super) async fn handle(
                         text,
                         followup_material: None,
                         no_matches,
-                        sources,
+                        bibliography: Some(sources),
                         source_urls,
                         source_evidence,
                     })
@@ -159,7 +160,7 @@ pub(super) async fn handle(
                         text: article.display_abstract(None),
                         followup_material: article.followup_material(None),
                         no_matches: article.text.is_none(),
-                        sources: Vec::new(),
+                        bibliography: None,
                         source_urls: article.source_urls().collect(),
                         source_evidence: Vec::new(),
                     })
@@ -328,7 +329,7 @@ struct PubmedResult {
     text: String,
     followup_material: Option<String>,
     no_matches: bool,
-    sources: Vec<PubmedSource>,
+    bibliography: Option<Vec<PubmedSource>>,
     source_urls: Vec<String>,
     source_evidence: Vec<SourceEvidence>,
 }
@@ -375,29 +376,43 @@ async fn fetch_pubmed(
             return Err(error);
         }
     };
-    let bibliography = PubmedBibliography::new(agent.console.project, result.sources);
+    let activity = result.bibliography.map(|sources| {
+        let mut search = DatabaseSearch::planned("pubmed", "PubMed", SearchKind::Topic);
+        search.page(sources.len());
+        let bibliography = PubmedBibliography::new(agent.console.project, sources);
+        let source_providers: Vec<_> = bibliography
+            .iter()
+            .flat_map(|bib| &bib.sources)
+            .map(|row| SourceProviders::single(row.id, "pubmed"))
+            .collect();
+        search.added = source_providers.len();
+        ResearchToolActivity {
+            database_searches: vec![search],
+            source_providers,
+            label: label.into(),
+            status: if result.no_matches {
+                ResearchToolStatus::NoResults
+            } else {
+                ResearchToolStatus::Succeeded
+            },
+            pubmed_bibliography: bibliography,
+            pubmed_read: None,
+            can_continue: false,
+            continuation_project: None,
+            source_relations: Vec::new(),
+            synthesis_sources: None,
+            source_evidence: citation_evidence::receipt(
+                agent.console.project,
+                result.source_evidence,
+            ),
+        }
+    });
     let generated =
-        (receipt.is_none() && bibliography.is_some()).then(|| uuid::Uuid::new_v4().to_string());
+        (receipt.is_none() && activity.is_some()).then(|| uuid::Uuid::new_v4().to_string());
     let receipt = receipt.or_else(|| {
         generated
             .as_deref()
             .map(|id| (id, json!(["pubmed", agent.console.project]).to_string()))
-    });
-    let activity = bibliography.map(|bib| ResearchToolActivity {
-        source_providers: bib
-            .sources
-            .iter()
-            .map(|row| kagent_core::agent::research_loop::SourceProviders::single(row.id, "pubmed"))
-            .collect(),
-        label: label.into(),
-        status: ResearchToolStatus::Succeeded,
-        pubmed_bibliography: Some(bib),
-        pubmed_read: None,
-        can_continue: false,
-        continuation_project: None,
-        source_relations: Vec::new(),
-        synthesis_sources: None,
-        source_evidence: citation_evidence::receipt(agent.console.project, result.source_evidence),
     });
     let turn =
         chat.record_pubmed_result(receipt, question, result.text, result.source_urls, activity);

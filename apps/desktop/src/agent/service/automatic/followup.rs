@@ -324,6 +324,7 @@ mod tests {
         let activity = ResearchToolActivity {
             label: "WispStudy MCP · 查文献库".into(),
             status: ResearchToolStatus::Succeeded,
+            database_searches: Vec::new(),
             source_providers: vec![SourceProviders::single(1, "wisp-study")],
             pubmed_bibliography: None,
             pubmed_read: None,

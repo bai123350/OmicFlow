@@ -8,7 +8,8 @@ use crate::{
     servers::local_console::Source,
 };
 use kagent_core::agent::research_loop::{
-    AgentRun, Phase, PubmedBibliography, PubmedSource, RelationDirection, SourceRelation,
+    AgentRun, Phase, PubmedBibliography, PubmedSource, RelationDirection, SearchKind, SearchStatus,
+    SourceRelation,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -267,17 +268,27 @@ impl LiteratureSearch {
         maximum: usize,
         years: super::PublicationYears,
     ) -> Result<(), String> {
-        if !ExtensionPreferences::load(agent.store)
-            .await?
-            .enabled("openalex")
-        {
-            return Err("OpenAlex MCP 已关闭，已停止追引。".into());
-        }
         let url = seed_url(&retrieved.evidence[seed - 1]).ok_or("所选来源缺少可追引的标识。")?;
         let activity = retrieved
             .research_tool
             .as_mut()
             .ok_or("缺少本次文献检索记录。")?;
+        let legacy = self.citation_pages() > 0
+            && !activity
+                .database_searches
+                .iter()
+                .any(|s| s.kind == SearchKind::Citations);
+        let receipt = activity.search("openalex", "OpenAlex", SearchKind::Citations);
+        receipt.partial_history |= legacy;
+        receipt.begin();
+        if !ExtensionPreferences::load(agent.store)
+            .await?
+            .enabled("openalex")
+        {
+            let error = "OpenAlex MCP 已关闭，已停止追引。";
+            receipt.stop(SearchStatus::Skipped, error);
+            return Err(error.into());
+        }
         let label = "OpenAlex MCP · 追踪引文";
         let direction_label = match direction {
             CitationDirection::References => "参考文献",
@@ -362,6 +373,10 @@ impl LiteratureSearch {
                     }
                     if let Some(error) = error {
                         errors.push(format!("{name}：{error}"));
+                    } else {
+                        activity
+                            .search("openalex", "OpenAlex", SearchKind::Citations)
+                            .page(records.len());
                     }
                     for entry in records {
                         let Some(related) = self.add_linked(
@@ -390,6 +405,11 @@ impl LiteratureSearch {
             Err(error) => errors.push(format!("{direction_label}：{error}")),
         }
         let added = retrieved.evidence.len() - previous;
+        let receipt = activity.search("openalex", "OpenAlex", SearchKind::Citations);
+        receipt.added += added;
+        if !errors.is_empty() {
+            receipt.stop(SearchStatus::Failed, &errors.join("；"));
+        }
         let summary = format!(
             "本批新增 {added} 条，累计取得 {} 条，OpenAlex 收录的引文关系 {} 条。",
             retrieved.evidence.len(),

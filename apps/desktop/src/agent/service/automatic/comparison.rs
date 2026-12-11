@@ -217,6 +217,10 @@ impl IndexComparison {
         Ok(Some(Call::PubmedSearch(pages, pubmed::PAGE_SIZE)))
     }
 
+    pub(super) fn index(&self) -> &str {
+        &self.index
+    }
+
     pub(super) fn label(&self) -> &str {
         index_label(&self.index)
     }
@@ -424,6 +428,11 @@ impl IndexComparison {
             if buffered {
                 return Ok(None);
             }
+            if let Some(receipt) =
+                collected.topic_search(Some((&self.index, index_label(&self.index))))
+            {
+                receipt.begin();
+            }
             run.tool_calls += 1;
             agent.report_progress(run, Phase::Searching, Some(&label));
             cursor
@@ -445,6 +454,13 @@ impl IndexComparison {
             }
         };
         let returned = page.as_ref().map_or(0, |page| page.records.len());
+        if page.is_some() {
+            if let Some(search) =
+                collected.topic_search(Some((&self.index, index_label(&self.index))))
+            {
+                search.page(returned);
+            }
+        }
         let cursor = self.cursor.get_or_insert_with(IndexCursor::default);
         if let Some(page) = page {
             cursor.accept(page, &call);
@@ -461,6 +477,10 @@ impl IndexComparison {
             }
         }
         let added = collected.evidence.len() - before;
+        if let Some(search) = collected.topic_search(Some((&self.index, index_label(&self.index))))
+        {
+            search.added += added;
+        }
         let mut summary = if buffered {
             format!(
                 "从已取得的题录补入 {added} 条，累计取得 {} 条。",

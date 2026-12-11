@@ -232,6 +232,7 @@ mod tests {
             Some(ResearchToolActivity {
                 label: "WispStudy MCP".into(),
                 status: ResearchToolStatus::Succeeded,
+                database_searches: Vec::new(),
                 source_providers: vec![SourceProviders::single(1, "wisp-study")],
                 pubmed_bibliography: None,
                 pubmed_read: None,

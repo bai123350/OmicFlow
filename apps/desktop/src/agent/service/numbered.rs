@@ -134,6 +134,7 @@ pub(super) async fn try_read(
         answer,
         article.source_urls().collect(),
         Some(ResearchToolActivity {
+            database_searches: Vec::new(),
             source_providers: vec![kagent_core::agent::research_loop::SourceProviders::single(
                 number, "pubmed",
             )],

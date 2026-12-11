@@ -302,6 +302,8 @@ pub struct ResearchToolActivity {
     pub label: String,
     pub status: ResearchToolStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub database_searches: Vec<DatabaseSearch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_providers: Vec<SourceProviders>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubmed_bibliography: Option<PubmedBibliography>,
@@ -319,6 +321,85 @@ pub struct ResearchToolActivity {
     /// Source material recorded by the host, independent of generated answer text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_evidence: Option<CitationEvidence>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    Topic,
+    Citations,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchStatus {
+    Planned,
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatabaseSearch {
+    pub database: String,
+    pub label: String,
+    pub kind: SearchKind,
+    pub status: SearchStatus,
+    pub pages_read: u32,
+    pub returned: usize,
+    pub added: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_history: bool,
+}
+
+impl DatabaseSearch {
+    pub fn planned(database: &str, label: &str, kind: SearchKind) -> Self {
+        Self {
+            database: database.to_owned(),
+            label: label.to_owned(),
+            kind,
+            status: SearchStatus::Planned,
+            pages_read: 0,
+            returned: 0,
+            added: 0,
+            reason: None,
+            partial_history: false,
+        }
+    }
+
+    pub fn page(&mut self, returned: usize) {
+        self.pages_read += 1;
+        self.returned += returned;
+        self.status = SearchStatus::Succeeded;
+        self.reason = None;
+    }
+
+    pub fn begin(&mut self) {
+        self.status = SearchStatus::Planned;
+        self.reason = None;
+    }
+
+    pub fn stop(&mut self, status: SearchStatus, reason: &str) {
+        self.status = status;
+        self.reason = Some(reason.to_owned());
+    }
+}
+
+impl ResearchToolActivity {
+    pub fn search(&mut self, database: &str, label: &str, kind: SearchKind) -> &mut DatabaseSearch {
+        let position = self
+            .database_searches
+            .iter()
+            .position(|s| s.database == database && s.kind == kind)
+            .unwrap_or_else(|| {
+                self.database_searches
+                    .push(DatabaseSearch::planned(database, label, kind));
+                self.database_searches.len() - 1
+            });
+        &mut self.database_searches[position]
+    }
 }
 
 pub trait ResearchTools: Sync {
@@ -378,6 +459,9 @@ pub async fn run_research(
     let mut seen_dois = HashSet::new();
     let mut has_more = true;
     let mut tool_status = None;
+    let mut database_search = tools
+        .provider_id()
+        .map(|id| DatabaseSearch::planned(id, tools.tool_label(), SearchKind::Topic));
     let mut synthesis_sources = None;
     let requested = tools.coverage();
     let maximum = requested.max_sources.unwrap_or(usize::MAX);
@@ -485,6 +569,9 @@ pub async fn run_research(
             .map(|max| max.saturating_sub(sources.len()));
         let page = match tools.fetch(page_index, offset, remaining).await {
             Ok(page) => {
+                if let Some(search) = &mut database_search {
+                    search.page(page.records.len());
+                }
                 tool_status = Some(if sources.is_empty() && page.records.is_empty() {
                     ResearchToolStatus::NoResults
                 } else {
@@ -493,6 +580,9 @@ pub async fn run_research(
                 page
             }
             Err(error) => {
+                if let Some(search) = &mut database_search {
+                    search.stop(SearchStatus::Failed, &error);
+                }
                 tool_status = Some(ResearchToolStatus::Failed);
                 break (StopReason::ToolError, format!("书目检索中断：{error}"));
             }
@@ -508,6 +598,9 @@ pub async fn run_research(
             }
         }
         has_more = page.has_more;
+        if let Some(search) = &mut database_search {
+            search.added += sources.len() - previous_count;
+        }
         pages_without_new_records = if sources.len() == previous_count {
             pages_without_new_records + 1
         } else {
@@ -552,6 +645,7 @@ pub async fn run_research(
         answer,
         source_urls: sources.into_iter().map(|item| item.doi_url).collect(),
         research_tool: tool_status.map(|status| ResearchToolActivity {
+            database_searches: database_search.into_iter().collect(),
             source_providers,
             pubmed_bibliography: None,
             pubmed_read: None,

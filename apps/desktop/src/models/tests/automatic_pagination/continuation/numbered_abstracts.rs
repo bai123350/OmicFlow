@@ -50,6 +50,10 @@ async fn direct_pubmed_receipt_keeps_its_quote_heavy_abstract_through_two_readin
         .unwrap();
     metadata.join().unwrap();
     assert!(read.answer.contains(&original));
+    assert!(read
+        .research_tool
+        .as_ref()
+        .is_none_or(|activity| activity.database_searches.is_empty()));
     assert_no_calls(&review.provider);
     for (question, id) in [("请解读这篇论文", LAST), ("请精读这篇论文", CONTINUE)] {
         let model = review.model(vec![r#"{"answer":"研究报告了相似的主要终点。"}"#]);

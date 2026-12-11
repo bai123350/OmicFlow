@@ -197,6 +197,14 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
         .await;
     server.join().unwrap();
     assert!(turn.answer.contains("[6] Linked work 230"));
+    let receipts = &turn.research_tool.as_ref().unwrap().database_searches;
+    assert_eq!(receipts.len(), 2);
+    let graph = &receipts[1];
+    assert_eq!(graph.database, "openalex");
+    assert_eq!(json!(graph.kind), "citations");
+    assert_eq!(json!(graph.status), "failed");
+    assert_eq!((graph.pages_read, graph.returned, graph.added), (1, 1, 1));
+    assert!(graph.reason.as_deref().unwrap().contains("503"));
     let visible = &contexts.last().unwrap()["observations"];
     assert_eq!(visible[0]["id"], 4);
     assert_eq!(visible[1]["id"], 6);

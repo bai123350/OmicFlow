@@ -320,6 +320,12 @@ mod tests {
         .unwrap();
         assert_eq!(result.action, Action::LiteratureSearch);
         assert_eq!(
+            serde_json::to_value(&result.research_tool.as_ref().unwrap().database_searches)
+                .unwrap(),
+            serde_json::json!([{"database":"crossref","label":"Crossref","kind":"topic","status":"succeeded",
+                "pages_read":1,"returned":1,"added":1}])
+        );
+        assert_eq!(
             result.research_tool.as_ref().unwrap().source_providers[0].providers,
             ["crossref"]
         );
@@ -348,6 +354,43 @@ mod tests {
             assert!(!context.contains(private));
         }
         assert!(reopened.jobs(false).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_quick_crossref_search_records_a_successful_topic_page() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(data.path().into());
+        let console = LocalConsole::default();
+        let turn = handle_with(
+            "检索文献：图神经网络",
+            &store,
+            research_scope(&console),
+            None,
+            |_, _| async {
+                Ok(Page {
+                    advanced_by: 5,
+                    records: vec![],
+                    has_more: false,
+                    empty_result: true,
+                })
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let activity = turn.research_tool.unwrap();
+        assert_eq!(
+            activity.status,
+            kagent_core::agent::research_loop::ResearchToolStatus::NoResults
+        );
+        assert_eq!(
+            serde_json::to_value(activity.database_searches).unwrap(),
+            serde_json::json!([{
+                "database":"crossref", "label":"Crossref", "kind":"topic", "status":"succeeded",
+                "pages_read":1, "returned":0, "added":0
+            }])
+        );
+        assert!(!activity.can_continue);
     }
 
     #[tokio::test]

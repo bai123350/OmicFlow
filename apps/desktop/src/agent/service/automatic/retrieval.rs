@@ -255,6 +255,18 @@ pub(super) struct Retrieved {
 }
 
 impl Retrieved {
+    pub(super) fn topic_search(
+        &mut self,
+        database: Option<(&str, &str)>,
+    ) -> Option<&mut DatabaseSearch> {
+        let (id, label) = database?;
+        Some(
+            self.research_tool
+                .as_mut()?
+                .search(id, label, SearchKind::Topic),
+        )
+    }
+
     pub(super) fn append_note(&mut self, note: &str) {
         if let Some(previous) = &mut self.note {
             previous.push('\n');
@@ -344,8 +356,10 @@ impl Retrieved {
         };
         count = count.min(first_maximum);
         let label = call.label();
-        self.research_tool
+        let tool = self
+            .research_tool
             .get_or_insert_with(|| ResearchToolActivity {
+                database_searches: Vec::new(),
                 source_providers: Vec::new(),
                 pubmed_bibliography: None,
                 pubmed_read: None,
@@ -357,6 +371,22 @@ impl Retrieved {
                 can_continue: false,
                 continuation_project: None,
             });
+        let partial_history = checkpoint.has_started() && tool.database_searches.is_empty();
+        let database = call.topic_database();
+        if let Some((id, title)) = database {
+            let row = tool.search(id, title, SearchKind::Topic);
+            row.partial_history |= partial_history;
+            if !primary_enabled && checkpoint.primary.available() {
+                row.stop(SearchStatus::Skipped, "主库已关闭，跳过本次检索。");
+            }
+        }
+        if let Some(index) = &checkpoint.comparison {
+            let row = tool.search(index.index(), index.label(), SearchKind::Topic);
+            row.partial_history |= partial_history;
+            if index.paused() {
+                row.stop(SearchStatus::Skipped, "补充库已关闭，跳过本次检索。");
+            }
+        }
         let mut pages_read: u32 = 0;
         let mut pages_fetched: u32 = 0;
         let explore_citations = survey || tracing_requested(question);
@@ -406,6 +436,13 @@ impl Retrieved {
                     } else {
                         "仍有下一批题录可继续检索"
                     };
+                    if comparison.pending() {
+                        if let Some(row) =
+                            self.topic_search(Some((comparison.index(), comparison.label())))
+                        {
+                            row.stop(SearchStatus::Skipped, "已达到本次检索页数上限。");
+                        }
+                    }
                     break (
                         StopReason::SearchPageLimit,
                         Some(format!(
@@ -435,8 +472,20 @@ impl Retrieved {
                     .await;
                 let added = match result {
                     Ok(Some(added)) => added,
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        if let Some(row) =
+                            self.topic_search(Some((comparison.index(), comparison.label())))
+                        {
+                            row.stop(SearchStatus::Skipped, "补充库已关闭，跳过本次检索。");
+                        }
+                        continue;
+                    }
                     Err(message) => {
+                        if let Some(row) =
+                            self.topic_search(Some((comparison.index(), comparison.label())))
+                        {
+                            row.stop(SearchStatus::Failed, &message);
+                        }
                         if comparison.pending() || comparison.can_continue() || !primary_available {
                             status = ResearchToolStatus::Failed;
                             break (StopReason::ToolError, Some(message));
@@ -495,6 +544,9 @@ impl Retrieved {
                 let op = match agent.console.start(Source::Research, &command) {
                     Ok(op) => op,
                     Err(error) => {
+                        if let Some(row) = self.topic_search(database) {
+                            row.stop(SearchStatus::Skipped, &error);
+                        }
                         status = ResearchToolStatus::Failed;
                         break (StopReason::ToolError, Some(error));
                     }
@@ -502,12 +554,18 @@ impl Retrieved {
                 op.append(&call.input());
                 if page_index > 0 || preflight || retried_zero_results {
                     if let Err(error) = call.recheck_source(agent).await {
+                        if let Some(row) = self.topic_search(database) {
+                            row.stop(SearchStatus::Skipped, &error);
+                        }
                         op.finish(Err(&error));
                         status = ResearchToolStatus::Failed;
                         break (StopReason::ToolError, Some(error));
                     }
                 }
                 if !buffered {
+                    if let Some(row) = self.topic_search(database) {
+                        row.begin();
+                    }
                     run.tool_calls += 1;
                     pages_fetched = pages_fetched.saturating_add(1);
                     agent.report_progress(run, Phase::Searching, Some(&command));
@@ -516,8 +574,16 @@ impl Retrieved {
                         .fetch(call, count, |message| op.append(message))
                         .await
                     {
-                        Ok(page) => page,
+                        Ok(page) => {
+                            if let Some(row) = self.topic_search(database) {
+                                row.page(page.records.len());
+                            }
+                            page
+                        }
                         Err(error) => {
+                            if let Some(row) = self.topic_search(database) {
+                                row.stop(SearchStatus::Failed, &error);
+                            }
                             op.finish(Err(&error));
                             status = ResearchToolStatus::Failed;
                             if !checkpoint.secondary_available() {
@@ -567,6 +633,9 @@ impl Retrieved {
                 let has_more = checkpoint.primary.available();
                 let collected = self.evidence.len();
                 let added = collected - previous;
+                if let Some(row) = self.topic_search(database) {
+                    row.added += added;
+                }
                 if added == 0 {
                     if checkpoint.comparison_pending()
                         || (!has_more && checkpoint.secondary_available())

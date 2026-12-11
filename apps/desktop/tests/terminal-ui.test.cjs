@@ -1618,6 +1618,49 @@ async function checkSourceRelations() {
   }
 }
 
+async function checkDatabaseSearchReceipt() {
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const search = (database, label, kind, status, pages_read, returned, added, reason) =>
+    ({database, label, kind, status, pages_read, returned, added, reason});
+  const turn = searches => ({user:"调研文献", answer:"OpenAlex 引文追踪 · Crossref", mode:"model", action:"research", evidence:[],
+    research_tool:{label:"PubMed", status:"succeeded", database_searches:searches,
+      source_providers:[{id:1,providers:["pubmed","openalex"]}]}});
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace();
+    window.turns.push(turn([
+      search("pubmed", "PubMed", "topic", "succeeded", 2, 10, 8),
+      search("crossref", "Crossref", "topic", "failed", 0, 0, 0, "HTTP 429"),
+      search("openalex", "OpenAlex", "citations", "succeeded", 1, 4, 2),
+    ]), turn([
+      search("openalex", "OpenAlex", "topic", "planned", 0, 0, 0, "本轮页数已用完"),
+      search("crossref", "Crossref", "topic", "skipped", 0, 0, 0, "用户已关闭此库"),
+    ]), turn([{...search("pubmed", "PubMed", "topic", "succeeded", 1, 3, 2), partial_history:true}]), turn(undefined));
+    await window.KagentChat.selectSession(1, 1);
+    const panels = [...document.querySelectorAll("#chat-log .database-searches")];
+    check(panels.length === 3, "saved database search rows render without inferring counts from legacy evidence or answer text");
+    const [topic, citations] = panels[0].querySelectorAll(".database-search-group");
+    check(topic.innerText.includes("主题检索 · 1/2 库已返回") && citations.innerText.includes("引文追踪 · 1/1 库已返回"),
+      "only confirmed pages count toward returned databases in each search kind");
+    const [pubmed, failed] = topic.querySelectorAll("li");
+    check(["PubMed", "已完成", "2 页", "返回 10 条", "去重新增 8 条"].every(text => pubmed.innerText.includes(text)),
+      "the saved page, returned and newly admitted counts are independent");
+    check(failed.innerText.includes("失败") && failed.innerText.includes("HTTP 429") && citations.innerText.includes("OpenAlex"),
+      "failed search and separate citation traversal keep their provider and outcome");
+    check(["待执行", "本轮页数已用完", "已跳过", "用户已关闭此库"].every(text => panels[1].innerText.includes(text)),
+      "both planned and skipped searches explain why the database was not queried");
+    check(panels[2].innerText.includes("统计从恢复检索起") && !panels[2].innerText.includes("库已返回"),
+      "a resumed legacy search explains partial counts without claiming complete historical coverage");
+    window.KagentLocale.setLanguage("en");
+    check(topic.innerText.includes("Topic search") && citations.innerText.includes("Citation tracking") && pubmed.innerText.includes("8 new"),
+      "search modes and database metrics translate when the language changes");
+    for (const panel of panels) check(panel.scrollWidth <= panel.clientWidth + 1, "database search rows fit a narrow receipt");
+    await fetch("/report", {method:"POST", body:"ok"});
+  } catch (error) {
+    await fetch("/report", {method:"POST", body:String(error.stack || error)});
+  }
+}
+
 async function checkSourceProviders() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const pmid = "https://pubmed.ncbi.nlm.nih.gov/1234/";
@@ -3931,6 +3974,9 @@ test("hooks preview trust and configure real event settings", () =>
   runConsoleRegression("560,440", require("./hooks-ui.cjs")));
 test("a narrow bibliography shows the saved retrieval providers for each paper across sessions", () =>
   runConsoleRegression("560,620", checkSourceProviders));
+
+test("database search receipts separate topic searches from citation tracking on a narrow screen", () =>
+  runConsoleRegression("560,620", checkDatabaseSearchReceipt));
 test("bibliography distinguishes synthesis materials from collected sources across sessions", () =>
   runConsoleRegression("580,720", checkSynthesisMaterials));
 test("explicit Crossref reviews mark the scoped bibliography separately from simple searches", () =>

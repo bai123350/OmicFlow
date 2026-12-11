@@ -667,6 +667,14 @@ async fn a_primary_outage_still_returns_evidence_from_the_independent_index() {
                 assert_eq!(providers(&turn, 1), ["crossref"]);
                 assert_eq!(providers(&turn, 2), ["crossref"]);
                 assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+                let primary = &turn.research_tool.as_ref().unwrap().database_searches[0];
+                assert_eq!(primary.database, "pubmed");
+                assert_eq!(json!(primary.status), "failed");
+                assert_eq!(
+                    (primary.pages_read, primary.returned, primary.added),
+                    (0, 0, 0)
+                );
+                assert!(primary.reason.as_deref().unwrap().contains("503"));
                 assert!(turn.answer.contains("503"));
                 CROSSREF_CALLS.with(|calls| assert_eq!(*calls.borrow(), 1));
                 assert_no_calls(&review.connector);

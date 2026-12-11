@@ -43,6 +43,12 @@ window.KagentDynamicEnglish = Object.freeze({
   "刷新清单": "Refresh Inventory",
 
   // Chat, evidence, and research history
+  "数据库检索记录（累计）": "Database searches (cumulative)",
+  "主题检索": "Topic search",
+  "引文追踪": "Citation tracking",
+  "待执行": "Pending",
+  "已跳过": "Skipped",
+  "统计从恢复检索起": "Counts start when the search resumed",
   "已达到运行上限": "Run limit reached",
   "已达到检索范围上限": "Search limit reached",
   "可用于综述的证据不足": "Insufficient evidence for synthesis",
@@ -697,6 +703,12 @@ window.KagentDynamicEnglish = Object.freeze({
 // Keep dynamic parts such as project paths, dates, IDs, and tool output intact.
 // Patterns match a complete UI message and use the first matching rule.
 window.KagentEnglishPatterns = [
+  [/^主题检索 · (\d+)\/(\d+) 库已返回$/u, "Topic search · $1/$2 databases returned a page"],
+  [/^引文追踪 · (\d+)\/(\d+) 库已返回$/u, "Citation tracking · $1/$2 databases returned a page"],
+  [/^1 页$/u, "1 page"],
+  [/^(\d+) 页$/u, "$1 pages"],
+  [/^返回 (\d+) 条$/u, "$1 returned"],
+  [/^去重新增 (\d+) 条$/u, "$1 new after deduplication"],
   [/^无法读取最近项目 · ([\s\S]+)$/u, "Couldn't load recent projects · $1"],
   [/^无法打开项目 · ([\s\S]+)$/u, "Couldn't open the project · $1"],
   [/^无法选择或打开文件夹 · ([\s\S]+)。可手动填写路径。$/u, "Couldn't choose or open the folder · $1. You can enter the path manually."],

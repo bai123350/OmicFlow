@@ -226,6 +226,43 @@
     return [];
   }
 
+  function databaseReceipt(searches) {
+    if (!Array.isArray(searches)) return null;
+    const statuses = {planned:"待执行", succeeded:"已完成", failed:"失败", skipped:"已跳过"};
+    const validCount = value => Number.isSafeInteger(value) && value >= 0;
+    const panel = element("section", "database-searches");
+    for (const [kind, title] of [["topic", "主题检索"], ["citations", "引文追踪"]]) {
+      const rows = searches.filter(row => row?.kind === kind && typeof row.label === "string" && row.label.trim()
+        && typeof row.database === "string" && row.database && Object.hasOwn(statuses, row.status));
+      if (!rows.length) continue;
+      const group = element("div", "database-search-group");
+      const knownPages = rows.every(row => !row.partial_history && validCount(row.pages_read));
+      const returned = rows.filter(row => row.pages_read > 0).length;
+      const list = element("ul", "");
+      group.append(element("h5", "", knownPages ? `${title} · ${returned}/${rows.length} 库已返回` : title), list);
+      for (const row of rows) {
+        const item = element("li", "");
+        const line = element("div", "database-search-line");
+        const label = element("strong", "", row.label);
+        label.translate = false;
+        line.append(label, element("span", "database-search-status", statuses[row.status]));
+        for (const [key, format] of [
+          ["pages_read", n => n + " 页"], ["returned", n => "返回 " + n + " 条"], ["added", n => "去重新增 " + n + " 条"],
+        ]) {
+          if (validCount(row[key])) line.append(element("span", "", format(row[key])));
+        }
+        item.append(line);
+        if (row.partial_history) item.append(element("p", "", "统计从恢复检索起"));
+        if (typeof row.reason === "string" && row.reason.trim()) item.append(element("p", "", row.reason));
+        list.append(item);
+      }
+      panel.append(group);
+    }
+    if (!panel.childElementCount) return null;
+    panel.prepend(element("h4", "", "数据库检索记录（累计）"));
+    return panel;
+  }
+
   listen();
   window.KagentRun = {
     start(row) {
@@ -273,12 +310,14 @@
       const live = finishLive && active;
       const trace = turn.execution_trace || live?.trace;
       if (turn.mode === "replay" && !trace?.steps?.length) return null;
+      const databases = turn.mode !== "replay" && databaseReceipt(turn.research_tool?.database_searches);
       const steps = trace?.steps?.length ? trace.steps : legacySteps(turn);
       const reason = interruptions[turn.agent_run?.stop_reason];
-      if (!steps.length && !reason) return null;
+      if (!steps.length && !reason && !databases) return null;
       const view = live ? live.view : group(false);
       view.panel.className = "agent-run-receipt";
       view.title.textContent = "执行记录";
+      if (databases) view.list.before(databases);
       update(view, steps, false, turn.research_tool);
       const discussion = turn.mode === "model" && turn.action === "discuss" && !turn.research_tool &&
         (!turn.agent_run || (turn.agent_run.stop_reason === "completed" && !turn.agent_run.tool_calls)) &&
