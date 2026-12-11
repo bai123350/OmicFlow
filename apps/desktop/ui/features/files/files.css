@@ -126,24 +126,45 @@
 .files-status:empty { display: none; }
 .files-status[data-error] { color: var(--amber); max-height: 5.5em; overflow: auto; }
 #files-preview {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 0 1 44%;
-  border-top: 1px solid var(--line);
+  width: min(56rem, calc(100% - 24px));
+  height: min(40rem, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 18px 60px #0005;
+}
+#files-preview[open] { display: flex; flex-direction: column; }
+#files-preview::backdrop { background: #09090d99; }
+#files-preview .files-heading { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.file-preview-location { flex: 1; min-width: 0; }
+#files-preview-path {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--dim);
+  font: 11px/1.5 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 #files-preview-content {
-  flex: 1;
-  min-height: 18px;
-  margin-inline: var(--files-spacing);
-  padding: 5px 7px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 16px;
   overflow: auto;
-  border-radius: 5px;
+  overscroll-behavior: contain;
   background: var(--bg);
 }
-#files-preview-content pre { font: 11px/1.5 var(--mono); tab-size: 4; }
-#files-preview-content img { display: block; max-width: 100%; height: auto; margin: auto; }
-.files-preview-actions { display: flex; gap: 6px; padding: 7px var(--files-spacing); }
+#files-preview-content pre { margin: 0; font: 13px/1.65 var(--mono); tab-size: 4; }
+#files-preview-content img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; margin-inline: auto; }
+#files-preview-status { padding: 8px 16px; }
+.files-preview-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  margin-top: auto; padding: 10px 16px; border-top: 1px solid var(--line);
+}
+#files-copy-status { margin-right: auto; padding: 0; }
+#files-insert { color: var(--accent); }
 
 @media (max-height: 440px) {
   #files-pane { --files-spacing: 9px; }

@@ -24,6 +24,8 @@ module.exports = async function checkComposerFiles() {
   const nextDraft = "这是第二段未发送的消息。";
   const picks = [];
   const previews = [];
+  let deferPreview = false;
+  let finishPreview;
   const pickResult = (files, failures = []) => ({files,failures});
   const list = (path, file) => ({path,parent:null,truncated:false,entries:[{...file,kind:"file",size:18,modified:null}]});
   const invoke = window.__TAURI__.core.invoke;
@@ -39,6 +41,10 @@ module.exports = async function checkComposerFiles() {
     }
     if (command === "workspace_preview_file") {
       previews.push(args);
+      if (deferPreview) {
+        deferPreview = false;
+        return new Promise(resolve => { finishPreview = () => resolve({kind:"text",content:"Stale preview",truncated:false}); });
+      }
       return {kind:"text",content:rawText,truncated:false};
     }
     return invoke(command, args);
@@ -93,14 +99,28 @@ module.exports = async function checkComposerFiles() {
     const selectFromFiles = async (file, host) => {
       const row = await waitFor(() => [...get("files-list").querySelectorAll("button")]
         .find(button => button.textContent.includes(file.name)), `the Files chooser lists ${file.name}`);
+      const dialog = get("files-preview");
+      if (!host) {
+        deferPreview = true;
+        row.click();
+        await waitFor(() => finishPreview, "the first preview is in flight");
+        check(dialog.matches(":modal") && dialog.contains(document.activeElement), "a single click opens and focuses the preview immediately");
+        dialog.dispatchEvent(new Event("cancel", {cancelable:true}));
+        check(!dialog.open && document.activeElement === row, "Escape dismisses the viewer and returns to its tree entry");
+      }
       row.click();
       await waitFor(() => get("files-preview-content").textContent.includes(rawText), "explicitly selecting a row opens its file preview");
+      if (!host) { finishPreview(); await tick(); }
+      const bounds = dialog.getBoundingClientRect();
+      check(dialog.matches(":modal") && get("files-preview-content").textContent === rawText &&
+        bounds.width > 200 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
+        "only the current file is shown in a dialog that fits the viewport");
       get("files-insert").click();
       await waitFor(() => card(file.path), "Files inserts a card for the selected path");
       check(card(file.path).dataset.fileHost === (host || "") && previews.at(-1).path === file.path && previews.at(-1).host === host &&
         input.value === original && !window.chatRequests.length && !card(file.path).textContent.includes(rawText),
         "the reference includes the exact file and host with no preview text in the draft or card");
-      check(tools.hidden === (innerWidth < 1000) && document.activeElement === input,
+      check(!dialog.open && tools.hidden === (innerWidth < 1000) && document.activeElement === input,
         "staging restores composer focus and closes only the compact Files picker");
     };
 

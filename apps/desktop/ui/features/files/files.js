@@ -9,6 +9,7 @@
   const list = get("list");
   const preview = get("preview");
   const previewName = get("preview-name");
+  const previewPath = get("preview-path");
   const previewContent = get("preview-content");
   const question = document.getElementById("chat-question");
   const locale = window.KagentLocale;
@@ -54,9 +55,10 @@
     previewRequest++;
     selected = null;
     list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
-    preview.hidden = true;
+    if (preview.open) preview.close();
     previewName.textContent = "";
-    previewName.removeAttribute("title");
+    previewPath.textContent = "";
+    previewPath.removeAttribute("title");
     previewContent.replaceChildren();
     notice("preview-status");
     notice("copy-status");
@@ -248,6 +250,7 @@
     branches.clear();
     directory = null;
     clearPreview();
+    const previewAtStart = previewRequest;
     if (list.contains(document.activeElement)) pathInput.focus({preventScroll:true});
     list.replaceChildren();
     list.setAttribute("aria-busy", "true");
@@ -268,7 +271,7 @@
       parent.disabled = !result.parent;
       loadExpanded(result);
       renderEntries();
-      if (file) {
+      if (file && !pane.hidden && previewAtStart === previewRequest) {
         const entry = result.entries.find(item => item.path === file.path) ?? file;
         const button = Array.from(list.querySelectorAll(".file-entry")).find(row => row.dataset.path === entry.path);
         button?.scrollIntoView({block:"nearest"});
@@ -286,10 +289,12 @@
     const request = previewRequest;
     selected = entry;
     button?.setAttribute("aria-selected", "true");
-    preview.hidden = false;
     previewName.textContent = entry.name;
-    previewName.title = entry.path;
+    const location = host ? `${host} · ${entry.path}` : entry.path;
+    previewPath.textContent = location;
+    previewPath.title = location;
     previewContent.hidden = true;
+    preview.showModal();
     if (entry.kind !== "file") {
       notice("preview-status", "此条目无法预览。", "No preview is available for this entry.");
       return;
@@ -329,10 +334,15 @@
     }
   }
 
-  get("preview-close").addEventListener("click", () => {
+  function dismissPreview() {
     const button = list.querySelector('[aria-selected="true"]');
     clearPreview();
     (button ?? filter).focus({preventScroll:true});
+  }
+  get("preview-close").addEventListener("click", dismissPreview);
+  preview.addEventListener("cancel", event => {
+    event.preventDefault();
+    dismissPreview();
   });
   get("path-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -406,6 +416,7 @@
       window.KagentChat?.recordDraftFile?.({host:host || null, path:selected.path, start, marker:question.value.slice(start)});
       question.dispatchEvent(new Event("input", {bubbles:true}));
     }
+    clearPreview();
     if (tools.compact) tools.close({restoreFocus:false});
     question.focus({preventScroll:true});
   });
@@ -451,7 +462,10 @@
       resetLocation();
     }
     if (targetLocation && targetLocation.scope !== scope) targetLocation = null;
-    if (pane.hidden) return;
+    if (pane.hidden) {
+      clearPreview();
+      return;
+    }
     const target = targetLocation;
     targetLocation = null;
     if (target?.host === host) void browse(target.path, target.file);

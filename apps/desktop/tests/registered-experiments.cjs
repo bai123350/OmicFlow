@@ -127,8 +127,10 @@ module.exports = async function registeredExperiments() {
       second.textContent.includes(starts[0].requestId) && history.textContent.includes("missing pairs") && history.textContent.includes("residuals.csv"), "failed control and successful baseline retained");
     history.querySelector(".experiment-file").click();
     await wait(() => !get("registered-experiments").open && get("tools-host").value === "node-a" &&
-      get("files-pane").textContent.includes("actual,residual") && get("files-path").value.endsWith("/" + starts[0].requestId + "/plots"),
+      get("files-preview").matches(":modal") && get("files-preview-content").textContent.includes("actual,residual") &&
+      get("files-path").value.endsWith("/" + starts[0].requestId + "/plots"),
     "nested result opens the correct remote directory and file preview");
+    get("files-preview-close").click();
     await open();
     await wait(() => get("experiment-runs").querySelectorAll("article").length === 2, "reopening rehydrates both runs");
     get("experiment-close").click();

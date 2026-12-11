@@ -1065,19 +1065,22 @@
       </div>
       <ul id="files-list" role="tree" aria-label="文件树" data-en-aria-label="File tree"></ul>
       <p id="files-status" class="files-status" role="status" translate="no"></p>
-      <section id="files-preview" aria-labelledby="files-preview-name" hidden>
+      <dialog id="files-preview" aria-labelledby="files-preview-name">
         <header class="files-heading">
-          <h3 id="files-preview-name" translate="no"></h3>
-          <button id="files-preview-close" class="files-icon-button" type="button" aria-label="关闭预览" data-en-aria-label="Close preview" title="关闭预览" data-en-title="Close preview">×</button>
+          <div class="file-preview-location">
+            <h3 id="files-preview-name" translate="no"></h3>
+            <p id="files-preview-path" translate="no"></p>
+          </div>
+          <button id="files-preview-close" class="files-icon-button" type="button" aria-label="关闭预览" data-en-aria-label="Close preview" title="关闭预览" data-en-title="Close preview" autofocus>×</button>
         </header>
         <div id="files-preview-content" tabindex="0" aria-label="文件预览" data-en-aria-label="File preview"></div>
         <p id="files-preview-status" class="files-status" role="status" translate="no"></p>
-        <div class="files-preview-actions">
+        <footer class="files-preview-actions">
+          <p id="files-copy-status" class="files-status" role="status" translate="no"></p>
           <button id="files-copy" type="button" data-en="Copy path">复制路径</button>
           <button id="files-insert" type="button" data-en="Insert into chat">插入对话</button>
-        </div>
-        <p id="files-copy-status" class="files-status" role="status" translate="no"></p>
-      </section>
+        </footer>
+      </dialog>
     </section>
     <section id="research-pane" role="tabpanel" aria-labelledby="tools-tab-research" hidden>
       <div class="research-launchers" role="group" aria-label="研究工具" data-en-aria-label="Research tools">
