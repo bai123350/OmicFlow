@@ -1543,7 +1543,7 @@ pub(super) async fn execute(
         }
     }
     state.outstanding = (state.collected.evidence.len() < requested.min_sources
-        || (state.progress.subquestions.is_some() && state.progress.comparison_pending()))
+        || (state.progress.subquestions.is_some() && state.progress.needs_topic_check()))
     .then_some(requested);
     let checkpoint = origin
         .filter(|_| state.progress.has_started())

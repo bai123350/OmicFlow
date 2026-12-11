@@ -152,6 +152,15 @@ impl SearchProgress {
             .as_ref()
             .is_some_and(comparison::IndexComparison::pending)
     }
+
+    /// Completing a source quota can still leave an index or a failed facet without a first receipt.
+    pub(super) fn needs_topic_check(&self) -> bool {
+        self.comparison_pending()
+            || self
+                .subquestions
+                .as_ref()
+                .is_some_and(subquestions::Plan::needs_first_page_retry)
+    }
 }
 
 impl IndexCursor {
@@ -371,7 +380,7 @@ impl Retrieved {
         if requested
             .max_sources
             .is_some_and(|n| self.evidence.len() >= n)
-            && !checkpoint.comparison_pending()
+            && !checkpoint.needs_topic_check()
         {
             run.stop_reason = checkpoint.stop_reason(StopReason::Completed);
             return Ok(());

@@ -2,8 +2,201 @@ use super::*;
 mod buffered;
 mod evidence_actions;
 
+#[tokio::test]
+async fn a_failed_facet_page_is_retried_once_per_explicit_continuation_at_its_saved_offset() {
+    let review = configured(6).await;
+    let route =
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"liver cancer","count":1}}"#;
+    let model = review.model(vec![route]);
+    let connector = review.connector.try_clone().unwrap();
+    let first_pages = thread::spawn(move || {
+        for (facet, page, total) in [
+            ("accuracy", (0, 1, false), 3),
+            ("specificity", (0, 1, false), 1),
+            ("accuracy", (1, 1, true), 3),
+        ] {
+            serve_pages_for_query(
+                connector.try_clone().unwrap(),
+                vec![page],
+                None,
+                total,
+                &format!("liver cancer {facet}"),
+            );
+        }
+    });
+    let first = review.send("只从 PubMed 检索 liver cancer 的相关论文，总共只要3篇。比较 accuracy 和 specificity。只列题录。", FIRST, None).await.unwrap();
+    first_pages.join().unwrap();
+    model.join().unwrap();
+    assert_eq!(first.agent_run.as_ref().unwrap().tool_calls, 3);
+    assert_eq!(
+        first.agent_run.as_ref().unwrap().stop_reason,
+        StopReason::ToolError
+    );
+    assert_eq!(first.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/101/"]);
+    assert!(
+        first.research_tool.as_ref().unwrap().can_continue,
+        "{}",
+        first.answer
+    );
+    assert_no_calls(&review.connector);
+
+    for (id, previous, fail) in [(NEXT_TURN, FIRST, true), (LAST, NEXT_TURN, false)] {
+        let connector = review.connector.try_clone().unwrap();
+        let retry = thread::spawn(move || {
+            serve_pages_for_query(
+                connector,
+                vec![(1, 2, fail)],
+                None,
+                3,
+                "liver cancer accuracy",
+            )
+        });
+        let turn = review
+            .send_from("继续检索", id, None, Some(previous))
+            .await
+            .unwrap();
+        assert_eq!(
+            turn.agent_run.as_ref().unwrap().tool_calls,
+            1,
+            "{}",
+            turn.answer
+        );
+        retry.join().unwrap();
+        assert_eq!(turn.research_tool.as_ref().unwrap().can_continue, fail);
+        assert!(turn.answer.contains("specificity · [1]"), "{}", turn.answer);
+        assert_eq!(
+            turn.answer.contains("无法完成本次查询"),
+            fail,
+            "{}",
+            turn.answer
+        );
+        let row = &turn.research_tool.as_ref().unwrap().database_searches[0];
+        let expected = if fail { (2, 2, 1) } else { (3, 4, 3) };
+        assert_eq!((row.pages_read, row.returned, row.added), expected);
+        if fail {
+            assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+            assert_eq!(turn.source_urls, first.source_urls);
+        } else {
+            assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::Completed);
+            assert_eq!(
+                turn.source_urls,
+                [
+                    "https://pubmed.ncbi.nlm.nih.gov/101/",
+                    "https://pubmed.ncbi.nlm.nih.gov/102/",
+                    "https://pubmed.ncbi.nlm.nih.gov/103/"
+                ]
+            );
+            assert!(
+                turn.answer.contains("accuracy · [1] [2] [3]"),
+                "{}",
+                turn.answer
+            );
+        }
+        assert_no_calls(&review.connector);
+        assert_no_calls(&review.provider);
+    }
+}
+
 tokio::task_local! {
     static QUERIES: RefCell<Vec<String>>;
+}
+
+#[tokio::test]
+async fn a_facet_plan_with_no_successful_first_page_has_no_resumable_result() {
+    let review = configured(3).await;
+    let model = review.model(vec![r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"}}"#]);
+    let turn = SEARCH_PAGE_FIXTURE.scope(|_,_| Value::Null,
+        review.send("只从 Crossref 检索 liver cancer 论文，至少1篇。比较 accuracy 和 specificity。只列题录。",FIRST,None)).await.unwrap();
+    model.join().unwrap();
+    assert_eq!(turn.agent_run.as_ref().unwrap().tool_calls, 2);
+    assert_eq!(turn.agent_run.unwrap().stop_reason, StopReason::ToolError);
+    assert!(turn.source_urls.is_empty());
+    assert!(!turn.research_tool.unwrap().can_continue);
+}
+
+#[tokio::test]
+async fn reaching_the_source_target_keeps_a_failed_facet_first_page_for_the_next_turn() {
+    const ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"}}"#;
+    for (interrupt, amount) in [(true, "至少1篇"), (false, "总共只要1篇")] {
+        let review = configured(3).await;
+        let facets = if interrupt {
+            ["specificity", "accuracy"]
+        } else {
+            ["accuracy", "specificity"]
+        };
+        let first_queries = facets.map(|name| format!("liver cancer {name} 0"));
+        let question = format!(
+            "只从 Crossref 检索 liver cancer 相关论文，{amount}。比较 {} 和 {}。",
+            facets[0], facets[1]
+        );
+        let scenario = async {
+            if interrupt {
+                let provider = review.provider.try_clone().unwrap();
+                let (at_synthesis, waiting) = tokio::sync::oneshot::channel();
+                let host = thread::spawn(move || {
+                    mock_exchange(&provider, "200 OK", |_, _| reply(ROUTE, "stop").to_string());
+                    at_synthesis.send(provider.accept().unwrap().0).unwrap();
+                });
+                let held = tokio::select! {
+                    turn = review.send(&question,FIRST,None) => panic!("unexpected delivery: {turn:?}"),
+                    held = waiting => held.unwrap(),
+                };
+                drop(held);
+                host.join().unwrap();
+            } else {
+                let model = comparison_model_with_route(&review, ROUTE);
+                let partial = review.send(&question, FIRST, None).await.unwrap();
+                model.join().unwrap();
+                assert!(partial.research_tool.as_ref().unwrap().can_continue);
+                assert!(partial.answer.contains("specificity · [1]"));
+            }
+            QUERIES.with(|calls| assert_eq!(*calls.borrow(), first_queries));
+            let model = comparison_model_with_route(&review, ROUTE);
+            let recovered = review
+                .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+                .await
+                .unwrap();
+            model.join().unwrap();
+            QUERIES.with(|calls| {
+                assert_eq!(
+                    *calls.borrow(),
+                    [
+                        first_queries[0].as_str(),
+                        first_queries[1].as_str(),
+                        "liver cancer accuracy 0"
+                    ]
+                )
+            });
+            assert_eq!(recovered.agent_run.as_ref().unwrap().tool_calls, 1);
+            assert_eq!(
+                recovered.agent_run.as_ref().unwrap().stop_reason,
+                StopReason::Completed
+            );
+            assert_eq!(recovered.source_urls, ["https://doi.org/10.1234/shared"]);
+            assert!(
+                recovered.answer.contains("accuracy · [1]")
+                    && recovered.answer.contains("specificity · [1]"),
+                "{}",
+                recovered.answer
+            );
+            assert_no_calls(&review.provider);
+        };
+        QUERIES.scope(RefCell::new(Vec::new()), SEARCH_PAGE_FIXTURE.scope(|source,args| {
+            assert_eq!(source,"crossref");
+            let query = args["query"].as_str().unwrap();
+            let page = args["page_index"].as_u64().unwrap_or(0);
+            let first_call = QUERIES.with(|calls| {
+                let mut calls = calls.borrow_mut();
+                let current = format!("{query} {page}");
+                let first = !calls.contains(&current);
+                calls.push(current);
+                first
+            });
+            if query.ends_with("accuracy") && first_call { return Value::Null; }
+            json!({"records":[{"id":"10.1234/shared","title":"Shared","url":"https://doi.org/10.1234/shared"}],
+                "has_more":query.ends_with("specificity") && page == 0})
+        },scenario)).await;
+    }
 }
 
 #[tokio::test]

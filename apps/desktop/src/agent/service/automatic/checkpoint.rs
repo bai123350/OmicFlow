@@ -54,7 +54,7 @@ impl PageCheckpoint<'_> {
             .is_some_and(|plan| plan.has_pending_requests());
         let pending_delivery = !progress.can_continue()
             || (target_reached
-                && !progress.comparison_pending()
+                && !progress.needs_topic_check()
                 && (!pending_requests || self.requested.max_sources.is_some_and(|n| count >= n)));
         let mut partial = fetched.clone();
         if let (Some((index, reason)), Some(tool)) =

@@ -17,6 +17,16 @@ struct Cell {
     error: Option<String>,
 }
 
+impl Cell {
+    fn resumable(&self, has_saved_page: bool) -> bool {
+        self.cursor.available() && (self.error.is_none() || has_saved_page)
+    }
+
+    fn failed_first_page(&self) -> bool {
+        self.cursor.next_page == 0 && self.error.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Plan {
     labels: Vec<String>,
@@ -296,6 +306,14 @@ impl Plan {
             .any(|cell| cell.cursor.next_page > 0 || cell.error.is_some())
     }
 
+    fn has_saved_page(&self) -> bool {
+        self.cells.iter().any(|cell| cell.cursor.next_page > 0)
+    }
+
+    pub(super) fn needs_first_page_retry(&self) -> bool {
+        self.has_saved_page() && self.cells.iter().any(Cell::failed_first_page)
+    }
+
     pub(super) fn has_pending_requests(&self) -> bool {
         self.pending() > 0 || self.pending_citations
     }
@@ -328,10 +346,10 @@ impl Plan {
     }
 
     pub(super) fn available(&self, secondary: Option<bool>) -> bool {
+        let has_saved_page = self.has_saved_page();
         self.cells.iter().enumerate().any(|(slot, cell)| {
             secondary.is_none_or(|value| self.uses_secondary(slot) == value)
-                && cell.error.is_none()
-                && cell.cursor.available()
+                && cell.resumable(has_saved_page)
         })
     }
 
@@ -496,17 +514,24 @@ pub(super) async fn collect(
     let maximum = requested.max_sources.unwrap_or(usize::MAX);
     let mut pages = 0u32;
     let mut empty = 0;
+    // A failed request keeps its last committed cursor and error in the receipt.
+    // Only a later turn may try that position again.
+    let mut failed_this_turn = std::collections::HashSet::new();
     let initial_citation_pages = search.citation_pages();
     progress.subquestions.as_mut().unwrap().remaining_reason = None;
     loop {
         let plan = progress.subquestions.as_mut().unwrap();
         let prefs = ExtensionPreferences::load(agent.store).await?;
         let full = fetched.evidence.len() >= maximum;
+        let has_saved_page = plan.has_saved_page();
+        let failed_first_page = has_saved_page && plan.cells.iter().any(Cell::failed_first_page);
         let check_secondary = full
             && plan.pending_secondary()
             && secondary.as_deref().is_some_and(|id| prefs.enabled(id));
-        if full && !check_secondary {
+        if full {
             plan.pending_citations = false;
+        }
+        if full && !check_secondary && !failed_first_page {
             plan.remaining_reason = Some("已达到本次收录篇数上限".into());
             run.stop_reason = StopReason::Completed;
             break;
@@ -524,10 +549,12 @@ pub(super) async fn collect(
             .iter()
             .enumerate()
             .filter(|(i, cell)| {
-                cell.error.is_none()
-                    && cell.cursor.available()
+                cell.resumable(has_saved_page)
+                    && !failed_this_turn.contains(i)
                     && prefs.enabled(source(*i))
-                    && (!check_secondary || plan.uses_secondary(*i))
+                    && (!full
+                        || (check_secondary && plan.uses_secondary(*i))
+                        || cell.failed_first_page())
             })
             .min_by_key(|(i, cell)| {
                 // Read each first page, then use records already fetched before requesting another page.
@@ -603,15 +630,27 @@ pub(super) async fn collect(
             if plan.pending() > 0 {
                 plan.remaining_reason = Some("剩余分题所需的数据库已关闭".into());
             }
-            run.stop_reason = StopReason::Completed;
+            if failed_first_page {
+                run.stop_reason = StopReason::ToolError;
+                if let Some(tool) = &mut fetched.research_tool {
+                    tool.status = ResearchToolStatus::Failed;
+                }
+            } else {
+                run.stop_reason = StopReason::Completed;
+            }
             break;
         }
         let Some((slot, cell)) = choice else {
+            let disabled_work = plan
+                .cells
+                .iter()
+                .enumerate()
+                .any(|(i, cell)| cell.resumable(has_saved_page) && !prefs.enabled(source(i)));
             if fetched.evidence.is_empty() {
                 plan.pending_citations = false;
             }
             let failed = plan.cells.iter().any(|cell| cell.error.is_some());
-            if plan.available(None) {
+            if disabled_work {
                 plan.remaining_reason = Some("剩余分题所需的数据库已关闭".into());
             }
             run.stop_reason = if failed {
@@ -727,6 +766,7 @@ pub(super) async fn collect(
                         row.page(page.records.len());
                     }
                     cell.cursor.accept(page, &call);
+                    cell.error = None;
                 }
                 Err(error) => {
                     if let Some(row) = fetched.topic_search(Some((db, db_label))) {
@@ -734,6 +774,7 @@ pub(super) async fn collect(
                     }
                     op.finish(Err(&error));
                     cell.error = Some(error);
+                    failed_this_turn.insert(slot);
                     saved
                         .save(fetched, progress, search, run, Stage::Retrieval)
                         .await?;
