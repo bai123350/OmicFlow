@@ -1120,9 +1120,20 @@
         <div class="conversation">
           <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
             <div id="chat-empty">
-              <div class="welcome-art" aria-hidden="true"><span class="agent-mark"></span></div>
-              <h3>今天要研究什么？</h3>
-              <fieldset class="starter-actions" aria-label="选择任务示例"></fieldset>
+              <div class="chat-welcome-heading">
+                <h3 data-en="What would you like to investigate?">这次想研究什么？</h3>
+                <span class="welcome-pages" aria-hidden="true"></span>
+              </div>
+              <fieldset class="chat-welcome-actions" aria-label="开始科研对话" data-en-aria-label="Start a research conversation">
+                <button type="button" id="chat-welcome-question">
+                  <span class="welcome-action-title" data-en="Frame a question">梳理研究问题</span>
+                  <span class="welcome-action-detail" data-en="Turn a topic into a question you can test.">从一个主题出发，把想法细化成可检验的问题。</span>
+                </button>
+                <button type="button" id="chat-welcome-materials">
+                  <span class="welcome-action-title" data-en="Read project files">阅读项目文件</span>
+                  <span class="welcome-action-detail" data-en="Preview a file and attach it to your draft.">预览项目里的材料，选好后附到草稿中。</span>
+                </button>
+              </fieldset>
             </div>
           </div>
           <div class="chat-errors">

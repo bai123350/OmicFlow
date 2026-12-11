@@ -6,7 +6,8 @@
   const dock = document.querySelector("#chat-dock");
   const log = dock.querySelector("#chat-log");
   const empty = dock.querySelector("#chat-empty");
-  const starters = empty.querySelector(".starter-actions");
+  const welcomeActions = empty.querySelector(".chat-welcome-actions");
+  const welcomeMaterials = empty.querySelector("#chat-welcome-materials");
   const form = dock.querySelector("#chat-form");
   const question = dock.querySelector("#chat-question");
   const literatureHint = dock.querySelector("#literature-hint");
@@ -434,7 +435,8 @@
         window.KagentLiteratureSummary.loading(continuation.row);
       button.disabled = button.hidden || busy || historyFailed || savingModel || loadingInitialModel;
     }
-    starters.disabled = busy;
+    welcomeActions.disabled = busy;
+    welcomeMaterials.disabled = projectFile.disabled;
     modelToggle.disabled = busy;
     if (busy) {
       setTemplatesOpen(false);
@@ -1133,12 +1135,20 @@
   });
 
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
-  starters.replaceChildren(...Array.from(addPages.get("examples").querySelectorAll("button:is([data-draft], [data-iterate]):not([data-follow-up])"), button => {
-    const starter = button.cloneNode(true);
-    starter.removeAttribute("role");
-    starter.removeAttribute("tabindex");
-    return starter;
-  }));
+  empty.querySelector("#chat-welcome-question").addEventListener("click", () => {
+    question.focus();
+    if (question.value) return;
+    const topic = window.KagentLocale.text("研究主题", "research topic");
+    const draft = window.KagentLocale.text(
+      "我想研究「研究主题」。请帮我把它细化为一个可检验的问题。",
+      "Help me frame a testable question about “research topic”."
+    );
+    question.setRangeText(draft, 0, 0, "end");
+    const start = draft.indexOf(topic);
+    question.setSelectionRange(start, start + topic.length);
+    question.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  welcomeMaterials.addEventListener("click", () => window.KagentFiles.pickForChat());
   document.addEventListener("kagent:project-opened", event => {
     const project = event.detail;
     if (attachmentProject !== (project?.path ?? null)) attachment = undefined;
@@ -1202,7 +1212,6 @@
     else if (button.hasAttribute("data-add-back")) backToAddActions();
     else insertExample(event);
   });
-  starters.addEventListener("click", insertExample);
   jobList.addEventListener("click", insertExample);
   const templateTools = templateToggle.parentElement;
   templateTools.addEventListener("keydown", event => {

@@ -897,9 +897,8 @@ async function checkProjectHome() {
   summary(pubmedEntry).click();
   check(pubmedEntry.open && output(pubmedEntry).textContent === pubmedResult && output(pubmedEntry).getClientRects().length,
     "reopening a completed tool shows the full recorded output");
-  const catalogButtons = [...document.querySelectorAll("[data-local-catalog]")];
-  check(catalogButtons.length === 2 && catalogButtons.every(button =>
-    button.dataset.draft === '在本机的 "' + folder + '" 整理文献目录') && !window.chatRequests.length,
+  const catalogButton = workspace("chat-add-examples").querySelector("[data-local-catalog]");
+  check(catalogButton.dataset.draft === '在本机的 "' + folder + '" 整理文献目录' && !window.chatRequests.length,
     "the local research action uses the selected project and awaits an explicit send");
   await backToHome();
   const row = sel("project-list").querySelector("button");
@@ -963,31 +962,10 @@ async function checkFirstRun() {
   sel("#tools-close").click();
   check(!sel("#chat-empty").hidden && !sel(".chat-turn"), "first launch presents an empty conversation when tools close");
 
-  const starters = [...document.querySelectorAll("#chat-empty button[data-draft]")];
-  const templates = [...document.querySelectorAll("#chat-templates button[data-draft]:not([data-follow-up])")];
-  check(starters.some(button => /文献/.test(button.dataset.draft)) && starters.some(button => /实验/.test(button.dataset.draft)) &&
-    starters.some(button => button.dataset.draft === "任务列表") && !starters.some(button => button.dataset.draft === "导出研究报告") &&
-    starters.length === templates.length &&
-    starters.every((button, index) => button.dataset.draft === templates[index].dataset.draft),
-    "first-launch actions insert the same supported tasks as the composer examples");
   const input = sel("#chat-question");
-  for (const button of starters) {
-    button.scrollIntoView({block: "nearest"});
-    const rect = button.getBoundingClientRect();
-    check(rect.width > 0 && rect.height > 0 &&
-      button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
-      "the starter is clickable at this window size: " + button.textContent.trim());
-    input.value = "请替换后核对";
-    input.focus();
-    input.setSelectionRange(1, 3);
-    button.focus();
-    button.click();
-    const caret = 1 + button.dataset.draft.length;
-    check(!window.chatRequests.length && !sel("#chat-send").disabled && document.activeElement === input &&
-      input.value === "请" + button.dataset.draft + "后核对" &&
-      input.selectionStart === caret && input.selectionEnd === caret,
-      "choosing a starter keeps the rest of the draft and returns the caret after the example");
-  }
+  sel("#chat-welcome-question").click();
+  check(input.value && document.activeElement === input && !window.chatRequests.length,
+    "framing a research question begins an editable draft");
 
   const draft = input.value;
   openTerminalTools();
@@ -999,8 +977,10 @@ async function checkFirstRun() {
   sel("#tools-close").click();
   check(input.value === draft && !window.chatRequests.length, "returning to the conversation preserves the chat draft");
 
-  const publicSearch = starters.find(button => button.dataset.draft === "检索文献：graph neural networks");
+  const publicSearch = sel('#chat-add-examples [data-draft="检索文献：graph neural networks"]');
   input.select();
+  sel("#chat-templates-toggle").click();
+  sel("#chat-add-examples-toggle").click();
   publicSearch.click();
   const hint = sel("#literature-hint");
   check(input.value === publicSearch.dataset.draft && !hint.hidden && hint.textContent.includes("Crossref") &&
@@ -3911,6 +3891,10 @@ test("narrow console switches between full-width terminals and the Agent compose
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+for (const size of ["560,440", "1200,820"]) {
+  test("new research chat opens editable questions and project materials at " + size, () =>
+    runConsoleRegression(size, require("./chat-welcome.cjs")));
+}
 test("pending chat clears the composer and restores the exact draft after failure or stop", () =>
   runConsoleRegression("1200,820", require("./composer-draft.cjs")));
 test("minimum composer keeps pending messages in the transcript and restores unsent drafts", () =>
