@@ -201,6 +201,19 @@
     }
     get("timeout").max = recipe.max_seconds;
     get("timeout").value = Math.min(previous?.timeout_seconds ?? recipe.max_seconds, recipe.max_seconds);
+    const seeds = recipe.parameters.seed || [];
+    get("repetition-box").hidden = seeds.length < 2;
+    get("repetitions").checked = false;
+    get("seeds").replaceChildren(...seeds.map(seed => {
+      const label = node("label", "");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = seed;
+      label.className = "experiment-baseline-label";
+      label.append(checkbox, node("span", seed, true));
+      return label;
+    }));
+    updateBudget();
     active.baseline = previous?.receipt?.status === "succeeded" ? previous : null;
     showBaseline(true);
     status("run-status");
@@ -208,8 +221,8 @@
   function showBaseline(setDefault = false) {
     const base = active.baseline;
     const control = get("baseline");
-    get("baseline-box").hidden = !base;
-    if (!base) { control.checked = false; return; }
+    get("baseline-box").hidden = !base || get("repetitions").checked;
+    if (get("baseline-box").hidden) { control.checked = false; return; }
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     const input = get("input").value;
     const same = ["host","root","script","script_sha256"].every(k => recipe[k] === base.recipe[k]) &&
@@ -222,6 +235,18 @@
         : tr("脚本版本或输入与基线不匹配，只能独立运行。", "The script or input differs from the verified baseline. Only an independent run is available.")) +
       " · " + base.run_id;
   }
+  function selectedSeeds() {
+    return Array.from(get("seeds").querySelectorAll("input:checked"), el => el.value);
+  }
+  function updateBudget() {
+    const enabled = get("repetitions").checked;
+    get("seeds").hidden = !enabled;
+    const seed = get("parameters-run").querySelector('[data-parameter="seed"]');
+    if (seed) seed.disabled = enabled;
+    const count = selectedSeeds().length, seconds = get("timeout").valueAsNumber;
+    get("budget").textContent = enabled && Number.isFinite(seconds)
+      ? tr(`${count} 次 × 每次 ${seconds} 秒，总预算 ${count * seconds} 秒`, `${count} runs × ${seconds} s, total budget ${count * seconds} s`) : "";
+  }
   async function start(event) {
     event.preventDefault();
     const view = active;
@@ -230,6 +255,12 @@
     const params = Object.fromEntries(Array.from(get("parameters-run").querySelectorAll("select"), el => [el.dataset.parameter, el.value]));
     const args = {...view.scope,name:get("recipe").value,input:get("input").value,params,timeoutSeconds:get("timeout").valueAsNumber};
     args.expectedRecipe = view.recipes.find(item => item.name === args.name);
+    const seeds = get("repetitions").checked ? selectedSeeds() : [];
+    if (get("repetitions").checked && seeds.length < 2) {
+      status("run-status", tr("请选择至少两个登记种子。", "Select at least two registered seeds."), true);
+      return;
+    }
+    if (seeds.length) delete params.seed;
     if (view.baseline && get("baseline").checked && !get("baseline").disabled) {
       const old = view.baseline.params;
       if (Object.keys(old).length === Object.keys(params).length && Object.entries(params).every(([key,value]) => old[key] === value)) {
@@ -240,12 +271,27 @@
     }
     const recipe = args.expectedRecipe;
     const key = JSON.stringify([args.projectPath,args.sessionId,args.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
-      args.input,recipe.inputs[args.input],Object.keys(params).sort().map(name => [name,params[name]]),args.timeoutSeconds,args.baselineId]);
+      args.input,recipe.inputs[args.input],Object.keys(params).sort().map(name => [name,params[name]]),args.timeoutSeconds,args.baselineId,seeds]);
     const requestId = unconfirmed.get(key) || crypto.randomUUID();
     unconfirmed.set(key, requestId);
     fields.disabled = true;
     status("run-status", tr("正在提交实验…", "Submitting experiment…"));
     try {
+      if (seeds.length) {
+        const runs = await invoke("start_experiment_repetitions", {...view.scope, requestId, expectedRecipe:recipe,
+          repetitions:{input:args.input, params, seeds, timeout_seconds:args.timeoutSeconds, budget_seconds:args.timeoutSeconds * seeds.length}});
+        if (runs.length !== seeds.length || runs.some((run,i) => run.replication_id !== requestId || run.project !== args.projectPath || run.session_id !== args.sessionId || run.params.seed !== seeds[i])) {
+          throw Error(tr("复核回执与提交的种子不符。", "The receipts did not match the submitted seeds."));
+        }
+        unconfirmed.delete(key);
+        if (current(view)) {
+          view.runs = [...runs, ...view.runs.filter(item => item.replication_id !== requestId)];
+          status("run-status", tr("已登记复核运行。", "Replicate runs recorded."));
+          renderRuns(view);
+          schedule(view);
+        }
+        return;
+      }
       const run = await invoke("start_registered_experiment", {...args, requestId});
       if (run.run_id !== requestId || run.project !== args.projectPath || run.session_id !== args.sessionId) throw Error(tr("实验回执与请求不符。", "The receipt did not match the submitted run."));
       if (unconfirmed.get(key) === requestId) unconfirmed.delete(key);
@@ -278,12 +324,33 @@
     return dd;
   }
   function renderRuns(view) {
+    const groups = new Map();
+    for (const run of view.runs.filter(r => r.replication_id)) {
+      if (!groups.has(run.replication_id)) groups.set(run.replication_id, []);
+      groups.get(run.replication_id).push(run);
+    }
     const rows = view.runs.map(run => {
       const row = node("article", "");
       row.dataset.runId = run.run_id;
       const recipe = run.recipe, receipt = run.receipt;
       const state = states[receipt?.status] || ["等待远端回执", "Awaiting remote receipt"];
       row.append(node("h4", recipe.name + " · " + tr(...state)));
+      if (run.replication_id) {
+        row.append(node("p", tr("复核组 ", "Replicate group ") + run.replication_id));
+        const group = groups.get(run.replication_id);
+        if (run === group[0]) {
+          const success = group.filter(r => r.receipt?.status === "succeeded");
+          const failed = group.filter(r => ["failed", "timed_out"].includes(r.receipt?.status)).length;
+          row.append(node("strong", tr(`种子复核共 ${group.length} 次，成功 ${success.length}，失败或超时 ${failed}`,
+            `${group.length} replicates, ${success.length} succeeded, ${failed} failed or timed out`)));
+          const values = new Map();
+          for (const item of success) for (const [name,value] of Object.entries(item.receipt.metrics || {})) {
+            if (!values.has(name)) values.set(name, []);
+            values.get(name).push(value);
+          }
+          for (const [name, scores] of values) row.append(node("p", `${name} · ${tr("最小–最大", "min–max")} ${Math.min(...scores)}–${Math.max(...scores)} (n=${scores.length})`, true));
+        }
+      }
       const data = node("dl", "");
       dataRow(data, tr("运行编号","Run ID"), run.run_id);
       if (run.baseline_id) dataRow(data, tr("对照基线编号","Baseline run ID"), run.baseline_id);
@@ -361,7 +428,7 @@
   }
   function schedule(view) {
     clearTimeout(poll);
-    const next = view.runs.filter(run => run.receipt?.status === "running" && !view.errors.has(run.run_id));
+    const next = view.runs.filter(run => (run.receipt?.status === "running" || (run.replication_id && !run.receipt)) && !view.errors.has(run.run_id));
     if (next.length) poll = setTimeout(() => { for (const run of next) void refreshRun(view,run.run_id); }, 5000);
   }
   function openExperiments(focusRun, expected) {
@@ -389,6 +456,9 @@
   get("recipe").onchange = () => chooseRecipe();
   get("baseline").onchange = () => showBaseline();
   get("input").onchange = () => showBaseline();
+  get("repetitions").onchange = () => { updateBudget(); showBaseline(); };
+  get("seeds").onchange = updateBudget;
+  get("timeout").addEventListener("input", updateBudget);
   get("reload").onclick = () => { if (active) void load(active); };
   dialog.addEventListener("close", sync);
   for (const event of ["kagent:chat-session-changed","kagent:project-opened","kagent:workspace-left","kagent:chat-context-updated"]) {

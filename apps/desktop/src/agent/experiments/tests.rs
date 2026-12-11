@@ -28,6 +28,7 @@ fn completed_measures_require_matching_inputs_and_named_artifacts() {
         question: None,
         baseline_id: None,
         expected_input_sha256: None,
+        replication_id: None,
         receipt: None,
     };
     let mut receipt = json!({"run_id":run.run_id,"run_dir":format!("/srv/stations/.omicflow-runs/{}",run.run_id),

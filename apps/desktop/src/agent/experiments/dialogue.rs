@@ -1,4 +1,4 @@
-use super::{advance, catalog, records, start, Choice, Run};
+use super::{advance, catalog, records, replication, start, Choice, Run};
 use crate::{agent::service::DesktopAgent, models};
 use kagent_core::chat::ChatTurn;
 use serde_json::{json, Value};
@@ -138,19 +138,60 @@ pub(in crate::agent) async fn chat(
 ) -> Result<Option<ChatTurn>, String> {
     let request = launch_request(question);
     let lookup = question.strip_prefix("实验结果 ");
-    if request.is_none() && lookup.is_none() {
+    let group_lookup = question.strip_prefix("复核结果 ");
+    if request.is_none() && lookup.is_none() && group_lookup.is_none() {
         return Ok(None);
     }
     let project = agent.console.project.ok_or("请先打开已登记的科研项目。")?;
     agent.projects.registered_name(project.to_owned()).await?;
     let session = agent.session_id.ok_or("请在当前项目会话中发起实验。")?;
     agent.store.verify_session(Some(session)).await?;
+    if let Some(id) = group_lookup {
+        let group = replication::refresh(agent.store, project, session, id.trim()).await?;
+        return reply(agent, question, replication::summary(&group)).await;
+    }
     if let Some(id) = lookup {
         let run = records::get(agent.store, project, session, id.trim()).await?;
         let run = advance(agent.store, run).await?;
         return reply(agent, question, report(agent, &run).await).await;
     }
     let id = request_id.ok_or("运行实验需要有效的请求编号。")?;
+    if let Some(mut fields) = request
+        .and_then(|r| serde_json::from_str::<Value>(r).ok())
+        .filter(|v| v.get("seeds").is_some())
+    {
+        let name = fields
+            .as_object_mut()
+            .and_then(|obj| obj.remove("name"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or("请指定已登记实验的 name。")?;
+        let repetitions = serde_json::from_value(fields).map_err(|_| {
+            "种子复核需要 input、params、seeds、timeout_seconds 和 budget_seconds。"
+        })?;
+        let recipe = match records::find(agent.store, project, session, id).await? {
+            Some(prior) if prior.recipe.name == name => prior.recipe,
+            Some(_) => return Err("该编号已绑定其他实验。".into()),
+            None => catalog::recipes(agent.store, project)
+                .await?
+                .into_iter()
+                .find(|r| r.name == name)
+                .ok_or("当前项目未登记所选实验。")?,
+        };
+        let runs = replication::launch(
+            agent.store,
+            agent.routes,
+            project,
+            session,
+            id,
+            &recipe,
+            &repetitions,
+        )
+        .await?;
+        let (revision, mut transcript) = agent.store.load().await?;
+        let turn = transcript.record_experiment_run(id, question, replication::summary(&runs))?;
+        agent.store.save(revision, transcript).await?;
+        return Ok(Some(turn));
+    }
     if let Some(bound) = records::find(agent.store, project, session, id).await? {
         if bound.question.as_deref() != Some(question) {
             return Err("该编号已用于其他实验请求。".into());

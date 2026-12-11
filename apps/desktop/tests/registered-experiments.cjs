@@ -36,6 +36,16 @@ module.exports = async function registeredExperiments() {
       return digest;
     }
     if (cmd === "save_experiment_recipe") { recipes.push(args.recipe); return; }
+    if (cmd === "start_experiment_repetitions") {
+      const {seeds,params,input,timeout_seconds,budget_seconds} = args.repetitions;
+      check(seeds.join(",") === "1,2,3" && timeout_seconds === 10 && budget_seconds === 30 &&
+        params.subset === "all" && !Object.hasOwn(params,"seed"), "explicit per-run and aggregate budgets with fixed settings");
+      const group = seeds.map((seed,i) => ({run_id:i ? crypto.randomUUID() : args.requestId,replication_id:args.requestId,
+        project:args.projectPath,session_id:args.sessionId,recipe:args.expectedRecipe,input,params:{...params,seed},timeout_seconds,
+        receipt:{status:i === 1 ? "failed" : "succeeded",metrics:i === 1 ? {} : {score:Number(seed)*2},error:i === 1 ? "seed 2 failed" : null}}));
+      runs.push(...group);
+      return group;
+    }
     if (cmd === "start_registered_experiment") {
       starts.push(args);
       const found = runs.find(row => row.run_id === args.requestId);
@@ -134,7 +144,7 @@ module.exports = async function registeredExperiments() {
     await open();
     await wait(() => get("experiment-runs").querySelectorAll("article").length === 2, "reopening rehydrates both runs");
     get("experiment-close").click();
-    recipes[0] = {...recipe,script_sha256:"e".repeat(64)};
+    recipes[0] = {...recipe,script_sha256:"e".repeat(64),parameters:{...recipe.parameters,seed:["1","2","3"]}};
     await open();
     const historical = await wait(() => [...get("experiment-runs").querySelectorAll("article")].find(el => el.dataset.runId === starts[0].requestId), "reopen an older script version");
     historical.querySelector(".experiment-repeat").click();
@@ -144,6 +154,12 @@ module.exports = async function registeredExperiments() {
     await wait(() => starts.length === 4 && !get("experiment-run-form").querySelector("fieldset").disabled, "an independent rerun of the new script is available");
     check(!starts[3].baselineId && starts[3].expectedRecipe.script_sha256 === recipes[0].script_sha256,
       "the independent rerun uses the shown current script snapshot");
+    get("experiment-repetitions").click();
+    change("experiment-timeout", "10");
+    for (const input of get("experiment-seeds").querySelectorAll("input")) input.click();
+    check(get("experiment-budget").textContent.includes("30"), "total budget shown before submission");
+    get("experiment-start").click();
+    await wait(() => history.textContent.includes("2–6 (n=2)") && history.textContent.includes("seed 2 failed"), "failed seed and range across successful replicates are visible");
     get("experiment-close").click();
     hold = true;
     await open();

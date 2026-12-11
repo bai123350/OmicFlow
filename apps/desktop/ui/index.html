@@ -308,6 +308,11 @@
             </div>
             <p id="experiment-description" translate="no"></p>
             <div id="experiment-parameters-run" class="experiment-fields"></div>
+            <div id="experiment-repetition-box" hidden>
+              <label class="experiment-baseline-label"><input type="checkbox" id="experiment-repetitions"><span data-en="Repeat with registered seeds">按多个登记种子复核</span></label>
+              <div id="experiment-seeds" class="experiment-fields" hidden></div>
+              <output id="experiment-budget" aria-live="polite"></output>
+            </div>
             <div id="experiment-baseline-box" hidden>
               <label class="experiment-baseline-label"><input type="checkbox" id="experiment-baseline"><span data-en="Compare using the baseline input SHA-256">锁定基线输入 SHA-256 作对照</span></label>
               <p id="experiment-baseline-note"></p>

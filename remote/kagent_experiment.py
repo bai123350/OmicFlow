@@ -65,11 +65,15 @@ def request(command, token):
     raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
     fields = {"root", "script"} if command == "inspect" else {"root", "run_id", "spec"}
+    if command == "inspect" and isinstance(obj, dict) and "input" in obj:
+        fields.add("input")
     if not isinstance(obj, dict) or set(obj) != fields:
         raise ValueError("unexpected request fields")
     path_parts(obj["root"], absolute=True)
     if command == "inspect":
         check_script(obj["script"])
+        if "input" in obj:
+            path_parts(obj["input"])
         return obj
     run_id = obj["run_id"]
     if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
@@ -357,8 +361,14 @@ def guard_worker(root, lease):
 
 def start_or_status(command, obj, root, stack):
     create = command == "start"
-    runs = private_directory(stack, root, RUNS, create)
-    job = private_directory(stack, runs, obj["run_id"], create)
+    missing = {"run_id": obj["run_id"], "missing": True}
+    try:
+        runs = private_directory(stack, root, RUNS, create)
+        job = private_directory(stack, runs, obj["run_id"], create)
+    except FileNotFoundError:
+        if command == "lookup":
+            return missing
+        raise
     os.fchdir(job)
     lock = os.open(".start.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     stack.callback(os.close, lock)
@@ -389,6 +399,8 @@ def start_or_status(command, obj, root, stack):
                     receipt = with_logs(dict(receipt, status="failed", error="experiment worker was interrupted"))
                     write_json(".receipt.json", receipt)
             return receipt
+    if command == "lookup":
+        return missing
     if not create:
         raise ValueError("no run receipt exists")
     if prior is None:
@@ -411,8 +423,8 @@ def main(args):
     if len(args) == 3 and args[0] == "_worker":
         guard_worker(int(args[1]), int(args[2]))
         return
-    if len(args) != 2 or args[0] not in ("inspect", "start", "status"):
-        raise ValueError("expected inspect, start or status and one encoded request")
+    if len(args) != 2 or args[0] not in ("inspect", "start", "status", "lookup"):
+        raise ValueError("expected inspect, start, status or lookup and one encoded request")
     command, token = args
     obj = request(command, token)
     os.umask(0o077)
@@ -422,6 +434,8 @@ def main(args):
         root = directories(stack, base, path_parts(obj["root"], absolute=True))
         if command == "inspect":
             result = {"script_sha256": snapshot(root, obj["script"])}
+            if "input" in obj:
+                result["input_sha256"] = snapshot(root, obj["input"])
         else:
             result = start_or_status(command, obj, root, stack)
     print(wire_json(result))

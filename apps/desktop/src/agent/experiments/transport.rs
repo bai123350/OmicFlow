@@ -13,6 +13,8 @@ pub(super) fn digest(s: &str) -> bool {
 
 #[cfg(test)]
 tokio::task_local! { pub(super) static TEST_WSL: String; }
+#[cfg(test)]
+tokio::task_local! { pub(super) static TEST_CALL: fn(&str, &Value) -> Result<Value, String>; }
 
 pub(super) fn command(
     host: &str,
@@ -42,6 +44,10 @@ pub(super) async fn call(
     packet: Value,
 ) -> Result<Value, String> {
     let command = command(host, helper, action, &packet)?;
+    #[cfg(test)]
+    if let Ok(result) = TEST_CALL.try_with(|reply| reply(action, &packet)) {
+        return result;
+    }
     #[cfg(test)]
     if let Ok(distro) = TEST_WSL.try_with(Clone::clone) {
         let mut test = tokio::process::Command::new("wsl.exe");

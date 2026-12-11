@@ -4,6 +4,7 @@ mod dialogue;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;
 mod records;
+pub(crate) mod replication;
 pub(crate) use records::clear_finished;
 #[cfg(test)]
 mod tests;
@@ -132,6 +133,14 @@ async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {
     if let Some(hash) = &run.expected_input_sha256 {
         packet["spec"]["expected_input_sha256"] = json!(hash);
     }
+    if action == "start" && run.replication_id.is_some() {
+        let observed =
+            transport::call(&run.recipe.host, &run.helper, "lookup", packet.clone()).await?;
+        if observed != json!({"run_id":run.run_id,"missing":true}) {
+            let receipt = transport::validated_receipt(&run, observed)?;
+            return records::update(store, &run, receipt).await;
+        }
+    }
     let value = transport::call(&run.recipe.host, &run.helper, action, packet)
         .await
         .map_err(|e| {
@@ -157,7 +166,8 @@ async fn start(
 ) -> Result<Run, String> {
     store.verify_session(Some(session)).await?;
     if let Some(existing) = records::find(store, project, session, id).await? {
-        if existing.recipe.name != choice.name
+        if existing.replication_id.is_some()
+            || existing.recipe.name != choice.name
             || existing.input != choice.input
             || existing.params != choice.params
             || existing.timeout_seconds != choice.timeout_seconds

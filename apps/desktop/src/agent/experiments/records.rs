@@ -20,6 +20,8 @@ pub(crate) struct Run {
     pub(crate) baseline_id: Option<String>,
     #[serde(default)]
     pub(crate) expected_input_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) replication_id: Option<String>,
     pub(crate) receipt: Option<Value>,
 }
 
@@ -44,7 +46,12 @@ pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<
             "INSERT OR IGNORE INTO desktop_experiment_retired_ids(run_id)
          SELECT run_id FROM desktop_experiment_runs WHERE
              session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
-             AND json_extract(receipt,'$.status') IN ('succeeded','failed','timed_out');
+             AND json_extract(receipt,'$.status') IN ('succeeded','failed','timed_out')
+             AND (json_extract(spec,'$.replication_id') IS NULL OR json_extract(spec,'$.replication_id') NOT IN (
+                 SELECT json_extract(spec,'$.replication_id') FROM desktop_experiment_runs
+                 WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
+                 AND json_extract(spec,'$.replication_id') IS NOT NULL
+                 AND coalesce(json_extract(receipt,'$.status'),'pending') NOT IN ('succeeded','failed','timed_out')));
          DELETE FROM desktop_experiment_runs WHERE
              session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
              AND run_id IN (SELECT run_id FROM desktop_experiment_retired_ids);",
@@ -84,7 +91,7 @@ fn decode(spec: &str, receipt: Option<String>) -> Result<Run, String> {
     Ok(run)
 }
 
-fn lookup(
+pub(super) fn lookup(
     conn: &Connection,
     project: &str,
     session_id: i64,
@@ -182,45 +189,92 @@ pub(super) async fn reserve(
         expected.clone(),
     );
     let baseline_id = baseline_id.map(str::to_owned);
-    store.run(move |mut conn| {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-        initialize(&tx)?;
-        check_active(&tx, session_id)?;
-        // A retry compares the caller's request to its original selection. A later
-        // registration or host setting cannot redirect that run to a different script.
-        if let Some(original) = lookup(&tx, &project, session_id, &run_id)? {
-            if original.recipe.name != name || original.input != input || original.params != params
-                || original.timeout_seconds != timeout_seconds || original.question != question
-                || original.baseline_id != baseline_id
-            {
-                return Err("该运行编号已绑定不同的实验请求。".into());
+    store
+        .run(move |mut conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
+            initialize(&tx)?;
+            check_active(&tx, session_id)?;
+            // A retry compares the caller's request to its original selection. A later
+            // registration or host setting cannot redirect that run to a different script.
+            if let Some(original) = lookup(&tx, &project, session_id, &run_id)? {
+                if original.recipe.name != name
+                    || original.input != input
+                    || original.params != params
+                    || original.timeout_seconds != timeout_seconds
+                    || original.question != question
+                    || original.baseline_id != baseline_id
+                    || original.replication_id.is_some()
+                {
+                    return Err("该运行编号已绑定不同的实验请求。".into());
+                }
+                tx.commit().map_err(db)?;
+                return Ok(original);
             }
+            let recipe = catalog::lookup(&tx, &project, &name)?;
+            if recipe != expected {
+                return Err("实验配方已更新，请重新检查后启动。".into());
+            }
+            recipe.validate()?;
+            recipe.check_selection(&input, &params, timeout_seconds)?;
+            ssh::validate_helper(&helper)?;
+            let expected_input_sha256 = if let Some(id) = &baseline_id {
+                let baseline = lookup(&tx, &project, session_id, id)?
+                    .ok_or("未找到当前项目和会话的实验基线。")?;
+                Some(baseline_input(&baseline, &recipe, &input, &params)?)
+            } else {
+                None
+            };
+            let run = Run {
+                run_id,
+                project,
+                session_id,
+                recipe,
+                input,
+                params,
+                timeout_seconds,
+                helper,
+                question,
+                baseline_id,
+                expected_input_sha256,
+                replication_id: None,
+                receipt: None,
+            };
+            insert(&tx, &run)?;
             tx.commit().map_err(db)?;
-            return Ok(original);
-        }
-        let recipe = catalog::lookup(&tx, &project, &name)?;
-        if recipe != expected {
-            return Err("实验配方已更新，请重新检查后启动。".into());
-        }
-        recipe.validate()?;
-        recipe.check_selection(&input, &params, timeout_seconds)?;
-        ssh::validate_helper(&helper)?;
-        let expected_input_sha256 = if let Some(id) = &baseline_id {
-            let baseline = lookup(&tx, &project, session_id, id)?.ok_or("未找到当前项目和会话的实验基线。")?;
-            Some(baseline_input(&baseline, &recipe, &input, &params)?)
-        } else { None };
-        let run = Run {
-            run_id, project, session_id, recipe, input, params, timeout_seconds, helper, question,
-            baseline_id, expected_input_sha256, receipt: None,
-        };
-        let spec = serde_json::to_string(&run).map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO desktop_experiment_runs(run_id,project,session_id,spec) VALUES(?1,?2,?3,?4)",
-            params![run.run_id, run.project, run.session_id, spec],
-        ).map_err(db)?;
-        tx.commit().map_err(db)?;
-        Ok(run)
-    }).await
+            Ok(run)
+        })
+        .await
+}
+
+pub(super) fn insert(tx: &Connection, run: &Run) -> Result<(), String> {
+    let spec = serde_json::to_string(run).map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO desktop_experiment_runs(run_id,project,session_id,spec) VALUES(?1,?2,?3,?4)",
+        params![run.run_id, run.project, run.session_id, spec],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+pub(super) fn group(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+    id: &str,
+) -> Result<Vec<Run>, String> {
+    let mut query = conn.prepare("SELECT spec,receipt FROM desktop_experiment_runs WHERE project=?1 AND session_id=?2 AND json_extract(spec,'$.replication_id')=?3 ORDER BY rowid").map_err(db)?;
+    let rows = query
+        .query_map(params![project, session, id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .map_err(db)?;
+    rows.map(|row| {
+        let (spec, receipt) = row.map_err(db)?;
+        decode(&spec, receipt)
+    })
+    .collect()
 }
 
 pub(super) async fn find(

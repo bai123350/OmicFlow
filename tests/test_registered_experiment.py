@@ -93,6 +93,34 @@ class RegisteredExperiment(unittest.TestCase):
         for op in ["start", "status"]:
             self.assertNotEqual(self.invoke(op, req, check=False).returncode, 0)
 
+    def test_seed_replicates_pin_input_and_reopen_individual_receipts(self):
+        script = """import json, pathlib, sys
+seed = int(json.loads(pathlib.Path(sys.argv[2]).read_text())['seed'])
+with open('starts', 'a') as mark: mark.write('x')
+if seed == 2: raise ValueError('seed 2 failed')
+pathlib.Path('metrics.csv').write_text(f'score\\n{seed * 2}\\n')
+"""
+        self.script.write_text(script)
+        pins = self.invoke('inspect', {'root': str(self.root), 'script': self.script.name,
+                                      'input': self.input.name})
+        base = {'script': self.script.name, 'script_sha256': pins['script_sha256'],
+                'input': self.input.name, 'expected_input_sha256': pins['input_sha256'], 'timeout_seconds': 8}
+        runs = [{'root': str(self.root), 'run_id': str(uuid.uuid4()),
+                 'spec': dict(base, params={'seed': str(seed)})} for seed in (1, 2, 3)]
+        self.invoke('start', runs[0])
+        self.invoke('start', runs[1])
+        self.finish(runs[0])
+        # Look up a lost start acknowledgement before deciding which seeds still need a start.
+        self.assertNotIn('missing', self.invoke('lookup', runs[1]))
+        self.assertEqual(self.invoke('lookup', runs[2]), {'run_id': runs[2]['run_id'], 'missing': True})
+        self.invoke('start', runs[2])
+        receipts = [self.finish(run) for run in runs]
+        self.assertEqual([r['status'] for r in receipts], ['succeeded', 'failed', 'succeeded'])
+        self.assertEqual([r['metrics']['score'] for r in receipts if r['status'] == 'succeeded'], [2, 6])
+        for r in receipts:
+            self.assertEqual(r['input_sha256'], pins['input_sha256'])
+            self.assertEqual((Path(r['run_dir']) / 'starts').read_text(), 'x')
+
     def test_controlled_rerun_requires_baseline_bytes_before_script_start(self):
         program = "from pathlib import Path\nPath('started').touch()\n" + PROGRAM
         baseline = self.request(program)

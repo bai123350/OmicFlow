@@ -590,6 +590,7 @@ fn main() {
             agent::experiments::inspect_experiment_script,
             agent::experiments::save_experiment_recipe,
             agent::experiments::start_registered_experiment,
+            agent::experiments::replication::start_experiment_repetitions,
             agent::experiments::hypothesis_run::start_hypothesis_experiment,
             agent::experiments::registered_experiment_runs,
             agent::experiments::refresh_registered_experiment,
