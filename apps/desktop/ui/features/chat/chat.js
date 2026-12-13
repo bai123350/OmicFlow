@@ -1326,10 +1326,11 @@
       const modelChanged = !acpId && request && !sameModel(request.modelSelection, modelSelection);
       let changedScope = (research && (projectChanged || modelChanged)) || (projectChanged && exportPrefix.test(draft));
       if (!changedScope && request?.question === draft && (projectChanged || modelChanged)) {
-        // A lost reply can belong to a model-selected reading or to a remote job.
-        // Only the saved reading needs a fresh identity for the new scope.
+        // Registered experiments also use the research action. A different model
+        // must still recover the original run (or seed group) in this project.
         const receipts = await invoke("chat_history", {requestId:request.requestId});
-        changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research");
+        changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research" &&
+          (projectChanged || turn.mode !== "registered_experiment"));
       }
       if (request?.question !== draft || request.maxIterations !== maxIterations ||
           request.workflowId !== workflowId || request.specialistId !== specialistId || request.acpId !== acpId || changedScope) {

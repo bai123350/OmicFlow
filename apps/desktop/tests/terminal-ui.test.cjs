@@ -3950,6 +3950,8 @@ test("pending chat clears the composer and restores the exact draft after failur
   runConsoleRegression("1200,820", require("./composer-draft.cjs")));
 test("minimum composer keeps pending messages in the transcript and restores unsent drafts", () =>
   runConsoleRegression("560,440", require("./composer-draft.cjs")));
+test("lost experiment replies retain the run ID across model changes", () =>
+  runConsoleRegression("1200,820", require("./experiment-retry.cjs")));
 test("composer Add opens project files, assistants, history and editable examples", () =>
   runConsoleRegression("1200,820", require("./composer-add.cjs")));
 test("minimum window keeps the composer Add submenus visible and keyboard accessible", () =>
