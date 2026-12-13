@@ -52,6 +52,142 @@ fn audit(purpose: &str) -> QueryAudit {
     }
 }
 
+fn pubmed_row(title: &str, id: &str, doi: &str, text: Option<&str>) -> CheckedSource {
+    let mut row = source(title, id, text);
+    row.doi_url = Some(format!("https://doi.org/10.1234/{doi}"));
+    row
+}
+
+#[test]
+fn conflicting_pmids_or_dois_cannot_lend_an_abstract_or_decide_the_claim() {
+    for (id, doi) in [("202", "SHARED"), ("101", "different")] {
+        let mut result = CheckResult::unresolved();
+        result.queries.push(audit("neutral"));
+        merge_rows(
+            &mut result,
+            vec![pubmed_row("A", "101", "shared", None)],
+            &[],
+        );
+        result.queries.push(audit("counterevidence"));
+        merge_rows(
+            &mut result,
+            vec![pubmed_row("B", id, doi, Some(CONTRARY))],
+            &[],
+        );
+        apply_judgment(
+            &mut result,
+            Judgment {
+                evidence: vec![
+                    quote(1, "contradicts", CONTRARY),
+                    quote(2, "contradicts", CONTRARY),
+                ],
+            },
+            &claim(),
+            &[],
+        );
+        summarize(&mut result);
+        assert_eq!(result.verdict, "unresolved", "{id} / {doi}");
+        assert_eq!(result.sources.len(), 2);
+        assert!(result.sources[0].excerpt.is_none());
+        assert_eq!(result.sources[0].query_indices, [1]);
+        assert_eq!(result.sources[1].query_indices, [2]);
+        assert_eq!(result.sources[1].pmid.as_deref(), Some(id));
+        assert_eq!(result.sources[1].title, "B");
+        assert!(result
+            .sources
+            .iter()
+            .all(|s| s.quote.is_none() && !s.new_evidence));
+        assert!(json!(result)["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["identity_conflict"] == true));
+        assert!(result.counterevidence_gain.unwrap().contradicts.is_empty());
+    }
+}
+
+#[test]
+fn a_bridging_record_excludes_both_owners_but_not_independent_evidence() {
+    let mut result = CheckResult::unresolved();
+    result.queries.push(audit("neutral"));
+    merge_rows(
+        &mut result,
+        vec![
+            pubmed_row("A", "101", "first", Some(CONTRARY)),
+            pubmed_row("B", "202", "second", Some(CONTRARY)),
+            pubmed_row("Independent", "303", "third", Some(SUPPORT)),
+        ],
+        &[],
+    );
+    result.queries.push(audit("counterevidence"));
+    merge_rows(
+        &mut result,
+        vec![
+            pubmed_row("Bridge", "101", "second", Some(CONTRARY)),
+            source("Repeat without DOI", "202", Some(CONTRARY)),
+        ],
+        &[],
+    );
+    apply_judgment(
+        &mut result,
+        Judgment {
+            evidence: vec![
+                quote(1, "contradicts", CONTRARY),
+                quote(2, "contradicts", CONTRARY),
+                quote(3, "supports", SUPPORT),
+                quote(4, "contradicts", CONTRARY),
+                quote(5, "contradicts", CONTRARY),
+            ],
+        },
+        &claim(),
+        &[],
+    );
+    summarize(&mut result);
+    assert_eq!(result.verdict, "supported");
+    assert_eq!(result.sources[2].quote.as_deref(), Some(SUPPORT));
+    assert!(result
+        .sources
+        .iter()
+        .filter(|s| s.title != "Independent")
+        .all(|s| s.quote.is_none()));
+}
+
+#[test]
+fn compatible_pubmed_hits_enrich_missing_metadata_and_preserve_previous_identity() {
+    let previous = ["https://doi.org/10.1234/shared".into()];
+    let mut result = CheckResult::unresolved();
+    result.queries.push(audit("neutral"));
+    merge_rows(&mut result, vec![source("A", "101", None)], &previous);
+    result.queries.push(audit("counterevidence"));
+    merge_rows(
+        &mut result,
+        vec![
+            pubmed_row("A", "101", "shared", None),
+            pubmed_row("A", "101", "SHARED", Some(SUPPORT)),
+        ],
+        &previous,
+    );
+    apply_judgment(
+        &mut result,
+        Judgment {
+            evidence: vec![quote(1, "supports", SUPPORT)],
+        },
+        &claim(),
+        &[],
+    );
+    summarize(&mut result);
+    assert_eq!(result.verdict, "supported");
+    assert_eq!(result.sources.len(), 1);
+    let row = &result.sources[0];
+    assert_eq!(
+        row.doi_url.as_deref(),
+        Some("https://doi.org/10.1234/shared")
+    );
+    assert!(row.previously_seen);
+    assert_eq!(row.query_indices, [1, 2]);
+    assert_eq!(row.quote.as_deref(), Some(SUPPORT));
+}
+
 #[test]
 fn counterevidence_gain_counts_verified_results_unique_to_the_second_search() {
     const CHILDREN: &str = "Only children were eligible for this validation.";

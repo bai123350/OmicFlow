@@ -53,6 +53,8 @@ pub(crate) struct CheckedSource {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_version_urls: Vec<String>,
     pub pmid: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_conflict: bool,
     pub level: String,
     pub excerpt: Option<String>,
     pub relation: Option<String>,
@@ -61,6 +63,40 @@ pub(crate) struct CheckedSource {
     pub previously_seen: bool,
     pub new_evidence: bool,
     pub query_indices: Vec<usize>,
+}
+
+impl CheckedSource {
+    fn overlaps(&self, other: &Self) -> bool {
+        same_url(&self.url, &other.url)
+            || self.pmid.is_some() && self.pmid == other.pmid
+            || self
+                .doi_url
+                .as_ref()
+                .zip(other.doi_url.as_ref())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
+    fn conflicts_with(&self, other: &Self) -> bool {
+        self.identity_conflict
+            || self
+                .pmid
+                .as_ref()
+                .zip(other.pmid.as_ref())
+                .is_some_and(|(a, b)| a != b)
+            || self
+                .doi_url
+                .as_ref()
+                .zip(other.doi_url.as_ref())
+                .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+    }
+
+    fn flag_conflict(&mut self) {
+        // Keep the links and query provenance, but never send an ambiguous
+        // passage to the judge or use it to validate a returned quote.
+        self.identity_conflict = true;
+        self.excerpt = None;
+        self.level = "bibliography".into();
+    }
 }
 
 impl CheckResult {
@@ -323,6 +359,7 @@ fn checked(
         doi_url,
         other_version_urls: vec![],
         pmid,
+        identity_conflict: false,
         level: if excerpt.is_some() {
             "abstract"
         } else {
@@ -490,13 +527,30 @@ fn merge_rows(result: &mut CheckResult, rows: Vec<CheckedSource>, old_urls: &[St
         {
             continue;
         }
-        if let Some(existing) = result.sources.iter_mut().find(|s| {
-            same_url(&s.url, &row.url)
-                || s.doi_url
-                    .as_deref()
-                    .zip(row.doi_url.as_deref())
-                    .is_some_and(|(a, b)| same_url(a, b))
-        }) {
+        row.previously_seen = old_urls.iter().any(|url| {
+            same_url(url, &row.url)
+                || row
+                    .doi_url
+                    .as_ref()
+                    .is_some_and(|doi| url.eq_ignore_ascii_case(doi))
+        });
+        // A hit can join two different records via its PMID and DOI. Check
+        // every owner before merging, including earlier conflicting hits.
+        let owners: Vec<_> = result
+            .sources
+            .iter_mut()
+            .filter(|s| s.overlaps(&row))
+            .collect();
+        if owners.len() > 1 || owners.iter().any(|s| s.conflicts_with(&row)) {
+            for owner in owners {
+                owner.flag_conflict();
+            }
+            row.flag_conflict();
+        } else if let Some(existing) = owners.into_iter().next() {
+            existing.previously_seen |= row.previously_seen;
+            if existing.doi_url.is_none() {
+                existing.doi_url = row.doi_url;
+            }
             if !existing.query_indices.contains(&index) {
                 existing.query_indices.push(index);
             }
@@ -521,9 +575,6 @@ fn merge_rows(result: &mut CheckResult, rows: Vec<CheckedSource>, old_urls: &[St
             }
             continue;
         }
-        row.previously_seen = old_urls.iter().any(|url| {
-            same_url(url, &row.url) || row.doi_url.as_ref().is_some_and(|doi| same_url(url, doi))
-        });
         row.query_indices.push(index);
         result.sources.push(row);
     }
@@ -865,6 +916,19 @@ pub(crate) async fn run(
             result.summary =
                 "已保留检索记录和取得的摘要；模型未完成可验证的判读，检查模型设置后可重试。".into();
         }
+    }
+    let conflicts: Vec<_> = result
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.identity_conflict)
+        .map(|(index, _)| format!("[{}]", index + 1))
+        .collect();
+    if !conflicts.is_empty() {
+        result.summary.push_str(&format!(
+            " 来源 {} 的 PMID 与 DOI 对应关系存在冲突，已保留题录并排除出本次判定。",
+            conflicts.join("、")
+        ));
     }
     if local_terms {
         result.summary.push_str(" 检索词由本机从原结论和条件提取。");
