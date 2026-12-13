@@ -50,12 +50,13 @@ module.exports = async function registeredExperiments() {
     if (cmd === "start_registered_experiment") {
       starts.push(args);
       const found = runs.find(row => row.run_id === args.requestId);
+      if (found && !found.receipt) found.receipt = {status:"running",run_dir:"/srv/stations/out/" + args.requestId,metrics:{},artifacts:[]};
       if (found) return found;
       const run = {run_id:args.requestId, project:args.projectPath, session_id:args.sessionId, recipe:args.expectedRecipe,baseline_id:args.baselineId || null,
         input:args.input, params:args.params, timeout_seconds:args.timeoutSeconds, helper:"/opt/probe.py",
         receipt:{status:"running",run_dir:"/srv/stations/out/" + args.requestId,metrics:{},artifacts:[],stdout_tail:"",stderr_tail:""}};
       runs.unshift(run);
-      if (starts.length === 1) throw Error("reply lost");
+      if (starts.length === 1) { run.receipt = null; throw Error("reply lost"); }
       return run;
     }
     if (cmd === "refresh_registered_experiment") {
@@ -117,9 +118,13 @@ module.exports = async function registeredExperiments() {
     change("experiment-timeout","60");
     get("experiment-start").click();
     await wait(() => get("experiment-run-status").textContent.includes("reply lost"), "lost run acknowledgement is actionable");
-    get("experiment-start").click();
     const history = get("experiment-runs");
-    let first = await wait(() => history.querySelector("article"), "start retry restores existing run");
+    get("experiment-reload").click();
+    await wait(() => history.textContent.includes("等待远端回执"), "reload reads the reserved ID before a remote receipt arrives");
+    change("experiment-timeout","60");
+    get("experiment-start").click();
+    await wait(() => get("experiment-run-status").textContent.includes("实验已登记"), "start retry returns a receipt");
+    let first = history.querySelector("article");
     check(starts.length === 2 && starts[0].requestId === starts[1].requestId && starts[0].sessionId === 1 &&
       starts[0].timeoutSeconds === 60 && starts[0].input === "observations" && starts[0].params.subset === "all" &&
       starts[0].expectedRecipe?.script_sha256 === digest && !starts[0].baselineId, "idempotent independent start carries the shown recipe snapshot, chosen inputs and timeout");
@@ -259,6 +264,25 @@ module.exports = async function registeredExperiments() {
       window.clearTimeout = realClear;
       checkStatus = null;
     }
+    // This pending ID came only from run history, as on a fresh desktop launch.
+    const wrong = [
+      {question:"数据集计算：项目对话"}, {replication_id:crypto.randomUUID()}, {baseline_id:original.run_id},
+      {recipe:{...original.recipe,script_sha256:"f".repeat(64)}}, {recipe:{...original.recipe,dataset_output:"other.tsv"}},
+      {recipe:{...original.recipe,inputs:{stations:"other.csv"}}}, {timeout_seconds:10}, {params:{mode:"other"}}
+    ];
+    runs.unshift(...wrong.map(fields => ({...unacknowledged, run_id:crypto.randomUUID(), ...fields})));
+    await open();
+    await wait(() => history.querySelector('[data-run-id="' + unacknowledged.run_id + '"]'), "restore unacknowledged panel, chat and replicate runs");
+    change("experiment-recipe", original.recipe.name);
+    get("experiment-start").click();
+    await wait(() => get("experiment-run-status").textContent.includes("实验已登记"), "retry the restored panel selection");
+    check(starts.at(-1).requestId === unacknowledged.run_id, "persisted matching single-panel ID wins across a fresh view");
+    const existingIds = new Set(runs.map(run => run.run_id));
+    get("experiment-start").click();
+    await wait(() => !get("experiment-run-form").querySelector("fieldset").disabled, "new submission acknowledged");
+    check(!existingIds.has(starts.at(-1).requestId),
+      "an acknowledged run permits an intentional independent run with the same settings");
+    get("experiment-close").click();
     hold = true;
     await open();
     await wait(() => finishList, "hold a read in the first conversation");

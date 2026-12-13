@@ -84,8 +84,8 @@
       if (!current(view)) return;
       view.recipes = recipes;
       view.runs = runs.filter(run => run.project === view.scope.projectPath && run.session_id === view.scope.sessionId);
-      const confirmed = new Set(view.runs.map(run => run.run_id));
-      for (const [key,id] of unconfirmed) if (confirmed.has(id)) unconfirmed.delete(key);
+      const stored = new Set(view.runs.map(run => run.run_id));
+      for (const [key,id] of unconfirmed) if (stored.has(id)) unconfirmed.delete(key);
       get("register-toggle").disabled = false;
       renderRecipes();
       renderRuns(view);
@@ -251,6 +251,10 @@
     get("budget").textContent = enabled && Number.isFinite(seconds)
       ? tr(`${count} 次 × 每次 ${seconds} 秒，总预算 ${count * seconds} 秒`, `${count} runs × ${seconds} s, total budget ${count * seconds} s`) : "";
   }
+  function requestKey(scope, recipe, input, params, seconds, baselineId, seeds = []) {
+    return JSON.stringify([scope.projectPath,scope.sessionId,recipe.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
+      recipe.dataset_output,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
+  }
   async function start(event) {
     event.preventDefault();
     const view = active;
@@ -274,10 +278,11 @@
       args.baselineId = view.baseline.run_id;
     }
     const recipe = args.expectedRecipe;
-    const key = JSON.stringify([args.projectPath,args.sessionId,args.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,recipe.dataset_output,
-      args.input,recipe.inputs[args.input],Object.keys(params).sort().map(name => [name,params[name]]),args.timeoutSeconds,args.baselineId,seeds]);
-    const requestId = unconfirmed.get(key) || crypto.randomUUID();
-    unconfirmed.set(key, requestId);
+    const key = requestKey(view.scope,recipe,args.input,params,args.timeoutSeconds,args.baselineId,seeds);
+    const reserved = !seeds.length && view.runs.find(run => !run.receipt && !run.question && !run.replication_id &&
+      requestKey(view.scope,run.recipe,run.input,run.params,run.timeout_seconds,run.baseline_id) === key);
+    const requestId = reserved?.run_id || unconfirmed.get(key) || crypto.randomUUID();
+    if (!reserved) unconfirmed.set(key, requestId);
     fields.disabled = true;
     status("run-status", tr("正在提交实验…", "Submitting experiment…"));
     try {
