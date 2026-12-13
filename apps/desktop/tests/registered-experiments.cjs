@@ -132,9 +132,14 @@ module.exports = async function registeredExperiments() {
     const history = get("experiment-runs");
     get("experiment-reload").click();
     await wait(() => history.textContent.includes("等待远端回执"), "reload reads the reserved ID before a remote receipt arrives");
+    checkStatus = () => { throw Error("old SSH error"); };
+    history.querySelector(".experiment-refresh").click();
+    await wait(() => history.textContent.includes("old SSH error"), "failed read leaves the pending run retryable");
+    checkStatus = null;
     change("experiment-timeout","60");
     get("experiment-start").click();
     await wait(() => get("experiment-run-status").textContent.includes("实验已登记"), "start retry returns a receipt");
+    check(!history.textContent.includes("old SSH error"), "successful submission clears the prior status error");
     let first = history.querySelector("article");
     check(starts.length === 2 && starts[0].requestId === starts[1].requestId && starts[0].sessionId === 1 &&
       starts[0].timeoutSeconds === 60 && starts[0].input === "observations" && starts[0].params.subset === "all" &&
@@ -188,11 +193,19 @@ module.exports = async function registeredExperiments() {
     await open();
     await wait(() => history.textContent.includes("等待远端回执"), "restore partially acknowledged group");
     const originalIds = runs.filter(run => run.replication_id).map(run => run.run_id);
+    let failStaleRead;
+    checkStatus = () => new Promise((resolve, reject) => { failStaleRead = reject; });
+    history.querySelector('[data-run-id="' + originalIds[0] + '"] .experiment-refresh').click();
+    await wait(() => failStaleRead, "hold a seed status read in flight");
     get("experiment-repetitions").click();
     change("experiment-timeout", "10");
     for (const input of get("experiment-seeds").querySelectorAll("input")) input.click();
     get("experiment-start").click();
     await wait(() => history.textContent.includes("2–6 (n=2)") && history.textContent.includes("seed 2 failed"), "failed seed and range across successful replicates are visible");
+    failStaleRead(Error("stale SSH error"));
+    checkStatus = null;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    check(!history.textContent.includes("stale SSH error"), "a delayed read error cannot replace a newer group receipt");
     check(groupStarts.length === 2 && groupStarts[0] === groupStarts[1] &&
       runs.filter(run => run.replication_id).length === 3 && originalIds.every(id => history.querySelector('[data-run-id="' + id + '"]')),
       "retry after reopening a partial group retains all three original run IDs");

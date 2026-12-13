@@ -311,10 +311,7 @@
         }
         unconfirmed.delete(key);
         if (current(view)) {
-          view.runs = [...runs, ...view.runs.filter(item => item.replication_id !== requestId)];
-          status("run-status", tr("已登记复核运行。", "Replicate runs recorded."));
-          renderRuns(view);
-          schedule(view);
+          showSubmitted(view, runs, tr("已登记复核运行。", "Replicate runs recorded."));
         }
         return;
       }
@@ -322,10 +319,7 @@
       if (run.run_id !== requestId || run.project !== args.projectPath || run.session_id !== args.sessionId) throw Error(tr("实验回执与请求不符。", "The receipt did not match the submitted run."));
       if (unconfirmed.get(key) === requestId) unconfirmed.delete(key);
       if (!current(view)) return;
-      view.runs = [run, ...view.runs.filter(item => item.run_id !== run.run_id)];
-      status("run-status", tr("实验已登记。", "Run recorded."));
-      renderRuns(view);
-      schedule(view);
+      showSubmitted(view, [run], tr("实验已登记。", "Run recorded."));
     } catch (error) {
       if (current(view)) {
         status("run-status", tr("可用相同参数重试 · ", "Retry with the same settings · ") + error, true);
@@ -338,6 +332,25 @@
   const states = {running:["运行中","Running"],succeeded:["已完成","Succeeded"],failed:["失败","Failed"],timed_out:["已超时","Timed out"]};
   const pending = run => !run.receipt || run.receipt.status === "running";
   const autoRefresh = run => run.receipt?.status === "running" || (run.replication_id && !run.receipt);
+  function showSubmitted(view, runs, message) {
+    const received = new Map(runs.map(run => [run.run_id, run]));
+    for (const id of received.keys()) {
+      view.errors.delete(id);
+      view.refreshing.delete(id);
+      clearTimeout(view.timers.get(id));
+      view.timers.delete(id);
+    }
+    const others = view.runs.filter(run => {
+      if (!received.has(run.run_id)) return true;
+      // A status read can finish the run before the submission response arrives.
+      if (!pending(run)) received.set(run.run_id, run);
+      return false;
+    });
+    view.runs = [...received.values(), ...others];
+    status("run-status", message);
+    renderRuns(view);
+    schedule(view);
+  }
   function action(css, zh, en, click) {
     const button = node("button", tr(zh, en));
     button.type = "button";
@@ -452,22 +465,27 @@
     if (!current(view) || view.refreshing.has(id)) return;
     clearTimeout(view.timers.get(id));
     view.timers.delete(id);
-    view.refreshing.add(id);
+    const token = Symbol();
+    view.refreshing.set(id, token);
+    const latest = () => current(view) && view.refreshing.get(id) === token;
     renderRuns(view);
     try {
       const run = await invoke("refresh_registered_experiment", {...view.scope, requestId:id});
-      if (!current(view)) return;
+      if (!latest()) return;
       if (run.run_id !== id || run.project !== view.scope.projectPath || run.session_id !== view.scope.sessionId) throw Error(tr("实验回执与请求不符。","The receipt did not match the requested run."));
       view.errors.delete(id);
       view.runs = view.runs.map(item => item.run_id === id ? run : item);
     } catch (error) {
-      if (current(view)) {
+      if (latest()) {
         const delay = Math.min((view.errors.get(id)?.delay || pollInterval) * 2, maxRetryDelay);
         view.errors.set(id,{message:String(error), delay});
       }
     } finally {
-      view.refreshing.delete(id);
-      if (current(view)) { renderRuns(view); schedule(view); }
+      if (latest()) {
+        view.refreshing.delete(id);
+        renderRuns(view);
+        schedule(view);
+      }
     }
   }
   function schedule(view) {
@@ -486,7 +504,7 @@
     const here = scope();
     if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Set(),timers:new Map()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map()};
     refreshHosts();
     dialog.showModal();
     void load(active);
