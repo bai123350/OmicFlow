@@ -1,5 +1,5 @@
 use kagent_core::chat::Conversation;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -241,18 +241,43 @@ impl ChatStore {
         .await
     }
 
-    pub async fn clear(&self) -> Result<(), String> {
-        self.run(|mut conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM desktop_chat_archive WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e| e.to_string())?;
-            tx.execute("UPDATE job_requests SET turn=NULL WHERE id IN (
-                    SELECT request_id FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))", []).map_err(|e|e.to_string())?;
-            tx.execute("DELETE FROM research_report_exports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
-            tx.execute("DELETE FROM literature_summaries WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
+    pub(crate) async fn clear_session(&self, expected: i64) -> Result<(), String> {
+        self.run(move |mut conn| {
+            // session_gate is process-local. Hold the database write lock from
+            // the identity check through the last update of the active chat.
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let session = super::report_exports::active_session(&tx, Some(expected))?;
+            tx.execute(
+                "DELETE FROM desktop_chat_archive WHERE session_id=?1",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE job_requests SET turn=NULL WHERE id IN (
+                    SELECT request_id FROM research_report_exports WHERE session_id=?1)",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM research_report_exports WHERE session_id=?1",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM literature_summaries WHERE session_id=?1",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
             crate::agent::experiments::clear_finished(&tx)?;
             crate::agent::experiments::hypotheses::clear_active(&tx)?;
-            tx.execute("DELETE FROM workspace_research_reports WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)", []).map_err(|e|e.to_string())?;
+            tx.execute(
+                "DELETE FROM workspace_research_reports WHERE session_id=?1",
+                [session],
+            )
+            .map_err(|e| e.to_string())?;
             let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             if shared {
@@ -289,6 +314,15 @@ mod legacy_pubmed_tests;
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    impl ChatStore {
+        pub(crate) async fn clear(&self) -> Result<(), String> {
+            let id = self
+                .run(|conn| crate::storage::report_exports::active_session(&conn, None))
+                .await?;
+            self.clear_session(id).await
+        }
+    }
 
     #[test]
     fn concurrent_first_openers_share_the_migrated_database() {

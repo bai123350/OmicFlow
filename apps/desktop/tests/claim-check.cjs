@@ -68,19 +68,26 @@ module.exports = async function checkClaimFollowup() {
   }
   try {
     await projectDocument();
-    let sessionsReady = false;
+    let sessionsReady = false, listing = false;
     const service = window.__TAURI__.core.invoke;
-    window.__TAURI__.core.invoke = (name, args) => name === "chat_sessions" && !sessionsReady
-      ? Promise.resolve([]) : service(name, args);
+    window.__TAURI__.core.invoke = (name, args) => {
+      if (name === "chat_sessions" && !sessionsReady) {
+        listing = true;
+        return Promise.resolve([]);
+      }
+      return service(name, args);
+    };
     const listed = active => document.dispatchEvent(new CustomEvent("kagent:sessions-listed",{detail:{active,multiple:false}}));
     listed(null);
     window.KagentNavigation.openWorkspace(project);
     window.turns.push(main, old);
-    await waitFor(() => reply(main.user)?.querySelector(".claim-check[hidden]"), "render the saved transcript before the session ID is known");
+    await waitFor(() => listing, "start session discovery");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(!reply(main.user) && get("chat-clear").disabled, "never display or clear an unbound transcript");
     sessionsReady = true;
     listed(1);
-    check(reply(main.user).querySelector(".claim-check:not([hidden])"), "session discovery binds an already rendered claim once");
     await waitFor(() => histories.includes(project.path) && window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled, "current project session");
+    check(reply(main.user).querySelector(".claim-check:not([hidden])"), "session discovery binds the claim to the loaded transcript");
     await window.KagentChat.selectSession(1, 1);
     check(reads.length === 0, "closed claims do not fetch history or consume a search");
     const row = reply(main.user);
@@ -130,9 +137,12 @@ module.exports = async function checkClaimFollowup() {
     listed(2);
     check(box.hidden && !box.textContent.includes("证据混合"), "a session change immediately removes the old supplement before history reloads");
     listed(1);
-    await waitFor(() => !box.hidden && box.textContent.includes("证据混合"), "the original session restores only its matching attempt");
+    const restored = await waitFor(() => window.KagentChat.sessionId === 1 && reply(main.user), "reload the original transcript");
+    const restoredBox = await expand(restored, 1);
+    await waitFor(() => !restoredBox.hidden && restoredBox.textContent.includes("证据混合"), "the original session restores only its matching attempt");
+    check(runs.length === 1, "restoring the check does not run another search");
 
-    const baseline = await expand(row,0);
+    const baseline = await expand(restored,0);
     baseline.querySelector("button").click();
     const failed = await waitFor(() => runs[1], "claims with existing evidence can also be checked");
     failed.complete({status:"failed",error:"服务暂不可用",result:null});

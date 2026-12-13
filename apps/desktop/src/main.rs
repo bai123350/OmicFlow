@@ -105,9 +105,10 @@ fn unwatch_resources(id: u64, fleet: State<'_, FleetMonitor>, routes: State<'_, 
 async fn chat_history(
     request_id: Option<String>,
     project_path: Option<String>,
+    session_id: Option<i64>,
     store: State<'_, ChatStore>,
 ) -> Result<Vec<ChatReceipt>, String> {
-    let chat = store.active_transcript(None).await?;
+    let chat = store.active_transcript(session_id).await?;
     let project = project_path.as_deref();
     let project_turn = |turn: &ChatTurn| ChatReceipt::from_history(turn, &chat, project);
     if let Some(id) = request_id {
@@ -122,10 +123,9 @@ async fn chat_history(
 }
 
 #[tauri::command]
-async fn chat_clear(session_id: Option<i64>, store: State<'_, ChatStore>) -> Result<(), String> {
+async fn chat_clear(session_id: i64, store: State<'_, ChatStore>) -> Result<(), String> {
     let _session = store.session_gate.read().await;
-    store.verify_session(session_id).await?;
-    store.clear().await
+    store.clear_session(session_id).await
 }
 
 #[tauri::command]

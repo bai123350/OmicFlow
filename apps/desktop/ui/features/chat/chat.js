@@ -49,11 +49,13 @@
   const jobError = dock.querySelector("#job-error");
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const composerFiles = window.KagentComposerFiles;
-  let loading = false;
+  let historyRequest = null;
   let sending = false;
   let clearing = false;
   let switching = false;
   let activeSession = null;
+  let pendingSession = null;
+  let sessionLoadFailed = false;
   let multipleSessions = false;
   const drafts = new Map();
   let composing = false;
@@ -373,8 +375,16 @@
     }
   }
 
+  function chatBusy() {
+    return historyRequest !== null || sending || clearing || switching || pendingSession !== null;
+  }
+
+  function sessionUnavailable() {
+    return activeSession === null || sessionLoadFailed;
+  }
+
   function controls() {
-    const busy = loading || sending || clearing || switching;
+    const busy = chatBusy();
     const prompt = submittedDraft?.text ?? question.value;
     const prefix = !attachment && literaturePrefix.exec(prompt);
     const searching = Boolean(prefix);
@@ -419,7 +429,7 @@
         "本地模式读取一页 Crossref 书目，选择模型后可进行多轮调研。") : "将检索关键词和筛选条件发送至 Crossref。";
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
-    send.disabled = busy || needsModel || (!external && (loadingInitialModel || savingModel)) ||
+    send.disabled = busy || sessionUnavailable() || needsModel || (!external && (loadingInitialModel || savingModel)) ||
       !question.value.trim() || incomplete || fileCommand || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     projectFile.disabled = projectDirectory.disabled = busy || !history.state?.project?.path;
@@ -442,9 +452,10 @@
       setTemplatesOpen(false);
       setModelPickerOpen(false);
     }
-    reload.disabled = clear.disabled = doClear.disabled = cancelClear.disabled = busy;
+    reload.disabled = cancelClear.disabled = busy;
+    clear.disabled = doClear.disabled = busy || sessionUnavailable();
     question.readOnly = sending || switching;
-    status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : loading ? "正在读取记录…" : clearing ? "正在清空…" : "";
+    status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : historyRequest ? "正在读取记录…" : clearing ? "正在清空…" : "";
     publishDraftContext();
   }
   let budgetRequest = 0;
@@ -763,14 +774,15 @@
   }
 
   async function loadHistory() {
-    if (sending || loading || clearing) return;
+    if (sending || historyRequest || clearing || activeSession === null) return;
     const projectPath = historyProject();
-    loading = true;
+    const sessionId = activeSession;
     confirm.hidden = true;
-    controls();
     try {
-      const turns = await invoke("chat_history", {projectPath});
-      if (projectPath !== historyProject()) return;
+      historyRequest = invoke("chat_history", {projectPath, sessionId});
+      controls();
+      const turns = await historyRequest;
+      if (projectPath !== historyProject() || sessionId !== activeSession || pendingSession !== null) return;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest = new Map(turns.map(turn => [turn.request_id, turn.user]));
       historyFailed = false;
@@ -782,19 +794,25 @@
       showError();
       if (following) log.scrollTop = log.scrollHeight;
       document.dispatchEvent(new Event("kagent:history-updated"));
+      return true;
     } catch (reason) {
-      if (projectPath !== historyProject()) return;
+      if (projectPath !== historyProject() || sessionId !== activeSession || pendingSession !== null) return;
       historyFailed = true;
       showError(`读取对话失败 · ${reason}`);
       clear.hidden = reload.hidden = false;
     } finally {
-      loading = false;
+      historyRequest = null;
+      followListedSession();
       controls();
-      if (projectPath !== historyProject()) void loadHistory();
+      if (!switching && projectPath !== historyProject()) void loadHistory();
     }
   }
 
-  reload.onclick = loadHistory;
+  function reloadHistory() {
+    if (chatBusy()) return;
+    return sessionLoadFailed ? switchSession(activeSession) : loadHistory();
+  }
+  reload.onclick = reloadHistory;
   clear.onclick = () => {
     confirm.querySelector("span").textContent = multipleSessions
       ? "清空当前会话的对话记录？共享任务回执会保留。"
@@ -804,7 +822,7 @@
   };
   cancelClear.onclick = () => { confirm.hidden = true; clear.focus(); };
   doClear.onclick = async () => {
-    if (clearing || loading || sending || confirm.hidden) return;
+    if (doClear.disabled || confirm.hidden) return;
     clearing = true;
     controls();
     try {
@@ -829,22 +847,82 @@
       showError(`清空失败 · ${reason}`);
     } finally {
       clearing = false;
+      followListedSession();
       controls();
     }
   };
+
+  // Session selection is shared across desktop processes. Finish an in-flight
+  // action against its original session before adopting the latest listing.
+  function followListedSession() {
+    if (pendingSession === null || sending || clearing || historyRequest || switching || savingModel) return;
+    const next = pendingSession;
+    pendingSession = null;
+    if (next !== activeSession) void switchSession(next);
+  }
+
   document.addEventListener("kagent:sessions-listed", event => {
-    const previousSession = activeSession;
-    if (previousSession !== event.detail.active) window.KagentLiteratureSummary.close();
-    activeSession = event.detail.active;
-    if (previousSession != null && previousSession !== activeSession) fileReferences = [];
-    refreshLiteratureSummaries();
-    syncResearchSidebar();
-    publishSessionChange(previousSession);
     const changed = multipleSessions !== event.detail.multiple;
     multipleSessions = event.detail.multiple;
     if (changed) renderReceipts();
-    publishDraftContext();
+    const next = event.detail.active;
+    if (!Number.isSafeInteger(next)) return;
+    if (activeSession === null) {
+      if (switching) return;
+      activeSession = next;
+      publishSessionChange(null);
+      syncResearchSidebar();
+      void loadHistory();
+      void loadModelCatalog(false);
+    } else {
+      pendingSession = next === activeSession ? null : next;
+      if (pendingSession !== null) confirm.hidden = true;
+      followListedSession();
+    }
+    controls();
   });
+
+  async function switchSession(id, expectedId) {
+    // The sidebar can become interactive before the first transcript arrives.
+    // loadHistory handles read errors and releases the request in either case.
+    if (historyRequest && !switching) await historyRequest.catch(() => {});
+    if (chatBusy() || savingModel) throw Error("当前对话正在处理，请稍后切换。");
+    switching = true;
+    confirm.hidden = true;
+    controls();
+    try {
+      const previous = activeSession;
+      // Only an explicit selection changes the database's active session.
+      const next = expectedId === undefined ? id : await invoke("chat_select_session", {id, expectedId});
+      if (next !== previous) {
+        if (question.value || draftRequest || attachment) drafts.set(previous, captureDraft());
+        else drafts.delete(previous);
+        restoreDraft(drafts.get(next));
+      }
+      activeSession = next;
+      resumeInterruptedDraft();
+      window.KagentLiteratureSummary.close();
+      publishSessionChange(previous);
+      turnsByRequest.clear();
+      log.replaceChildren(empty);
+      syncResearchSidebar();
+      bindContinuation();
+      empty.hidden = false;
+      renderReceipts();
+      selectedModel = null;
+      renderModelSelection();
+      const [historyReady, modelReady] = await Promise.all([loadHistory(), loadModelCatalog(false)]);
+      sessionLoadFailed = !historyReady || !modelReady;
+      if (sessionLoadFailed) {
+        reload.hidden = false;
+        if (historyReady) showError(modelError.textContent);
+      }
+    } finally {
+      switching = false;
+      followListedSession();
+      controls();
+    }
+  }
   function clearAssistant() {
     attachment = undefined;
     controls();
@@ -889,34 +967,7 @@
       question.dispatchEvent(new Event("input", {bubbles:true}));
       question.focus();
     },
-    async selectSession(id, expectedId) {
-      if (loading || clearing || sending || switching) throw Error("当前对话正在处理，请稍后切换。");
-      switching = true;
-      controls();
-      try {
-        const previousSession = activeSession;
-        const next = await invoke("chat_select_session", {id, expectedId});
-        if (next !== expectedId) {
-          if (question.value || draftRequest || attachment) drafts.set(expectedId, captureDraft());
-          else drafts.delete(expectedId);
-          restoreDraft(drafts.get(next));
-        }
-        activeSession = next;
-        resumeInterruptedDraft();
-        window.KagentLiteratureSummary.close();
-        turnsByRequest.clear();
-        log.replaceChildren(empty);
-        syncResearchSidebar();
-        publishSessionChange(previousSession);
-        bindContinuation();
-        empty.hidden = false;
-        renderReceipts();
-        await Promise.all([loadHistory(), loadModelCatalog(false)]);
-      } finally {
-        switching = false;
-        controls();
-      }
-    },
+    selectSession: switchSession,
   };
   function addChoices() {
     return Array.from(addPages.get(addPage).querySelectorAll('[role="menuitem"]:not(:disabled)'));
@@ -1024,6 +1075,7 @@
       modelMessage(modelNotices, catalog.notices.join("\n"));
       renderModelList();
       publishDraftContext();
+      return true;
     } catch (reason) {
       if (sequence === nextCatalog) modelMessage(modelError, `读取模型列表失败 · ${reason}`);
     } finally {
@@ -1076,6 +1128,7 @@
       return selectedModel;
     } finally {
       savingModel = false;
+      followListedSession();
       modelMessage(modelStatus, refreshingModels ? "正在刷新模型列表…" : "");
       renderModelSelection();
       controls();
@@ -1107,7 +1160,8 @@
       const saved = await persistModel("chat_add_model", selection, original);
       if (["custom", "ollama"].includes(saved.provider) &&
         (saved.provider !== previous?.provider || saved.base_url !== previous?.base_url)) discoveredModels = false;
-      loadModelCatalog(false);
+      // Finishing the save can start a queued switch, which already reloads the catalog.
+      if (!switching) loadModelCatalog(false);
       return saved;
     },
   };
@@ -1279,7 +1333,7 @@
   };
 
   async function submitTurn(draft, fromHistory, sourceAction) {
-    if (sending || loading || switching || clearing) return;
+    if (chatBusy() || sessionUnavailable()) return;
     const sessionId = activeSession;
     const projectPath = historyProject();
     const scopeKey = draftScopeKey(projectPath, sessionId);
@@ -1328,7 +1382,7 @@
       if (!changedScope && request?.question === draft && (projectChanged || modelChanged)) {
         // Registered experiments also use the research action. A different model
         // must still recover the original run (or seed group) in this project.
-        const receipts = await invoke("chat_history", {requestId:request.requestId});
+        const receipts = await invoke("chat_history", {requestId:request.requestId, sessionId});
         changedScope = receipts.some(turn => turn.request_id === request.requestId && turn.action === "research" &&
           (projectChanged || turn.mode !== "registered_experiment"));
       }
@@ -1384,6 +1438,7 @@
       runView.end();
       submittedDraft = undefined;
       sending = false;
+      followListedSession();
       controls();
       if (sourceAction && document.body.dataset.view === "workspace" && document.activeElement === document.body) {
         question.focus({preventScroll:true});
@@ -1407,12 +1462,11 @@
       refreshLiteratureSummaries();
       syncResearchSidebar();
       publishDraftContext();
-      queueMicrotask(() => { if (!switching) void loadHistory(); });
+      queueMicrotask(reloadHistory);
     });
   }
   document.addEventListener("kagent:composer-files-updated", controls);
-  loadHistory();
+  controls();
   document.addEventListener("visibilitychange", refreshJobs);
   refreshJobs();
-  loadModelCatalog(false);
 })();

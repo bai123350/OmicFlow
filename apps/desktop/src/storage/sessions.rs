@@ -252,6 +252,44 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn stale_clear_cannot_erase_the_session_opened_by_another_store() {
+        let root = tempfile::tempdir().unwrap();
+        let first = ChatStore::new(root.path().into());
+        let other = ChatStore::new(root.path().into());
+        let (revision, mut original) = first.load().await.unwrap();
+        original.record_job_report("first", "saved".into());
+        first.save(revision, original).await.unwrap();
+
+        // The other desktop switches after the first one checked the visible session.
+        first.verify_session(Some(1)).await.unwrap();
+        let second = other.select(None, 1).await.unwrap();
+        let (revision, mut chat) = other.load().await.unwrap();
+        for i in 0..17 {
+            chat.record_job_report(&format!("second {i}"), "saved".into());
+        }
+        other.save(revision, chat).await.unwrap();
+
+        assert!(first.active_transcript(Some(1)).await.is_err());
+        let stale = first.clear_session(1).await;
+        let preserved = other.active_transcript(Some(second)).await.unwrap();
+        assert_eq!(preserved.history().len(), 17);
+        assert_eq!(preserved.history()[0].user, "second 0");
+        assert_eq!(preserved.history()[16].user, "second 16");
+        assert!(stale.is_err());
+
+        first.clear_session(second).await.unwrap();
+        assert!(other
+            .active_transcript(Some(second))
+            .await
+            .unwrap()
+            .history()
+            .is_empty());
+        other.select(Some(1), second).await.unwrap();
+        let original = first.active_transcript(Some(1)).await.unwrap();
+        assert_eq!(original.history()[0].user, "first");
+    }
+
+    #[tokio::test]
     async fn long_session_history_survives_rollover_reopen_and_session_switch() {
         let root = tempfile::tempdir().unwrap();
         let store = ChatStore::new(root.path().into());

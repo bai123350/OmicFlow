@@ -3952,6 +3952,8 @@ test("minimum composer keeps pending messages in the transcript and restores uns
   runConsoleRegression("560,440", require("./composer-draft.cjs")));
 test("lost experiment replies retain the run ID across model changes", () =>
   runConsoleRegression("1200,820", require("./experiment-retry.cjs")));
+test("external session changes bind the transcript and model before clearing or sending", () =>
+  runConsoleRegression("1200,820", require("./external-session.cjs")));
 test("composer Add opens project files, assistants, history and editable examples", () =>
   runConsoleRegression("1200,820", require("./composer-add.cjs")));
 test("minimum window keeps the composer Add submenus visible and keyboard accessible", () =>
