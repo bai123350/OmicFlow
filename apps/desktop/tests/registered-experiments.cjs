@@ -17,7 +17,7 @@ module.exports = async function registeredExperiments() {
   const project = {name:"测站研究",path:"C:\\Research\\Stations"};
   const other = {name:"独立项目",path:"C:\\Research\\Other"};
   const digest = "a".repeat(64), artifactHash = "b".repeat(64);
-  const recipes = [], runs = [], starts = [], inspections = [];
+  const recipes = [], runs = [], starts = [], inspections = [], groupStarts = [];
   let checkStatus;
   let hold = false, finishList;
   const invoke = window.__TAURI__.core.invoke;
@@ -38,13 +38,24 @@ module.exports = async function registeredExperiments() {
     }
     if (cmd === "save_experiment_recipe") { recipes.push(args.recipe); return; }
     if (cmd === "start_experiment_repetitions") {
+      groupStarts.push(args.requestId);
       const {seeds,params,input,timeout_seconds,budget_seconds} = args.repetitions;
       check(seeds.join(",") === "1,2,3" && timeout_seconds === 10 && budget_seconds === 30 &&
         params.subset === "all" && !Object.hasOwn(params,"seed"), "explicit per-run and aggregate budgets with fixed settings");
-      const group = seeds.map((seed,i) => ({run_id:i ? crypto.randomUUID() : args.requestId,replication_id:args.requestId,
+      const saved = runs.filter(run => run.replication_id === args.requestId);
+      const group = seeds.map((seed,i) => ({run_id:saved.find(run => run.params.seed === seed)?.run_id || (i ? crypto.randomUUID() : args.requestId),replication_id:args.requestId,
         project:args.projectPath,session_id:args.sessionId,recipe:args.expectedRecipe,input,params:{...params,seed},timeout_seconds,
         receipt:{status:i === 1 ? "failed" : "succeeded",metrics:i === 1 ? {} : {score:Number(seed)*2},error:i === 1 ? "seed 2 failed" : null}}));
-      runs.push(...group);
+      if (groupStarts.length === 1) {
+        // SQLite reloads the newest member first. Only the first seed has a receipt.
+        runs.unshift(...group.map((run,i) => i ? {...run,receipt:null} : run).reverse());
+        throw Error("group reply lost");
+      }
+      for (const run of group) {
+        const index = runs.findIndex(record => record.run_id === run.run_id);
+        if (index < 0) runs.unshift(run);
+        else runs[index] = run;
+      }
       return group;
     }
     if (cmd === "start_registered_experiment") {
@@ -172,7 +183,22 @@ module.exports = async function registeredExperiments() {
     for (const input of get("experiment-seeds").querySelectorAll("input")) input.click();
     check(get("experiment-budget").textContent.includes("30"), "total budget shown before submission");
     get("experiment-start").click();
+    await wait(() => get("experiment-run-status").textContent.includes("group reply lost"), "interrupted group reported");
+    get("experiment-close").click();
+    await open();
+    await wait(() => history.textContent.includes("等待远端回执"), "restore partially acknowledged group");
+    const originalIds = runs.filter(run => run.replication_id).map(run => run.run_id);
+    get("experiment-repetitions").click();
+    change("experiment-timeout", "10");
+    for (const input of get("experiment-seeds").querySelectorAll("input")) input.click();
+    get("experiment-start").click();
     await wait(() => history.textContent.includes("2–6 (n=2)") && history.textContent.includes("seed 2 failed"), "failed seed and range across successful replicates are visible");
+    check(groupStarts.length === 2 && groupStarts[0] === groupStarts[1] &&
+      runs.filter(run => run.replication_id).length === 3 && originalIds.every(id => history.querySelector('[data-run-id="' + id + '"]')),
+      "retry after reopening a partial group retains all three original run IDs");
+    get("experiment-start").click();
+    await wait(() => groupStarts.length === 3 && !get("experiment-run-form").querySelector("fieldset").disabled, "fresh group after completion");
+    check(groupStarts[2] !== groupStarts[0], "a fully acknowledged group permits an intentional new group");
     get("experiment-register-toggle").click();
     for (const [id,value] of Object.entries({name:"clean",host:"node-a",root:"/srv/stations",script:"clean.R",
       inputs:"stations=data/stations.csv","dataset-output":"tables/result.tsv",parameters:"",maximum:"60"})) change("experiment-" + id, value);

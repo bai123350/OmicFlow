@@ -255,6 +255,24 @@
     return JSON.stringify([scope.projectPath,scope.sessionId,recipe.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
       recipe.dataset_output,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
   }
+  function reservedRequestId(view, key, seeds) {
+    if (!seeds.length) {
+      const reserved = view.runs.find(run => !run.receipt && !run.question && !run.replication_id &&
+        requestKey(view.scope,run.recipe,run.input,run.params,run.timeout_seconds,run.baseline_id) === key);
+      return reserved?.run_id;
+    }
+    for (const [id, group] of replicateGroups(view.runs)) {
+      if (group.length !== seeds.length || group.every(run => run.receipt)) continue;
+      // Stored history is newest first. The first submitted seed owns the group ID.
+      const ordered = group[0].run_id === id ? group : group.slice().reverse();
+      const first = ordered[0];
+      if (first.run_id !== id) continue;
+      const params = {...first.params};
+      delete params.seed;
+      const originalSeeds = ordered.map(run => run.params.seed);
+      if (requestKey(view.scope, first.recipe, first.input, params, first.timeout_seconds, null, originalSeeds) === key) return id;
+    }
+  }
   async function start(event) {
     event.preventDefault();
     const view = active;
@@ -279,9 +297,8 @@
     }
     const recipe = args.expectedRecipe;
     const key = requestKey(view.scope,recipe,args.input,params,args.timeoutSeconds,args.baselineId,seeds);
-    const reserved = !seeds.length && view.runs.find(run => !run.receipt && !run.question && !run.replication_id &&
-      requestKey(view.scope,run.recipe,run.input,run.params,run.timeout_seconds,run.baseline_id) === key);
-    const requestId = reserved?.run_id || unconfirmed.get(key) || crypto.randomUUID();
+    const reserved = reservedRequestId(view, key, seeds);
+    const requestId = reserved || unconfirmed.get(key) || crypto.randomUUID();
     if (!reserved) unconfirmed.set(key, requestId);
     fields.disabled = true;
     status("run-status", tr("正在提交实验…", "Submitting experiment…"));
@@ -333,12 +350,17 @@
     list.append(node("dt", label), dd);
     return dd;
   }
-  function renderRuns(view) {
+  function replicateGroups(runs) {
     const groups = new Map();
-    for (const run of view.runs.filter(r => r.replication_id)) {
+    for (const run of runs) {
+      if (!run.replication_id) continue;
       if (!groups.has(run.replication_id)) groups.set(run.replication_id, []);
       groups.get(run.replication_id).push(run);
     }
+    return groups;
+  }
+  function renderRuns(view) {
+    const groups = replicateGroups(view.runs);
     const rows = view.runs.map(run => {
       const row = node("article", "");
       row.dataset.runId = run.run_id;
