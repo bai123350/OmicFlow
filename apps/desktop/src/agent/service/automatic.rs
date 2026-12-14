@@ -817,6 +817,13 @@ fn outcome(
         note,
         ..
     } = fetched;
+    // Stopping describes this delivery only. The continuation checkpoint keeps
+    // the retrieval status of the evidence already obtained.
+    if run.stop_reason == StopReason::UserStopped {
+        if let Some(activity) = &mut research_tool {
+            activity.status = ResearchToolStatus::Stopped;
+        }
+    }
     let mut text = String::from("科研回答");
     let tool = research_tool.as_ref().map(|tool| tool.label.as_str());
     for label in [tool, skill].into_iter().flatten() {
@@ -1229,6 +1236,21 @@ pub(super) async fn execute(
             )
         });
         if let Some(activity) = &mut fetched.research_tool {
+            // Older checkpoints copied the interrupted delivery's status.
+            if activity.status == ResearchToolStatus::Stopped {
+                activity.status = if state.progress.primary_page_error.is_some()
+                    || activity
+                        .database_searches
+                        .iter()
+                        .any(|s| s.status == SearchStatus::Failed)
+                {
+                    ResearchToolStatus::Failed
+                } else if collected == 0 {
+                    ResearchToolStatus::NoResults
+                } else {
+                    ResearchToolStatus::Succeeded
+                };
+            }
             activity.synthesis_sources = None;
             activity.can_continue = false;
             activity.continuation_project = None;
@@ -1529,9 +1551,6 @@ pub(super) async fn execute(
                     can_continue: false,
                     continuation_project: None,
                 });
-            }
-            if let Some(tool) = &mut fetched.research_tool {
-                tool.status = ResearchToolStatus::Stopped;
             }
             let mut message = if fetched.evidence.is_empty() {
                 "已停止本次调研。".into()

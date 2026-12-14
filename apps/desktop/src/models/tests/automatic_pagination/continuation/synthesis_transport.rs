@@ -166,6 +166,16 @@ async fn retrying_a_failed_report_after_reopen_uses_its_saved_papers() {
 
 #[tokio::test]
 async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retry() {
+    resume_stopped_synthesis(false).await;
+}
+
+#[tokio::test]
+async fn legacy_stopped_checkpoint_can_deliver_an_archived_summary() {
+    resume_stopped_synthesis(true).await;
+}
+
+async fn resume_stopped_synthesis(legacy: bool) {
+    use kagent_core::agent::research_loop::ResearchToolStatus;
     let review = Review::configured().await;
     let model = provider(&review, vec![(TEMPORARY, None)]);
     let pubmed = review.page(0, 2, 2);
@@ -228,6 +238,15 @@ async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retr
     review
         .assert_receipt_intent(&turn, Some("synthesize"))
         .await;
+    let (revision, mut chat) = store.load().await.unwrap();
+    let mut cursor = chat.literature_cursor(None).unwrap().clone();
+    let status = &mut cursor["state"]["collected"]["research_tool"]["status"];
+    assert_eq!(*status, "succeeded");
+    if legacy {
+        *status = json!("stopped");
+        chat.remember_literature_cursor(None, FIRST, cursor);
+        store.save(revision, chat).await.unwrap();
+    }
     let recovery = review.model(vec![ANSWER]);
     let resumed = review
         .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
@@ -237,4 +256,37 @@ async fn stopping_after_a_failed_synthesis_keeps_sources_and_suppresses_the_retr
     assert_eq!(resumed.source_urls, turn.source_urls);
     assert_eq!(recovery.join().unwrap()[0]["context"]["source_count"], 2);
     assert_no_calls(&review.connector);
+    assert_eq!(
+        resumed.agent_run.unwrap().stop_reason,
+        StopReason::Completed
+    );
+    assert_eq!(
+        resumed.research_tool.as_ref().unwrap().status,
+        ResearchToolStatus::Succeeded
+    );
+    crate::projects::literature_summary::capture(&store, agent.projects, None, None, &resumed)
+        .await
+        .unwrap();
+    let reopened = ChatStore::new(review.directory.path().into());
+    let saved = reopened.active_transcript(None).await.unwrap();
+    assert_eq!(
+        saved.history()[0].research_tool.as_ref().unwrap().status,
+        ResearchToolStatus::Stopped
+    );
+    assert_eq!(
+        saved.history()[1].research_tool.as_ref().unwrap().status,
+        ResearchToolStatus::Succeeded
+    );
+    let markdown: String = reopened
+        .run(|conn| {
+            conn.query_row(
+                "SELECT markdown FROM literature_summaries WHERE receipt=?1",
+                [format!("id:{NEXT_TURN}")],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    assert!(markdown.contains(r"核对第一篇摘要所得的发现见 \[1\]。"));
 }
