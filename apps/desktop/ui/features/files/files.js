@@ -32,11 +32,19 @@
 
   function setChatPicker(context) {
     chatPicker = context;
+    syncInsert();
+  }
+
+  function syncInsert() {
     const insert = get("insert");
-    const labels = context ? ["引用到草稿", "Reference in draft"] : ["插入对话", "Insert into chat"];
+    insert.disabled = question.readOnly;
+    const labels = insert.disabled ? ["对话处理中，请稍后插入", "Chat busy, insert later"]
+      : chatPicker ? ["引用到草稿", "Reference in draft"] : ["插入对话", "Insert into chat"];
     insert.dataset.en = labels[1];
     insert.textContent = locale.text(...labels);
   }
+  question.addEventListener("kagent:draft-lock-changed", syncInsert);
+  syncInsert();
 
   function paintNotice(id, message) {
     const [zh, en, detail] = message;
@@ -400,7 +408,7 @@
     }
   });
   get("insert").addEventListener("click", () => {
-    if (!selected) return;
+    if (!selected || question.readOnly) return;
     if (chatPicker) {
       const {name, path} = selected;
       if (!window.KagentComposerFiles.add([{host:host || null, name, path}], chatPicker)) {

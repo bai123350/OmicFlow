@@ -454,7 +454,11 @@
     }
     reload.disabled = cancelClear.disabled = busy;
     clear.disabled = doClear.disabled = busy || sessionUnavailable();
-    question.readOnly = sending || switching;
+    const readOnly = sending || switching;
+    if (question.readOnly !== readOnly) {
+      question.readOnly = readOnly;
+      question.dispatchEvent(new Event("kagent:draft-lock-changed"));
+    }
     status.textContent = sending ? (review ? "正在调研文献…" : searching ? "正在检索 Crossref…" : "正在处理…") : historyRequest ? "正在读取记录…" : clearing ? "正在清空…" : "";
     publishDraftContext();
   }
@@ -1199,7 +1203,7 @@
   templateToggle.addEventListener("click", () => setTemplatesOpen(templates.hidden));
   empty.querySelector("#chat-welcome-question").addEventListener("click", () => {
     question.focus();
-    if (question.value) return;
+    if (question.readOnly || question.value) return;
     const topic = window.KagentLocale.text("研究主题", "research topic");
     const draft = window.KagentLocale.text(
       "我想研究「研究主题」。请帮我把它细化为一个可检验的问题。",

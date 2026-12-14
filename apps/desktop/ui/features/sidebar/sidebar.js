@@ -196,6 +196,7 @@
 
   function useCommand(command) {
     const input = get("chat-question");
+    if (input.readOnly) return;
     const commands = ["PubMed检索", "PubMed摘要", ...(inventory?.skillCommands || [])];
     const prefix = input.value.match(/^([^：:\n]+)[：:]/u);
     const material = prefix && commands.includes(prefix[1]) ? input.value.slice(prefix[0].length) : input.value;
@@ -212,9 +213,18 @@
   function commandButton(command, label, description) {
     const item = button(label, () => useCommand(command));
     item.dataset.command = command;
+    syncCommand(item);
     if (description) item.append(node("small",description,"library-summary"));
     return item;
   }
+
+  function syncCommand(item) {
+    item.disabled = get("chat-question").readOnly;
+    item.title = item.disabled ? window.KagentLocale.text("对话处理中，请稍后插入", "Chat busy, insert later") : "";
+  }
+  get("chat-question").addEventListener("kagent:draft-lock-changed", () => {
+    body.querySelectorAll("button[data-command]").forEach(syncCommand);
+  });
 
   function showExtensions(kind) {
     const isMcp = kind === "mcp";

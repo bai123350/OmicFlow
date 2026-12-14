@@ -102,13 +102,30 @@ module.exports = async function checkComposerDraft() {
     check(restored() && text.startsWith(" \t") && text.endsWith("\n\n  "),
       "the fixture starts with whitespace, a backward selection, a workflow, budget, and both kinds of file reference");
 
+    async function tryDraftChanges() {
+      window.KagentFiles.openFile(inline.path);
+      await waitFor(() => get("files-preview-content").textContent.includes("Fixture local file"), "preview a file during send");
+      const insert = get("files-insert");
+      insert.click();
+      check(input.value === "" && insert.disabled, "the independent file pane cannot overwrite a pending draft");
+      if (!get("workspace-tools").hidden) get("tools-close").click();
+      document.querySelector('[data-library="mcp"]').click();
+      const command = await waitFor(() => get("library-body").querySelector('[data-command="PubMed摘要"]'), "sidebar command during send");
+      command.click();
+      check(input.value === "" && command.disabled, "sidebar commands cannot overwrite a pending draft");
+      return command;
+    }
+
     form.requestSubmit();
     const broken = await req(1);
     check(input.value === "" && broken.workflowId === workflow.id && broken.maxIterations === 7 &&
       [inline, staged].every(file => broken.question.split(file.path).length === 2),
       "the in-flight workflow sends the budget, assistant and each file once while keeping the composer empty");
+    const command = await tryDraftChanges();
     broken.reject("模拟传输中断");
     await waitFor(restored, "transport failure restores exact whitespace, selection direction, workflow, budget and references");
+    check(!command.disabled && !get("files-insert").disabled, "pending draft actions unlock after a failure");
+    get("library-close").click();
     check(get("chat-error").textContent.includes("模拟传输中断") && users(broken.question).length === 1,
       "the transport failure remains represented in the transcript");
 
@@ -119,6 +136,8 @@ module.exports = async function checkComposerDraft() {
       "retry reuses the same request identity and replaces the failed placeholder with one pending row");
     window.emitAgentControl({request_id:retry.requestId,can_stop:true});
     await waitFor(() => !stop.hidden, "the accepted workflow exposes the stop control");
+    await tryDraftChanges();
+    get("library-close").click();
     stop.click();
     const stopping = await waitFor(() => window.stopRequests[0], "Stop targets the current pending request");
     check(stopping.requestId === retry.requestId && input.value === "", "stopping leaves the composer empty until the receipt arrives");
