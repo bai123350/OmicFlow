@@ -398,6 +398,24 @@ impl Conversation {
         self.review_bindings.get(request_id).map(String::as_str)
     }
 
+    /// Restore only the citation map, so consecutive reads can still use the
+    /// original numbering without appending the archived turn or its cursor.
+    pub fn restore_archived_bibliography(&mut self, archived: ArchivedTurn) {
+        let turn = archived.turn;
+        if turn.action != Action::Research || turn.mode == "replay" {
+            return;
+        }
+        if let (Some(request_id), Some(bibliography)) = (
+            turn.request_id,
+            turn.research_tool.and_then(|tool| tool.pubmed_bibliography),
+        ) {
+            self.reading_bibliography = Some(ReadingBibliography {
+                request_id,
+                bibliography,
+            });
+        }
+    }
+
     /// A saved bibliography in this conversation, or the one still in use
     /// by consecutive abstract reads after its original turn rolled out.
     pub fn pubmed_bibliography(&self, request_id: &str) -> Option<&PubmedBibliography> {

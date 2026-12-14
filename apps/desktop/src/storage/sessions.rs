@@ -103,6 +103,43 @@ impl ChatStore {
         self.run(move |conn| session_tail(&conn, id)).await
     }
 
+    /// Read the active snapshot and the explicitly selected bibliography together.
+    /// Never feed an export transcript back through the bounded history writer.
+    pub(crate) async fn load_for_bibliography(
+        &self,
+        expected_session: Option<i64>,
+        origin: &str,
+    ) -> Result<(i64, Conversation), String> {
+        let origin = origin.to_owned();
+        self.run(move |mut conn| {
+            let tx = conn.transaction().map_err(db_error)?;
+            let session = super::report_exports::active_session(&tx, expected_session)?;
+            let (revision, mut chat) = super::chat::load_snapshot(&tx)?;
+            if chat.pubmed_bibliography(&origin).is_none() {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT turn FROM desktop_chat_archive
+                         WHERE session_id=?1 AND json_extract(turn,'$.request_id')=?2
+                           AND json_extract(turn,'$.mode') <> 'replay'
+                         LIMIT 2",
+                    )
+                    .map_err(db_error)?;
+                let mut rows = stmt.query(params![session, origin]).map_err(db_error)?;
+                if let Some(row) = rows.next().map_err(db_error)? {
+                    let raw: String = row.get(0).map_err(db_error)?;
+                    if rows.next().map_err(db_error)?.is_some() {
+                        return Err("原书目编号对应多条历史记录，请重新检索。".into());
+                    }
+                    chat.restore_archived_bibliography(
+                        serde_json::from_str(&raw).map_err(|_| "无法解析历史书目。")?,
+                    );
+                }
+            }
+            Ok((revision, chat))
+        })
+        .await
+    }
+
     /// The session identity, archive and live tail must come from one snapshot.
     pub(crate) async fn active_transcript(
         &self,
@@ -250,6 +287,46 @@ pub async fn chat_select_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn archived_bibliography_requires_one_matching_turn_in_the_active_session() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(root.path().into());
+        let archive = || {
+            store.run(|conn| {
+                let turn = serde_json::json!({
+                    "request_id":"first", "user":"query", "answer":"result",
+                    "mode":"local", "action":"research", "evidence":[],
+                    "research_tool":{"label":"PubMed", "status":"succeeded",
+                        "pubmed_bibliography":{"sources":[{"id":1,"pmid":"101"}]}}
+                });
+                conn.execute(
+                    "INSERT INTO desktop_chat_archive(session_id,turn) VALUES(1,?1)",
+                    [turn.to_string()],
+                )
+                .map_err(db_error)
+            })
+        };
+        archive().await.unwrap();
+        let (_, chat) = store.load_for_bibliography(Some(1), "first").await.unwrap();
+        assert_eq!(
+            chat.pubmed_bibliography("first").unwrap().pmid(1),
+            Some("101")
+        );
+        assert!(chat.history().is_empty());
+
+        let other = ChatStore::new(root.path().into());
+        let second = other.select(None, 1).await.unwrap();
+        assert!(store.load_for_bibliography(Some(1), "first").await.is_err());
+        let (_, chat) = store
+            .load_for_bibliography(Some(second), "first")
+            .await
+            .unwrap();
+        assert!(chat.pubmed_bibliography("first").is_none());
+        other.select(Some(1), second).await.unwrap();
+        archive().await.unwrap();
+        assert!(store.load_for_bibliography(Some(1), "first").await.is_err());
+    }
 
     #[tokio::test]
     async fn stale_clear_cannot_erase_the_session_opened_by_another_store() {

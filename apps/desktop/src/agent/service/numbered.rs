@@ -62,7 +62,15 @@ pub(super) async fn try_read(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let id = id.as_str();
     let _running = agent.store.start_review(id)?;
-    let (revision, mut chat) = agent.store.load().await?;
+    let (revision, mut chat) = match expected_origin {
+        Some(origin) => {
+            agent
+                .store
+                .load_for_bibliography(agent.session_id, origin)
+                .await?
+        }
+        None => agent.store.load().await?,
+    };
     let project = agent.console.project;
     let prior = chat
         .history()

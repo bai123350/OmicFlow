@@ -277,10 +277,40 @@ async fn wrong_pmid_is_never_shown_and_an_absent_abstract_is_reported_as_such() 
 
 #[tokio::test]
 async fn selecting_an_older_bibliography_does_not_attach_the_newer_search_cursor() {
+    read_older_bibliography(false).await;
+}
+
+#[tokio::test]
+async fn archived_bibliography_supports_explicit_and_followup_reads_after_reopen() {
+    read_older_bibliography(true).await;
+}
+
+async fn read_older_bibliography(archive: bool) {
     let review = Review::configured().await;
     let quick = review.page(0, 5, 10);
     review.send("PubMed检索：肝癌", FIRST, None).await.unwrap();
     quick.join().unwrap();
+    if archive {
+        let store = ChatStore::new(review.directory.path().into());
+        for i in 0..16 {
+            let (revision, mut chat) = store.load().await.unwrap();
+            chat.record_job_report(&format!("job {i}"), "saved".into());
+            store.save(revision, chat).await.unwrap();
+        }
+        assert!(store
+            .load()
+            .await
+            .unwrap()
+            .1
+            .pubmed_bibliography(FIRST)
+            .is_none());
+        assert!(review
+            .read_from(FOURTH, LAST, Some("other-project"), FIRST)
+            .await
+            .is_err());
+        assert!(review.send(FOURTH, LAST, None).await.is_err());
+        assert_no_calls(&review.connector);
+    }
     let model = review.model(vec![SELECT, r#"{"answer":"检索结果见 [5]。"}"#]);
     let page = review.page(0, 5, 10);
     let newer = review
@@ -308,6 +338,23 @@ async fn selecting_an_older_bibliography_does_not_attach_the_newer_search_cursor
         .unwrap();
     assert_eq!(chat.current_pubmed_bibliography_id(), Some(FIRST));
     assert!(chat.literature_cursor(None).is_none());
+    if archive {
+        let second = review.metadata("102", article("102", "Second abstract from the archive."));
+        let next = review.send(SECOND, CONTINUE, None).await.unwrap();
+        second.join().unwrap();
+        assert_read(&next, 2, "102", ResearchToolStatus::Succeeded);
+        let store = ChatStore::new(review.directory.path().into());
+        let tail = store.load().await.unwrap().1;
+        assert_eq!(tail.history().len(), 16);
+        assert!(tail
+            .history()
+            .iter()
+            .all(|turn| turn.request_id.as_deref() != Some(FIRST)));
+        assert_eq!(
+            store.active_transcript(None).await.unwrap().history().len(),
+            20
+        );
+    }
     assert_no_calls(&review.connector);
     assert_no_calls(&review.provider);
 }
