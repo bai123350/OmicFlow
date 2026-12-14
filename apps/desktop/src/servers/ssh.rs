@@ -97,10 +97,28 @@ async fn collect(stream: impl AsyncRead + Unpin, limit: usize) -> io::Result<Vec
     Ok(bytes)
 }
 
+#[cfg(all(test, windows))]
+tokio::task_local! { pub(crate) static TEST_WSL: String; }
+
 pub(crate) async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<Vec<u8>, String> {
+    read_ssh_with_timeout(host, command, limit, Duration::from_secs(12)).await
+}
+
+pub(crate) async fn read_ssh_with_timeout(
+    host: &str,
+    command: &str,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut cmd = crate::model_credentials::command_without_model_keys("ssh");
-    cmd.args(ssh_args(host, command)?)
-        .stdin(Stdio::null())
+    cmd.args(ssh_args(host, command)?);
+    // Local Linux fixtures use the same process lifetime and output limits as OpenSSH.
+    #[cfg(all(test, windows))]
+    if let Ok(distro) = TEST_WSL.try_with(Clone::clone) {
+        cmd = crate::model_credentials::command_without_model_keys("wsl.exe");
+        cmd.args(["-d", &distro, "--exec", "sh", "-c", command]);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -109,7 +127,7 @@ pub(crate) async fn read_ssh(host: &str, command: &str, limit: usize) -> Result<
     let mut ssh = cmd.spawn().map_err(|e| format!("无法启动 OpenSSH：{e}"))?;
     let stdout = ssh.stdout.take().expect("piped SSH stdout");
     let stderr = ssh.stderr.take().expect("piped SSH stderr");
-    let result = tokio::time::timeout(Duration::from_secs(12), async {
+    let result = tokio::time::timeout(timeout, async {
         tokio::try_join!(
             ssh.wait(),
             collect(stdout, limit),

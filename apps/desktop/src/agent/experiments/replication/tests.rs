@@ -257,6 +257,7 @@ async fn reopening_finishes_missing_runs_with_stable_ids_and_per_seed_receipts()
 #[tokio::test]
 #[ignore = "requires KAGENT_TEST_WSL_DISTRO with Python 3"]
 async fn linux_seed_replicates_recover_after_a_lost_remote_acknowledgement() {
+    use sha2::{Digest, Sha256};
     use std::{
         io::{BufRead, BufReader},
         os::windows::process::CommandExt,
@@ -277,7 +278,17 @@ async fn linux_seed_replicates_recover_after_a_lost_remote_acknowledgement() {
 import pathlib, shutil, sys, tempfile
 with tempfile.TemporaryDirectory(prefix='kagent-seeds-') as directory:
     root = pathlib.Path(directory)
-    shutil.copy('remote/kagent_experiment.py', root)
+    shutil.copy('remote/kagent_experiment.py', root / 'runner.py')
+    (root / 'kagent_experiment.py').write_text('''import pathlib, runner, sys, time
+action, token = sys.argv[1:]
+packet = runner.request(action, token)
+if action == "inspect" and "input" in packet:
+    pathlib.Path(__file__).with_name("inspected").touch(exist_ok=False)
+    time.sleep(13)
+runner.main(sys.argv[1:])
+if action == "start" and packet["spec"]["params"]["seed"] == "2":
+    sys.exit("lost acknowledgement")
+''')
     (root / 'test.csv').write_text('2')
     (root / 'score.py').write_text('''import json, pathlib, sys
 seed = int(json.loads(pathlib.Path(sys.argv[2]).read_text())['seed'])
@@ -288,7 +299,8 @@ pathlib.Path('metrics.csv').write_text(f'score\\n{score}\\n')
 ''')
     print(root, flush=True)
     sys.stdin.buffer.read()
-    assert all((run / 'starts').read_text() == 'x' for run in (root / '.omicflow-runs').iterdir())
+    runs = list((root / '.omicflow-runs').iterdir())
+    assert len(runs) == 3 and all((run / 'starts').read_text() == 'x' for run in runs)
 "#,
         ])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -314,46 +326,27 @@ pathlib.Path('metrics.csv').write_text(f'score\\n{score}\\n')
                 .lock()
                 .unwrap()
                 .insert(1, (recipe.host.clone(), format!("{root}/kagent_tmux.py")));
-            let helper = helper(&routes, &recipe.host).unwrap();
-            let pins = transport::call(
-                &recipe.host,
-                &helper,
-                "inspect",
-                json!({"root":root,"script":"score.py","input":"test.csv"}),
-            )
-            .await
-            .unwrap();
-            recipe.script_sha256 = pins["script_sha256"].as_str().unwrap().into();
+            recipe.script_sha256 = super::super::inspect(&routes, &recipe.host, root, "score.py")
+                .await
+                .unwrap();
             catalog::save_recipe(&store, "demo", recipe.clone())
                 .await
                 .unwrap();
             let group = uuid::Uuid::new_v4().to_string();
-            let runs = reserve(
-                &store,
-                "demo",
-                1,
-                &group,
-                &recipe,
-                &selection(),
-                &helper,
-                pins["input_sha256"].as_str().unwrap(),
-            )
-            .await
-            .unwrap();
-            advance(&store, runs[0].clone()).await.unwrap();
-            let second = &runs[1];
-            let mut packet = super::super::request_packet(
-                &recipe,
-                &second.run_id,
-                &second.input,
-                &second.params,
-                second.timeout_seconds,
-            )
-            .unwrap();
-            packet["spec"]["expected_input_sha256"] = pins["input_sha256"].clone();
-            transport::call(&recipe.host, &helper, "start", packet)
-                .await
-                .unwrap();
+            let selected = selection();
+            let (first, ordinary) = tokio::join!(
+                launch(&store, &routes, "demo", 1, &group, &recipe, &selected),
+                crate::servers::ssh::read_ssh(&recipe.host, "sleep 13", 1024)
+            );
+            assert!(ordinary.unwrap_err().contains("超时"));
+            let error = first.unwrap_err();
+            assert!(error.contains("lost acknowledgement"), "{error}");
+            let runs = records::list(&store, "demo", 1).await.unwrap();
+            assert_eq!(runs.len(), 3);
+            let input_hash = format!("{:x}", Sha256::digest(b"2"));
+            for run in &runs {
+                assert_eq!(run.expected_input_sha256.as_ref(), Some(&input_hash));
+            }
             drop(store);
             let reopened = ChatStore::new(dir.path().into());
             let completed = tokio::time::timeout(Duration::from_secs(30), async {
@@ -381,12 +374,11 @@ pathlib.Path('metrics.csv').write_text(f'score\\n{score}\\n')
                 completed[2].receipt.as_ref().unwrap()["metrics"]["score"],
                 6.0
             );
-            for (original, finalized) in runs.iter().zip(completed) {
-                assert_eq!(original.run_id, finalized.run_id);
-                assert_eq!(
-                    finalized.receipt.unwrap()["input_sha256"],
-                    pins["input_sha256"]
-                );
+            for finalized in completed {
+                assert!(runs
+                    .iter()
+                    .any(|r| r.run_id == finalized.run_id && r.params == finalized.params));
+                assert_eq!(finalized.receipt.unwrap()["input_sha256"], input_hash);
             }
         })
         .await;

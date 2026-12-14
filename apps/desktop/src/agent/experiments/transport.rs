@@ -4,6 +4,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+const RECEIPT_LIMIT: usize = 256 * 1024;
+const INPUT_INSPECTION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn digest(s: &str) -> bool {
     s.len() == 64
@@ -11,8 +15,8 @@ pub(super) fn digest(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[cfg(test)]
-tokio::task_local! { pub(super) static TEST_WSL: String; }
+#[cfg(all(test, windows))]
+pub(super) use ssh::TEST_WSL;
 #[cfg(test)]
 tokio::task_local! { pub(super) static TEST_CALL: fn(&str, &Value) -> Result<Value, String>; }
 
@@ -48,22 +52,13 @@ pub(super) async fn call(
     if let Ok(result) = TEST_CALL.try_with(|reply| reply(action, &packet)) {
         return result;
     }
-    #[cfg(test)]
-    if let Ok(distro) = TEST_WSL.try_with(Clone::clone) {
-        let mut test = tokio::process::Command::new("wsl.exe");
-        #[cfg(windows)]
-        test.creation_flags(0x08000000);
-        let reply = test
-            .args(["-d", &distro, "--exec", "sh", "-c", &command])
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !reply.status.success() {
-            return Err(String::from_utf8_lossy(&reply.stderr).into_owned());
-        }
-        return serde_json::from_slice(&reply.stdout).map_err(|e| e.to_string());
-    }
-    let data = ssh::read_ssh(host, &command, 256 * 1024).await?;
+    // Seed groups hash the entire input before reserving any runs. Script
+    // previews and run acknowledgements still use the normal SSH deadline.
+    let data = if action == "inspect" && packet.get("input").is_some() {
+        ssh::read_ssh_with_timeout(host, &command, RECEIPT_LIMIT, INPUT_INSPECTION_TIMEOUT).await?
+    } else {
+        ssh::read_ssh(host, &command, RECEIPT_LIMIT).await?
+    };
     serde_json::from_slice(&data)
         .map_err(|_| "服务器返回了无效的实验回执，请检查远端辅助程序版本。".into())
 }
