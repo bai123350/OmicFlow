@@ -68,7 +68,7 @@ Kagent 是一个用 Rust 编写的科研任务 Agent。用户在常驻对话框�
 | 层 | 产品入口与责任 |
 |---|---|
 | 对话驱动 | 桌面命令 `chat_send` 调用共享的 `respond`。`DesktopAgent` 实现会话读写、采样、项目偏好、本机调研、回执查询、任务分配和模型提案。[共享驱动](crates/kagent-core/src/agent/runtime.rs) · [桌面实现](apps/desktop/src/agent/service.rs) |
-| 上下文与记忆 | 会话保留最近 16 轮、关注主机和指标。最近一次任务回执单独保存。Agent 按主机、绝对目录与 16 KiB 预算装配讨论上下文，桌面在同一事务中更新用户偏好和会话版本。[会话](crates/kagent-core/src/chat.rs) · [记忆规则](crates/kagent-core/src/agent/memory.rs) · [桌面持久化](apps/desktop/src/agent/memory.rs) |
+| 上下文与记忆 | 会话快照保留最近 16 轮、关注主机和指标，更早的问答按会话归档。最近一次任务回执单独保存。Agent 按主机、绝对目录与 16 KiB 预算装配讨论上下文，桌面在同一事务中更新用户偏好和会话版本。[会话](crates/kagent-core/src/chat.rs) · [记忆规则](crates/kagent-core/src/agent/memory.rs) · [桌面持久化](apps/desktop/src/agent/memory.rs) |
 | 任务规划与选机 | 共享核心把明确指令解析成最多 8 个有序步骤，用采样和在途需求数选机。桌面逐主机预检工具，一个计划共享同一组目标主机和目录。[规划](crates/kagent-core/src/agent/workflow.rs) · [选机](crates/kagent-core/src/dispatch.rs) · [派发](apps/desktop/src/agent/dispatcher.rs) |
 | 节点与工具 | Windows 本机读取原生 CPU 和内存计数。共享核心解析本机文献动作，桌面工具整理目录、查询 Crossref 并从元数据构造书目。远端工具由 `JobKind` 列出。[本机节点](crates/kagent-core/src/agent/node.rs) · [Windows 采样](apps/desktop/src/servers/windows.rs) · [科研动作](crates/kagent-core/src/agent/research.rs) · [工具实现](apps/desktop/src/research/) |
 | 作业执行与恢复 | 核心定义 `JobBackend`、已落盘的启动意图、操作引用和回执。SQLite 原子领取作业后，通过 SSH 启动 tmux。恢复时凭原操作引用查询状态。[执行合同](crates/kagent-core/src/agent/execution.rs) · [SSH 实现](apps/desktop/src/servers/ssh.rs) |
@@ -117,7 +117,8 @@ flowchart TD
 
 - 打开对话后可直接整理本机文献。处理远端实验时，给出包含 `metrics.csv` 的目录，让 Agent 汇总实验指标。随后问“任务结果”，可以同时看到执行主机、退出码和各主机的统计摘录。
 - 先在控制台添加 SSH 主机，在对话中问“有哪些服务器”或“哪台可用内存最多”。打开回复下方的“采样依据”可查主机、最近成功采样时间和状态。排行只计入采样正常、仍在有效期内且有该项指标的主机，并报告可比较的台数。
-- 排行后问“它的 CPU 呢”可查看首位主机的新读数。若本轮显式指定另一台主机，则切换对象。故障、过期或缺失的指标会在回复中标明。一个会话最多保留最近 16 轮，主机绑定、指标与消息一起保存在应用本地数据目录的 `conversation.sqlite3`。可通过绝对路径 `KAGENT_DATA_DIR` 指定数据目录。重新打开窗口能读取会话，“清空记录”同时清除绑定。并发回复按会话版本保存，清除前已在途的回复无法写回。
+- 排行后问“它的 CPU 呢”可查看首位主机的新读数。若本轮显式指定另一台主机，则切换对象。故障、过期或缺失的指标会在回复中标明。主机绑定、指标与消息一起保存在应用本地数据目录的 `conversation.sqlite3`。可通过绝对路径 `KAGENT_DATA_DIR` 指定数据目录。重新打开窗口能读取会话，“清空记录”同时清除绑定。并发回复按会话版本保存，清除前已在途的回复无法写回。
+- 模型的近期对话上下文和[远程共享视图](apps/desktop/src/remote_access/http.rs)最多各取最近 16 轮。[桌面历史](apps/desktop/src/storage/sessions.rs)和[会话导出](apps/desktop/src/projects/report.rs)合并早期归档与当前快照，覆盖当前会话已保存的全部轮次。
 - 明确的巡查问题由本机处理。需要通用解释或语义澄清时，使用对话框选中的模型。一般讨论可附当前问题、最多 24 个主机标识、主机数、仍有效的关注对象、指标和有限的近期讨论摘录。历史采样、终端日志和 SSH 诊断保留在本机。模型返回的结构化提案由 Rust 解析，涉及监测的结论由本机读取工具获得。
 - 对话工具支持 Crossref 书目检索、本机文献目录整理、主机列表、单机指标、资源排行、远端实验文件盘点、实验指标汇总和磁盘用量检查。通用模型讨论带有来源标记。模型协议按 Context7 查阅的上游规范检查正常结束、JSON 结构和大小边界。[DeepSeek JSON 输出](https://api-docs.deepseek.com/guides/json_mode)
 
