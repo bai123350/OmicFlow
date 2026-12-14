@@ -338,7 +338,10 @@ async fn interrupted_facet_retrieval_resumes_with_the_next_question() {
 async fn a_review_searches_each_requested_dimension_with_one_shared_budget_and_numbering() {
     const ROUTE: &str = r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"}}"#;
     let review = configured(2).await;
-    ChatStore::new(review.directory.path().into())
+    let projects = ProjectStore::new(review.directory.path().into());
+    let project = projects.test_project(review.directory.path(), "facet-report");
+    let store = ChatStore::new(review.directory.path().into());
+    store
         .write_research_setting(
             "agent",
             AgentSettings {
@@ -351,7 +354,7 @@ async fn a_review_searches_each_requested_dimension_with_one_shared_budget_and_n
         .unwrap();
     let scenario = async {
         let model = comparison_model_with_route(&review, ROUTE);
-        let first = review.send("只从 Crossref 检索 liver cancer 文献，综述并比较 accuracy、external validation、computational cost。", FIRST, None).await.unwrap();
+        let first = review.send("只从 Crossref 检索 liver cancer 文献，综述并比较 accuracy、external validation、computational cost。", FIRST, Some(&project)).await.unwrap();
         let requests = model.join().unwrap();
         QUERIES.with(|log| {
             assert_eq!(
@@ -377,7 +380,7 @@ async fn a_review_searches_each_requested_dimension_with_one_shared_budget_and_n
 
         let model = comparison_model_with_route(&review, ROUTE);
         let final_turn = review
-            .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+            .send_from("继续检索", NEXT_TURN, Some(&project), Some(FIRST))
             .await
             .unwrap();
         let requests = model.join().unwrap();
@@ -406,6 +409,32 @@ async fn a_review_searches_each_requested_dimension_with_one_shared_budget_and_n
             "no_results"
         );
         assert!(!final_turn.research_tool.as_ref().unwrap().can_continue);
+        assert!(final_turn.answer.contains("本次对照取得的书目见 [1]。"));
+        crate::projects::literature_summary::capture(
+            &store,
+            &projects,
+            Some(&project),
+            None,
+            &final_turn,
+        )
+        .await
+        .unwrap();
+        let (markdown, html): (String, String) = store
+            .run(|conn| {
+                conn.query_row(
+                    "SELECT markdown,evidence_package FROM literature_summaries WHERE receipt=?1",
+                    [format!("id:{NEXT_TURN}")],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        for doc in [markdown, html] {
+            assert!(doc.contains(r"本次对照取得的书目见 \[1\]。"));
+            assert!(doc.contains(r"external validation · \[1\] \[2\]"));
+            assert!(doc.contains("综述使用 1 条来源"));
+        }
     };
     QUERIES
         .scope(

@@ -90,6 +90,18 @@ pub(super) fn render(
         .strip_prefix("科研回答")
         .and_then(|s| s.split_once("\n\n"))
         .map_or(intro, |(_, s)| s);
+    // Only the exact suffix recorded by the host may cite non-visible hits.
+    // A model-written copy of the heading still belongs to the model's prose.
+    let (prose, facets) = tool
+        .source_evidence
+        .as_ref()
+        .filter(|e| e.project.as_deref() == project)
+        .and_then(|e| e.facet_summary.as_deref())
+        .and_then(|summary| {
+            let body = prose.strip_suffix(summary)?.strip_suffix('\n')?;
+            Some((body.trim_end_matches('\n'), Some(summary)))
+        })
+        .unwrap_or((prose, None));
     let incomplete = tool.status == kagent_core::agent::research_loop::ResearchToolStatus::Failed
         || turn.agent_run.is_some_and(|r| {
             matches!(
@@ -104,6 +116,11 @@ pub(super) fn render(
     body.push_str("## 调研总结\n\n");
     if accepted {
         writeln!(body, "{}\n", text(prose)).ok()?;
+        if let Some(summary) =
+            facets.filter(|s| cites_known_sources(s, |id| (1..=count).contains(&id)))
+        {
+            writeln!(body, "{}\n", text(summary)).ok()?;
+        }
     } else {
         if incomplete {
             body.push_str("本轮未完成证据综合，以下仅汇总已取得的书目。\n\n");

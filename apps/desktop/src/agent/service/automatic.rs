@@ -1615,7 +1615,16 @@ pub(super) async fn execute(
         .prepare_bibliography(&state.search, agent.console.project);
     capture_source_evidence(&mut state.collected, agent.console.project);
     if let Some(plan) = &state.progress.subquestions {
-        state.collected.append_note(&plan.summary(&state.collected));
+        let summary = plan.summary(&state.collected);
+        state.collected.append_note(&summary);
+        if let Some(receipt) = state
+            .collected
+            .research_tool
+            .as_mut()
+            .and_then(|tool| tool.source_evidence.as_mut())
+        {
+            receipt.facet_summary = Some(summary);
+        }
     }
     let excerpts = followup::excerpts(&state.collected.evidence);
     let turn = chat.record_paper_reading(

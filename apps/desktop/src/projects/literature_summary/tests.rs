@@ -49,6 +49,42 @@ fn only_owned_contiguous_citations_can_supply_followups_or_claims() {
 }
 
 #[test]
+fn only_the_recorded_facet_suffix_can_cite_hits_outside_the_model_window() {
+    let project = Some("project A");
+    let (_, mut turn) = review(project);
+    let summary = "分题检索结果（编号对应各项检索命中的文献）\n校验 · [1] [2]";
+    turn.answer = turn
+        .answer
+        .replace("\n\n来源", &format!("\n\n{summary}\n\n来源"));
+    let render = |turn: &ChatTurn| render::render(turn, 1, &turn.user, project).unwrap();
+    // A heading in generated prose has no authority to expand the citation set.
+    assert!(!render(&turn).markdown.contains("研究 A 对照了"));
+    turn.research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap()
+        .facet_summary = Some(summary.into());
+    let mut invalid = turn.clone();
+    invalid.answer = invalid.answer.replace("两种指标 [1]", "捏造论点 [2]");
+    let fallback = render(&invalid);
+    assert!(!fallback.markdown.contains("捏造论点"));
+    assert!(!fallback.package.unwrap().contains("捏造论点"));
+    turn.answer = turn.answer.replace("校验 · [1] [2]", "校验 · [1] [3]");
+    turn.research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap()
+        .facet_summary = Some(summary.replace("[2]", "[3]"));
+    let doc = render(&turn);
+    assert!(doc.markdown.contains("研究 A 对照了"));
+    assert!(!doc.markdown.contains("校验 · "));
+}
+
+#[test]
 fn evidence_from_another_project_is_excluded_even_if_the_source_number_matches() {
     let (chat, mut turn) = review(Some("project A"));
     let receipt = turn
