@@ -82,6 +82,45 @@ class RegisteredExperiment(unittest.TestCase):
         self.input.write_text("100")
         self.assertEqual(self.invoke("status", req), receipt)
 
+    def test_backslash_artifact_is_a_terminal_failure_and_never_aliases_a_subdirectory(self):
+        req = self.request("with open('starts','a') as f: f.write('x')\n" + PROGRAM + r"""
+Path(r"plots\chart.svg").write_text("different data")
+""")
+        self.invoke("start", req)
+        receipt = self.finish(req)
+        self.assertEqual(receipt["status"], "failed", receipt)
+        self.assertIn("backslash", receipt["error"])
+        self.assertEqual((receipt["metrics"], receipt["artifacts"]), ({}, []))
+        self.assertIn("computed score", receipt["stdout_tail"])
+        run = Path(receipt["run_dir"])
+        self.assertEqual((run / "plots/chart.svg").read_text(), "<svg/>")
+        self.assertEqual((run / r"plots\chart.svg").read_text(), "different data")
+        self.assertEqual(json.loads((run / ".receipt.json").read_text()), receipt)
+        for command in ["status", "lookup", "start"]:
+            self.assertEqual(self.invoke(command, req), receipt)
+        self.assertEqual((run / "starts").read_text(), "x")
+
+    def test_legacy_backslash_receipt_replays_as_failure_without_changing_the_original(self):
+        req = self.request("with open('starts','a') as f: f.write('x')\n" + PROGRAM)
+        self.invoke("start", req)
+        original = self.finish(req)
+        self.assertEqual(original["status"], "succeeded")
+        run = Path(original["run_dir"])
+        # Earlier workers persisted the literal Linux name as a successful artifact.
+        original["artifacts"].append({"name": r"plots\curve.csv", "sha256": "e" * 64})
+        saved = run / ".receipt.json"
+        saved.write_text(json.dumps(original))
+        failure = self.invoke("lookup", req)
+        self.assertEqual(failure["status"], "failed", failure)
+        self.assertIn("backslash", failure["error"])
+        self.assertEqual((failure["metrics"], failure["artifacts"]), ({}, []))
+        self.assertEqual(failure["run_id"], req["run_id"])
+        self.assertEqual(failure["input_sha256"], original["input_sha256"])
+        for command in ["status", "start"]:
+            self.assertEqual(self.invoke(command, req), failure)
+        self.assertEqual(json.loads(saved.read_text()), original)
+        self.assertEqual((run / "starts").read_text(), "x")
+
     def test_concurrent_start_is_once_and_id_conflicts_are_rejected(self):
         req = self.request("from pathlib import Path\nwith open('starts','a') as f: f.write('x')\n" + PROGRAM)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

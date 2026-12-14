@@ -241,6 +241,15 @@ def read_metrics():
     return metrics, [{"name":"metrics.csv", "sha256":hashlib.sha256(raw).hexdigest()}]
 
 
+def check_artifact_path(path):
+    # A literal backslash on Linux names a different file than a slash.
+    try:
+        path_parts(path)
+    except ValueError:
+        raise ValueError("invalid artifact path: expected a relative path of at most 4096 bytes "
+                         "without backslashes or control characters") from None
+
+
 def collect_outputs(deadline, dataset_output=None):
     try:
         metrics, artifacts = read_metrics()
@@ -262,8 +271,9 @@ def collect_outputs(deadline, dataset_output=None):
             path = (Path(base) / name).as_posix()
             if path in ("metrics.csv", dataset_output) or name.startswith(".") or Path(name).suffix.lower() not in ARTIFACTS:
                 continue
-            if not clean_string(path, 4096) or len(artifacts) >= 64:
-                raise ValueError("too many artifacts or invalid artifact name")
+            check_artifact_path(path)
+            if len(artifacts) >= 64:
+                raise ValueError("too many artifacts")
             artifacts.append({"name":path, "sha256":snapshot(fd, name, deadline=deadline)})
     return metrics, artifacts
 
@@ -446,6 +456,14 @@ def start_or_status(command, obj, root, stack):
                 if receipt["status"] == "running":
                     receipt = with_logs(dict(receipt, status="failed", error="experiment worker was interrupted"))
                     write_json(".receipt.json", receipt)
+            if receipt["status"] == "succeeded":
+                # Older workers persisted names the desktop cannot accept.
+                # Preserve the original receipt and files, and never launch again.
+                try:
+                    for artifact in receipt["artifacts"]:
+                        check_artifact_path(artifact["name"])
+                except ValueError as error:
+                    return dict(receipt, status="failed", metrics={}, artifacts=[], error=str(error))
             return receipt
     if command == "lookup":
         return missing

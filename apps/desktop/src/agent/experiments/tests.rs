@@ -42,8 +42,10 @@ fn completed_measures_require_matching_inputs_and_named_artifacts() {
     run.expected_input_sha256 = Some("0".repeat(64));
     assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
     run.expected_input_sha256 = None;
-    receipt["artifacts"][1]["name"] = "../unrelated.svg".into();
-    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    for name in ["../unrelated.svg", r"figures\result.svg"] {
+        receipt["artifacts"][1]["name"] = name.into();
+        assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    }
     receipt["artifacts"].as_array_mut().unwrap().pop();
     receipt["script_sha256"] = "e".repeat(64).into();
     assert!(transport::validated_receipt(&run, receipt).is_err());
