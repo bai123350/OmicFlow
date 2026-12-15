@@ -19,6 +19,7 @@ module.exports = async function registeredExperiments() {
   const digest = "a".repeat(64), artifactHash = "b".repeat(64);
   const recipes = [], runs = [], starts = [], inspections = [], groupStarts = [];
   const scriptReads = [];
+  const previews = [];
   const source = 'print("<strong>测站</strong>")\n';
   let snapshotReply;
   let checkStatus;
@@ -38,6 +39,10 @@ module.exports = async function registeredExperiments() {
       inspections.push(args);
       if (inspections.length === 1) throw Error("SSH connection lost");
       return digest;
+    }
+    if (cmd === "registered_experiment_script") {
+      previews.push(args);
+      return {sha256:previews.length === 1 ? artifactHash : digest,source};
     }
     if (cmd === "experiment_script_snapshot") {
       scriptReads.push(args);
@@ -134,6 +139,18 @@ module.exports = async function registeredExperiments() {
     get("experiment-save").click();
     await wait(() => get("experiment-recipe").value === "station", "saved recipe selected");
     const recipe = recipes[0];
+    const reader = get("experiment-preview");
+    check(reader?.querySelector("button") && !previews.length,"review the registered script before launching, on demand");
+    reader.querySelector("button").click();
+    await wait(() => reader.querySelector(".experiment-error"),"a mismatched digest blocks preview");
+    check(!reader.textContent.includes(source),"changed code is withheld");
+    reader.querySelector("button").click();
+    await wait(() => reader.querySelector("pre")?.textContent === source,"show the verified registration");
+    check(!reader.querySelector("strong") && !starts.length && !scriptReads.length &&
+      previews.at(-1).expectedRecipe === recipe && previews.at(-1).projectPath === project.path &&
+      previews.at(-1).sessionId === 1,"viewing code neither runs the script nor reads historical runs");
+    change("experiment-recipe","station");
+    check(!reader.textContent.includes(source),"choosing a recipe clears the prior code preview");
     check(!Object.hasOwn(recipe,"dataset_output"), "ordinary metric recipes retain their original contract");
     check(inspections.at(-1).host === "node-a" && inspections.at(-1).projectPath === project.path && recipe.script_sha256 === digest &&
       recipe.inputs.observations === "data/stations.csv" && recipe.parameters.subset.join() === "all,paired", "save the verified recipe with declared inputs and parameter choices");

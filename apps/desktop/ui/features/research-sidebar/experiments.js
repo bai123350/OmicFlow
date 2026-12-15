@@ -47,6 +47,7 @@
       active = null;
       if (dialog.open) dialog.close();
       get("runs").replaceChildren();
+      get("preview").replaceChildren();
       get("recipe").replaceChildren();
       get("registration").reset();
       invalidateHash();
@@ -69,7 +70,7 @@
     get("catalog-status").textContent = "";
     get("run-status").textContent = "";
     get("description").textContent = "";
-    for (const id of ["recipe","input","parameters-run","runs"]) get(id).replaceChildren();
+    for (const id of ["recipe","input","parameters-run","runs","preview"]) get(id).replaceChildren();
     invalidateHash();
   }
   async function load(view) {
@@ -178,6 +179,7 @@
     }
   }
   function renderRecipes(name) {
+    get("preview").replaceChildren();
     const select = get("recipe");
     options(select, active.recipes.map(item => item.name));
     if (name) select.value = name;
@@ -189,6 +191,7 @@
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     if (!recipe) return;
     get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
+    get("preview").replaceChildren(scriptReader(active,recipe));
     if (recipe.dataset_output) get("description").textContent += tr(" · 输出数据集 ", " · Output dataset ") + recipe.dataset_output;
     options(get("input"), Object.keys(recipe.inputs));
     for (const option of get("input").options) option.textContent = option.value + " · " + recipe.inputs[option.value];
@@ -375,45 +378,57 @@
     // only for this dialog, run and measured digest.
     const existing = view.scriptPanels.get(id);
     if (existing?.hash === hash) return existing.panel;
+    const panel = scriptReader(view,run.recipe,id);
+    view.scriptPanels.set(id, {hash, panel});
+    return panel;
+  }
+  function scriptReader(view,recipe,id = null) {
+    const snapshot = id !== null;
+    const label = snapshot ? ["查看脚本快照","View script snapshot"] : ["运行前查看登记脚本","Review registered script before running"];
     const panel = node("div", "");
     panel.className = "experiment-script";
-    view.scriptPanels.set(id, {hash, panel});
+    const visible = () => current(view) && (snapshot ? view.scriptPanels.get(id)?.panel === panel : get("preview").contains(panel));
     const status = node("p", "");
     status.setAttribute("role","status");
     const source = node("pre","",true);
     source.className = "experiment-script-source";
-    source.id = "experiment-script-" + id;
+    source.id = "experiment-script-" + (id || "preview");
     source.tabIndex = 0;
     source.hidden = true;
-    const button = action("experiment-script-toggle","查看脚本快照","View script snapshot", async () => {
-      if (!current(view)) return;
+    const button = action("experiment-script-toggle",...label, async () => {
+      if (!visible()) return;
       if (!source.hidden) {
         source.textContent = "";
         status.textContent = "";
         source.hidden = true;
-        button.textContent = tr("查看脚本快照","View script snapshot");
+        button.textContent = tr(...label);
         button.setAttribute("aria-expanded","false");
         return;
       }
       button.disabled = true;
       status.classList.remove("experiment-error");
-      status.textContent = tr("正在核验远端运行目录中的脚本…","Verifying the script in the remote run directory…");
+      status.textContent = snapshot ? tr("正在核验远端运行目录中的脚本…","Verifying the script in the remote run directory…")
+        : tr("正在核验登记目录中的脚本…","Verifying the script in the registered directory…");
       try {
-        const reply = await invoke("experiment_script_snapshot", {...view.scope, requestId:id});
-        if (!current(view) || view.scriptPanels.get(id)?.panel !== panel) return;
-        if (reply?.run_id !== id || reply.sha256 !== hash || typeof reply.source !== "string") {
-          throw Error(tr("脚本快照与本次运行不符。","The script snapshot does not match this run."));
+        const reply = snapshot
+          ? await invoke("experiment_script_snapshot", {...view.scope, requestId:id})
+          : await invoke("registered_experiment_script", {...view.scope, expectedRecipe:recipe});
+        if (!visible()) return;
+        if (!reply || (snapshot && reply.run_id !== id) || reply.sha256 !== recipe.script_sha256 || typeof reply.source !== "string") {
+          throw Error(tr("脚本与当前记录不符。","The script does not match the selected record."));
         }
         source.textContent = reply.source;
         source.hidden = false;
-        status.textContent = tr("快照 SHA-256 与本次回执和登记版本一致。","Snapshot SHA-256 matches the receipt and registered version.");
-        button.textContent = tr("收起脚本快照","Hide script snapshot");
+        status.textContent = snapshot
+          ? tr("快照 SHA-256 与本次回执和登记版本一致。","Snapshot SHA-256 matches the receipt and registered version.")
+          : tr("本次读取的脚本与登记的 SHA-256 一致。启动时将再次核验。","Script matches the registered SHA-256. It will be checked again at launch.");
+        button.textContent = snapshot ? tr("收起脚本快照","Hide script snapshot") : tr("收起登记脚本","Hide registered script");
         button.setAttribute("aria-expanded","true");
       } catch (error) {
-        if (!current(view) || view.scriptPanels.get(id)?.panel !== panel) return;
+        if (!visible()) return;
         status.textContent = String(error);
         status.classList.add("experiment-error");
-        button.textContent = tr("重新核验脚本快照","Retry script verification");
+        button.textContent = snapshot ? tr("重新核验脚本快照","Retry script verification") : tr("重新核验登记脚本","Retry registered script check");
       } finally {
         button.disabled = false;
       }

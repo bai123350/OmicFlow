@@ -335,7 +335,7 @@ fn verified_text(bytes: &[u8], expected: &str) -> Result<String, String> {
     }
     // Hash the exact payload, including the optional UTF-8 BOM, before display.
     if format!("{:x}", Sha256::digest(bytes)) != expected {
-        return Err("远端脚本快照与运行记录的 SHA-256 不符，已停止显示。".into());
+        return Err("远端脚本与记录的 SHA-256 不符，已停止显示。".into());
     }
     let preview = preview_bytes(bytes);
     if preview.kind != PreviewKind::Text {

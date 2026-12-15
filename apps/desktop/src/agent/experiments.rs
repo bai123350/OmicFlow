@@ -36,6 +36,29 @@ struct SnapshotTarget {
     sha256: String,
 }
 
+async fn registered_target(
+    store: &ChatStore,
+    project: &str,
+    session: i64,
+    expected: &Recipe,
+) -> Result<SnapshotTarget, String> {
+    store.verify_session(Some(session)).await?;
+    let project = catalog::project_key(project)?;
+    let name = expected.name.clone();
+    let recipe = store
+        .run(move |conn| catalog::lookup(&conn, &project, &name))
+        .await?;
+    recipe.validate()?;
+    if &recipe != expected {
+        return Err("实验登记已变更，请重新打开并核对脚本。".into());
+    }
+    Ok(SnapshotTarget {
+        host: recipe.host,
+        path: format!("{}/{}", recipe.root, recipe.script),
+        sha256: recipe.script_sha256,
+    })
+}
+
 async fn snapshot_target(
     store: &ChatStore,
     project: &str,
@@ -311,6 +334,28 @@ pub(crate) async fn registered_experiment_runs(
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
     records::list(&store, &project_path, session_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn registered_experiment_script(
+    project_path: String,
+    session_id: i64,
+    expected_recipe: Recipe,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+    routes: State<'_, Dispatcher>,
+) -> Result<serde_json::Value, String> {
+    projects.registered_name(project_path.clone()).await?;
+    let target = registered_target(&store, &project_path, session_id, &expected_recipe).await?;
+    let source = crate::workspace_files::verified_remote_text(
+        &routes,
+        &target.host,
+        &target.path,
+        &target.sha256,
+    )
+    .await?;
+    registered_target(&store, &project_path, session_id, &expected_recipe).await?;
+    Ok(json!({"sha256":target.sha256,"source":source}))
 }
 
 #[tauri::command]

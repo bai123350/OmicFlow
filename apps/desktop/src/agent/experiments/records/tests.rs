@@ -97,6 +97,31 @@ async fn initial(store: &ChatStore, recipe: &Recipe, id: &str) -> Run {
 }
 
 #[tokio::test]
+async fn registered_script_reader_requires_the_displayed_recipe_in_the_current_scope() {
+    use super::super::registered_target;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let form = recipe();
+    catalog::save_recipe(&store, PROJECT, form.clone())
+        .await
+        .unwrap();
+    let target = registered_target(&store, PROJECT, 1, &form).await.unwrap();
+    assert_eq!(target.host, "node-a");
+    assert_eq!(target.path, "/lab/project A/code/evaluate.R");
+    assert_eq!(target.sha256, form.script_sha256);
+    assert!(registered_target(&store, "other", 1, &form).await.is_err());
+    assert!(registered_target(&store, PROJECT, 2, &form).await.is_err());
+    let mut edited = form.clone();
+    edited.root = "/other".into();
+    assert!(registered_target(&store, PROJECT, 1, &edited)
+        .await
+        .is_err());
+    catalog::save_recipe(&store, PROJECT, edited).await.unwrap();
+    assert!(registered_target(&store, PROJECT, 1, &form).await.is_err());
+}
+
+#[tokio::test]
 async fn script_snapshot_uses_only_the_scoped_run_copy_even_after_registration_changes() {
     use super::super::snapshot_target;
 

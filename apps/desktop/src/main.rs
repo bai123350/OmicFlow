@@ -612,6 +612,7 @@ fn main() {
             agent::experiments::replication::start_experiment_repetitions,
             agent::experiments::hypothesis_run::start_hypothesis_experiment,
             agent::experiments::registered_experiment_runs,
+            agent::experiments::registered_experiment_script,
             agent::experiments::experiment_script_snapshot,
             agent::experiments::refresh_registered_experiment,
             agent::claim_checks::run_claim_check,
