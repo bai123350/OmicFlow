@@ -31,6 +31,7 @@ impl<'a> PaperMaterial<'a> {
             fields,
             abstract_start,
             kind: ContextKind::Task,
+            dispatch: None,
         }
     }
 }
@@ -44,6 +45,7 @@ pub(super) enum ContextKind {
 
 pub(super) struct ModelContext {
     pub(super) fields: Value,
+    pub(super) dispatch: Option<kagent_core::chat::trace::AgentDispatch>,
     abstract_start: Option<usize>,
     pub(super) kind: ContextKind,
 }
@@ -52,6 +54,7 @@ impl From<Value> for ModelContext {
     fn from(fields: Value) -> Self {
         Self {
             fields,
+            dispatch: None,
             abstract_start: None,
             kind: ContextKind::Task,
         }

@@ -212,6 +212,19 @@ details[open] > .agent-trace-summary::before,details[open] > .agent-trace-action
   margin: 4px 0 2px 4px; padding-inline-start: 14px; border-inline-start: 1px solid var(--line);
 }
 .agent-trace-step + .agent-trace-step { margin-top: 4px; }
+.agent-dispatch {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin: 6px 0 8px 12px;
+  padding: 10px 12px; background: var(--raised); border-radius: 6px; overflow-wrap: anywhere;
+}
+.dispatch-meta { font-size: 12px; font-variant-numeric: tabular-nums; }
+.dispatch-route { color: var(--accent); font-weight: 550; }
+.dispatch-body,.dispatch-goal {
+  margin: 0; font: inherit; line-height: 1.6; white-space: pre-wrap; max-height: 18em; overflow: auto;
+}
+.dispatch-body { color: var(--text); }
+.dispatch-input { padding-block: 4px; border-block-start: 1px solid var(--line); }
+.dispatch-input summary { cursor: pointer; }
+.dispatch-input .dispatch-body { margin: 6px 0; padding-inline-start: 1em; }
 .agent-budget-settings { margin-inline-start: .6em; padding: 2px 6px; font-size: inherit; }
 .agent-trace-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-trace-state { flex-shrink: 0; }

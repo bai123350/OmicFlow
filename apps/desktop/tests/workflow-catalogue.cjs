@@ -84,8 +84,37 @@ module.exports = async function checkWorkflowCatalogue() {
     const request = await waitFor(() => window.chatRequests[0], "the user can send the workflow normally");
     check(request.workflowId === synthesisId && request.question === material,
       "chat receives the built-in workflow's exact ID and user material");
-    request.complete({user:request.question,answer:"完成资料核对",mode:"model",evidence:[]});
+    const step = {
+      id:7, source:"model", state:"running", label:"分析文本 · fixture", output:"", started_ms:12,
+      dispatch:{
+        workflow:{id:synthesisId, title:"核查分歧与局限", step_id:"contrary-evidence",
+          predecessor_outputs:[{step_id:"scope", answer:"<b>仅传递这段文字</b>", excerpted:true}]},
+        specialist:{id:"methods-reviewer",name:"研究方法审读"}, instructions:"核对事实与解释",
+      },
+    };
+    window.emitAgentTrace({request_id:request.requestId, elapsed_ms:20, steps:[step]});
+    const live = await waitFor(() => document.querySelector(".agent-run-progress .agent-dispatch"), "workflow dispatch before the answer");
+    check(visibleText(live).includes("工作流编排器 → 研究方法审读") && live.textContent.includes("核对事实与解释") &&
+      live.textContent.includes("scope") && live.textContent.includes("节选") && live.textContent.includes("<b>仅传递这段文字</b>") &&
+      !live.querySelector("b"), "the live receipt separates a real excerpt from the task and renders untrusted text literally");
+    const completed = {...step, state:"succeeded", finished_ms:312, output:"共 7 个字符",
+      dispatch:{...step.dispatch, reply:"<img>保留这项分歧"}};
+    request.complete({user:request.question,answer:"完成资料核对",mode:"model",action:"research",evidence:[],
+      execution_trace:{elapsed_ms:315,steps:[completed]}});
     await waitFor(() => document.getElementById("chat-log").textContent.includes("完成资料核对"), "the workflow reply is displayed");
+    const receipt = document.querySelector(".agent-run-receipt .agent-trace-step");
+    receipt.open = true;
+    check(visibleText(receipt).includes("研究方法审读 → 工作流编排器") && receipt.textContent.includes("<img>保留这项分歧") &&
+      !receipt.querySelector("img") && receipt.textContent.includes("300 ms") && receipt.scrollWidth <= receipt.clientWidth + 1,
+      "the right reply and actual duration remain legible on a narrow screen");
+    const direct = window.KagentRun.receipt({user:"材料",action:"research",mode:"model",execution_trace:{
+      steps:[{...completed,dispatch:{...completed.dispatch,workflow:null}}]}});
+    check(direct.textContent.includes("用户 → 研究方法审读") && !direct.textContent.includes("编排器"),
+      "a direct consultation is never attributed to the workflow orchestrator");
+    const failed = window.KagentRun.receipt({action:"research",mode:"model",execution_trace:{
+      steps:[{...step,state:"failed",output:"请求超时"}]}});
+    check(failed.textContent.includes("请求超时") && !failed.textContent.includes("研究方法审读 → 工作流编排器"),
+      "a failed call shows the error without inventing a reply");
 
     window.KagentWorkflows.open(review);
     await waitFor(() => chosen()?.dataset.workflowId === review && !get("copy").disabled,

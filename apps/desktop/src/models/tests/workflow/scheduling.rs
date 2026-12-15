@@ -150,11 +150,28 @@ async fn check_schedule(cancel_after_refill: bool) {
         );
         report.release.send(()).unwrap();
     };
-    let (turn, ()) = tokio::join!(run, drive);
+    let recorder = crate::servers::local_console::trace::Recorder::new(
+        agent.console.console.clone(),
+        None,
+        |_| {},
+    );
+    let (turn, ()) = tokio::join!(recorder.run(run), drive);
     for server in servers {
         server.join().unwrap();
     }
     let turn = turn.unwrap();
+    let trace = serde_json::to_value(&turn.execution_trace).unwrap();
+    let steps = trace["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), expected_calls as usize);
+    for step in steps {
+        let id = step["dispatch"]["workflow"]["step_id"].as_str().unwrap();
+        if cancel_after_refill && id != "b" {
+            assert_eq!(step["state"], "stopped");
+            assert!(step["dispatch"]["reply"].is_null());
+        } else {
+            assert_eq!(step["dispatch"]["reply"], format!("record-{id}"));
+        }
+    }
     let run = turn.agent_run.unwrap();
     assert_eq!(run.iterations, expected_calls);
     if cancel_after_refill {

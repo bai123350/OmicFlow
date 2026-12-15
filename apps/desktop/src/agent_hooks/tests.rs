@@ -205,6 +205,9 @@ async fn stop_summary_counts_completed_tools_and_stays_out_of_model_history() {
         source: Some(source),
         state,
         output: "private response text".into(),
+        dispatch: None,
+        started_ms: None,
+        finished_ms: None,
     };
     let trace = ExecutionTrace {
         steps: vec![

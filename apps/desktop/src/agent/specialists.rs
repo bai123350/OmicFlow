@@ -189,11 +189,16 @@ pub(crate) async fn consult(
     }
     let profile = load_by_id(agent.store, id).await?;
     let run = AgentRun::single_decision(agent.run_settings().await?);
-    let answer = models::run_text_task(
+    let answer = models::run_agent_task(
         &selected,
         question,
-        &profile.instructions,
-        serde_json::Value::Null,
+        kagent_core::chat::trace::AgentDispatch {
+            project: agent.console.project.map(str::to_owned),
+            workflow: None,
+            specialist: Some(profile.reference()),
+            instructions: profile.instructions,
+            reply: None,
+        },
         || agent.report_progress(&run, Phase::Thinking, None),
     )
     .await?;
@@ -210,6 +215,15 @@ pub(crate) async fn consult(
     );
     agent.store.save(revision, chat).await?;
     Ok(turn)
+}
+
+impl Specialist {
+    pub(super) fn reference(&self) -> kagent_core::chat::trace::SpecialistRef {
+        kagent_core::chat::trace::SpecialistRef {
+            id: self.id.clone(),
+            name: self.name.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

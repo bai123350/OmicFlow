@@ -1,6 +1,7 @@
 use super::{find, valid_id, Step, WorkflowTemplate};
 use crate::agent::{service::DesktopAgent, specialists};
 use crate::models::{self, catalog::ModelProvider, ModelSelection};
+use kagent_core::chat::trace::{AgentDispatch, StepInput, WorkflowAssignment};
 use kagent_core::{
     agent::{
         research::MAX_PAPER_MATERIAL_BYTES,
@@ -8,19 +9,18 @@ use kagent_core::{
     },
     chat::ChatTurn,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 // Bound the total predecessor excerpts carried forward so the original user material fits.
-fn context(
+fn assignment(
     workflow: &WorkflowTemplate,
     step: &Step,
     outputs: &BTreeMap<String, String>,
-    material: &str,
-) -> Value {
+) -> WorkflowAssignment {
     let limit = 6144 / step.depends_on.len().max(1);
     let predecessors: Vec<_> = step
         .depends_on
@@ -28,18 +28,28 @@ fn context(
         .map(|id| {
             let answer = &outputs[id];
             let excerpt = crate::research::byte_prefix(answer, limit);
-            json!({"step_id":id, "answer":excerpt, "excerpted":excerpt.len() < answer.len()})
+            StepInput {
+                step_id: id.clone(),
+                answer: excerpt.to_owned(),
+                excerpted: excerpt.len() < answer.len(),
+            }
         })
         .collect();
-    json!({"workflow":{"title":workflow.title,"goal":workflow.description}, "step_id":step.id,
-           "user_material":material, "predecessor_outputs":predecessors})
+    WorkflowAssignment {
+        id: workflow.id.clone(),
+        name: workflow.title.clone(),
+        goal: workflow.description.clone(),
+        step_id: step.id.clone(),
+        title: step.title.clone(),
+        predecessor_outputs: predecessors,
+    }
 }
 
 struct Execution<'a, 'b> {
     agent: &'a DesktopAgent<'b>,
     model: &'a ModelSelection,
     template: &'a WorkflowTemplate,
-    experts: BTreeMap<String, String>,
+    experts: BTreeMap<String, specialists::Specialist>,
     material: &'a str,
     calls: AtomicU32,
     run: AgentRun,
@@ -50,26 +60,31 @@ impl Execution<'_, '_> {
         &self,
         index: usize,
         outputs: &BTreeMap<String, String>,
-        mut stop: tokio::sync::watch::Receiver<bool>,
+        stop: tokio::sync::watch::Receiver<bool>,
     ) -> Option<Result<String, String>> {
         if *stop.borrow() {
             return None;
         }
         let step = &self.template.steps[index];
         let mut instructions = step.instructions.clone();
-        if let Some(expert) = step
+        let expert = step
             .specialist_id
             .as_ref()
-            .and_then(|id| self.experts.get(id))
-        {
+            .and_then(|id| self.experts.get(id));
+        if let Some(expert) = expert {
             instructions.push_str("\n专家分工\n");
-            instructions.push_str(expert);
+            instructions.push_str(&expert.instructions);
         }
-        let response = models::run_text_task(
+        let response = models::run_agent_task(
             self.model,
-            &step.title,
-            &instructions,
-            context(self.template, step, outputs, self.material),
+            self.material,
+            AgentDispatch {
+                project: self.agent.console.project.map(str::to_owned),
+                workflow: Some(assignment(self.template, step, outputs)),
+                specialist: expert.map(specialists::Specialist::reference),
+                instructions,
+                reply: None,
+            },
             || {
                 let iterations = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
                 self.agent.report_progress(
@@ -82,11 +97,7 @@ impl Execution<'_, '_> {
                 );
             },
         );
-        tokio::select! {
-            biased;
-            _ = stop.changed() => None,
-            answer = response => Some(answer),
-        }
+        crate::agent::research_stop::until_stopped(stop, response).await
     }
 }
 
@@ -149,7 +160,7 @@ pub(crate) async fn execute(
                 .filter_map(|s| s.specialist_id.as_ref())
             {
                 if !experts.contains_key(id) {
-                    experts.insert(id.clone(), specialists::find(&tx, id)?.instructions);
+                    experts.insert(id.clone(), specialists::find(&tx, id)?);
                 }
             }
             Ok((template, experts))

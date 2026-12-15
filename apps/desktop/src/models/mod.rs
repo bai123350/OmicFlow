@@ -298,6 +298,10 @@ pub(crate) enum ChatDecision {
 
 trait ModelOutput {
     fn console_result(&self) -> String;
+
+    fn agent_reply(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl ModelOutput for ChatDecision {
@@ -322,6 +326,10 @@ impl ModelOutput for ChatDecision {
 }
 
 impl ModelOutput for String {
+    fn agent_reply(&self) -> Option<&str> {
+        Some(self)
+    }
+
     fn console_result(&self) -> String {
         format!("已收到模型输出，共 {} 个字符。", self.chars().count())
     }
@@ -587,7 +595,7 @@ fn decode_answer(provider: Provider, body: &[u8]) -> Result<String, String> {
     Ok(answer.answer.trim().to_owned())
 }
 
-/// Text-only call shared by specialist consultations and workflow steps.
+/// Ordinary text requests do not create a specialist exchange.
 pub(crate) async fn run_text_task(
     selected: &ModelSelection,
     question: &str,
@@ -596,6 +604,39 @@ pub(crate) async fn run_text_task(
     on_send: impl FnOnce(),
 ) -> Result<String, String> {
     let input = json!({"instructions": instructions, "material": context});
+    send_text_task(selected, question, input.into(), on_send).await
+}
+
+/// Build the model input and receipt from the very same predecessor excerpts.
+pub(crate) async fn run_agent_task(
+    selected: &ModelSelection,
+    user: &str,
+    dispatch: kagent_core::chat::trace::AgentDispatch,
+    on_send: impl FnOnce(),
+) -> Result<String, String> {
+    let (question, material) = match &dispatch.workflow {
+        Some(step) => (
+            step.title.clone(),
+            json!({
+                "workflow":{"title":step.name, "goal":step.goal},
+                "step_id":step.step_id, "user_material":user,
+                "predecessor_outputs":step.predecessor_outputs,
+            }),
+        ),
+        None => (user.to_owned(), Value::Null),
+    };
+    let mut input =
+        ModelContext::from(json!({"instructions":dispatch.instructions,"material":material}));
+    input.dispatch = Some(dispatch);
+    send_text_task(selected, &question, input, on_send).await
+}
+
+async fn send_text_task(
+    selected: &ModelSelection,
+    question: &str,
+    input: ModelContext,
+    on_send: impl FnOnce(),
+) -> Result<String, String> {
     model_call(question, input, selected, "分析文本", r#"根据用户问题、instructions 中的任务要求和 material 中提供的材料作答。只使用已有材料。标明需要用户补充的证据。输出单个 JSON 对象 {"answer":"回答正文"}。"#, decode_answer, on_send)
         .await?.ok_or_else(|| "请先选择已配置的对话模型。".into())
 }
@@ -790,7 +831,9 @@ async fn model_call<T: ModelOutput>(
     };
     crate::project_permissions::ensure_scoped_model().await?;
     let endpoint = settings.provider.completion_url(settings.base_url)?;
-    let context = context.into();
+    let mut context = context.into();
+    let dispatch = context.dispatch.take();
+    let delegated = dispatch.is_some();
     let source_note = if purpose == source_window::SYNTHESIS {
         source_window::describe(&context.fields)
     } else {
@@ -812,6 +855,17 @@ async fn model_call<T: ModelOutput>(
             .ok()
     });
     let result = request_as(&client, endpoint.as_str(), &settings, body, decode, || {
+        if let (Some(op), Some(mut call)) = (&operation, dispatch) {
+            call.project = call.project.filter(|path| !keys.contains_key(path));
+            if let Some(profile) = &mut call.specialist {
+                if keys.contains_key(&profile.name) {
+                    profile.name = "〔已隐藏凭据〕".into();
+                }
+            }
+            if let Some(recorder) = trace::current() {
+                recorder.dispatched(op, call);
+            }
+        }
         if let (Some(op), Some(note)) = (&operation, source_note) {
             op.append(&note);
         }
@@ -820,7 +874,15 @@ async fn model_call<T: ModelOutput>(
     .await;
     if let Some(op) = operation {
         match &result {
-            Ok(output) => op.finish(Ok(&output.console_result())),
+            Ok(output) => {
+                if delegated {
+                    if let (Some(recorder), Some(reply)) = (trace::current(), output.agent_reply())
+                    {
+                        recorder.replied(&op, reply);
+                    }
+                }
+                op.finish(Ok(&output.console_result()))
+            }
             Err(error) => op.finish(Err(&error.message)),
         }
     }

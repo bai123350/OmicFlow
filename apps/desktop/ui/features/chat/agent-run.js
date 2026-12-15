@@ -102,6 +102,50 @@
     if (view.message.textContent !== message) view.message.textContent = message;
   }
 
+  function renderDispatch(row, step) {
+    const call = step.dispatch;
+    if (!call) {
+      row.exchange?.remove();
+      row.exchange = null;
+      row.output.hidden = false;
+      return;
+    }
+    const flow = call.workflow;
+    const sender = flow ? "工作流编排器" : "用户";
+    const recipient = call.specialist?.name || flow?.title || "专业助手";
+    const summary = [flow?.title, call.specialist?.name].filter(Boolean).join(" · ");
+    row.label.textContent = summary || step.label;
+    const success = step.state === "succeeded" && typeof call.reply === "string";
+    row.output.hidden = success;
+    if (row.exchange && row.exchange.dataset.state === step.state) return;
+    const panel = element("div", "agent-dispatch");
+    panel.dataset.state = step.state;
+    panel.translate = false;
+    const duration = Number.isSafeInteger(step.finished_ms) && Number.isSafeInteger(step.started_ms)
+      ? (step.finished_ms - step.started_ms) + " ms" : "";
+    const metadata = [flow?.name, flow?.step_id, step.label, duration].filter(Boolean);
+    panel.append(element("div", "dispatch-meta", metadata.join(" · ")),
+      element("strong", "dispatch-route", sender + " → " + recipient),
+      element("div", "dispatch-meta", flow ? "材料取自本轮用户消息" : "问题见本轮用户消息"));
+    if (flow?.goal) panel.append(element("p", "dispatch-goal", flow.goal));
+    panel.append(element("pre", "dispatch-body", call.instructions));
+    for (const input of flow?.predecessor_outputs || []) {
+      const source = element("details", "dispatch-input");
+      source.append(element("summary", "", "前置步骤 · " + input.step_id + (input.excerpted ? " · 仅传递节选" : " · 全文")),
+        element("pre", "dispatch-body", input.answer));
+      panel.append(source);
+    }
+    if (success) panel.append(element("strong", "dispatch-route", recipient + " → " + sender),
+      element("pre", "dispatch-body", call.reply));
+    else if (step.state !== "running") panel.append(element("div", "dispatch-meta", "未取得可用回复"));
+    if (row.exchange) {
+      const old = row.exchange.querySelectorAll("details");
+      panel.querySelectorAll("details").forEach((node, index) => node.open = Boolean(old[index]?.open));
+      row.exchange.replaceWith(panel);
+    } else row.output.before(panel);
+    row.exchange = panel;
+  }
+
   function renderSteps(view, steps, live, tool) {
     const ids = new Set();
     let previous = null;
@@ -136,6 +180,7 @@
       const awaitingOutput = entry.state === "running" || entry.state === "unconfirmed";
       const output = entry.output || (awaitingOutput ? "等待输出…" : "此步骤没有附加输出。");
       outputView.render(row.output, output, source, state);
+      renderDispatch(row, entry);
     }
     for (const [id, row] of view.rows) {
       if (ids.has(id)) continue;
@@ -352,6 +397,7 @@
       setDatabases(view, databases);
       update(view, steps, false, turn.research_tool);
       const discussion = turn.mode === "model" && turn.action === "discuss" && !turn.research_tool &&
+        !steps.some(step => step.dispatch) &&
         (!turn.agent_run || (turn.agent_run.stop_reason === "completed" && !turn.agent_run.tool_calls)) &&
         !trace?.omitted_steps && steps.every(step =>
           step.state === "succeeded" && outputView.sourceOf(step.source, step.label) === "model");

@@ -1,7 +1,7 @@
 use super::{Activity, Entry, LocalConsole, Scope, Source};
 use kagent_core::agent::research_loop::{DatabaseSearch, SearchKind, SearchStatus};
 use kagent_core::chat::{
-    trace::{ExecutionStep, ExecutionTrace, StepState},
+    trace::{AgentDispatch, ExecutionStep, ExecutionTrace, StepState},
     ChatTurn, Conversation,
 };
 use std::{
@@ -167,16 +167,44 @@ impl Recorder {
         }
     }
 
+    pub(crate) fn dispatched(&self, op: &Activity, dispatch: AgentDispatch) {
+        let mut trace = self.trace.lock().unwrap();
+        if let Some(step) = trace.steps.iter_mut().find(|s| s.id == op.id) {
+            step.dispatch = Some(dispatch);
+            self.publish(&mut trace);
+        }
+    }
+
+    // Keep the returned text within this request. The project-wide local
+    // console continues to receive just the ordinary model output summary.
+    pub(crate) fn replied(&self, op: &Activity, answer: &str) {
+        let mut trace = self.trace.lock().unwrap();
+        if let Some(call) = trace
+            .steps
+            .iter_mut()
+            .find(|s| s.id == op.id)
+            .and_then(|step| step.dispatch.as_mut())
+        {
+            call.reply = Some(super::display_text(answer, &op.credentials).to_owned());
+        }
+    }
+
     pub(super) fn observe(&self, entry: &Entry, start: bool) {
         let mut trace = self.trace.lock().unwrap();
-        let step = ExecutionStep {
+        let elapsed = self.started.elapsed().as_millis() as u64;
+        let mut step = ExecutionStep {
             id: entry.id,
             source: Some(entry.source),
             state: entry.state,
             label: entry.command.clone(),
             output: entry.output.clone(),
+            dispatch: None,
+            started_ms: start.then_some(elapsed),
+            finished_ms: (entry.state != StepState::Running).then_some(elapsed),
         };
         if let Some(previous) = trace.steps.iter_mut().find(|s| s.id == step.id) {
+            step.started_ms = previous.started_ms;
+            step.dispatch = previous.dispatch.take();
             *previous = step;
         } else {
             // A call may start while every visible slot is running. Its terminal

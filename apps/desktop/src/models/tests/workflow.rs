@@ -125,7 +125,18 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
         max_iterations: Some(3),
         ..agent
     };
-    let turn = templates::execute(&agent, "evidence-review", "验证所给材料", id)
+    let recorder = crate::servers::local_console::trace::Recorder::new(
+        agent.console.console.clone(),
+        Some(project.clone()),
+        |_| {},
+    );
+    let turn = recorder
+        .run(templates::execute(
+            &agent,
+            "evidence-review",
+            "验证所给材料",
+            id,
+        ))
         .await
         .unwrap();
     assert!(
@@ -137,6 +148,33 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     assert_eq!(run.stop_reason, StopReason::ModelError);
     assert_eq!(run.iterations, 3);
     let reopened = ChatStore::new(data.path().into());
+    let saved = reopened.load().await.unwrap().1;
+    let trace = serde_json::to_value(&saved.history()[0].execution_trace).unwrap();
+    assert_eq!(trace, serde_json::to_value(&turn.execution_trace).unwrap());
+    let steps = trace["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    let review = &steps[2];
+    assert_eq!(review["dispatch"]["project"], project);
+    let workflow = &review["dispatch"]["workflow"];
+    assert_eq!(workflow["step_id"], "review");
+    assert_eq!(workflow["title"], "核对证据");
+    assert_eq!(
+        workflow["predecessor_outputs"],
+        json!([
+            {"step_id":"claims","answer":"提取结论","excerpted":false},
+            {"step_id":"evidence","answer":"整理依据","excerpted":false}
+        ])
+    );
+    assert_eq!(review["state"], "failed");
+    assert!(review["output"].as_str().unwrap().contains("模型"));
+    assert!(review["dispatch"]["reply"].is_null());
+    for step in &steps[..2] {
+        assert_eq!(
+            step["dispatch"]["reply"],
+            step["dispatch"]["workflow"]["title"]
+        );
+        assert!(step["finished_ms"].as_u64().unwrap() <= review["started_ms"].as_u64().unwrap());
+    }
     let agent = DesktopAgent {
         store: &reopened,
         ..agent
@@ -159,14 +197,24 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
             .is_err()
     );
     assert_eq!(reopened.load().await.unwrap().1.history().len(), 1);
-    let complete = templates::execute(
+    let complete = crate::servers::local_console::trace::Recorder::new(
+        agent.console.console.clone(),
+        Some(project.clone()),
+        |_| {},
+    )
+    .run(templates::execute(
         &agent,
         "methods-review",
         "验证所给材料",
         Some("00000000-0000-4000-8000-000000000046"),
-    )
+    ))
     .await
     .unwrap();
+    let trace = serde_json::to_value(&complete.execution_trace).unwrap();
+    let call = &trace["steps"][0]["dispatch"];
+    assert_eq!(call["specialist"]["name"], "研究方法审读");
+    assert!(call["instructions"].as_str().unwrap().contains("专家分工"));
+    assert_eq!(trace["steps"][1]["dispatch"]["reply"], "最终检查结果");
     assert!(complete.answer.contains("2 / 2") && complete.answer.contains("最终检查结果"));
     assert_eq!(
         complete.agent_run.unwrap().stop_reason,

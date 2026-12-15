@@ -603,9 +603,26 @@ async fn specialist_consults_once_and_replays_the_recorded_answer() {
     };
     let id = "00000000-0000-4000-8000-000000000071";
     let question = "请审查比较方法。";
-    let turn = specialists::consult(&agent, "methods-reviewer", question, Some(id))
-        .await
-        .unwrap();
+    let turn = crate::servers::local_console::trace::Recorder::new(
+        agent.console.console.clone(),
+        None,
+        |_| {},
+    )
+    .run(specialists::consult(
+        &agent,
+        "methods-reviewer",
+        question,
+        Some(id),
+    ))
+    .await
+    .unwrap();
+    let trace = serde_json::to_value(&turn.execution_trace).unwrap();
+    let call = &trace["steps"][0]["dispatch"];
+    assert_eq!(call["specialist"]["name"], "研究方法审读");
+    assert!(call["workflow"].is_null());
+    assert_eq!(call["reply"], "请说明比较组的纳入条件。");
+    let console = serde_json::to_string(&agent.console.console.snapshot(None)).unwrap();
+    assert!(!console.contains("纳入条件") && !console.contains("推断依据"));
     assert!(turn.answer.contains("研究方法审读") && turn.answer.contains("纳入条件"));
     assert_eq!(turn.agent_run.as_ref().unwrap().iterations, 1);
     let (_, body) = server.join().unwrap();
