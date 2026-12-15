@@ -126,12 +126,13 @@
       ? tr("先写下想验证的研究问题","Define a research question")
       : tr("课题日志不可用","Journal unavailable"));
     const entries = journal?.entries || [];
-    get("entries").replaceChildren(...entries.slice(0,historyPage*12).map(entry => {
+    get("entries").replaceChildren(...entries.slice(0,historyPage*12).map((entry,index) => {
       const item = el("li","","desk-note");
       const header = el("div","","desk-row");
       const stamp = el("time",new Date(entry.created_at).toLocaleString(),"desk-small");
       stamp.dateTime = entry.created_at;
-      header.append(el("strong",[...kind.options].find(option => option.value === entry.kind)?.textContent),stamp);
+      const category = [...kind.options].find(option => option.value === entry.kind)?.textContent;
+      header.append(el("strong",category),stamp);
       item.append(header,el("p",entry.text));
       for (const link of entry.links) {
         const record = records.get(key(link));
@@ -143,6 +144,10 @@
           jump.textContent += tr("（原记录不可用）"," (original unavailable)");
         }
         item.append(jump);
+      }
+      if (entry.links.length) {
+        const question = entries.slice(index).find(row => row.kind === "question")?.text;
+        item.append(window.KagentDeskReview.panel(entry,category,question,records));
       }
       return item;
     }));

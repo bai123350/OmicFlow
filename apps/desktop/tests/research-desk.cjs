@@ -15,8 +15,11 @@ module.exports = async function researchDesk() {
   const hash = "a".repeat(64);
   const scoped = {project:project.path,session_id:1};
   const run = {...scoped,run_id:runId,recipe:{name:"orders",script:"totals.R",host:"node",script_sha256:hash,
-    root:"/data",inputs:{sample:"a.csv"}},input:"sample",params:{},timeout_seconds:30,
-    receipt:{status:"succeeded",metrics:{score:0},script_sha256:hash,input_sha256:hash,artifacts:[]}};
+    root:"/data/private-path",inputs:{sample:"a.csv"}},input:"sample",params:{variant:"paired"},timeout_seconds:30,
+    receipt:{status:"succeeded",metrics:{score:0},script_sha256:hash,input_sha256:"b".repeat(64),
+      artifacts:[{name:"totals.csv",sha256:"c".repeat(64)}],stdout_tail:"sensitive raw output"}};
+  const copied = [];
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value => copied.push(value)}});
   const invoke = window.__TAURI__.core.invoke;
   const writes = [];
   let saved = {revision:0,question:"",entries:[]};
@@ -50,7 +53,7 @@ module.exports = async function researchDesk() {
     const urls = titles.map((_,i) => "https://doi.org/10.1234/example-" + (i+1));
     const literature = {user:"Verify sources",action:"research",mode:"model",request_id:request,evidence:[],source_urls:urls,
       answer:["科研回答 · 资料核验","Findings [1]","来源",...titles.flatMap((title,i) => ["["+(i+1)+"] "+title+" · 题录","DOI："+urls[i]])].join("\n"),
-      desk_literature:{project:project.path,sources:titles.map((title,i) => ({id:i+1,level:"bibliography",title}))},
+      desk_literature:{project:project.path,sources:titles.map((title,i) => ({id:i+1,level:"bibliography",title,urls:[urls[i]]}))},
       research_tool:{status:"succeeded",label:"PubMed",source_evidence:{project:project.path,
         sources:[{id:1,level:"bibliography",title:"<b>Title only</b>"}],claims:[]}}};
     window.turns.push(literature,
@@ -108,6 +111,29 @@ module.exports = async function researchDesk() {
       last.entry.links.length === 2 && last.entry.links.some(link => link.id === runId) &&
       last.entry.links.some(link => link.id === request+"/4") && !get("desk-entries").querySelector("img") &&
       !window.chatRequests.length, "manual scoped provenance uses identifiers, never auto-sends or interprets markup");
+    get("desk-edit-question").click();
+    text.value = "A different question";
+    submit();
+    await until(() => get("desk-question").textContent === "A different question","update the question for later entries");
+    const note = get("desk-entries").querySelectorAll("li")[1];
+    check(note.querySelector(".desk-review"),"a saved entry can be reviewed with the linked evidence");
+    note.querySelector(".desk-review summary").click();
+    const summary = note.querySelector(".desk-review pre").textContent;
+    check(!copied.length && summary.includes("What explains the change?") && !summary.includes("A different question") &&
+      summary.includes("<img> observation 1") &&
+      summary.includes(urls[3]) && !summary.includes(urls[0]) && summary.includes("仅题录") &&
+      summary.includes(hash) && summary.includes("b".repeat(64)) && summary.includes("c".repeat(64)) &&
+      summary.includes("totals.csv") && summary.includes("paired") && summary.includes("score") &&
+      !summary.includes("sensitive raw output") && !summary.includes("private-path"),
+      "review only the selected paper and run, without raw logs or file paths");
+    note.querySelector(".desk-review button").click();
+    await until(() => copied.length === 1,"copy only when requested");
+    check(copied[0] === summary,"preview matches the copied review");
+    const unavailable = window.KagentDeskRecords.collect({sessionId:1,projectPath:project.path},[],
+      [{...run,receipt:{...run.receipt,script_sha256:"d".repeat(64)}}],[]);
+    const unverified = window.KagentDeskReview.panel(last.entry,"观察","",unavailable).querySelector("pre").textContent;
+    check(unverified.includes("待复核") && !unverified.includes("score") && !unverified.includes("totals.csv"),
+      "a changed script cannot provide trusted metrics for the review");
     get("desk-entries").querySelector('[data-kind="literature"]').click();
     check(desk.hidden && document.activeElement.matches(".answer-sources li") && document.activeElement.value === 4 &&
       input.value === "untouched chat draft", "return to the source and keep the user's work");
@@ -129,6 +155,9 @@ module.exports = async function researchDesk() {
     await until(() => desk.textContent.includes("暂时无法读取运行") && source("literature"),"isolate failed analysis reads from literature and journal");
     check(get("desk-entries").textContent.includes("observation 1") && !source("analysis"),
       "the journal keeps link labels when an original record is unavailable");
+    get("desk-entries").querySelector(".desk-review summary").click();
+    check(get("desk-entries").querySelector(".desk-review pre").textContent.includes("原记录不可用") &&
+      !get("desk-entries").querySelector(".desk-review pre").textContent.includes(hash),"do not invent missing receipt data");
     hold = true;
     get("desk-refresh").click();
     await until(() => finish,"start a slow read");

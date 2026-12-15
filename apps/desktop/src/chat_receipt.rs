@@ -16,6 +16,7 @@ struct DeskSource {
     id: usize,
     title: String,
     level: EvidenceLevel,
+    urls: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -55,6 +56,7 @@ fn scope_literature(
             id: source.id,
             title: source.title,
             level: citation_evidence::level(&source.level),
+            urls: source.urls,
         })
         .collect();
     Some(DeskLiterature {

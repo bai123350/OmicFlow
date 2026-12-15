@@ -30,7 +30,7 @@
       const title = label(source.title) || tr("文献","Source") + " " + source.id;
       add({kind:"literature",id:turn.request_id + "/" + source.id,title,
         note:"[" + source.id + "] " + flags.join(" · "),attention:!readable || counter,
-        requestId:turn.request_id,number:source.id,turn});
+        requestId:turn.request_id,number:source.id,turn,urls:source.urls});
     }
   }
 
@@ -43,7 +43,7 @@
     const note = [tr("已回复","Replied") + " " + done + "/" + calls.length];
     if (missing) note.push(tr("有省略步骤","Steps omitted"));
     add({kind:"workflow",id:turn.request_id,title:label(workflow?.name || specialist?.name || turn.user),
-      requestId:turn.request_id, note:note.join(" · "),attention:done !== calls.length || missing > 0});
+      requestId:turn.request_id,calls,note:note.join(" · "),attention:done !== calls.length || missing > 0});
   }
 
   function analysis(run, add) {
@@ -59,7 +59,7 @@
         timed_out:["已超时","Timed out"],failed:["运行失败","Failed"]};
       summary = [tr(...(states[receipt?.status] || ["等待回执","Awaiting receipt"])),receipt?.error].filter(Boolean).join(" · ");
     }
-    add({kind:"analysis",id:run.run_id,title:label(run.recipe.name + " · " + run.recipe.script),
+    add({kind:"analysis",id:run.run_id,run,title:label(run.recipe.name + " · " + run.recipe.script),
       note:[summary,run.recipe.host,run.run_id].filter(Boolean).join(" · "),attention:!verified});
   }
 
@@ -77,7 +77,7 @@
     for (const plan of plans.filter(matches)) {
       const run = scopedRuns.find(row => row.run_id === plan.plan_id);
       const finished = window.KagentHypothesisResult.verified(run);
-      add({kind:"hypothesis",id:plan.plan_id,title:label(plan.phenomenon),attention:true,
+      add({kind:"hypothesis",id:plan.plan_id,plan,title:label(plan.phenomenon),attention:true,
         note:finished ? tr("已有计算结果，需人工判断","Results available for review") :
           tr("待验证 · 查看预测与依据","Unverified · Inspect predictions and evidence")});
     }

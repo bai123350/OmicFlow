@@ -35,7 +35,7 @@ async fn single_search_is_project_scoped_in_immediate_and_reopened_receipts() {
     assert_eq!(
         sent["desk_literature"],
         json!({
-            "project":PROJECT,"sources":[{"id":1,"title":"Study A","level":"bibliography"}]
+            "project":PROJECT,"sources":[{"id":1,"title":"Study A","level":"bibliography","urls":[DOI]}]
         })
     );
     assert_eq!(
@@ -72,7 +72,7 @@ fn desk_literature_requires_verified_sources_and_matching_bindings() {
         assert_eq!(
             history(&turn, &chat, Some(PROJECT))["desk_literature"],
             json!({
-                "project":PROJECT,"sources":[{"id":1,"title":"Study B","level":"abstract"}]
+                "project":PROJECT,"sources":[{"id":1,"title":"Study B","level":"abstract","urls":[PUBMED]}]
             })
         );
         assert!(history(&turn, &Conversation::default(), Some(PROJECT))
