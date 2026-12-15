@@ -88,7 +88,10 @@ module.exports = async function registeredExperiments() {
       }
       const failed = run.params.subset === "paired";
       run.receipt = {...run.receipt,status:failed ? "failed" : "succeeded", metrics:failed ? {} : {rmse:0},
-        artifacts:failed ? [] : [{name:"plots/residuals.csv",sha256:artifactHash}],stdout_tail:"computed twelve pairs",stderr_tail:failed ? "missing pairs" : "",
+        stdout_bytes:8111,stderr_bytes:failed ? 13 : 0,exit_code:failed ? 5 : 0,
+        timeline:["claimed","script_verified","input_verified","process_started","process_exited",
+          ...(failed ? ["failed"] : ["collecting_outputs","succeeded"])].map((stage,i) => ({stage,at_ms:1710000000000+i*100})),
+        artifacts:failed ? [] : [{name:"plots/residuals.csv",sha256:artifactHash}],stdout_tail:"computed twelve pairs".padStart(4096," "),stderr_tail:failed ? "missing pairs" : "",
         error:failed ? "invalid subset" : null,input_sha256:"c".repeat(64),script_sha256:digest};
       return run;
     }
@@ -158,6 +161,10 @@ module.exports = async function registeredExperiments() {
     check(history.textContent.includes(artifactHash) && history.textContent.includes("computed twelve pairs") &&
       history.textContent.includes("/srv/stations/out/") && history.querySelector("dd[data-metric=rmse]")?.textContent === "0", "actual numeric zero, log, path and artifact digest remain visible");
     first = history.querySelector("article");
+    check(first.querySelectorAll(".experiment-timeline time").length === 7 &&
+      first.querySelector(".experiment-timeline time").dateTime === "2024-03-09T16:00:00.000Z" &&
+      first.textContent.includes("退出码 0") && first.textContent.includes("8111") && first.textContent.includes("仅显示末尾") &&
+      first.textContent.includes("stderr · 0"), "recorded times, zero exit and the difference between empty and partial logs");
     check(!scriptReads.length && first.querySelector(".experiment-script-toggle"), "the run offers an on-demand script snapshot");
     first.querySelector(".experiment-script-toggle").click();
     await wait(() => first.querySelector(".experiment-script-source")?.textContent === source, "render the exact script with literal markup and line endings");
@@ -178,6 +185,10 @@ module.exports = async function registeredExperiments() {
     const second = [...history.querySelectorAll("article")].find(el => el.dataset.runId === starts[2].requestId);
     second.querySelector(".experiment-refresh").click();
     await wait(() => history.textContent.includes("invalid subset"), "failed control result and stderr are available");
+    const failed = [...history.querySelectorAll("article")].find(el => el.dataset.runId === starts[2].requestId);
+    check(failed.textContent.includes("退出码 5") && !failed.textContent.includes("收集产物") &&
+      failed.querySelector(".experiment-timeline li:last-child").textContent.includes("失败"),
+      "a failed process never invents an output collection step");
     check(history.querySelector('[data-run-id="' + starts[0].requestId + '"] .experiment-script-source')?.textContent === source && scriptReads.length === 1,
       "a sibling's status update preserves the open script without reading it again");
     check(starts[2].requestId !== starts[0].requestId && starts[2].baselineId === starts[0].requestId &&

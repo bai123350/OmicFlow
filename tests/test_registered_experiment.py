@@ -30,6 +30,13 @@ print("computed score", value)
 
 @unittest.skipUnless(sys.platform == "linux", "the remote worker runs on Linux")
 class RegisteredExperiment(unittest.TestCase):
+    def assert_stages(self, receipt, expected):
+        self.assertIn("timeline", receipt)
+        self.assertEqual([event["stage"] for event in receipt["timeline"]], expected)
+        times = [event["at_ms"] for event in receipt["timeline"]]
+        self.assertTrue(all(type(t) is int and 10**12 < t <= time.time_ns() // 1_000_000 for t in times))
+        self.assertEqual(times, sorted(times))
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -70,6 +77,11 @@ class RegisteredExperiment(unittest.TestCase):
             self.invoke("start", req)
             receipt = self.finish(req)
             self.assertEqual(receipt["status"], "succeeded", receipt)
+            self.assert_stages(receipt, ["claimed", "script_verified", "input_verified", "process_started",
+                                         "process_exited", "collecting_outputs", "succeeded"])
+            self.assertEqual(receipt["exit_code"], 0)
+            self.assertEqual(receipt["stdout_bytes"], len(receipt["stdout_tail"].encode()))
+            self.assertEqual(receipt["stderr_bytes"], 0)
             self.assertEqual(receipt["metrics"], {"score":score, "count":1})
             self.assertEqual(receipt["input_sha256"], hashlib.sha256(b"3").hexdigest())
             self.assertEqual(receipt["script_sha256"], req["spec"]["script_sha256"])
@@ -195,8 +207,7 @@ runpy.run_path(helper, run_name="__main__")
         self.assertEqual(self.finish(req)["status"], "succeeded")
         self.assertEqual((run / "starts").read_text(), "x")
 
-    def test_existing_running_receipt_without_a_worker_is_never_relaunched(self):
-        req = self.request("open('started','w').close()\n" + PROGRAM)
+    def legacy_running_receipt(self, req):
         run = self.root / ".omicflow-runs" / req["run_id"]
         run.parent.mkdir(mode=0o700)
         run.mkdir(mode=0o700)
@@ -204,10 +215,29 @@ runpy.run_path(helper, run_name="__main__")
         (run / ".receipt.json").write_text(json.dumps({
             "run_id":req["run_id"], "status":"running", "run_dir":str(run), "metrics":{},
             "artifacts":[], "stdout_tail":"", "stderr_tail":""}))
+        return run
+
+    def test_existing_running_receipt_without_a_worker_is_never_relaunched(self):
+        req = self.request("open('started','w').close()\n" + PROGRAM)
+        run = self.legacy_running_receipt(req)
         stopped = self.invoke("lookup", req)
         self.assertEqual(stopped["status"], "failed")
+        self.assertNotIn("timeline", stopped)  # No invented history for an older worker.
         self.assertEqual(stopped, self.invoke("start", req))
         self.assertFalse((run / "started").exists())
+
+    def test_legacy_launch_without_a_claim_timestamp_remains_a_legacy_receipt(self):
+        req = self.request()
+        run = self.legacy_running_receipt(req)
+        root = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, root)
+        with (run / ".worker.lock").open("wb") as lease:
+            subprocess.run([sys.executable, "-B", str(HELPER), "_worker", str(root), str(lease.fileno())],
+                           cwd=run, pass_fds=(root, lease.fileno()), check=True, timeout=10)
+        receipt = self.invoke("status", req)
+        self.assertEqual(receipt["status"], "succeeded", receipt)
+        self.assertNotIn("timeline", receipt)
+        self.assertNotIn("exit_code", receipt)
 
     def test_registered_dataset_freezes_its_digest_and_optional_metrics(self):
         # A primary CSV is tabular data; it may have more rows than a metrics file.
@@ -317,6 +347,9 @@ pathlib.Path('metrics.csv').write_text(f'score\\n{seed * 2}\\n')
             ran = (Path(receipt["run_dir"]) / "started").exists()
             if expected_status == "failed":
                 self.assertFalse(ran)
+                self.assert_stages(receipt, ["claimed", "script_verified", "failed"])
+                self.assertNotIn("exit_code", receipt)
+                self.assertNotIn("stderr_bytes", receipt)
                 self.assertIn("baseline", receipt["error"])
                 self.assertEqual(self.invoke("status", req), receipt)
             else:
@@ -343,8 +376,16 @@ pathlib.Path('metrics.csv').write_text(f'score\\n{seed * 2}\\n')
                 self.assertEqual(receipt["metrics"], {})
                 self.assertLessEqual(len(receipt["stderr_tail"].encode()), 4096)
                 if "sys.exit" in code:
+                    self.assert_stages(receipt, ["claimed", "script_verified", "input_verified",
+                                                 "process_started", "process_exited", "failed"])
+                    self.assertEqual(receipt["exit_code"], 7)
+                    self.assertEqual(receipt["stderr_bytes"], 7005)
                     self.assertIn("tail", receipt["stderr_tail"])
                     self.assertGreater((Path(receipt["run_dir"]) / "stderr.log").stat().st_size, 4096)
+                else:
+                    self.assert_stages(receipt, ["claimed", "script_verified", "input_verified", "process_started",
+                                                 "process_exited", "collecting_outputs", "failed"])
+                    self.assertEqual(receipt["exit_code"], 0)
 
     def test_timeout_stops_descendants_and_retains_failure(self):
         code = """import subprocess, sys, time
@@ -355,6 +396,9 @@ time.sleep(10)
         self.invoke("start", req)
         receipt = self.finish(req)
         self.assertEqual(receipt["status"], "timed_out", receipt)
+        self.assert_stages(receipt, ["claimed", "script_verified", "input_verified", "process_started",
+                                     "process_exited", "timed_out"])
+        self.assertEqual(receipt["exit_code"], -signal.SIGKILL)
         time.sleep(1.5)
         self.assertFalse((Path(receipt["run_dir"]) / "escaped").exists())
 
@@ -381,10 +425,18 @@ Path("metrics.csv").write_text("count\\n1\\n")
             (run / "release").touch()
             finished = self.finish(req)
         self.assertEqual(running["status"], "running")
+        self.assert_stages(running, ["claimed", "script_verified", "input_verified", "process_started"])
+        self.assertEqual(finished["timeline"][:4], running["timeline"])
+        self.assertNotIn("exit_code", running)
+        self.assertEqual(running["stdout_bytes"], 24)
+        self.assertEqual(running["stderr_bytes"], 16)
         self.assertEqual(running["stdout_tail"], "processing observations\n")
         self.assertEqual(running["stderr_tail"], "checking inputs\n")
         self.assertEqual(finished["status"], "succeeded", finished)
         self.assertEqual(finished["stdout_tail"], "processing observations\nfinished\n")
+        self.assertEqual(finished["stdout_bytes"], 33)
+        (run / "stdout.log").write_text("later edit")
+        self.assertEqual(self.invoke("lookup", req), finished)
 
     def test_oversized_unicode_artifact_receipt_is_persisted_as_readable_failure(self):
         code = """from pathlib import Path
@@ -399,6 +451,8 @@ for i in range(56):
         receipt = self.finish(req)
         self.assertEqual(receipt["status"], "failed")
         self.assertIn("256 KiB", receipt["error"])
+        self.assert_stages(receipt, ["claimed", "script_verified", "input_verified", "process_started",
+                                     "process_exited", "collecting_outputs", "failed"])
         self.assertEqual((receipt["metrics"], receipt["artifacts"]), ({}, []))
         self.assertEqual(self.invoke("start", req), receipt)
         self.assertLess(len(json.dumps(receipt, ensure_ascii=True).encode()) + 1, 256 * 1024)
@@ -446,6 +500,8 @@ Path('completed').touch()
         receipt = self.finish(req)
         self.assertEqual(receipt["status"], "failed", receipt)
         self.assertIn("interrupted", receipt["error"])
+        self.assert_stages(receipt, ["claimed", "script_verified", "input_verified", "process_started", "interrupted"])
+        self.assertNotIn("exit_code", receipt)
         self.assertEqual(self.invoke("start", req), receipt)
         time.sleep(2)
         self.assertFalse((run / "completed").exists())

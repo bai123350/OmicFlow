@@ -423,6 +423,49 @@
     panel.append(button,status,source);
     return panel;
   }
+  const stages = {
+    claimed:["接收任务","Run claimed"], script_verified:["脚本核验通过","Script verified"],
+    input_verified:["输入核验通过","Input verified"], process_started:["启动进程","Process started"],
+    process_exited:["进程结束","Process exited"], collecting_outputs:["收集产物","Collecting outputs"],
+    succeeded:["运行完成","Succeeded"], failed:["运行失败","Failed"], timed_out:["超时","Timed out"],
+    interrupted:["工作进程中断","Worker interrupted"],
+  };
+  function renderTimeline(row, receipt) {
+    if (!receipt) return;
+    if (!receipt.timeline?.length) {
+      row.append(node("p",tr("此回执未记录运行时间线。","No timeline was recorded for this receipt.")));
+      return;
+    }
+    const timeline = node("ol","");
+    timeline.className = "experiment-timeline";
+    for (const {stage,at_ms} of receipt.timeline) {
+      const item = node("li","");
+      const date = new Date(at_ms).toISOString();
+      const time = node("time",date.slice(0,-1).replace("T"," "),true);
+      time.dateTime = date;
+      let text = tr(...stages[stage]);
+      if (stage === "process_exited" && Number.isInteger(receipt.exit_code)) {
+        const code = receipt.exit_code;
+        text += " · " + (code < 0 ? tr("终止信号 ","Signal ") + -code : tr("退出码 ","Exit code ") + code);
+      }
+      if (["interrupted","failed","timed_out"].includes(stage)) item.className = "experiment-error";
+      item.append(time, node("span",text));
+      timeline.append(item);
+    }
+    row.append(node("strong",tr("运行过程 · 远端时间 (UTC)","Run timeline · Host time (UTC)")),timeline);
+  }
+  function renderLogs(row, receipt) {
+    for (const stream of ["stdout","stderr"]) {
+      const value = receipt?.[stream + "_tail"];
+      const size = receipt?.[stream + "_bytes"];
+      const known = Number.isSafeInteger(size);
+      if (!known && !value) continue;
+      let label = stream + (known ? " · " + size + tr(" 字节"," bytes") : tr(" 末尾"," tail"));
+      if (size > 4096) label += tr(" · 仅显示末尾 4 KiB"," · Last 4 KiB only");
+      row.append(node("strong",label,true));
+      if (value) row.append(node("pre",value,true));
+    }
+  }
   function replicateGroups(runs) {
     const groups = new Map();
     for (const run of runs) {
@@ -472,6 +515,7 @@
       row.append(data);
       const script = scriptPanel(view, run);
       if (script) row.append(script);
+      renderTimeline(row,receipt);
       if (receipt && Object.keys(receipt.metrics || {}).length) {
         row.append(node("strong",tr("实测指标","Measured metrics")));
         const metrics = node("dl","");
@@ -495,9 +539,7 @@
           row.append(fileRow);
         }
       }
-      for (const [label,value] of [[tr("stdout 末尾","stdout tail"),receipt?.stdout_tail],[tr("stderr 末尾","stderr tail"),receipt?.stderr_tail]]) {
-        if (value) row.append(node("strong",label,true),node("pre",value,true));
-      }
+      renderLogs(row,receipt);
       const error = view.errors.get(run.run_id);
       if (receipt?.error || error) row.append(node("pre",[receipt?.error,error?.message].filter(Boolean).join("\n"),true));
       if (error && autoRefresh(run) && !view.refreshing.has(run.run_id)) {

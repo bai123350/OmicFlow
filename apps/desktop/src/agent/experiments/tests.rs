@@ -16,10 +16,9 @@ fn sample_recipe(root: &str, hash: &str) -> Recipe {
     }
 }
 
-#[test]
-fn completed_measures_require_matching_inputs_and_named_artifacts() {
+fn completed_run() -> (Run, serde_json::Value) {
     let recipe = sample_recipe("/srv/stations", &"a".repeat(64));
-    let mut run = Run {
+    let run = Run {
         run_id: "4c00e50f-9fbf-483b-b7e0-d91ff8cf0137".into(),
         project: "project".into(),
         session_id: 1,
@@ -34,10 +33,16 @@ fn completed_measures_require_matching_inputs_and_named_artifacts() {
         replication_id: None,
         receipt: None,
     };
-    let mut receipt = json!({"run_id":run.run_id,"run_dir":format!("/srv/stations/.omicflow-runs/{}",run.run_id),
+    let receipt = json!({"run_id":run.run_id,"run_dir":format!("/srv/stations/.omicflow-runs/{}",run.run_id),
         "status":"succeeded","metrics":{"change":1.0},"artifacts":[{"name":"metrics.csv","sha256":"c".repeat(64)},
         {"name":"figures/result.svg","sha256":"d".repeat(64)}],"stdout_tail":"","stderr_tail":"",
         "input_sha256":"b".repeat(64),"script_sha256":run.recipe.script_sha256});
+    (run, receipt)
+}
+
+#[test]
+fn completed_measures_require_matching_inputs_and_named_artifacts() {
+    let (mut run, mut receipt) = completed_run();
     assert!(transport::validated_receipt(&run, receipt.clone()).is_ok());
     run.expected_input_sha256 = Some("0".repeat(64));
     assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
@@ -49,6 +54,73 @@ fn completed_measures_require_matching_inputs_and_named_artifacts() {
     receipt["artifacts"].as_array_mut().unwrap().pop();
     receipt["script_sha256"] = "e".repeat(64).into();
     assert!(transport::validated_receipt(&run, receipt).is_err());
+}
+
+#[test]
+fn execution_timeline_survives_validation_without_inventing_legacy_details() {
+    let (run, mut receipt) = completed_run();
+    let old = transport::validated_receipt(&run, receipt.clone()).unwrap();
+    assert!(old.get("timeline").is_none() && old.get("exit_code").is_none());
+    receipt["timeline"] = json!([
+        {"stage":"claimed", "at_ms":1797000000000_u64},
+        {"stage":"script_verified", "at_ms":1797000000010_u64},
+        {"stage":"input_verified", "at_ms":1797000000020_u64},
+        {"stage":"process_started", "at_ms":1797000000021_u64},
+        {"stage":"process_exited", "at_ms":1797000000500_u64},
+        {"stage":"collecting_outputs", "at_ms":1797000000500_u64},
+        {"stage":"succeeded", "at_ms":1797000000600_u64}
+    ]);
+    receipt["exit_code"] = 0.into();
+    receipt["stdout_bytes"] = 8416.into();
+    receipt["stdout_tail"] = "x".repeat(4096).into();
+    receipt["stderr_bytes"] = 0.into();
+    let accepted = transport::validated_receipt(&run, receipt.clone()).unwrap();
+    for field in ["timeline", "exit_code", "stdout_bytes", "stderr_bytes"] {
+        assert_eq!(accepted[field], receipt[field]);
+    }
+    for (path, invalid) in [
+        ("/exit_code", json!(7)),
+        ("/exit_code", json!(null)),
+        ("/timeline", json!([])),
+        ("/timeline/0/stage", json!("invented")),
+        ("/timeline/4/stage", json!("process_started")),
+        ("/timeline/2/at_ms", json!(1797000000001_u64)),
+        ("/timeline/6/stage", json!("failed")),
+        ("/stdout_bytes", json!(-1)),
+        ("/stdout_bytes", json!(0)),
+        ("/stdout_tail", json!("short")),
+        ("/stderr_bytes", json!(4)),
+        ("/stdout_tail", json!("x".repeat(4097))),
+    ] {
+        let mut changed = receipt.clone();
+        *changed.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            transport::validated_receipt(&run, changed).is_err(),
+            "{path}"
+        );
+    }
+    receipt["status"] = "running".into();
+    receipt["artifacts"] = json!([]);
+    receipt["metrics"] = json!({});
+    receipt["exit_code"] = json!(null);
+    receipt["timeline"].as_array_mut().unwrap().truncate(4);
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_ok());
+    receipt["status"] = "failed".into();
+    receipt["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"stage":"interrupted", "at_ms":1797000000400_u64}));
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_ok());
+    receipt["exit_code"] = 0.into();
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    receipt["status"] = "timed_out".into();
+    receipt["exit_code"] = (-9).into();
+    receipt["timeline"][4]["stage"] = "process_exited".into();
+    receipt["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"stage":"timed_out", "at_ms":1797000000500_u64}));
+    assert!(transport::validated_receipt(&run, receipt).is_ok());
 }
 
 // Use a real Linux filesystem for the detached worker. The fixture owns its
@@ -159,6 +231,10 @@ with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
             }).await.unwrap();
             let r=finished.receipt.unwrap();
             assert_eq!(r["status"],"succeeded","{r}");
+            assert_eq!(r["timeline"][6]["stage"],"succeeded");
+            assert_eq!(r["exit_code"],0);
+            assert!(r["stdout_bytes"].as_u64().is_some());
+            assert_eq!(records::get(&fresh,&project,1,&id).await.unwrap().receipt.as_ref(),Some(&r));
             assert_eq!(r["metrics"]["change"].as_f64(),Some(delta));
             assert!(r["artifacts"].as_array().unwrap().iter().any(|a|a["name"]=="yearly_means.csv"));
             if let Some(hash)=old_hash.replace(r["input_sha256"].clone()) {assert_eq!(r["input_sha256"],hash);}

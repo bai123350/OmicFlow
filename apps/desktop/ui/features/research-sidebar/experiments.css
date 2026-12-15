@@ -33,3 +33,11 @@
   border-radius: 6px; font: 13px/1.55 var(--mono); tab-size: 4; white-space: pre;
 }
 .experiment-error { color: var(--amber); }
+.experiment-timeline { margin: 0 0 6px 4px; padding: 0; border-inline-start: 1px solid var(--line); }
+.experiment-timeline li { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 12px; position: relative; }
+.experiment-timeline li::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; position: absolute;
+  left: -4px; top: 9px; background: var(--accent);
+}
+.experiment-timeline .experiment-error::before { background: var(--amber); }
+.experiment-timeline time { color: var(--dim); font: 12px/1.5 var(--mono); }

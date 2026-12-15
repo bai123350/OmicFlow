@@ -70,6 +70,12 @@ struct Artifact {
 }
 
 #[derive(Serialize, Deserialize)]
+struct Milestone {
+    stage: String,
+    at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Receipt {
     run_id: String,
     status: String,
@@ -80,7 +86,83 @@ struct Receipt {
     artifacts: Vec<Artifact>,
     stdout_tail: String,
     stderr_tail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stdout_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stderr_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<Vec<Milestone>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
     error: Option<String>,
+}
+
+fn valid_log(tail: &str, bytes: Option<u64>) -> bool {
+    if tail.len() > 4096 {
+        return false;
+    }
+    let Some(size) = bytes else {
+        return true; // No byte count in legacy receipts.
+    };
+    // Invalid UTF-8 expands to replacement characters. After encoding the
+    // tail again, the worker may drop up to three bytes at the 4 KiB cut.
+    let length = tail.len() as u64;
+    size < (1 << 53)
+        && length >= size.min(4093)
+        && (length <= size || (tail.contains('\u{fffd}') && length <= size * 3))
+}
+
+impl Receipt {
+    fn valid_timeline(&self, run: &Run) -> bool {
+        const STAGES: &[&str] = &[
+            "claimed",
+            "script_verified",
+            "input_verified",
+            "process_started",
+            "process_exited",
+            "collecting_outputs",
+        ];
+        let Some(events) = &self.timeline else {
+            return self.exit_code.is_none(); // Legacy receipt.
+        };
+        if events.len() > STAGES.len() + 1
+            || events
+                .iter()
+                .any(|e| !(1..=253_402_300_799_999).contains(&e.at_ms))
+            || events.windows(2).any(|pair| pair[0].at_ms > pair[1].at_ms)
+        {
+            return false;
+        }
+        let mut steps: Vec<_> = events.iter().map(|e| e.stage.as_str()).collect();
+        if self.status != "running" {
+            match steps.pop() {
+                Some("interrupted") if self.status == "failed" => {}
+                Some(stage) if stage == self.status => {}
+                _ => return false,
+            }
+        }
+        // An interruption or error may follow any observed prefix. A clean
+        // process exit and output collection are both required for success.
+        if steps.is_empty()
+            || !STAGES.starts_with(&steps)
+            || (self.status == "succeeded" && steps != STAGES)
+            || steps.contains(&"process_exited") != self.exit_code.is_some()
+            || self
+                .exit_code
+                .is_some_and(|code| !(-64..=255).contains(&code))
+            || (steps.contains(&"collecting_outputs") && self.exit_code != Some(0))
+            || (steps.contains(&"script_verified")
+                && self.script_sha256.as_ref() != Some(&run.recipe.script_sha256))
+        {
+            return false;
+        }
+        !steps.contains(&"input_verified")
+            || (self.input_sha256.as_deref().is_some_and(digest)
+                && run
+                    .expected_input_sha256
+                    .as_ref()
+                    .is_none_or(|sha| self.input_sha256.as_ref() == Some(sha)))
+    }
 }
 
 pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String> {
@@ -98,6 +180,12 @@ pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String
         )
     {
         return Err("远端回执与已登记的运行目录、编号或状态不符。".into());
+    }
+    if !r.valid_timeline(run)
+        || !valid_log(&r.stdout_tail, r.stdout_bytes)
+        || !valid_log(&r.stderr_tail, r.stderr_bytes)
+    {
+        return Err("实验运行过程、退出码或日志长度与回执不符。".into());
     }
     let mut names = BTreeSet::new();
     if r.artifacts.iter().any(|a| {

@@ -196,20 +196,51 @@ def read_json(name):
         return json.load(stream)
 
 
+def record_stage(receipt, stage):
+    # A legacy running receipt has no known start time. Never backfill its history.
+    timeline = receipt.get("timeline")
+    if timeline is not None:
+        now = time.time_ns() // 1_000_000
+        if timeline:  # The host's wall clock may have been adjusted backwards.
+            now = max(now, timeline[-1]["at_ms"])
+        timeline.append({"stage": stage, "at_ms": now})
+
+
+def checkpoint(receipt, stage):
+    record_stage(receipt, stage)
+    write_json(".receipt.json", receipt)
+
+
 def log_tail(name):
     try:
         with os.fdopen(os.open(name, READ), "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
-                return ""
+                return "", None
             stream.seek(max(0, info.st_size - 4096))
-            return stream.read(4096).decode("utf-8", errors="replace").encode()[-4096:].decode("utf-8", errors="ignore")
+            raw = stream.read(min(info.st_size, 4096))
+            if len(raw) != min(info.st_size, 4096):
+                return "", None  # Truncated while reading. No consistent size and tail.
+            tail = raw.decode("utf-8", errors="replace").encode()[-4096:].decode("utf-8", errors="ignore")
+            return tail, info.st_size
     except OSError:
-        return ""
+        return "", None
 
 
 def with_logs(receipt):
-    return dict(receipt, stdout_tail=log_tail("stdout.log"), stderr_tail=log_tail("stderr.log"))
+    result = dict(receipt)
+    for channel in ("stdout", "stderr"):
+        tail, size = log_tail(channel + ".log")
+        result[channel + "_tail"] = tail
+        if size is not None:
+            result[channel + "_bytes"] = size
+    return result
+
+
+def interrupted(receipt):
+    final = with_logs(dict(receipt, status="failed", error="experiment worker was interrupted"))
+    checkpoint(final, "interrupted")
+    return final
 
 
 def wire_json(value):
@@ -286,7 +317,7 @@ def children(pid):
     return [int(s) for s in text.split()]
 
 
-def stop_children():
+def stop_children(process=None):
     # Linux adopts orphaned grandchildren into this worker. This also handles a
     # normal tool that starts its own session or returns before a subprocess exits.
     while True:
@@ -299,7 +330,12 @@ def stop_children():
             except ProcessLookupError:
                 pass
         try:
-            os.waitpid(-1, 0)
+            # On timeout let Popen reap its own child. waitpid(-1) would
+            # consume the real signal status and leave Popen reporting zero.
+            if process is not None and process.pid in offspring:
+                process.wait()
+            else:
+                os.waitpid(-1, 0)
         except ChildProcessError:
             break
 
@@ -322,6 +358,7 @@ def execute(root, spec, receipt, deadline):
     receipt["script_sha256"] = snapshot(root, spec["script"], entry, deadline)
     if receipt["script_sha256"] != spec["script_sha256"]:
         raise ValueError("registered script SHA-256 no longer matches")
+    checkpoint(receipt, "script_verified")
     receipt["input_sha256"] = snapshot(root, spec["input"], inputs, deadline)
     if "expected_input_sha256" in spec and receipt["input_sha256"] != spec["expected_input_sha256"]:
         raise ValueError("input SHA-256 differs from the baseline; script was not started")
@@ -329,7 +366,7 @@ def execute(root, spec, receipt, deadline):
     inputs.chmod(0o400)
     write_json("params.json", spec["params"])
     os.chmod("params.json", 0o400)
-    write_json(".receipt.json", receipt)
+    checkpoint(receipt, "input_verified")
     binary = sys.executable if py else shutil.which("Rscript")
     if not binary:
         raise ValueError("Rscript was not found on the node")
@@ -348,15 +385,20 @@ def execute(root, spec, receipt, deadline):
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                    stdout=out, stderr=err, start_new_session=True, preexec_fn=bind_to_worker)
         try:
+            checkpoint(receipt, "process_started")
             try:
-                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired as e:
                 raise TimeoutError("experiment exceeded its time limit") from e
         finally:
-            stop_children()
-            process.wait()
+            stop_children(process)
+            code = process.wait()
+            if "timeline" in receipt:
+                receipt["exit_code"] = code
+            checkpoint(receipt, "process_exited")
     if code:
         raise ValueError(f"registered script exited with code {code}")
+    checkpoint(receipt, "collecting_outputs")
     receipt["metrics"], receipt["artifacts"] = collect_outputs(deadline, spec.get("dataset_output"))
 
 
@@ -372,11 +414,14 @@ def worker(root, lease):
         receipt["status"] = "timed_out" if isinstance(e, TimeoutError) else "failed"
         receipt["error"] = str(e)[:512] or type(e).__name__
     final = with_logs(receipt)
+    record_stage(final, final["status"])
     # Match the SSH client's byte limit, including the trailing stdout newline.
     # JSON escapes can make Unicode file names much longer than their paths on disk.
     if len(wire_json(final)) + 1 > MAX_REPLY_BYTES:
         final.update(status="failed", metrics={}, artifacts=[],
                      error="experiment results exceed the 256 KiB SSH receipt limit; see the run directory")
+        if final.get("timeline"):
+            final["timeline"][-1]["stage"] = "failed"
     write_json(".receipt.json", final)
     os.close(lease)
 
@@ -392,8 +437,8 @@ def guard_worker(root, lease, lock=None, ready=None):
             # A durable first receipt means a worker claimed this ID. Before
             # this point a fresh start may finish the reserved request.
             obj = read_json(".request.json")
-            write_json(".receipt.json", {"run_id":obj["run_id"], "status":"running", "run_dir":os.getcwd(),
-                                         "metrics":{}, "artifacts":[], "stdout_tail":"", "stderr_tail":""})
+            checkpoint({"run_id":obj["run_id"], "status":"running", "run_dir":os.getcwd(), "timeline":[],
+                        "metrics":{}, "artifacts":[], "stdout_tail":"", "stderr_tail":""}, "claimed")
             os.close(lock)
             try:
                 os.write(ready, b"1")
@@ -413,8 +458,7 @@ def guard_worker(root, lease, lock=None, ready=None):
     except FileNotFoundError:
         return  # The worker exited before claiming the request.
     if receipt["status"] == "running":
-        write_json(".receipt.json", with_logs(dict(receipt, status="failed",
-                                                  error="experiment worker was interrupted")))
+        interrupted(receipt)
 
 
 def start_or_status(command, obj, root, stack):
@@ -454,8 +498,7 @@ def start_or_status(command, obj, root, stack):
                 # first read and taking its lock. Always reread under the lease.
                 receipt = read_json(".receipt.json")
                 if receipt["status"] == "running":
-                    receipt = with_logs(dict(receipt, status="failed", error="experiment worker was interrupted"))
-                    write_json(".receipt.json", receipt)
+                    return interrupted(receipt)
             if receipt["status"] == "succeeded":
                 # Older workers persisted names the desktop cannot accept.
                 # Preserve the original receipt and files, and never launch again.
@@ -463,6 +506,8 @@ def start_or_status(command, obj, root, stack):
                     for artifact in receipt["artifacts"]:
                         check_artifact_path(artifact["name"])
                 except ValueError as error:
+                    if receipt.get("timeline"):
+                        receipt["timeline"][-1]["stage"] = "failed"
                     return dict(receipt, status="failed", metrics={}, artifacts=[], error=str(error))
             return receipt
     if command == "lookup":
@@ -485,7 +530,8 @@ def start_or_status(command, obj, root, stack):
             os.close(write_end)
         if not ready.read(1):
             raise ValueError("worker did not acknowledge the run; retry the same run ID")
-    return read_json(".receipt.json")
+    receipt = read_json(".receipt.json")
+    return with_logs(receipt) if receipt["status"] == "running" else receipt
 
 
 def main(args):
