@@ -18,6 +18,9 @@ module.exports = async function registeredExperiments() {
   const other = {name:"独立项目",path:"C:\\Research\\Other"};
   const digest = "a".repeat(64), artifactHash = "b".repeat(64);
   const recipes = [], runs = [], starts = [], inspections = [], groupStarts = [];
+  const scriptReads = [];
+  const source = 'print("<strong>测站</strong>")\n';
+  let snapshotReply;
   let checkStatus;
   let hold = false, finishList;
   const invoke = window.__TAURI__.core.invoke;
@@ -35,6 +38,11 @@ module.exports = async function registeredExperiments() {
       inspections.push(args);
       if (inspections.length === 1) throw Error("SSH connection lost");
       return digest;
+    }
+    if (cmd === "experiment_script_snapshot") {
+      scriptReads.push(args);
+      const reply = {run_id:args.requestId,sha256:digest,source};
+      return snapshotReply ? snapshotReply(reply) : reply;
     }
     if (cmd === "save_experiment_recipe") { recipes.push(args.recipe); return; }
     if (cmd === "start_experiment_repetitions") {
@@ -132,6 +140,7 @@ module.exports = async function registeredExperiments() {
     const history = get("experiment-runs");
     get("experiment-reload").click();
     await wait(() => history.textContent.includes("等待远端回执"), "reload reads the reserved ID before a remote receipt arrives");
+    check(!history.querySelector(".experiment-script-toggle"), "no script read for a reserved run without a measured digest");
     checkStatus = () => { throw Error("old SSH error"); };
     history.querySelector(".experiment-refresh").click();
     await wait(() => history.textContent.includes("old SSH error"), "failed read leaves the pending run retryable");
@@ -149,6 +158,13 @@ module.exports = async function registeredExperiments() {
     check(history.textContent.includes(artifactHash) && history.textContent.includes("computed twelve pairs") &&
       history.textContent.includes("/srv/stations/out/") && history.querySelector("dd[data-metric=rmse]")?.textContent === "0", "actual numeric zero, log, path and artifact digest remain visible");
     first = history.querySelector("article");
+    check(!scriptReads.length && first.querySelector(".experiment-script-toggle"), "the run offers an on-demand script snapshot");
+    first.querySelector(".experiment-script-toggle").click();
+    await wait(() => first.querySelector(".experiment-script-source")?.textContent === source, "render the exact script with literal markup and line endings");
+    check(!first.querySelector(".experiment-script-source strong") && scriptReads.length === 1 &&
+      Object.keys(scriptReads[0]).sort().join() === "projectPath,requestId,sessionId" &&
+      scriptReads[0].projectPath === project.path && scriptReads[0].requestId === starts[0].requestId && scriptReads[0].sessionId === 1,
+      "script lookup sends only scoped run identity and does not interpret source as HTML");
     first.querySelector(".experiment-repeat").click();
     check(get("experiment-baseline").checked && !get("experiment-baseline").disabled &&
       get("experiment-baseline-note").textContent.includes(starts[0].requestId), "a successful run offers an explicit control pinned to its input");
@@ -162,6 +178,8 @@ module.exports = async function registeredExperiments() {
     const second = [...history.querySelectorAll("article")].find(el => el.dataset.runId === starts[2].requestId);
     second.querySelector(".experiment-refresh").click();
     await wait(() => history.textContent.includes("invalid subset"), "failed control result and stderr are available");
+    check(history.querySelector('[data-run-id="' + starts[0].requestId + '"] .experiment-script-source')?.textContent === source && scriptReads.length === 1,
+      "a sibling's status update preserves the open script without reading it again");
     check(starts[2].requestId !== starts[0].requestId && starts[2].baselineId === starts[0].requestId &&
       second.textContent.includes(starts[0].requestId) && history.textContent.includes("missing pairs") && history.textContent.includes("residuals.csv"), "failed control and successful baseline retained");
     history.querySelector(".experiment-file").click();
@@ -176,6 +194,19 @@ module.exports = async function registeredExperiments() {
     recipes[0] = {...recipe,script_sha256:"e".repeat(64),parameters:{...recipe.parameters,seed:["1","2","3"]}};
     await open();
     const historical = await wait(() => [...get("experiment-runs").querySelectorAll("article")].find(el => el.dataset.runId === starts[0].requestId), "reopen an older script version");
+    const toggle = historical.querySelector(".experiment-script-toggle");
+    snapshotReply = data => ({...data, sha256:recipes[0].script_sha256});
+    toggle.click();
+    await wait(() => historical.querySelector(".experiment-script .experiment-error"), "reject code from a different script version");
+    check(!historical.textContent.includes(source), "do not show a replacement script as historical code");
+    snapshotReply = () => { throw Error("Snapshot unavailable"); };
+    toggle.click();
+    await wait(() => historical.textContent.includes("Snapshot unavailable"), "failed reads offer a retry");
+    snapshotReply = null;
+    toggle.click();
+    await wait(() => historical.textContent.includes(source), "read the historical script even after re-registration");
+    toggle.click();
+    check(!historical.textContent.includes(source), "collapsing the snapshot drops its code");
     historical.querySelector(".experiment-repeat").click();
     check(!get("experiment-baseline").checked && get("experiment-baseline").disabled,
       "a replacement registered under the same name cannot be compared as the same script");
@@ -321,6 +352,10 @@ module.exports = async function registeredExperiments() {
     await wait(() => !get("experiment-run-form").querySelector("fieldset").disabled, "new submission acknowledged");
     check(!existingIds.has(starts.at(-1).requestId),
       "an acknowledged run permits an intentional independent run with the same settings");
+    let settleSnapshot;
+    snapshotReply = data => new Promise(resolve => { settleSnapshot = () => resolve(data); });
+    history.querySelector(".experiment-script-toggle").click();
+    await wait(() => settleSnapshot, "start a read before changing conversation");
     get("experiment-close").click();
     hold = true;
     await open();
@@ -330,7 +365,9 @@ module.exports = async function registeredExperiments() {
     await open();
     finishList(runs);
     finishList = null;
+    settleSnapshot();
     await wait(() => get("experiment-recipe").value === "station" && !get("experiment-runs").querySelector("article"), "shared project recipes, separate session runs");
+    check(!history.textContent.includes(source), "a delayed script response stays out of another conversation");
     get("experiment-close").click();
     hold = true;
     await open();

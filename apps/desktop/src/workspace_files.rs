@@ -324,6 +324,38 @@ fn preview_bytes(bytes: &[u8]) -> FilePreview {
     }
 }
 
+fn verified_text(bytes: &[u8], expected: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+
+    if bytes.len() > TEXT_LIMIT {
+        return Err(format!(
+            "快照超过 {} KiB，无法核验完整文件。",
+            TEXT_LIMIT / 1024
+        ));
+    }
+    // Hash the exact payload, including the optional UTF-8 BOM, before display.
+    if format!("{:x}", Sha256::digest(bytes)) != expected {
+        return Err("远端脚本快照与运行记录的 SHA-256 不符，已停止显示。".into());
+    }
+    let preview = preview_bytes(bytes);
+    if preview.kind != PreviewKind::Text {
+        return Err("快照不是可显示的 UTF-8 文本。".into());
+    }
+    Ok(preview.content)
+}
+
+pub(crate) async fn verified_remote_text(
+    routes: &Dispatcher,
+    host: &str,
+    path: &str,
+    sha256: &str,
+) -> Result<String, String> {
+    require_alias(routes, host)?;
+    checked_path(path)?;
+    let response = read_remote(host, "preview", path, TEXT_LIMIT + 1).await?;
+    verified_text(remote_payload(&response)?, sha256)
+}
+
 fn preview_local(path: &Path) -> Result<FilePreview, String> {
     let directory = path.parent().ok_or("请选择要预览的文件。")?;
     #[cfg(windows)]
@@ -439,6 +471,22 @@ pub(crate) async fn workspace_preview_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_snapshot_checks_original_bytes_and_never_returns_partial_or_binary_text() {
+        use sha2::{Digest, Sha256};
+
+        let bytes = b"\xef\xbb\xbfprint(17)\r\n";
+        let digest = "783f9c0dec3b3c2ee9887f788658a8c6161837d079e1852b1f990c5196fe54e5";
+        assert_eq!(verified_text(bytes, digest).unwrap(), "print(17)\r\n");
+        assert!(verified_text(b"print(17)\r\n", digest).is_err());
+        assert!(verified_text(b"\xef\xbb\xbfprint(17)\n", digest).is_err());
+        let large = vec![b'x'; TEXT_LIMIT + 1];
+        for invalid in [&large[..], b"\xff", b"abc\0def", b"GIF89a"] {
+            let hash = format!("{:x}", Sha256::digest(invalid));
+            assert!(verified_text(invalid, &hash).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn local_access_requires_registration_or_a_picked_directory() {

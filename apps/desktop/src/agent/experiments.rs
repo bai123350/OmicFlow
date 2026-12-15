@@ -29,6 +29,44 @@ struct Choice {
     timeout_seconds: u32,
 }
 
+#[derive(PartialEq, Eq)]
+struct SnapshotTarget {
+    host: String,
+    path: String,
+    sha256: String,
+}
+
+async fn snapshot_target(
+    store: &ChatStore,
+    project: &str,
+    session: i64,
+    id: &str,
+) -> Result<SnapshotTarget, String> {
+    store.verify_session(Some(session)).await?;
+    let mut run = records::get(store, project, session, id).await?;
+    if run.run_id != id || run.project != project || run.session_id != session {
+        return Err("实验启动记录与当前项目、会话或运行编号不符。".into());
+    }
+    run.recipe.validate()?;
+    let saved = run.receipt.take().ok_or("尚未取得运行回执。")?;
+    let receipt = transport::validated_receipt(&run, saved)?;
+    if receipt["script_sha256"] != run.recipe.script_sha256 {
+        return Err("回执缺少与登记版本一致的脚本 SHA-256，无法核验快照。".into());
+    }
+    // Match remote/kagent_experiment.py::execute. Never resolve the current
+    // catalog entry or fall back to the editable script in the project root.
+    let program = if run.recipe.script.to_ascii_lowercase().ends_with(".py") {
+        "program.py"
+    } else {
+        "program.R"
+    };
+    Ok(SnapshotTarget {
+        host: run.recipe.host,
+        path: format!("{}/.omicflow-runs/{id}/.inputs/{program}", run.recipe.root),
+        sha256: run.recipe.script_sha256,
+    })
+}
+
 fn helper(routes: &Dispatcher, host: &str) -> Result<String, String> {
     let configured = routes
         .helpers()
@@ -273,6 +311,31 @@ pub(crate) async fn registered_experiment_runs(
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
     records::list(&store, &project_path, session_id).await
+}
+
+#[tauri::command]
+pub(crate) async fn experiment_script_snapshot(
+    project_path: String,
+    session_id: i64,
+    request_id: String,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+    routes: State<'_, Dispatcher>,
+) -> Result<serde_json::Value, String> {
+    projects.registered_name(project_path.clone()).await?;
+    let target = snapshot_target(&store, &project_path, session_id, &request_id).await?;
+    let source = crate::workspace_files::verified_remote_text(
+        &routes,
+        &target.host,
+        &target.path,
+        &target.sha256,
+    )
+    .await?;
+    // A conversation switch or clear can invalidate the scope during SSH.
+    if snapshot_target(&store, &project_path, session_id, &request_id).await? != target {
+        return Err("实验记录已变化，请重新打开本次运行。".into());
+    }
+    Ok(json!({"run_id":request_id,"sha256":target.sha256,"source":source}))
 }
 
 #[tauri::command]

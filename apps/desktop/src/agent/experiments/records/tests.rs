@@ -97,6 +97,69 @@ async fn initial(store: &ChatStore, recipe: &Recipe, id: &str) -> Run {
 }
 
 #[tokio::test]
+async fn script_snapshot_uses_only_the_scoped_run_copy_even_after_registration_changes() {
+    use super::super::snapshot_target;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let form = recipe();
+    catalog::save_recipe(&store, PROJECT, form.clone())
+        .await
+        .unwrap();
+    let pinned = initial(&store, &form, ID).await;
+    assert!(snapshot_target(&store, PROJECT, 1, ID).await.is_err());
+    let mut receipt = json!({
+        "run_id":ID,"run_dir":format!("/lab/project A/.omicflow-runs/{ID}"),
+        "status":"running","script_sha256":"aa".repeat(32),
+        "metrics":{},"artifacts":[],"stdout_tail":"","stderr_tail":""
+    });
+    let wrong = update(&store, &pinned, receipt.clone()).await.unwrap();
+    assert!(snapshot_target(&store, PROJECT, 1, ID).await.is_err());
+    receipt["script_sha256"] = json!(form.script_sha256);
+    receipt["status"] = json!("failed");
+    update(&store, &wrong, receipt).await.unwrap();
+
+    let mut replacement = form.clone();
+    replacement.host = "node-b".into();
+    replacement.root = "/new".into();
+    replacement.script = "new.PY".into();
+    replacement.script_sha256 = "cd".repeat(32);
+    catalog::save_recipe(&store, PROJECT, replacement.clone())
+        .await
+        .unwrap();
+    let target = snapshot_target(&store, PROJECT, 1, ID).await.unwrap();
+    assert_eq!(target.host, "node-a");
+    assert_eq!(
+        target.path,
+        format!("/lab/project A/.omicflow-runs/{ID}/.inputs/program.R")
+    );
+    assert_eq!(target.sha256, form.script_sha256);
+    assert!(snapshot_target(&store, "other", 1, ID).await.is_err());
+    assert!(snapshot_target(&store, PROJECT, 2, ID).await.is_err());
+    assert!(snapshot_target(&store, PROJECT, 1, "../other")
+        .await
+        .is_err());
+
+    let python = initial(&store, &replacement, NEXT).await;
+    let mut receipt = json!({
+        "run_id":NEXT,"run_dir":"/unrelated",
+        "status":"running","script_sha256":replacement.script_sha256,
+        "metrics":{},"artifacts":[],"stdout_tail":"","stderr_tail":""
+    });
+    let wrong = update(&store, &python, receipt.clone()).await.unwrap();
+    assert!(snapshot_target(&store, PROJECT, 1, NEXT).await.is_err());
+    receipt["run_dir"] = json!(format!("/new/.omicflow-runs/{NEXT}"));
+    update(&store, &wrong, receipt).await.unwrap();
+    let target = snapshot_target(&store, PROJECT, 1, NEXT).await.unwrap();
+    assert_eq!(
+        target.path,
+        format!("/new/.omicflow-runs/{NEXT}/.inputs/program.py")
+    );
+    store.clear().await.unwrap();
+    assert!(snapshot_target(&store, PROJECT, 1, ID).await.is_err());
+}
+
+#[tokio::test]
 async fn recipe_edits_are_atomic_with_reservation_and_retries_pin_the_original_run() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());

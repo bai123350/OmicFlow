@@ -363,6 +363,66 @@
     list.append(node("dt", label), dd);
     return dd;
   }
+  function scriptPanel(view, run) {
+    const id = run.run_id, hash = run.receipt?.script_sha256;
+    if (!hash || hash !== run.recipe.script_sha256) {
+      view.scriptPanels.delete(id);
+      return pending(run) && !hash ? null : node("p", tr(
+        "缺少与登记版本一致的脚本摘要，无法核验快照。",
+        "The script snapshot cannot be verified without a matching recorded digest."));
+    }
+    // Polling replaces run rows. Keep an open reader (and its scroll position)
+    // only for this dialog, run and measured digest.
+    const existing = view.scriptPanels.get(id);
+    if (existing?.hash === hash) return existing.panel;
+    const panel = node("div", "");
+    panel.className = "experiment-script";
+    view.scriptPanels.set(id, {hash, panel});
+    const status = node("p", "");
+    status.setAttribute("role","status");
+    const source = node("pre","",true);
+    source.className = "experiment-script-source";
+    source.id = "experiment-script-" + id;
+    source.tabIndex = 0;
+    source.hidden = true;
+    const button = action("experiment-script-toggle","查看脚本快照","View script snapshot", async () => {
+      if (!current(view)) return;
+      if (!source.hidden) {
+        source.textContent = "";
+        status.textContent = "";
+        source.hidden = true;
+        button.textContent = tr("查看脚本快照","View script snapshot");
+        button.setAttribute("aria-expanded","false");
+        return;
+      }
+      button.disabled = true;
+      status.classList.remove("experiment-error");
+      status.textContent = tr("正在核验远端运行目录中的脚本…","Verifying the script in the remote run directory…");
+      try {
+        const reply = await invoke("experiment_script_snapshot", {...view.scope, requestId:id});
+        if (!current(view) || view.scriptPanels.get(id)?.panel !== panel) return;
+        if (reply?.run_id !== id || reply.sha256 !== hash || typeof reply.source !== "string") {
+          throw Error(tr("脚本快照与本次运行不符。","The script snapshot does not match this run."));
+        }
+        source.textContent = reply.source;
+        source.hidden = false;
+        status.textContent = tr("快照 SHA-256 与本次回执和登记版本一致。","Snapshot SHA-256 matches the receipt and registered version.");
+        button.textContent = tr("收起脚本快照","Hide script snapshot");
+        button.setAttribute("aria-expanded","true");
+      } catch (error) {
+        if (!current(view) || view.scriptPanels.get(id)?.panel !== panel) return;
+        status.textContent = String(error);
+        status.classList.add("experiment-error");
+        button.textContent = tr("重新核验脚本快照","Retry script verification");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    button.setAttribute("aria-expanded","false");
+    button.setAttribute("aria-controls",source.id);
+    panel.append(button,status,source);
+    return panel;
+  }
   function replicateGroups(runs) {
     const groups = new Map();
     for (const run of runs) {
@@ -410,6 +470,8 @@
       if (receipt?.script_sha256) dataRow(data,tr("实测脚本 SHA-256","Measured script SHA-256"),receipt.script_sha256);
       if (receipt?.input_sha256) dataRow(data,tr("输入 SHA-256","Input SHA-256"),receipt.input_sha256);
       row.append(data);
+      const script = scriptPanel(view, run);
+      if (script) row.append(script);
       if (receipt && Object.keys(receipt.metrics || {}).length) {
         row.append(node("strong",tr("实测指标","Measured metrics")));
         const metrics = node("dl","");
@@ -504,7 +566,7 @@
     const here = scope();
     if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map(),scriptPanels:new Map()};
     refreshHosts();
     dialog.showModal();
     void load(active);
