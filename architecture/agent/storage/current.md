@@ -6,7 +6,9 @@
 
 ## 表与读写责任
 
-启动时在会话库检查或创建 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。多个会话共用服务器作业与回执，此时「清空记录」只清当前会话的文本和上下文。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
+启动时在会话库检查或创建 `desktop_chat_sessions(id, title, snapshot)`。首个会话沿用原来的 `conversation` 记录。`snapshot` 为 NULL 的一行标记当前会话，部分唯一索引 `desktop_chat_session_active` 约束该标记。切换时在同一事务里保存原会话、恢复目标对话上下文并递增版本。[会话读写](../../../apps/desktop/src/storage/sessions.rs)
+
+`research_journal_entries(id, session_id, project, body, created_at)` 保存[课题日志](../research-desk.md)。按项目路径和会话分组，以该组最新的自增编号作为追加时的预期版本，时间为 UTC。正文 JSON 包含记录类型、人工填写的文本、关联项类型与编号和标题。普通清空操作保留日志，单独勾选删除时在同一事务中清除当前会话所有项目的日志。删除会话行时外键级联删除。原始文献和运行由各自的表或回执保存，失效引用保留标题。[日志读写](../../../apps/desktop/src/storage/research_journal.rs) · [清空事务](../../../apps/desktop/src/storage/chat.rs)
 
 读取模型设置时还会按需增加 `desktop_model_catalog(selection TEXT PRIMARY KEY)`。每条 JSON 记录包含手动添加的供应商、模型 ID，以及自定义连接的规范化基础地址。「保存并使用模型」在同一事务内登记模型并更新 `chat_model_preference`。模型密钥单独存入 Windows 凭据管理器。[模型设置读写](../../../apps/desktop/src/models/picker.rs)
 
