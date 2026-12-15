@@ -1,6 +1,67 @@
-use crate::{agent::service::ContinuationIntent, storage::chat::ChatStore};
-use kagent_core::chat::{ChatTurn, Conversation};
+use crate::{
+    agent::service::ContinuationIntent, projects::literature_summary, research::citation_evidence,
+    storage::chat::ChatStore,
+};
+use kagent_core::{
+    agent::research_loop::EvidenceLevel,
+    chat::{ChatTurn, Conversation},
+};
 use serde::Serialize;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Serialize)]
+struct DeskSource {
+    id: usize,
+    title: String,
+    level: EvidenceLevel,
+}
+
+#[derive(Serialize)]
+struct DeskLiterature {
+    project: String,
+    sources: Vec<DeskSource>,
+}
+
+fn scope_literature(
+    turn: &mut ChatTurn,
+    chat: Option<&Conversation>,
+    project: Option<&str>,
+) -> Option<DeskLiterature> {
+    turn.research_tool.as_ref()?;
+    // A just-sent projectless turn does not need a stored binding. History
+    // always supplies the transcript, even if no project is open.
+    if chat.is_none() && project.is_none() {
+        return None;
+    }
+    let Some(chat) =
+        chat.filter(|chat| literature_summary::belongs_to_project(chat, turn, project))
+    else {
+        for row in &mut turn.research_tool.as_mut()?.database_searches {
+            row.batches.clear();
+            row.omitted_batches = 0;
+            row.reason = None;
+        }
+        return None;
+    };
+    // Links on the desk are anchored to a particular turn, never to a title
+    // or a source number alone. Reuse the report's ownership and URL checks.
+    let project = project?;
+    turn.request_id.as_ref()?;
+    let sources = literature_summary::sources_for_turn(chat, turn, Some(project))?
+        .into_iter()
+        .map(|source| DeskSource {
+            id: source.id,
+            title: source.title,
+            level: citation_evidence::level(&source.level),
+        })
+        .collect();
+    Some(DeskLiterature {
+        project: project.to_owned(),
+        sources,
+    })
+}
 
 #[derive(Serialize)]
 pub(crate) struct ChatReceipt {
@@ -8,6 +69,8 @@ pub(crate) struct ChatReceipt {
     turn: ChatTurn,
     #[serde(skip_serializing_if = "Option::is_none")]
     continuation_intent: Option<ContinuationIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desk_literature: Option<DeskLiterature>,
 }
 
 impl ChatReceipt {
@@ -17,7 +80,7 @@ impl ChatReceipt {
         project: Option<&str>,
     ) -> Self {
         let mut turn = turn.clone();
-        crate::research::citation_evidence::scope_history(chat, &mut turn, project);
+        citation_evidence::scope_history(chat, &mut turn, project);
         Self::new(turn, Some(chat), project)
     }
 
@@ -25,7 +88,7 @@ impl ChatReceipt {
         let snapshot = if turn
             .research_tool
             .as_ref()
-            .is_some_and(|tool| tool.can_continue)
+            .is_some_and(|tool| tool.can_continue || project.is_some())
         {
             store.load().await.ok()
         } else {
@@ -34,7 +97,21 @@ impl ChatReceipt {
         Self::new(turn, snapshot.as_ref().map(|(_, chat)| chat), project)
     }
 
-    fn new(turn: ChatTurn, chat: Option<&Conversation>, project: Option<&str>) -> Self {
+    fn new(mut turn: ChatTurn, chat: Option<&Conversation>, project: Option<&str>) -> Self {
+        // A chat session can be reopened from a different project. Scope the
+        // extra details on this projection only, leaving the saved turn intact.
+        if let Some(trace) = &mut turn.execution_trace {
+            for step in &mut trace.steps {
+                if step
+                    .dispatch
+                    .as_ref()
+                    .is_some_and(|d| d.project.as_deref() != project)
+                {
+                    step.dispatch = None;
+                }
+            }
+        }
+        let desk_literature = scope_literature(&mut turn, chat, project);
         let continuation_intent = chat.and_then(|chat| {
             let id = turn.request_id.as_deref()?;
             let tool = turn.research_tool.as_ref()?;
@@ -51,6 +128,7 @@ impl ChatReceipt {
         Self {
             turn,
             continuation_intent,
+            desk_literature,
         }
     }
 }
