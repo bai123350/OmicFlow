@@ -359,7 +359,7 @@ impl<'a> SearchPages<'a> {
         }
     }
 
-    fn request_query(&self) -> Result<String, String> {
+    pub(crate) fn request_query(&self) -> Result<String, String> {
         let years = self.publication_years.validate()?;
         let topic = self.query.terms();
         if !years.is_restricted() {

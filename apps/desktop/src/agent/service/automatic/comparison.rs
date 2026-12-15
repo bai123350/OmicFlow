@@ -453,7 +453,7 @@ impl IndexComparison {
             if buffered {
                 return Ok(None);
             }
-            collected.begin_topic(Some((&self.index, index_label(&self.index))));
+            collected.begin_topic(&call, cursor);
             run.tool_calls += 1;
             agent.report_progress(run, Phase::Searching, Some(&label));
             cursor
@@ -498,10 +498,7 @@ impl IndexComparison {
             }
         }
         let added = collected.evidence.len() - before;
-        if let Some(search) = collected.topic_search(Some((&self.index, index_label(&self.index))))
-        {
-            search.added += added;
-        }
+        collected.admit_topic(&call, cursor, buffered, added);
         let mut summary = if buffered {
             format!(
                 "从已取得的题录补入 {added} 条，累计取得 {} 条。",

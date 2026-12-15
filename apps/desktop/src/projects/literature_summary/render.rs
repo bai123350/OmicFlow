@@ -5,8 +5,8 @@ use crate::projects::{
 };
 use kagent_core::{
     agent::research_loop::{
-        cites_known_sources, DatabaseSearch, RelationDirection, SearchKind, SearchStatus,
-        StopReason,
+        cites_known_sources, BatchResult, DatabaseSearch, RelationDirection, SearchKind,
+        SearchStatus, StopReason,
     },
     chat::ChatTurn,
 };
@@ -251,6 +251,22 @@ fn database_section(search: &DatabaseSearch) -> EvidenceSection {
     .unwrap();
     if let Some(reason) = search.reason.as_deref().filter(|s| !s.trim().is_empty()) {
         write!(text, "\n{reason}").unwrap();
+    }
+    if search.omitted_batches > 0 {
+        write!(text, "\n已省略 {} 条早期记录", search.omitted_batches).unwrap();
+    }
+    for batch in &search.batches {
+        let result = match &batch.result {
+            BatchResult::Pending => "状态待确认".into(),
+            BatchResult::Succeeded { returned } => format!("返回 {returned} 条"),
+            BatchResult::Failed { reason } => format!("失败 · {reason}"),
+            BatchResult::Interrupted { reason } => format!("状态待确认 · {reason}"),
+            BatchResult::Cached { added } => format!("缓存补入 {added} 条"),
+        };
+        write!(text, "\n\n第 {} 页 · {result}\n{}", batch.page, batch.query).unwrap();
+        if let Some(filters) = &batch.filters {
+            write!(text, "\n{filters}").unwrap();
+        }
     }
     EvidenceSection {
         title: format!("{kind} · {}", search.label),

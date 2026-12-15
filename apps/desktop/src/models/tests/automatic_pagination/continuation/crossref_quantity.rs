@@ -57,6 +57,14 @@ async fn run_query(windows: Vec<(u64, usize, Vec<u32>)>) {
     assert!(requests.iter().all(|r| r["question"] == QUESTION));
     assert_eq!(turn.user, QUESTION);
     assert_eq!(turn.source_urls.len(), 7);
+    let searches = json!(turn.research_tool.unwrap().database_searches);
+    let batches = &searches[0]["batches"];
+    assert_eq!(batches[0]["query"], "liver cancer");
+    assert_eq!(batches[count - 1]["page"], count);
+    assert!(batches[count - 1]["filters"]
+        .as_str()
+        .unwrap()
+        .contains("最多 2 条"));
     assert!(turn.answer.contains("[7] Paper 7") && !turn.answer.contains("[8]"));
     let trace = turn.execution_trace.unwrap();
     let pages: Vec<_> = trace

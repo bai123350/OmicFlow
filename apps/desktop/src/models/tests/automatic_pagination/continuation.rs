@@ -682,6 +682,7 @@ async fn a_quick_pubmed_receipt_without_a_cursor_gets_a_research_specific_reply(
         serde_json::to_value(&activity.database_searches).unwrap(),
         json!([{
             "database":"pubmed", "label":"PubMed", "kind":"topic", "status":"succeeded",
+            "batches":[{"page":1,"query":"liver cancer","status":"succeeded","returned":5}],
             "pages_read":1, "returned":5, "added":5
         }])
     );
@@ -720,6 +721,7 @@ async fn empty_quick_pubmed_search_records_a_successful_topic_page() {
         serde_json::to_value(activity.database_searches).unwrap(),
         json!([{
             "database":"pubmed", "label":"PubMed", "kind":"topic", "status":"succeeded",
+            "batches":[{"page":1,"query":"liver cancer","status":"succeeded","returned":0}],
             "pages_read":1, "returned":0, "added":0
         }])
     );

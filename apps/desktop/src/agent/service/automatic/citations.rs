@@ -321,9 +321,18 @@ impl LiteratureSearch {
         };
         let op = agent.console.start(Source::Research, label)?;
         op.append(&format!("来源 [{seed}] · {direction_label}\n{url}"));
-        if let Some(description) = years.description() {
-            op.append(&format!("{} · {description}", years.label()));
+        let filters = years
+            .description()
+            .map(|description| format!("{} · {description}", years.label()));
+        if let Some(description) = &filters {
+            op.append(description);
         }
+        let identifier = if crate::models::contains_provider_key(url) {
+            "〔已隐藏凭据〕".into()
+        } else {
+            url.to_owned()
+        };
+        let query = |name: &str| format!("来源 [{seed}] · {name} · {identifier}");
         run.tool_calls += 1;
         agent.report_progress(run, Phase::Searching, Some(label));
         trace::database_searches(
@@ -399,12 +408,13 @@ impl LiteratureSearch {
                         };
                         op.append(&format!("{name} · {issue}\n{}\n{}", check.title, check.url));
                     }
+                    let receipt = activity.search("openalex", "OpenAlex", SearchKind::Citations);
+                    receipt.begin_batch(1, &query(name), filters.clone());
                     if let Some(error) = error {
+                        receipt.stop(SearchStatus::Failed, &error);
                         errors.push(format!("{name}：{error}"));
                     } else {
-                        activity
-                            .search("openalex", "OpenAlex", SearchKind::Citations)
-                            .page(records.len());
+                        receipt.page(records.len());
                     }
                     for entry in records {
                         let Some(related) = self.add_linked(
@@ -430,7 +440,12 @@ impl LiteratureSearch {
                     }
                 }
             }
-            Err(error) => errors.push(format!("{direction_label}：{error}")),
+            Err(error) => {
+                activity
+                    .search("openalex", "OpenAlex", SearchKind::Citations)
+                    .begin_batch(1, &query(direction_label), filters);
+                errors.push(format!("{direction_label}：{error}"));
+            }
         }
         let added = retrieved.evidence.len() - previous;
         let receipt = activity.search("openalex", "OpenAlex", SearchKind::Citations);

@@ -746,7 +746,7 @@ pub(super) async fn collect(
                 .await;
             op.append(&call.input());
             call.recheck_source(agent).await?;
-            fetched.begin_topic(Some((db, db_label)));
+            fetched.begin_topic(&call, &cell.cursor);
             run.tool_calls += 1;
             pages += 1;
             agent.report_progress(run, Phase::Searching, Some(&command));
@@ -803,9 +803,7 @@ pub(super) async fn collect(
             }
         }
         let added = fetched.evidence.len() - previous;
-        if let Some(row) = fetched.topic_search(Some((db, db_label))) {
-            row.added += added;
-        }
+        fetched.admit_topic(&call, &cell.cursor, buffered, added);
         op.finish(Ok(&format!(
             "本批新增 {added} 条，累计收录 {} 条。",
             fetched.evidence.len()

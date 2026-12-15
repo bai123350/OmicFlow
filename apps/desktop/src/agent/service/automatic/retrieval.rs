@@ -187,6 +187,29 @@ impl SearchProgress {
 }
 
 impl IndexCursor {
+    // Use the same resolved terms as fetch, including translations, retries
+    // and publication windows that were fixed when the search started.
+    fn receipt_parameters(&self, call: &Call<'_>) -> (String, Option<String>) {
+        let mut query = match call {
+            Call::PubmedSearch(pages, _) => pages
+                .request_query()
+                .unwrap_or_else(|_| "检索式无效".into()),
+            Call::Source(_, topic, _) => self.source_terms.as_deref().unwrap_or(topic).to_owned(),
+            Call::Custom(_, topic) | Call::WispStudy(_, topic) => (*topic).to_owned(),
+            _ => call.input(),
+        };
+        if models::contains_provider_key(&query) {
+            query = "〔已隐藏凭据〕".into();
+        }
+        let filters = match call {
+            Call::Source(_, _, years) => years
+                .description()
+                .map(|value| format!("{} · {value}", years.label())),
+            _ => None,
+        };
+        (query, filters)
+    }
+
     pub(super) async fn prepare_source_terms(
         &mut self,
         call: &Call<'_>,
@@ -345,11 +368,28 @@ impl Retrieved {
         }
     }
 
-    pub(super) fn begin_topic(&mut self, database: Option<(&str, &str)>) {
-        if let Some((id, label)) = database {
+    pub(super) fn begin_topic(&mut self, call: &Call<'_>, cursor: &IndexCursor) {
+        if let Some((id, label)) = call.topic_database() {
             if let Some(row) = self.topic_search(Some((id, label))) {
-                row.begin();
+                let (query, filters) = cursor.receipt_parameters(call);
+                row.begin_batch(u64::from(cursor.next_page) + 1, &query, filters);
                 self.publish_searches(Some((id, SearchKind::Topic)));
+            }
+        }
+    }
+
+    pub(super) fn admit_topic(
+        &mut self,
+        call: &Call<'_>,
+        cursor: &IndexCursor,
+        buffered: bool,
+        added: usize,
+    ) {
+        if let Some(row) = self.topic_search(call.topic_database()) {
+            row.added += added;
+            if buffered {
+                let (query, filters) = cursor.receipt_parameters(call);
+                row.cached_batch(u64::from(cursor.next_page), &query, filters, added);
             }
         }
     }
@@ -682,7 +722,7 @@ impl Retrieved {
                     }
                 }
                 if !buffered {
-                    self.begin_topic(database);
+                    self.begin_topic(call, &checkpoint.primary);
                     run.tool_calls += 1;
                     pages_fetched = pages_fetched.saturating_add(1);
                     agent.report_progress(run, Phase::Searching, Some(&command));
@@ -762,9 +802,7 @@ impl Retrieved {
                         0
                     };
                 }
-                if let Some(row) = self.topic_search(database) {
-                    row.added += added;
-                }
+                self.admit_topic(call, &checkpoint.primary, buffered, added);
                 saved
                     .save(self, checkpoint, search, run, Stage::Retrieval)
                     .await?;

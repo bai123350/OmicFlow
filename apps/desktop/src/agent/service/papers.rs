@@ -112,9 +112,10 @@ pub(super) async fn handle(
                 &input,
                 async {
                     let query = query?;
+                    let mut search = DatabaseSearch::planned("pubmed", "PubMed", SearchKind::Topic);
+                    search.begin_batch(1, query.terms(), None);
                     let result = crate::servers::local_console::trace::topic_query(
-                        "pubmed",
-                        "PubMed",
+                        &mut search,
                         pubmed::search(&query),
                     )
                     .await?;
@@ -144,7 +145,7 @@ pub(super) async fn handle(
                         text,
                         followup_material: None,
                         no_matches,
-                        bibliography: Some(sources),
+                        bibliography: Some((search, sources)),
                         source_urls,
                         source_evidence,
                     })
@@ -334,7 +335,7 @@ struct PubmedResult {
     text: String,
     followup_material: Option<String>,
     no_matches: bool,
-    bibliography: Option<Vec<PubmedSource>>,
+    bibliography: Option<(DatabaseSearch, Vec<PubmedSource>)>,
     source_urls: Vec<String>,
     source_evidence: Vec<SourceEvidence>,
 }
@@ -381,8 +382,7 @@ async fn fetch_pubmed(
             return Err(error);
         }
     };
-    let activity = result.bibliography.map(|sources| {
-        let mut search = DatabaseSearch::planned("pubmed", "PubMed", SearchKind::Topic);
+    let activity = result.bibliography.map(|(mut search, sources)| {
         search.page(sources.len());
         let bibliography = PubmedBibliography::new(agent.console.project, sources);
         let source_providers: Vec<_> = bibliography

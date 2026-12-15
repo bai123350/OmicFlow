@@ -759,8 +759,20 @@ impl Conversation {
         answer: String,
         source_urls: Vec<String>,
     ) -> ChatTurn {
+        let search = DatabaseSearch::planned("crossref", "Crossref", SearchKind::Topic);
+        self.record_crossref_result(request_id, binding, question, answer, source_urls, search)
+    }
+
+    pub fn record_crossref_result(
+        &mut self,
+        request_id: &str,
+        binding: String,
+        question: &str,
+        answer: String,
+        source_urls: Vec<String>,
+        mut search: DatabaseSearch,
+    ) -> ChatTurn {
         // Crossref supplies one validated, unique DOI URL for each accepted record.
-        let mut search = DatabaseSearch::planned("crossref", "Crossref", SearchKind::Topic);
         search.page(source_urls.len());
         search.added = source_urls.len();
         let tool = ResearchToolActivity {

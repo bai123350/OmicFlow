@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, future::Future, ops::RangeInclusive};
 
+mod batches;
+pub use batches::{BatchResult, SearchBatch};
 mod citation_markup;
 pub mod coverage;
 #[cfg(test)]
@@ -356,6 +358,10 @@ pub struct DatabaseSearch {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial_history: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<SearchBatch>,
+    #[serde(default, skip_serializing_if = "batches::is_zero")]
+    pub omitted_batches: usize,
 }
 
 impl DatabaseSearch {
@@ -370,10 +376,13 @@ impl DatabaseSearch {
             added: 0,
             reason: None,
             partial_history: false,
+            batches: Vec::new(),
+            omitted_batches: 0,
         }
     }
 
     pub fn page(&mut self, returned: usize) {
+        self.settle_batch(BatchResult::Succeeded { returned });
         self.pages_read += 1;
         self.returned += returned;
         self.status = SearchStatus::Succeeded;
@@ -386,8 +395,18 @@ impl DatabaseSearch {
     }
 
     pub fn stop(&mut self, status: SearchStatus, reason: &str) {
+        let reason = batches::display_text(reason, 512);
+        self.settle_batch(if status == SearchStatus::Failed {
+            BatchResult::Failed {
+                reason: reason.clone(),
+            }
+        } else {
+            BatchResult::Interrupted {
+                reason: reason.clone(),
+            }
+        });
         self.status = status;
-        self.reason = Some(reason.to_owned());
+        self.reason = Some(reason);
     }
 }
 
@@ -409,6 +428,9 @@ impl ResearchToolActivity {
 pub trait ResearchTools: Sync {
     fn tool_label(&self) -> &str;
     fn provider_id(&self) -> Option<&'static str> {
+        None
+    }
+    fn search_parameters(&self, _remaining: Option<usize>) -> Option<(&str, String)> {
         None
     }
     fn coverage(&self) -> coverage::Coverage {
@@ -573,7 +595,11 @@ pub async fn run_research(
             .max_sources
             .map(|max| max.saturating_sub(sources.len()));
         if let Some(search) = &mut database_search {
-            search.begin();
+            if let Some((query, filters)) = tools.search_parameters(remaining) {
+                search.begin_batch(u64::from(page_index) + 1, query, Some(filters));
+            } else {
+                search.begin();
+            }
             tools.database_progress(search, true);
         }
         let page = match tools.fetch(page_index, offset, remaining).await {

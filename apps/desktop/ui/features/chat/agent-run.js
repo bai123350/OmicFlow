@@ -281,13 +281,46 @@
     return [];
   }
 
+  const validCount = value => Number.isSafeInteger(value) && value >= 0;
+
+  function searchBatches(row, running) {
+    if (!Array.isArray(row.batches) || !row.batches.length) return null;
+    const details = element("details", "database-search-batches");
+    details.dataset.search = row.kind + ":" + row.database;
+    const list = element("div", "agent-trace-output");
+    if (validCount(row.omitted_batches) && row.omitted_batches) {
+      list.append(element("p", "", "已省略 " + row.omitted_batches + " 条早期记录"));
+    }
+    let count = 0;
+    for (const batch of row.batches) {
+      if (!validCount(batch?.page) || !batch.page || typeof batch.query !== "string" || !batch.query) continue;
+      let status;
+      if (batch.status === "succeeded" && validCount(batch.returned)) status = "返回 " + batch.returned + " 条";
+      else if (batch.status === "cached" && validCount(batch.added)) status = "缓存补入 " + batch.added + " 条";
+      else if (batch.status === "failed") status = states.failed;
+      else if (batch.status === "pending" && running) status = "正在检索";
+      else status = states.interrupted;
+      const line = element("div", "database-search-line");
+      line.append(element("strong", "", "第 " + batch.page + " 页"), element("span", "", status));
+      const query = element("p", "", batch.query);
+      query.translate = false;
+      list.append(line, query);
+      for (const note of [batch.filters, batch.reason]) {
+        if (typeof note === "string" && note.trim()) list.append(element("p", "", note));
+      }
+      count++;
+    }
+    if (!count) return null;
+    details.append(element("summary", "agent-trace-action", "检索明细 · " + count + " 条"), list);
+    return details;
+  }
+
   function databaseReceipt(activity, phase = "complete") {
     const searches = activity?.database_searches;
     if (!Array.isArray(searches)) return null;
     const statuses = {planned:"待执行", succeeded:phase === "complete" ? "已完成" : "已返回", failed:"失败", skipped:"已跳过"};
     const current = phase === "complete" ? null : activity.active_search;
     const currentStatus = phase === "interrupted" ? states.interrupted : "正在检索";
-    const validCount = value => Number.isSafeInteger(value) && value >= 0;
     const panel = element("section", "database-searches");
     for (const [kind, title] of [["topic", "主题检索"], ["citations", "引文追踪"]]) {
       const rows = searches.filter(row => row?.kind === kind && typeof row.label === "string" && row.label.trim()
@@ -316,6 +349,8 @@
         item.append(line);
         if (row.partial_history) item.append(element("p", "", "统计从恢复检索起"));
         if (typeof row.reason === "string" && row.reason.trim()) item.append(element("p", "", row.reason));
+        const batches = searchBatches(row, isCurrent && phase === "running");
+        if (batches) item.append(batches);
         list.append(item);
       }
       panel.append(group);
@@ -326,9 +361,20 @@
   }
 
   function setDatabases(view, panel) {
+    let focus;
+    if (panel && view.databases) {
+      const previous = new Map([...view.databases.querySelectorAll("details[data-search]")].map(item => [item.dataset.search, item]));
+      for (const item of panel.querySelectorAll("details[data-search]")) {
+        const old = previous.get(item.dataset.search);
+        if (!old) continue;
+        item.open = old.open;
+        if (old.contains(document.activeElement)) focus = item.querySelector("summary");
+      }
+    }
     view.databases?.remove();
     if (panel) view.list.before(panel);
     view.databases = panel;
+    focus?.focus({preventScroll:true});
   }
 
   function databaseEvent({payload}) {

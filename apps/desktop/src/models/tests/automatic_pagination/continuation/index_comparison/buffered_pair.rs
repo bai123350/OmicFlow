@@ -74,6 +74,14 @@ async fn a_reopened_pair_consumes_secondary_records_before_requesting_a_new_prim
         let receipts = &resumed.research_tool.as_ref().unwrap().database_searches;
         let (primary, secondary) = (&receipts[0], &receipts[1]);
         assert_eq!(
+            json!(secondary)["batches"],
+            json!([
+                {"page":1,"query":"liver cancer","status":"succeeded","returned":4},
+                {"page":1,"query":"liver cancer","status":"cached","added":2}
+            ])
+        );
+        assert_eq!(json!(primary)["batches"][extra - 2]["page"], extra - 1);
+        assert_eq!(
             (secondary.pages_read, secondary.returned, secondary.added),
             (1, 4, 3)
         );

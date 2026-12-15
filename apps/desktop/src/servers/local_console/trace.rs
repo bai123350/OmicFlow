@@ -53,16 +53,17 @@ pub(crate) fn database_searches(rows: &[DatabaseSearch], active: Option<(&str, S
 /// A one-shot command builds its successful receipt from its adapter result.
 /// A failed command has no final turn, so publish the observed failure here.
 pub(crate) async fn topic_query<T>(
-    database: &str,
-    label: &str,
+    search: &mut DatabaseSearch,
     request: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    let mut search = DatabaseSearch::planned(database, label, SearchKind::Topic);
-    database_searches(std::slice::from_ref(&search), Some((database, search.kind)));
+    database_searches(
+        std::slice::from_ref(search),
+        Some((&search.database, search.kind)),
+    );
     let result = request.await;
     if let Err(error) = &result {
         search.stop(SearchStatus::Failed, error);
-        database_searches(std::slice::from_ref(&search), None);
+        database_searches(std::slice::from_ref(search), None);
     }
     result
 }

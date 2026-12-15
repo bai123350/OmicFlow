@@ -96,6 +96,24 @@ async fn a_failed_facet_page_is_retried_once_per_explicit_continuation_at_its_sa
             turn.answer
         );
         let row = &turn.research_tool.as_ref().unwrap().database_searches[0];
+        let history = json!(row);
+        let batches = &history["batches"];
+        assert_eq!(batches[0]["query"], "liver cancer accuracy");
+        assert_eq!(batches[1]["query"], "liver cancer specificity");
+        assert_eq!(batches[2]["page"], 2);
+        assert_eq!(batches[2]["status"], "failed");
+        assert!(batches[2]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("无法完成本次查询"));
+        if !fail {
+            assert_eq!(
+                batches[4],
+                json!({
+                    "page":2, "query":"liver cancer accuracy", "status":"succeeded","returned":2
+                })
+            );
+        }
         let expected = if fail { (2, 2, 1) } else { (3, 4, 3) };
         assert_eq!((row.pages_read, row.returned, row.added), expected);
         if fail {

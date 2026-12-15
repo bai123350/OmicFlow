@@ -800,7 +800,8 @@ async fn automatic_chat_calls_the_selected_mcp_and_loads_only_the_selected_skill
                 json!({"label": "PubMed MCP · 查题录", "status": "succeeded",
                     "pubmed_bibliography":{"project":project, "sources":[{"id":1,"pmid":"21"}]},
                     "source_providers":[{"id":1,"providers":["pubmed"]}],
-                    "database_searches":[{"database":"pubmed","label":"PubMed","kind":"topic","status":"succeeded","pages_read":1,"returned":1,"added":1}],
+                    "database_searches":[{"database":"pubmed","label":"PubMed","kind":"topic","status":"succeeded","pages_read":1,"returned":1,"added":1,
+                        "batches":[{"page":1,"query":"sleep AND memory","status":"succeeded","returned":1}]}],
                     "source_evidence":{"project":project,"sources":[
                         {"id":1,"level":"bibliography","title":"Sleep and memory fixture"}
                     ],"claims":[{"text":"题录 [1] 对应睡眠与记忆的研究。","conditions":"",

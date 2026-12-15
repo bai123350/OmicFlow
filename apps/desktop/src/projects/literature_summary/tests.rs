@@ -139,6 +139,30 @@ async fn reopening_a_legacy_document_never_attaches_current_evidence() {
 }
 
 #[test]
+fn archived_search_batches_keep_failures_and_distinguish_cached_additions() {
+    let project = "audit";
+    let (_, mut turn) = review(Some(project));
+    turn.research_tool.as_mut().unwrap().database_searches = serde_json::from_value(json!([{
+        "database":"crossref","label":"Crossref","kind":"topic","status":"succeeded",
+        "pages_read":1,"returned":2,"added":2,"omitted_batches":3,
+        "batches":[
+            {"page":1,"query":"graph <test>","status":"failed","reason":"HTTP 429"},
+            {"page":1,"query":"graph <test>","status":"succeeded","returned":2},
+            {"page":1,"query":"graph <test>","status":"cached","added":1}
+        ]
+    }]))
+    .unwrap();
+    let html = render::render(&turn, 1, &turn.user, Some(project))
+        .unwrap()
+        .package
+        .unwrap();
+    assert!(html.contains("graph &lt;test&gt;"));
+    assert!(html.contains("HTTP 429"));
+    assert!(html.contains("缓存补入 1 条"));
+    assert!(html.contains("已省略 3 条"));
+}
+
+#[test]
 fn archive_preserves_per_database_counts_and_both_providers_of_a_deduplicated_doi() {
     use kagent_core::agent::research_loop::{SearchKind, SearchStatus, SourceProviders};
     let project = "test-project";

@@ -3,6 +3,60 @@ use std::{collections::VecDeque, sync::Mutex};
 
 mod crossref_coverage;
 
+#[test]
+fn batch_history_does_not_preserve_credential_assignments_or_fragments_on_retry() {
+    let mut search = DatabaseSearch::planned("test", "Test", SearchKind::Topic);
+    for example in [
+        "query (sk-unpublished)",
+        "query Api-Key: unpublished",
+        "password = unpublished",
+        "api_key=unpublished",
+        "Authorization: Bearer unpublished",
+        "x-access-token: unpublished",
+    ] {
+        search.begin_batch(1, example, Some(example.to_owned()));
+        search.stop(SearchStatus::Failed, example);
+        let saved = serde_json::to_string(&search).unwrap();
+        assert!(!saved.contains("unpublished"), "{example}");
+    }
+    search.begin_batch(1, "risk-adjusted token ring model", None);
+    search.page(0);
+    assert_eq!(
+        search.batches.last().unwrap().query,
+        "risk-adjusted token ring model"
+    );
+}
+
+#[test]
+fn search_history_bounds_long_runs_and_never_turns_unknown_old_pages_into_new_requests() {
+    let mut row: DatabaseSearch = serde_json::from_value(serde_json::json!({
+        "database":"test","label":"Index","kind":"topic","status":"succeeded",
+        "pages_read":4,"returned":9,"added":3
+    }))
+    .unwrap();
+    for page in 5..=80 {
+        row.begin_batch(page, "graph", None);
+        row.page(1);
+    }
+    row.begin_batch(81, "secret token=private", None);
+    row.stop(
+        SearchStatus::Failed,
+        "Authorization: Bearer example-credential",
+    );
+    row.begin_batch(81, &"图".repeat(5000), None);
+    row.stop(SearchStatus::Skipped, "已停止");
+    let saved = serde_json::to_string(&row).unwrap();
+    assert!(!saved.contains("example-credential") && !saved.contains("private"));
+    assert!(!saved.contains(&"图".repeat(2000)));
+    let reopened: DatabaseSearch = serde_json::from_str(&saved).unwrap();
+    assert_eq!(reopened.pages_read, 80);
+    assert!(reopened.omitted_batches >= 4);
+    assert_eq!(reopened.batches.len() + reopened.omitted_batches, 82);
+    let last = reopened.batches.last().unwrap();
+    assert_eq!(last.page, 81);
+    assert!(matches!(last.result, BatchResult::Interrupted { .. }));
+}
+
 #[derive(Default)]
 struct Script {
     coverage: coverage::Coverage,

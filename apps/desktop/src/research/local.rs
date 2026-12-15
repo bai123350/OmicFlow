@@ -3,7 +3,7 @@ use crate::servers::local_console::{trace, Scope, Source};
 use crate::storage::chat::ChatStore;
 use kagent_core::{
     agent::research::{parse, LocalResearch},
-    agent::research_loop::Page,
+    agent::research_loop::{DatabaseSearch, Page, SearchKind},
     chat::ChatTurn,
 };
 use std::{collections::BTreeMap, fs, path::Path};
@@ -212,16 +212,16 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
             let settings = LiteratureSettings::load(store).await?;
             let operation =
                 scope.start(Source::Research, &format!("Crossref · 检索书目「{query}」"))?;
-            let page =
-                match trace::topic_query("crossref", "Crossref", search(query, settings.clone()))
-                    .await
-                {
-                    Ok(page) => page,
-                    Err(error) => {
-                        operation.finish(Err(&error));
-                        return Err(error);
-                    }
-                };
+            let mut receipt = DatabaseSearch::planned("crossref", "Crossref", SearchKind::Topic);
+            receipt.begin_batch(1, &query, Some(settings.description()));
+            let page = match trace::topic_query(&mut receipt, search(query, settings.clone())).await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    operation.finish(Err(&error));
+                    return Err(error);
+                }
+            };
             let answer = super::crossref::format_search(&page, &settings);
             if page.empty_result {
                 operation.no_results(&answer);
@@ -229,7 +229,7 @@ async fn handle_with<F: std::future::Future<Output = Result<Page, String>>>(
                 operation.finish(Ok(&answer));
             }
             let urls = page.records.into_iter().map(|r| r.doi_url).collect();
-            conversation.record_crossref_search(id, binding, question, answer, urls)
+            conversation.record_crossref_result(id, binding, question, answer, urls, receipt)
         }
         LocalResearch::ExplainBoundary => conversation.record_research(question, BOUNDARY.into()),
         LocalResearch::Catalog(directory) => {
@@ -326,6 +326,7 @@ mod tests {
             serde_json::to_value(&result.research_tool.as_ref().unwrap().database_searches)
                 .unwrap(),
             serde_json::json!([{"database":"crossref","label":"Crossref","kind":"topic","status":"succeeded",
+                "batches":[{"page":1,"query":"图神经网络","filters":"全部年份 · 全部文献类型 · 按相关性 · 最多 12 条","status":"succeeded","returned":1}],
                 "pages_read":1,"returned":1,"added":1}])
         );
         assert_eq!(
@@ -415,6 +416,7 @@ mod tests {
             serde_json::to_value(activity.database_searches).unwrap(),
             serde_json::json!([{
                 "database":"crossref", "label":"Crossref", "kind":"topic", "status":"succeeded",
+                "batches":[{"page":1,"query":"图神经网络","filters":"全部年份 · 全部文献类型 · 按相关性 · 最多 5 条","status":"succeeded","returned":0}],
                 "pages_read":1, "returned":0, "added":0
             }])
         );

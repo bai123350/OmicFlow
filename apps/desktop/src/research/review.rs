@@ -71,7 +71,21 @@ fn recent_sources(records: &[Citation], max_sources: Option<u32>) -> Vec<Observa
     sources
 }
 
+impl LiteratureReview<'_, '_> {
+    fn page_filters(&self, remaining: Option<usize>) -> LiteratureSettings {
+        let mut filters = self.filters.clone();
+        if let Some(remaining) = remaining.and_then(|n| u8::try_from(n).ok()) {
+            filters.rows = filters.rows.min(remaining);
+        }
+        filters
+    }
+}
+
 impl ResearchTools for LiteratureReview<'_, '_> {
+    fn search_parameters(&self, remaining: Option<usize>) -> Option<(&str, String)> {
+        Some((self.query, self.page_filters(remaining).description()))
+    }
+
     fn provider_id(&self) -> Option<&'static str> {
         Some("crossref")
     }
@@ -140,10 +154,7 @@ impl ResearchTools for LiteratureReview<'_, '_> {
         offset: u64,
         remaining: Option<usize>,
     ) -> Result<Page, String> {
-        let mut filters = self.filters.clone();
-        if let Some(remaining) = remaining.and_then(|n| u8::try_from(n).ok()) {
-            filters.rows = filters.rows.min(remaining);
-        }
+        let filters = self.page_filters(remaining);
         let operation = self.agent.console.start(
             Source::Research,
             &format!(

@@ -87,6 +87,9 @@ async fn a_relative_period_is_fixed_at_search_start_and_recomputed_for_a_fresh_s
     let requests = model.join().unwrap();
     assert_eq!(requests[0]["context"]["publication_years"], first_scope);
     assert_eq!(resumed.source_urls.len(), 10);
+    let history = json!(resumed.research_tool.as_ref().unwrap().database_searches);
+    assert_eq!(history[0]["batches"][0]["query"], first_query);
+    assert_eq!(history[0]["batches"][1]["query"], first_query);
     assert_eq!(&resumed.source_urls[..5], &first.source_urls);
 
     let model = review.model(vec![SELECT_MELANOMA, FIRST_SUMMARY]);

@@ -64,8 +64,10 @@ async fn a_routed_survey_with_no_model_secondary_searches_crossref_for_the_same_
     assert_eq!(
         json!(turn.research_tool.as_ref().unwrap())["database_searches"],
         json!([
-            {"database":"pubmed","label":"PubMed","kind":"topic","status":"succeeded","pages_read":1,"returned":5,"added":5},
-            {"database":"crossref","label":"Crossref","kind":"topic","status":"succeeded","pages_read":1,"returned":1,"added":1}
+            {"database":"pubmed","label":"PubMed","kind":"topic","status":"succeeded","pages_read":1,"returned":5,"added":5,
+             "batches":[{"page":1,"query":"liver cancer","status":"succeeded","returned":5}]},
+            {"database":"crossref","label":"Crossref","kind":"topic","status":"succeeded","pages_read":1,"returned":1,"added":1,
+             "batches":[{"page":1,"query":"liver cancer","status":"succeeded","returned":1}]}
         ])
     );
     pubmed.join().unwrap();

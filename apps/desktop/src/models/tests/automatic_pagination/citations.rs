@@ -205,6 +205,18 @@ async fn a_failed_direction_keeps_the_other_directions_verified_sources() {
     assert_eq!(json!(graph.status), "failed");
     assert_eq!((graph.pages_read, graph.returned, graph.added), (1, 1, 1));
     assert!(graph.reason.as_deref().unwrap().contains("503"));
+    let history = json!(graph);
+    let batches = &history["batches"];
+    assert!(batches[0]["query"]
+        .as_str()
+        .unwrap()
+        .contains("来源 [4] · 参考文献"));
+    assert!(batches[0]["reason"].as_str().unwrap().contains("503"));
+    assert!(batches[1]["query"]
+        .as_str()
+        .unwrap()
+        .contains("引用此文献的研究"));
+    assert_eq!(batches[1]["returned"], 1);
     let visible = &contexts.last().unwrap()["observations"];
     assert_eq!(visible[0]["id"], 4);
     assert_eq!(visible[1]["id"], 6);
