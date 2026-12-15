@@ -67,6 +67,21 @@ module.exports = async function researchDesk() {
     input.value = "untouched chat draft";
     input.dispatchEvent(new Event("input",{bubbles:true}));
     const desk = get("research-desk");
+    const checkAttention = (reason,text,truncated = false) => {
+      const changed = {...literature,
+        desk_literature:{project:project.path,sources:[{id:1,title:"Study",level:"abstract"}]},
+        research_tool:{source_evidence:{project:project.path,sources:[{id:1,title:"Study",level:"abstract",text,truncated}]}}};
+      const interrupted = {...window.turns.at(-1),agent_run:{stop_reason:reason}};
+      const rows = window.KagentDeskRecords.collect({sessionId:1,projectPath:project.path},[changed,interrupted],[],[]);
+      return [rows.get("workflow:"+id),rows.get("literature:"+request+"/1")];
+    };
+    const [stopped,missing] = checkAttention("user_stopped",null);
+    const [failed,truncated] = checkAttention("model_error","Some text",true);
+    const [complete,kept] = checkAttention("completed","Full abstract");
+    check(stopped.attention && failed.attention && stopped.note.includes("未完成") && !complete.attention,
+      "the last successful reply cannot hide a stop or a failed subsequent step");
+    check(missing.attention && missing.note.includes("未留存") && truncated.attention &&
+      truncated.note.includes("截断") && !kept.attention,"reading depth and retained source coverage differ");
     check(get("desk-toggle")?.checkVisibility(),"a project has a research desk next to the conversation");
     get("desk-toggle").click();
     const source = kind => desk.querySelector('[data-kind="'+kind+'"] .desk-link');

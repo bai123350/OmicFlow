@@ -20,16 +20,22 @@
     if (binding?.project !== project) return;
     const evidence = turn.research_tool?.source_evidence;
     const claims = evidence?.project === project ? evidence.claims || [] : [];
+    const excerpts = evidence?.project === project ? evidence.sources || [] : [];
     for (const source of binding.sources) {
       const level = levels[source.level];
       const readable = ["abstract","fulltext_excerpt"].includes(source.level);
       const counter = claims.some(claim => claim.evidence?.some(item =>
         item.source_id === source.id && item.relation === "contradicts"));
       const flags = [level ? tr(...level) : tr("深度未知","Depth unknown")];
+      const matches = excerpts.filter(item => item.id === source.id);
+      const saved = matches.length === 1 && matches[0].level === source.level ? matches[0] : null;
+      const retained = Boolean(saved?.text?.trim());
+      if (readable && !retained) flags.push(tr("回执未留存原文","No text retained in receipt"));
+      else if (readable && saved?.truncated) flags.push(tr("回执原文已截断","Text truncated in receipt"));
       if (counter) flags.push(tr("有相反证据标注","Counterevidence flagged"));
       const title = label(source.title) || tr("文献","Source") + " " + source.id;
       add({kind:"literature",id:turn.request_id + "/" + source.id,title,
-        note:"[" + source.id + "] " + flags.join(" · "),attention:!readable || counter,
+        note:"[" + source.id + "] " + flags.join(" · "),attention:!readable || !retained || saved?.truncated || counter,
         requestId:turn.request_id,number:source.id,turn,urls:source.urls});
     }
   }
@@ -40,10 +46,13 @@
     const {workflow, specialist} = calls[0].dispatch;
     const done = calls.filter(step => step.state === "succeeded").length;
     const missing = turn.execution_trace.omitted_steps || 0;
-    const note = [tr("已回复","Replied") + " " + done + "/" + calls.length];
+    const reason = turn.agent_run?.stop_reason;
+    const incomplete = Boolean(reason && reason !== "completed");
+    const note = [tr("已派发步骤回复","Dispatched steps answered") + " " + done + "/" + calls.length];
+    if (incomplete) note.unshift(tr("流程未完成","Workflow incomplete"));
     if (missing) note.push(tr("有省略步骤","Steps omitted"));
     add({kind:"workflow",id:turn.request_id,title:label(workflow?.name || specialist?.name || turn.user),
-      requestId:turn.request_id,calls,note:note.join(" · "),attention:done !== calls.length || missing > 0});
+      requestId:turn.request_id,calls,note:note.join(" · "),attention:incomplete || done !== calls.length || missing > 0});
   }
 
   function analysis(run, add) {
