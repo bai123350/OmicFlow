@@ -39,4 +39,4 @@
 
 [工作台](../../apps/desktop/ui/features/research-desk/desk.js)负责切换、选择和回查。[记录汇集](../../apps/desktop/ui/features/research-desk/records.js)使用作用域及原记录编号匹配。[会话回执](../../apps/desktop/src/chat_receipt.rs)负责投递给当前项目的文献和协作明细。[课题日志](../../apps/desktop/src/storage/research_journal.rs)在 SQLite 事务中校验当前会话和版本。[复核单](../../apps/desktop/ui/features/research-desk/review.js)仅在本地生成文本。
 
-下一步优先补齐运行环境清单、复核时的证据版本归档和多人签署记录。这些信息能帮助团队判断换机器后能否复现，追溯复核时的材料版本，并确认谁依据哪些证据同意继续。
+后续[架构方案](../reviews/d6f4450/README.md)建议先统一证据缺口提示和只读查询，再逐步加入课题版本归档、语音追问和分析环境锁定。默认由系统自动核查，复核单供需要协作的团队使用，不要求研究者逐项签署。
