@@ -61,6 +61,14 @@ pub(crate) struct Journal {
 }
 
 impl Entry {
+    fn contains_secret(&self, secret: impl Fn(&str) -> bool) -> bool {
+        secret(&self.text)
+            || self
+                .links
+                .iter()
+                .any(|link| secret(&link.id) || secret(&link.title))
+    }
+
     fn validate(&self, secret: impl Fn(&str) -> bool) -> Result<(), String> {
         if self.text.trim().is_empty()
             || self.text.chars().count() > MAX_TEXT
@@ -75,7 +83,7 @@ impl Entry {
             return Err(format!("一条日志最多关联 {MAX_LINKS} 项记录。"));
         }
         let mut labels = self.links.iter().flat_map(|link| [&link.id, &link.title]);
-        if labels.clone().any(|label| {
+        if labels.any(|label| {
             label.trim().is_empty()
                 || label.chars().count() > MAX_LABEL
                 || label.chars().any(char::is_control)
@@ -84,7 +92,7 @@ impl Entry {
                 "关联编号和标题须为 1 至 {MAX_LABEL} 个字符的单行文本。"
             ));
         }
-        if secret(&self.text) || labels.any(|label| secret(label)) {
+        if self.contains_secret(secret) {
             return Err("日志正文和关联信息中不能包含凭据。".into());
         }
         Ok(())
@@ -135,8 +143,14 @@ fn read(
             ));
         }
         let body: String = row.get(2).map_err(db)?;
-        let entry: Entry = serde_json::from_str(&body).map_err(|_| "课题日志记录格式无效。")?;
-        entry.validate(|text| keys.contains_key(text))?;
+        let mut entry: Entry = serde_json::from_str(&body).map_err(|_| "课题日志记录格式无效。")?;
+        // Credentials can change after an entry was written. Preserve its
+        // position and kind so the question and revision never roll back.
+        entry.validate(|_| false)?;
+        if entry.contains_secret(|text| keys.contains_key(text)) {
+            entry.text = "〔本条记录包含当前凭据，已隐藏〕".into();
+            entry.links.clear();
+        }
         if question.is_empty() && entry.kind == Kind::Question {
             question = entry.text.clone();
         }

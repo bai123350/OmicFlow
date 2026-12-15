@@ -143,7 +143,7 @@ impl Keys {
     }
 
     #[cfg(test)]
-    pub(super) fn new(deepseek: &str, anthropic: &str) -> Self {
+    pub(crate) fn new(deepseek: &str, anthropic: &str) -> Self {
         Self {
             active: HashMap::from([
                 (Provider::DeepSeek, deepseek.trim().into()),

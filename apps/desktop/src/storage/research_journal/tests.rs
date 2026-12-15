@@ -83,6 +83,41 @@ async fn research_journal_reopens_in_reverse_order_and_keeps_superseded_question
 }
 
 #[tokio::test]
+async fn research_journal_masks_only_affected_history_after_a_credential_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    store
+        .run(|conn| {
+            let link = json!({"kind":"analysis","id":"run","title":"private-token"});
+            for note in [
+                json!(entry("question", "first question")),
+                json!(entry("review", "unaffected")),
+                json!({"kind":"plan","text":"check results","links":[link]}),
+                json!(entry("question", "changed to private-token")),
+            ] {
+                conn.execute(
+                    "INSERT INTO research_journal_entries(session_id,project,body) VALUES(1,'project',?1)",
+                    [note.to_string()],
+                ).map_err(db)?;
+            }
+            let keys = CredentialSnapshot::new("private-token", "");
+            let view = read(&conn, "project", 1, &keys)?;
+            assert_eq!(view.entries.len(), 4);
+            assert_eq!(view.revision, view.entries[0].id);
+            assert!(view.question.contains("已隐藏"));
+            assert!(!json!(view).to_string().contains("private-token"));
+            assert!(view.entries[1].entry.links.is_empty());
+            assert_eq!(view.entries[2].entry.text, "unaffected");
+            let original = read(&conn, "project", 1, &CredentialSnapshot::new("", ""))?;
+            assert_eq!(original.question, "changed to private-token");
+            assert_eq!(view.revision, original.revision);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn research_journal_survives_default_chat_clear_even_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
