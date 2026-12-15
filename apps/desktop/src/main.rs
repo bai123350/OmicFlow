@@ -123,9 +123,17 @@ async fn chat_history(
 }
 
 #[tauri::command]
-async fn chat_clear(session_id: i64, store: State<'_, ChatStore>) -> Result<(), String> {
+async fn chat_clear(
+    session_id: i64,
+    clear_journal: Option<bool>,
+    store: State<'_, ChatStore>,
+) -> Result<(), String> {
     let _session = store.session_gate.read().await;
-    store.clear_session(session_id).await
+    if clear_journal == Some(true) {
+        store.clear_session_and_journal(session_id).await
+    } else {
+        store.clear_session(session_id).await
+    }
 }
 
 #[tauri::command]
@@ -488,6 +496,8 @@ fn main() {
             workspace_files::workspace_list_files,
             workspace_files::workspace_preview_file,
             storage::workspace_research::workspace_research_overview,
+            storage::research_journal::research_journal,
+            storage::research_journal::append_research_entry,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,
             projects::extensions::packages::preview_skill_package,

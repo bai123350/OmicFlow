@@ -74,6 +74,7 @@ pub(super) fn initialize(conn: &mut Connection) -> Result<(), String> {
     super::workspace_research::initialize(conn)?;
     super::claim_checks::initialize(conn)?;
     super::sessions::initialize(conn).map_err(|e| e.to_string())?;
+    super::research_journal::initialize(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS jobs_terminal_host ON jobs(host,helper)
         WHERE state IN ('starting','running','unknown') OR exit_code IS NOT NULL",

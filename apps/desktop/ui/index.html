@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="features/files/files.css">
   <link rel="stylesheet" href="features/workspace-tools/tools.css">
   <link rel="stylesheet" href="features/research-sidebar/research.css">
+  <link rel="stylesheet" href="features/research-desk/desk.css">
   <link rel="stylesheet" href="features/research-sidebar/research-context.css">
   <link rel="stylesheet" href="features/research-sidebar/experiments.css">
   <link rel="stylesheet" href="features/research-sidebar/hypotheses.css">
@@ -82,6 +83,8 @@
   <script src="features/research-sidebar/experiments.js" defer></script>
   <script src="features/research-sidebar/hypothesis-result.js" defer></script>
   <script src="features/research-sidebar/hypotheses.js" defer></script>
+  <script src="features/research-desk/records.js" defer></script>
+  <script src="features/research-desk/desk.js" defer></script>
   <script src="features/chat/file-references.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
@@ -1105,7 +1108,8 @@
   <section id="chat-dock" aria-labelledby="chat-heading">
     <div class="chat-inner">
       <header class="chat-bar">
-        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span>科研对话</h2>
+        <h2 id="chat-heading"><span aria-hidden="true" class="agent-mark"></span><span id="desk-heading">科研对话</span></h2>
+        <button id="desk-toggle" type="button" aria-controls="research-desk" aria-expanded="false" hidden>课题工作台</button>
         <span id="workspace-project-name" hidden></span>
         <span id="chat-status" role="status"></span>
         <button id="chat-jobs-toggle" type="button" aria-controls="chat-jobs" aria-expanded="false" hidden>任务回执</button>
@@ -1115,9 +1119,72 @@
       <div id="selection-actions" role="group" aria-label="所选文字的快捷动作" hidden></div>
       <div id="chat-confirm" hidden>
         <span>清空对话和已结束的任务记录？进行中的任务会继续跟踪。</span>
+        <label><input type="checkbox" id="clear-journal"> <span data-en="Also delete this chat's journal across all projects">同时删除本会话所有项目下的课题日志</span></label>
         <button id="chat-cancel-clear" type="button">取消</button>
         <button id="chat-do-clear" type="button">确认清空</button>
       </div>
+      <section id="research-desk" aria-labelledby="desk-question" hidden>
+        <div class="desk-inner">
+          <header class="desk-header">
+            <div class="desk-row">
+              <span class="desk-overline" data-en="Research question">研究问题</span>
+              <span id="desk-scope" translate="no"></span>
+              <button id="desk-refresh" type="button" data-en="Refresh">刷新</button>
+              <button id="desk-edit-question" type="button" data-en="Set question">更新问题</button>
+            </div>
+            <h2 id="desk-question" translate="no" tabindex="-1"></h2>
+            <nav class="desk-actions" aria-label="研究操作" data-en-aria-label="Research actions">
+              <button type="button" data-desk-action="search"><i class="task-icon icon-search" aria-hidden="true"></i><span data-en="Search literature">检索文献</span></button>
+              <button type="button" data-desk-action="run"><i class="task-icon icon-metrics" aria-hidden="true"></i><span data-en="Run analysis">组学分析</span></button>
+              <button type="button" data-desk-action="compare"><i class="task-icon icon-research" aria-hidden="true">⑂</i><span data-en="Compare hypotheses">比较假设</span></button>
+              <button type="button" data-desk-action="observe"><i class="task-icon icon-progress" aria-hidden="true"></i><span data-en="Log observation">记录实验观察</span></button>
+            </nav>
+          </header>
+          <p id="desk-alert" role="status" hidden></p>
+          <div class="desk-columns">
+            <section class="desk-records">
+              <div class="desk-row">
+                <h3 data-en="Evidence and runs">证据与运行</h3>
+                <select id="desk-filter" aria-label="筛选记录" data-en-aria-label="Filter records">
+                  <option value="all" data-en="All records">全部记录</option>
+                  <option value="attention" data-en="Needs review">待复核</option>
+                  <option value="literature" data-en="Literature">文献</option>
+                  <option value="analysis" data-en="Analyses">分析</option>
+                  <option value="hypothesis" data-en="Hypotheses">假设</option>
+                  <option value="workflow" data-en="Agent exchanges">Agent 协作</option>
+                </select>
+              </div>
+              <p id="desk-counts"></p>
+              <div id="desk-sources"></div>
+              <button id="desk-more" type="button" data-en="Show more records" hidden>更多记录</button>
+            </section>
+            <section class="desk-journal">
+              <div class="desk-row">
+                <h3 data-en="Study journal">课题日志</h3>
+                <span class="desk-small" data-en="Local · Written by you">仅本机 · 人工记录</span>
+              </div>
+              <form id="desk-form">
+                <select id="desk-kind" aria-label="记录类型" data-en-aria-label="Entry type">
+                  <option value="question" data-en="Research question">研究问题</option>
+                  <option value="interpretation" data-en="Interpretation">结果解读</option>
+                  <option value="plan" data-en="Validation plan">验证计划</option>
+                  <option value="observation" data-en="Experiment observation">实验观察</option>
+                  <option value="review" data-en="Review decision">复核意见</option>
+                </select>
+                <textarea id="desk-text" rows="4" required maxlength="4000" aria-label="日志正文" data-en-aria-label="Journal text"></textarea>
+                <div id="desk-links"></div>
+                <div class="desk-row">
+                  <span class="desk-small" data-en="No automatic sharing with the model">不会自动发给模型</span>
+                  <button id="desk-save" type="submit" disabled data-en="Save entry">保存记录</button>
+                </div>
+              </form>
+              <p id="desk-status" role="status"></p>
+              <ol id="desk-entries"></ol>
+              <button id="desk-older" type="button" data-en="Older entries" hidden>更早的记录</button>
+            </section>
+          </div>
+        </div>
+      </section>
       <div class="chat-columns">
         <div class="conversation">
           <div id="chat-log" tabindex="0" role="region" aria-label="对话记录">
@@ -1136,6 +1203,10 @@
                   <span class="welcome-action-detail" data-en="Preview a file and attach it to your draft.">预览项目里的材料，选好后附到草稿中。</span>
                 </button>
               </fieldset>
+              <div id="desk-welcome" hidden>
+                <button type="button" data-desk-action="open" data-en="Open research desk">进入课题工作台</button>
+                <span data-en="Literature · Analysis · Hypotheses · Journal">文献证据 · 组学分析 · 假设验证 · 实验日志</span>
+              </div>
             </div>
           </div>
           <div class="chat-errors">

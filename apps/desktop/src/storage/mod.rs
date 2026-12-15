@@ -11,6 +11,7 @@ pub(crate) mod jobs;
 pub(crate) mod mixed;
 pub(crate) mod report_exports;
 mod report_schema;
+pub(crate) mod research_journal;
 pub(crate) mod research_settings;
 pub(crate) mod sessions;
 pub(crate) mod workflow_history;

@@ -1,0 +1,147 @@
+module.exports = async function researchDesk() {
+  const get = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const until = async (condition, message) => {
+    for (let i = 0; i < 100; ++i) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error(message);
+  };
+  const project = {name:"研究 A",path:"C:\\Research\\ProjectA"};
+  const request = "fe2489e3-1889-497a-b34e-e4abbe350508";
+  const runId = "f9992374-c52f-49f5-9715-936aaec84508";
+  const id = "be269758-1219-439f-a151-bbf645af3664";
+  const hash = "a".repeat(64);
+  const scoped = {project:project.path,session_id:1};
+  const run = {...scoped,run_id:runId,recipe:{name:"orders",script:"totals.R",host:"node",script_sha256:hash,
+    root:"/data",inputs:{sample:"a.csv"}},input:"sample",params:{},timeout_seconds:30,
+    receipt:{status:"succeeded",metrics:{score:0},script_sha256:hash,input_sha256:hash,artifacts:[]}};
+  const invoke = window.__TAURI__.core.invoke;
+  const writes = [];
+  let saved = {revision:0,question:"",entries:[]};
+  let hold, finish, conflict = false, fetchError = false;
+  window.__TAURI__.core.invoke = async (cmd,args) => {
+    if (cmd === "research_journal") {
+      if (hold) return new Promise(resolve => {finish = resolve;});
+      return structuredClone(saved);
+    }
+    if (cmd === "append_research_entry") {
+      writes.push(args);
+      if (conflict) throw Error("版本冲突");
+      saved.entries.unshift({...args.entry,id:++saved.revision,created_at:"2026-02-12T01:02:03Z"});
+      if (args.entry.kind === "question") saved.question = args.entry.text;
+      return structuredClone(saved);
+    }
+    if (cmd === "registered_experiment_runs") {
+      if (fetchError) throw Error("暂时无法读取运行");
+      return [run,{...run,run_id:"failed",receipt:{status:"failed",error:"input changed"}},
+        {...run,session_id:77,run_id:"foreign",recipe:{name:"unrelated session"}}];
+    }
+    if (cmd === "hypothesis_plan_history") return [{...scoped,plan_id:"plan-id",phenomenon:"Observed variation"}];
+    if (cmd === "experiment_recipes") return [];
+    return invoke(cmd,args);
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(project);
+    await until(() => window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled,"open project");
+    const titles = ["Article 1","Article 2","Article 3","<b>Title only</b>"];
+    const urls = titles.map((_,i) => "https://doi.org/10.1234/example-" + (i+1));
+    const literature = {user:"Verify sources",action:"research",mode:"model",request_id:request,evidence:[],source_urls:urls,
+      answer:["科研回答 · 资料核验","Findings [1]","来源",...titles.flatMap((title,i) => ["["+(i+1)+"] "+title+" · 题录","DOI："+urls[i]])].join("\n"),
+      desk_literature:{project:project.path,sources:titles.map((title,i) => ({id:i+1,level:"bibliography",title}))},
+      research_tool:{status:"succeeded",label:"PubMed",source_evidence:{project:project.path,
+        sources:[{id:1,level:"bibliography",title:"<b>Title only</b>"}],claims:[]}}};
+    window.turns.push(literature,
+      {...literature,user:"Other project",request_id:"other",desk_literature:{project:"elsewhere",sources:[{id:1,title:"forbidden paper"}]}},
+      {user:"Check materials",answer:"Results",action:"research",mode:"model",request_id:id,evidence:[],
+        execution_trace:{elapsed_ms:100,steps:[{id:1,source:"model",label:"Model",state:"succeeded",output:"received",
+          dispatch:{project:project.path,workflow:{name:"Workflow test",step_id:"a",title:"Compare",predecessor_outputs:[]},instructions:"Review carefully",reply:"Result"}}]}});
+    get("chat-reload").click();
+    await until(() => get("chat-log").textContent.includes("Findings") && !get("chat-model-toggle").disabled,"load evidence");
+    const input = get("chat-question");
+    input.value = "untouched chat draft";
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    const desk = get("research-desk");
+    check(get("desk-toggle")?.checkVisibility(),"a project has a research desk next to the conversation");
+    get("desk-toggle").click();
+    const source = kind => desk.querySelector('[data-kind="'+kind+'"] .desk-link');
+    await until(() => source("analysis") && source("workflow") && source("hypothesis") && source("literature"),"all four scoped record types");
+    check(!desk.textContent.includes("unrelated session") && !desk.textContent.includes("forbidden paper") &&
+      desk.textContent.includes("<b>Title only</b>") && !desk.querySelector("b") && desk.textContent.includes("题录") &&
+      desk.textContent.includes("score") && desk.textContent.includes("input changed"),"scope, evidence depth, failures, and literal text");
+    check(desk.scrollWidth <= desk.clientWidth + 1, "desk fits the viewport");
+    check(get("chat-heading").textContent.includes("课题工作台"),"the current view is named in the header");
+    check(get("desk-save").disabled,"a blank journal entry is disabled");
+    get("desk-filter").value = "attention";
+    get("desk-filter").dispatchEvent(new Event("change"));
+    check(!source("workflow") && source("literature") && desk.textContent.includes("input changed") &&
+      !desk.textContent.includes("score"),"only unresolved items and evidence gaps need review");
+    get("desk-filter").value = "all";
+    get("desk-filter").dispatchEvent(new Event("change"));
+    const text = get("desk-text");
+    const submit = () => {
+      text.dispatchEvent(new Event("input",{bubbles:true}));
+      get("desk-save").click();
+    };
+    get("desk-edit-question").click();
+    text.value = "What explains the change?";
+    submit();
+    await until(() => get("desk-question").textContent.includes("What explains"),"save the study question");
+    get("desk-kind").value = "observation";
+    const fourth = desk.querySelectorAll('[data-kind="literature"] .desk-link')[3];
+    fourth.click();
+    source("analysis").click();
+    text.value = "<img> observation 1";
+    conflict = true;
+    submit();
+    await until(() => desk.textContent.includes("版本冲突"),"a conflicting edit is visible");
+    check(text.value.includes("observation 1"), "write failure preserves the journal draft");
+    conflict = false;
+    get("desk-refresh").click();
+    await until(() => !get("desk-save").disabled,"reload without losing links");
+    submit();
+    await until(() => get("desk-entries").textContent.includes("<img> observation 1"),"save an observation linked to two actual records");
+    const last = writes.at(-1);
+    check(last.expectedRevision === 1 && last.sessionId === 1 && last.projectPath === project.path &&
+      last.entry.links.length === 2 && last.entry.links.some(link => link.id === runId) &&
+      last.entry.links.some(link => link.id === request+"/4") && !get("desk-entries").querySelector("img") &&
+      !window.chatRequests.length, "manual scoped provenance uses identifiers, never auto-sends or interprets markup");
+    get("desk-entries").querySelector('[data-kind="literature"]').click();
+    check(desk.hidden && document.activeElement.matches(".answer-sources li") && document.activeElement.value === 4 &&
+      input.value === "untouched chat draft", "return to the source and keep the user's work");
+    get("desk-toggle").click();
+    await until(() => source("analysis"),"reopen analyses");
+    desk.querySelector('article[data-kind="analysis"] .desk-jump').click();
+    await until(() => document.activeElement.dataset.runId === runId,"navigate to the exact recorded run");
+    get("experiment-close").click();
+    get("desk-toggle").click();
+    check(!window.chatRequests.length,"opening a run does not send a request to the model");
+    input.value = "";
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    window.KagentChat.attachAssistant({kind:"workflow",id:"test",title:"Test"});
+    get("desk-toggle").click();
+    desk.querySelector('[data-desk-action="search"]').click();
+    check(!input.value && document.activeElement === input,"search shortcut preserves a workflow-only draft");
+    fetchError = true;
+    get("desk-toggle").click();
+    await until(() => desk.textContent.includes("暂时无法读取运行") && source("literature"),"isolate failed analysis reads from literature and journal");
+    check(get("desk-entries").textContent.includes("observation 1") && !source("analysis"),
+      "the journal keeps link labels when an original record is unavailable");
+    hold = true;
+    get("desk-refresh").click();
+    await until(() => finish,"start a slow read");
+    await window.KagentChat.selectSession(null,1);
+    finish(saved);
+    await new Promise(resolve => setTimeout(resolve,20));
+    check(desk.hidden && !desk.textContent.includes("observation 1") && !text.value,"a stale load cannot reveal the prior study");
+    await window.KagentChat.selectSession(1,window.KagentChat.sessionId);
+    check(get("chat-log").textContent.includes("Review carefully"),"the original dispatch is visible in its own project");
+    window.KagentNavigation.openWorkspace({name:"B",path:"C:\\Research\\B"});
+    check(!get("chat-log").textContent.includes("Review carefully"),"remove dispatch before the other project history arrives");
+    await fetch("/report",{method:"POST",body:"ok"});
+  } catch(error) {
+    await fetch("/report",{method:"POST",body:String(error.stack || error)});
+  }
+};

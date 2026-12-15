@@ -242,6 +242,18 @@ impl ChatStore {
     }
 
     pub(crate) async fn clear_session(&self, expected: i64) -> Result<(), String> {
+        self.clear_session_records(expected, false).await
+    }
+
+    pub(crate) async fn clear_session_and_journal(&self, expected: i64) -> Result<(), String> {
+        self.clear_session_records(expected, true).await
+    }
+
+    async fn clear_session_records(
+        &self,
+        expected: i64,
+        clear_journal: bool,
+    ) -> Result<(), String> {
         self.run(move |mut conn| {
             // session_gate is process-local. Hold the database write lock from
             // the identity check through the last update of the active chat.
@@ -271,6 +283,10 @@ impl ChatStore {
             )
             .map_err(|e| e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
+            if clear_journal {
+                tx.execute("DELETE FROM research_journal_entries WHERE session_id=?1", [session])
+                    .map_err(|e| e.to_string())?;
+            }
             crate::agent::experiments::clear_finished(&tx)?;
             crate::agent::experiments::hypotheses::clear_active(&tx)?;
             tx.execute(

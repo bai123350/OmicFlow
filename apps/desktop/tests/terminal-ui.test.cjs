@@ -3943,6 +3943,8 @@ test("custom quick action attaches the bound workflow and selected text to a nor
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 for (const size of ["560,440", "1200,820"]) {
+  test("research desk links scoped evidence to a human journal at " + size, () =>
+    runConsoleRegression(size, require("./research-desk.cjs")));
   test("new research chat opens editable questions and project materials at " + size, () =>
     runConsoleRegression(size, require("./chat-welcome.cjs")));
 }

@@ -15,9 +15,13 @@ module.exports = async function externalSession() {
   const confirm = get("chat-do-clear");
   const reload = get("chat-reload");
   const clearIds = [];
+  const journalSelections = [];
   let rejectHistory, finishModel, finishSave, holdHistory = false, holdModel = false;
   window.__TAURI__.core.invoke = async (command, args) => {
-    if (command === "chat_clear") clearIds.push(args.sessionId);
+    if (command === "chat_clear") {
+      clearIds.push(args.sessionId);
+      journalSelections.push(args.clearJournal);
+    }
     if (command === "chat_history" && holdHistory) {
       holdHistory = false;
       return new Promise((_, reject) => { rejectHistory = reject; });
@@ -47,6 +51,8 @@ module.exports = async function externalSession() {
     type("甲的草稿");
     clear.click();
     check(!get("chat-confirm").hidden, "A has a pending confirmation");
+    check(get("clear-journal") && !get("clear-journal").checked,"clearing chat keeps the journal by default");
+    get("clear-journal").click();
 
     // A second instance switches the shared store without calling the first window's selectSession.
     await invoke("chat_select_session", {id:null,expectedId:1});
@@ -78,6 +84,7 @@ module.exports = async function externalSession() {
     confirm.click();
     await until(() => clearIds.length === 1 && !clear.disabled, "allow a new confirmation for B");
     check(clearIds[0] === 2, "only clear the displayed B");
+    check(journalSelections[0] === false,"the journal opt-in never follows a session switch");
 
     // B's model save finishes after the sidebar has already discovered A.
     const saving = window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});

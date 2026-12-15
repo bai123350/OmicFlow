@@ -181,7 +181,15 @@
       path.append(citation(seed, label, `返回来源 [${related}]`));
       item.append(path);
     }
-    return {section, citation};
+    function focusSource(number) {
+      const item = targets.get(number);
+      if (!item) return false;
+      back.remove();
+      revealSource(item);
+      item.focus();
+      return true;
+    }
+    return {section, citation, focusSource};
   }
 
   function openCitation(turn, number, button) {
@@ -211,7 +219,6 @@
     const link = sourceControl && (line => sourceControl(line, notice));
     const bib = link && bibliography(lines);
     const cited = new Set();
-    if (bib) bibliographyByTurn.set(turn, {bib, cited, sourceControl});
     let activity = turn.action === "research" ? turn.research_tool : null;
     if (turn.action === "literature_search") {
       activity = {source_providers:turn.research_tool?.source_providers};
@@ -220,6 +227,7 @@
       }
     }
     const sources = bib && sourceSection(bib, link, activity, readAbstract);
+    if (bib) bibliographyByTurn.set(turn, {bib, cited, sourceControl, focusSource:sources.focusSource});
     const prose = element("div", "answer-prose");
     if (turn.research_tool?.status === "no_results") prose.classList.add("research-answer-empty");
     const text = (bib ? bib.intro : lines).join("\n");
@@ -254,6 +262,7 @@
 
   window.KagentAnswerView = {
     render,
+    focusSource:(turn,number) => bibliographyByTurn.get(turn)?.focusSource(number) ?? false,
     sources:turn => bibliographyByTurn.get(turn)?.bib ?? null,
     citedSources:turn => bibliographyByTurn.get(turn)?.cited ?? new Set(),
     sourceControl:(turn, line, notice) => bibliographyByTurn.get(turn)?.sourceControl(line, notice) ?? null,

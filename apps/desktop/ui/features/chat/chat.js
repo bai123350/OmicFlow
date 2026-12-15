@@ -741,12 +741,14 @@
 
   function syncResearchSidebar() {
     const active = document.body.dataset.view === "workspace";
-    researchSidebar?.update({
+    const workspace = {
       active,
       projectPath:active ? history.state?.project?.path ?? null : null,
       sessionId:active ? activeSession : null,
       turns:active ? Array.from(log.children, row => renderedTurns.get(row)?.turn).filter(Boolean) : [],
-    });
+    };
+    researchSidebar?.update(workspace);
+    window.KagentDesk.update(workspace);
   }
 
   function publishSessionChange(previousSession) {
@@ -818,6 +820,7 @@
   }
   reload.onclick = reloadHistory;
   clear.onclick = () => {
+    document.getElementById("clear-journal").checked = false;
     confirm.querySelector("span").textContent = multipleSessions
       ? "清空当前会话的对话记录？共享任务回执会保留。"
       : "清空对话和已结束的任务记录？进行中的任务会继续跟踪。";
@@ -830,7 +833,9 @@
     clearing = true;
     controls();
     try {
-      await invoke("chat_clear", {sessionId:activeSession});
+      const clearJournal = document.getElementById("clear-journal").checked;
+      await invoke("chat_clear", {sessionId:activeSession,clearJournal});
+      window.KagentDesk.clear(activeSession,clearJournal);
       cleared++;
       draftRequest = undefined;
       historyFailed = false;
@@ -939,6 +944,7 @@
       return turn?.request_id === requestId && turn.mode !== "replay";
     });
     if (matches.length !== 1) return false;
+    window.KagentDesk.close();
     const tools = window.KagentWorkspaceTools;
     if (tools.compact) tools.close({restoreFocus:false});
     const row = matches[0];
@@ -1404,15 +1410,16 @@
       if (sourceAction) sourceAction.request = undefined;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
-      const row = renderTurn(turn, true);
-      pending.replaceWith(row);
+      const row = currentScope() ? renderTurn(turn, true) : null;
+      if (row) pending.replaceWith(row);
+      else pending.remove();
       syncResearchSidebar();
-      const sourceNotice = row.querySelector(".preferred-source-notice");
+      const sourceNotice = row?.querySelector(".preferred-source-notice");
       if (sourceNotice && turn.action !== "job_report" && turn.agent_run?.stop_reason !== "user_stopped" && sessionId === activeSession &&
           document.body.dataset.view === "workspace" && projectPath === (history.state?.project?.path ?? null)) {
         openPreferred(turn.source_urls, sourceNotice, true);
       }
-      bindContinuation(turn, row);
+      if (row) bindContinuation(turn, row);
       refreshLiteratureSummaries();
       clear.hidden = false;
       if (snapshot) {
@@ -1458,7 +1465,17 @@
       // passages immediately, including when the next history read fails.
       for (const row of log.children) {
         const saved = renderedTurns.get(row);
-        if (!saved?.turn.research_tool?.source_evidence?.claims?.length || saved.projectPath === historyProject()) continue;
+        if (!saved) {
+          // An in-flight receipt can still be updated by the old project.
+          if (row.querySelector(".agent-run-progress") || row.dataset.failedRequest != null) row.remove();
+          continue;
+        }
+        if (saved.projectPath === historyProject()) continue;
+        if (row.querySelector(".agent-dispatch, .database-search-batches")) {
+          row.querySelector(".agent-run-receipt")?.remove();
+          saved.key = null;
+        }
+        if (!saved.turn.research_tool?.source_evidence?.claims?.length) continue;
         row.querySelector(".claim-review")?.remove();
         for (const jump of row.querySelectorAll(".claim-jump")) jump.replaceWith(jump.textContent);
         saved.key = null;
