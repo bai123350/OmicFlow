@@ -146,6 +146,11 @@ fn literature(p: &mut Value, d: &Value) {
 }
 
 fn discovery(p: &mut Value, d: &Value) {
+    if d["status"] == "interrupted" {
+        add_gap(p, "本次检索中断，未获得完整来源回执。");
+        p["summary"] = json!("检索中断，无法评估数据可用性。");
+        return;
+    }
     let mut matched = 0;
     let mut overlap = 0;
     for row in d["datasets"].as_array().into_iter().flatten() {
@@ -331,6 +336,11 @@ pub(super) fn generate(scope: &Scope<'_>, v: &Version) -> Result<Option<Version>
         "hypothesis" => hypotheses(scope, &mut p, v)?,
         _ => return Ok(None),
     }
-    let plan = scope.save("validation", v.session, &format!("validation/{}", v.id), p)?;
+    let origin = format!("validation/{}", v.id);
+    if let Some(previous) = scope.latest_before("validation", &origin, i64::MAX)? {
+        return Ok(Some(previous));
+    }
+    p["registered_at"] = json!(chrono::Utc::now());
+    let plan = scope.save("validation", v.session, &origin, p)?;
     Ok(Some(plan))
 }

@@ -98,7 +98,7 @@ fn evaluate(plan: &Version, record: &mut Value, block: Option<&str>) {
     .find(|key| record[**key] != p[**key]);
     let (status, why) = if let Some(reason) = block {
         ("inconclusive", reason.to_owned())
-    } else if record["qc"] != "pass" {
+    } else if (record["type"] == "external" || !record["qc"].is_null()) && record["qc"] != "pass" {
         ("inconclusive", "质控未通过或未知。".into())
     } else if let Some(key) = mismatch {
         ("inconclusive", format!("{key} 缺失或与计划不一致。"))
@@ -164,6 +164,11 @@ pub(super) fn import(scope: &Scope<'_>, session: i64, id: i64, file: &str) -> Re
     }
     let time =
         DateTime::parse_from_rfc3339(&record.observed_at).map_err(|_| "观测时间需要包含时区。")?;
+    // The archive creation timestamp is separate metadata. Anchor the cut-off
+    // in the hashed plan too, so changing that metadata cannot backdate it.
+    let registered = plan.data["registered_at"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
     let created = DateTime::parse_from_rfc3339(&plan.created).map_err(|_| "计划时间无法核实。")?;
     if time > Utc::now() {
         return Err("观测时间晚于当前时间。".into());
@@ -186,7 +191,8 @@ pub(super) fn import(scope: &Scope<'_>, session: i64, id: i64, file: &str) -> Re
     evaluate(
         &plan,
         &mut body,
-        (time <= created).then_some("观测早于或同时于计划，只能回顾性查看。"),
+        (time <= created || registered.is_none_or(|at| time <= at))
+            .then_some("缺少更早的可核对预测，只能回顾性查看。"),
     );
     scope.save("observation", session, &origin, body)?;
     Ok(())
@@ -218,7 +224,20 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
         &source.data
     };
     let first:i64=scope.conn.query_row("SELECT min(id) FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='analysis' AND session=?3 AND origin=?4",params![scope.project,scope.study,v.session,v.origin],|r|r.get(0)).map_err(db)?;
-    let blocked = if first <= plan.id {
+    let observed = receipt["timeline"]
+        .as_array()
+        .and_then(|events| events.last())
+        .filter(|e| e["stage"] == "succeeded")
+        .and_then(|e| e["at_ms"].as_i64())
+        .and_then(DateTime::<Utc>::from_timestamp_millis);
+    let registered = plan.data["registered_at"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+    let blocked = if first <= plan.id
+        || observed
+            .zip(registered)
+            .is_some_and(|(end, start)| end <= start)
+    {
         Some("运行已先于计划登记，只能回顾性查看。")
     } else if scope.warning(&plan, None, 0)?.is_some() || scope.warning(v, None, 0)?.is_some() {
         Some("关联材料待核实。")
@@ -232,7 +251,8 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
         "metric":metric,"value":receipt["metrics"][metric],"unit":plans::unit(receipt,metric),
         "input_sha256":receipt["input_sha256"],"script_sha256":receipt["script_sha256"],
         "companions":receipt["companions"],"environment_sha256":receipt["environment"]["sha256"],
-        "qc":if receipt["metrics"][metric].is_number(){"pass"}else{"unknown"},
+        "qc":receipt["qc"],
+        "observed_at":observed,"archived_at":v.created,
         "evidence":[link(&plan,"rule"),link(v,&format!("receipt.metrics.{metric}"))]
     });
     evaluate(&plan, &mut body, blocked);
