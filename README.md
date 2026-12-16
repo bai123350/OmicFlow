@@ -1,6 +1,8 @@
 # OmicFlow 科研工作台
 
-OmicFlow 是一个 Rust 桌面科研 Agent。打开项目，点击「科研对话」旁的 **课题工作台**，写下研究问题。左侧汇集本会话的文献、计算运行、假设和 Agent 协作记录，右侧用课题日志保存你的判断。选中一篇论文和一次分析，点「关联」并保存解读，就能从日志回到当时的来源和运行，或生成一张供同事核对的复核单。[课题工作台使用与设计](architecture/agent/research-desk.md)
+OmicFlow 是一个 Rust 桌面科研 Agent。打开项目，在 **课题工作台** 查看自动归档的文献、分析回执、假设和 Agent 协作记录。换会话后仍能回查同一课题的原句、缺口和历史版本。课题日志和团队复核单可按需使用。
+
+在 Windows 上点击对话框的 **语音**，试说“讲结论”“依据呢”“打开第二篇”“读摘要”。说“停一下”可暂停播报，“接着说”可恢复。识别与朗读在本机完成，公开检索词发往 Anthropic 的 PubMed 连接器，自由讨论的文字会交给所选模型。[课题档案、语音使用和证据边界](architecture/agent/research-desk.md)
 
 Windows 本机负责检索，已登记的 Python 或 R 分析在 Linux 服务器上运行。可在启动前检查代码，结束后对照该次脚本快照、输入、关键阶段、日志和产物。已有节点需要同步更新 [kagent_experiment.py](remote/kagent_experiment.py) 才能为新运行记录时间线。[登记分析并核对结果](apps/desktop/WINDOWS.md#在-linux-服务器上运行已登记的实验)
 
