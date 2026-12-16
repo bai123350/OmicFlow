@@ -71,6 +71,89 @@ class RegisteredExperiment(unittest.TestCase):
             time.sleep(0.05)
         self.fail("worker never finished")
 
+    def locked_request(self, code=PROGRAM):
+        req = self.request(code)
+        self.second = self.root / "samples.csv"
+        self.second.write_text("additional input")
+        inspection = {"root": str(self.root), "script": self.script.name,
+                      "inputs": {"main": self.input.name}, "companions": {"samples": self.second.name}}
+        locked = self.invoke("lock", inspection)
+        manifest = locked["environment"]["manifest"]
+        self.assertEqual(manifest["profile"], "python-stdlib-v1")
+        fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True, ensure_ascii=False,
+                                                 separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(fingerprint, locked["environment"]["sha256"])
+        req["spec"].update(environment_sha256=fingerprint, expected_input_sha256=locked["inputs"]["main"],
+                           companions={"samples": {"path": self.second.name,
+                                                   "sha256": locked["companions"]["samples"]}})
+        self.assertFalse((self.root / ".omicflow-runs").exists())
+        return req
+
+    def test_stable_environment_and_second_snapshot_across_fresh_runs(self):
+        req = self.locked_request(PROGRAM + """
+assert sys.flags.isolated and sys.flags.no_site
+samples = json.loads(Path(".inputs/files.json").read_text())["samples"]
+assert Path(samples["path"]).read_text() == "additional input"
+""")
+        for _ in range(2):
+            req["run_id"] = str(uuid.uuid4())
+            self.invoke("start", req)
+            r = self.finish(req)
+            self.assertEqual(r["status"], "succeeded", r)
+            self.assertEqual(r["metrics"]["score"], 6)
+            self.assertEqual(r["environment"]["sha256"], req["spec"]["environment_sha256"])
+            self.assertEqual(r["companions"]["samples"]["sha256"], req["spec"]["companions"]["samples"]["sha256"])
+            self.assertEqual(r["companions"]["samples"]["path"], ".inputs/files/samples/samples.csv")
+        self.second.write_text("replacement")
+        self.assertEqual(self.invoke("lookup", req), r)
+
+    def test_companion_change_is_terminal_without_launching_the_script(self):
+        req = self.locked_request()
+        self.second.write_text("different")
+        self.invoke("start", req)
+        r = self.finish(req)
+        self.assertEqual(r["status"], "failed", r)
+        self.assertIn("companion SHA-256 mismatch", r["error"])
+        self.assertFalse((Path(r["run_dir"]) / "stdout.log").exists())
+
+    def test_different_environment_stops_before_launch(self):
+        req = self.locked_request()
+        # Use a distinct installed worker, not a simulated hash supplied by a mock.
+        helper = self.root / HELPER.name
+        shutil.copyfile(HELPER, helper)
+        probe = HELPER.with_name("kagent_environment.py")
+        shutil.copyfile(probe, self.root / probe.name)
+        with helper.open("a") as out:
+            out.write("\n# A different installed worker\n")
+        token = base64.urlsafe_b64encode(json.dumps(req).encode()).decode().rstrip("=")
+        subprocess.run([sys.executable, "-B", str(helper), "start", token], check=True, capture_output=True)
+        r = self.finish(req)
+        self.assertEqual(r["status"], "failed", r)
+        self.assertIn("environment SHA-256 mismatch", r["error"])
+        self.assertNotEqual(r["environment"]["sha256"], req["spec"]["environment_sha256"])
+        self.assertFalse((Path(r["run_dir"]) / "stdout.log").exists())
+
+    def test_locked_run_rejects_mutation_of_snapshot_even_if_the_script_succeeds(self):
+        req = self.locked_request(PROGRAM + """
+p = Path(sys.argv[1])
+p.chmod(0o600)
+p.write_text("replaced")
+""")
+        self.invoke("start", req)
+        r = self.finish(req)
+        self.assertEqual(r["status"], "failed", r)
+        self.assertEqual(r["exit_code"], 0)
+        self.assertEqual(r["metrics"], {})
+        self.assertIn("changed during", r["error"])
+
+    def test_locked_contract_is_all_or_nothing(self):
+        req = self.locked_request()
+        for key in ["environment_sha256", "companions", "expected_input_sha256"]:
+            spec = req["spec"].copy()
+            del spec[key]
+            self.assertNotEqual(self.invoke("start", dict(req, spec=spec), False).returncode, 0)
+        self.assertFalse((self.root / ".omicflow-runs").exists())
+
     def test_fresh_runs_execute_parameters_and_freeze_actual_inputs_and_artifacts(self):
         for scale, score in [("2", 6), ("4", 12)]:
             req = self.request(scale=scale)

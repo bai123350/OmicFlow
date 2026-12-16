@@ -67,17 +67,70 @@ def check_dataset(path):
         raise ValueError("invalid registered dataset path")
 
 
+def digest_string(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+
+def file_map(values, locked=False):
+    if not isinstance(values, dict) or len(values) > 64:
+        raise ValueError("invalid file map")
+    for alias, item in values.items():
+        if (not alias or not clean_string(alias, 80) or not alias[0].isalnum()
+                or not all(c.isalnum() or c in "_-." for c in alias)):
+            raise ValueError("invalid file alias")
+        if locked:
+            if (not isinstance(item, dict) or set(item) != {"path", "sha256"}
+                    or not digest_string(item["sha256"])):
+                raise ValueError("invalid companion lock")
+            item = item["path"]
+        path_parts(item)
+
+
+def isolated_env():
+    return {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "TZ": "UTC", "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+
+
+def isolated_python():
+    return [sys.executable, "-I", "-S", "-B", "-u", "-X",
+            "pycache_prefix=" + str(Path.cwd() / (".no-cache-" + uuid.uuid4().hex))]
+
+
+def measure_environment(deadline):
+    deadline_check(deadline)
+    probe = Path(HELPER).with_name("kagent_environment.py")
+    try:
+        reply = subprocess.run([*isolated_python(), str(probe)], stdin=subprocess.DEVNULL,
+                               capture_output=True, env=isolated_env(), timeout=max(0.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError("environment verification timed out") from error
+    if reply.returncode:
+        raise ValueError("cannot measure environment; install kagent_environment.py alongside the worker")
+    manifest = json.loads(reply.stdout, object_pairs_hook=object_pairs)
+    body = json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    return {"manifest": manifest, "sha256": hashlib.sha256(body).hexdigest()}
+
+
 def request(command, token):
     if len(token) > 120000 or not re.fullmatch(r"[a-zA-Z0-9_-]+", token):
         raise ValueError("invalid request encoding")
     raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
     fields = {"root", "script"} if command == "inspect" else {"root", "run_id", "spec"}
+    if command == "lock":
+        fields = {"root", "script", "inputs", "companions"}
     if command == "inspect" and isinstance(obj, dict) and "input" in obj:
         fields.add("input")
     if not isinstance(obj, dict) or set(obj) != fields:
         raise ValueError("unexpected request fields")
     path_parts(obj["root"], absolute=True)
+    if command == "lock":
+        check_script(obj["script"])
+        file_map(obj["inputs"])
+        file_map(obj["companions"])
+        if not obj["script"].lower().endswith(".py") or not obj["inputs"]:
+            raise ValueError("locked runs need a Python script and registered inputs")
+        return obj
     if command == "inspect":
         check_script(obj["script"])
         if "input" in obj:
@@ -89,10 +142,18 @@ def request(command, token):
     spec = obj["spec"]
     required = {"script", "script_sha256", "input", "params", "timeout_seconds"}
     if (not isinstance(spec, dict) or not required.issubset(spec)
-            or set(spec) - required - {"expected_input_sha256", "dataset_output"}):
+            or set(spec) - required - {"expected_input_sha256", "dataset_output", "environment_sha256", "companions"}):
         raise ValueError("unexpected experiment fields")
     check_script(spec["script"])
     path_parts(spec["input"])
+    if "environment_sha256" in spec or "companions" in spec:
+        if (not digest_string(spec.get("environment_sha256")) or not spec["script"].lower().endswith(".py")
+                or not digest_string(spec.get("expected_input_sha256"))):
+            raise ValueError("missing environment or input lock")
+        file_map(spec.get("companions"), True)
+        files = [spec["input"], spec["script"], *(item["path"] for item in spec["companions"].values())]
+        if len(set(files)) != len(files):
+            raise ValueError("duplicate input files")
     if "dataset_output" in spec:
         check_dataset(spec["dataset_output"])
     if not isinstance(spec["script_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", spec["script_sha256"]):
@@ -366,11 +427,31 @@ def execute(root, spec, receipt, deadline):
     inputs.chmod(0o400)
     write_json("params.json", spec["params"])
     os.chmod("params.json", 0o400)
+    locked = "environment_sha256" in spec
+    copies = {}
+    if locked:
+        receipt["companions"] = copies
+        for key, item in sorted(spec["companions"].items()):
+            source = item["path"]
+            destination = Path(".inputs/files") / key / Path(source).name
+            destination.parent.mkdir(parents=True, mode=0o700)
+            measured = snapshot(root, source, destination, deadline)
+            copies[key] = {"path": str(destination), "sha256": measured}
+            if measured != item["sha256"]:
+                raise ValueError(f"companion SHA-256 mismatch: {key}; script was not started")
+            destination.chmod(0o400)
+        write_json(".inputs/files.json", copies)
+        os.chmod(".inputs/files.json", 0o400)
+        receipt["environment"] = measure_environment(deadline)
+        write_json(".inputs/environment.json", receipt["environment"])
+        os.chmod(".inputs/environment.json", 0o400)
+        if receipt["environment"]["sha256"] != spec["environment_sha256"]:
+            raise ValueError("environment SHA-256 mismatch; script was not started")
     checkpoint(receipt, "input_verified")
     binary = sys.executable if py else shutil.which("Rscript")
     if not binary:
         raise ValueError("Rscript was not found on the node")
-    command = [binary, "-u"] if py else [binary]
+    command = isolated_python() if locked else ([binary, "-u"] if py else [binary])
     command.extend(str(path.absolute()) for path in (entry, inputs, Path("params.json")))
     prctl = become_subreaper()
     owner = os.getpid()
@@ -383,6 +464,7 @@ def execute(root, spec, receipt, deadline):
     with open("stdout.log", "xb") as out, open("stderr.log", "xb") as err:
         deadline_check(deadline)
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                   env=isolated_env() if locked else None,
                                    stdout=out, stderr=err, start_new_session=True, preexec_fn=bind_to_worker)
         try:
             checkpoint(receipt, "process_started")
@@ -399,7 +481,35 @@ def execute(root, spec, receipt, deadline):
     if code:
         raise ValueError(f"registered script exited with code {code}")
     checkpoint(receipt, "collecting_outputs")
-    receipt["metrics"], receipt["artifacts"] = collect_outputs(deadline, spec.get("dataset_output"))
+    metrics, artifacts = collect_outputs(deadline, spec.get("dataset_output"))
+    if locked:
+        if measure_environment(deadline) != receipt["environment"]:
+            raise ValueError("environment changed during the run")
+        # Reject even a successful program if it modified the recorded inputs.
+        directory = os.open(".", DIRECTORY)
+        try:
+            frozen = [(str(entry), spec["script_sha256"]), (str(inputs), spec["expected_input_sha256"])]
+            frozen.extend((item["path"], item["sha256"]) for item in copies.values())
+            if any(snapshot(directory, path, deadline=deadline) != digest for path, digest in frozen):
+                raise ValueError("script or inputs changed during the run")
+            if (read_json(".inputs/files.json") != copies or read_json("params.json") != spec["params"]
+                    or read_json(".inputs/environment.json") != receipt["environment"]):
+                raise ValueError("manifest or parameters changed during the run")
+        finally:
+            os.close(directory)
+    if "comparison_version" in metrics:
+        if not locked or "samples" not in copies:
+            raise ValueError("comparison requires locked samples")
+        from kagent_comparison import verify
+        comparison = verify(inputs, Path(copies["samples"]["path"]), metrics)
+        hashes = {item["name"]: item["sha256"] for item in artifacts}
+        if (comparison["matrix_sha256"] != receipt["input_sha256"]
+                or comparison["samples_sha256"] != copies["samples"]["sha256"]
+                or comparison["table_sha256"] != hashes.get("effects.csv")):
+            raise ValueError("independent reader used different files")
+        deadline_check(deadline)
+        receipt["comparison"] = comparison
+    receipt["metrics"], receipt["artifacts"] = metrics, artifacts
 
 
 def worker(root, lease):
@@ -418,6 +528,7 @@ def worker(root, lease):
     # Match the SSH client's byte limit, including the trailing stdout newline.
     # JSON escapes can make Unicode file names much longer than their paths on disk.
     if len(wire_json(final)) + 1 > MAX_REPLY_BYTES:
+        final.pop("comparison", None)
         final.update(status="failed", metrics={}, artifacts=[],
                      error="experiment results exceed the 256 KiB SSH receipt limit; see the run directory")
         if final.get("timeline"):
@@ -539,8 +650,8 @@ def main(args):
         # The older local launch form already persisted the first receipt.
         guard_worker(*map(int, args[1:]))
         return
-    if len(args) != 2 or args[0] not in ("inspect", "start", "status", "lookup"):
-        raise ValueError("expected inspect, start, status or lookup and one encoded request")
+    if len(args) != 2 or args[0] not in ("inspect", "lock", "start", "status", "lookup"):
+        raise ValueError("expected inspect, lock, start, status or lookup and one encoded request")
     command, token = args
     obj = request(command, token)
     os.umask(0o077)
@@ -548,7 +659,15 @@ def main(args):
         base = os.open("/", DIRECTORY)
         stack.callback(os.close, base)
         root = directories(stack, base, path_parts(obj["root"], absolute=True))
-        if command == "inspect":
+        if command == "lock":
+            deadline = time.monotonic() + 290
+            result = {"script_sha256": snapshot(root, obj["script"], deadline=deadline),
+                      "environment": measure_environment(deadline),
+                      "inputs": {k: snapshot(root, v, deadline=deadline, require_nonempty=True)
+                                 for k, v in obj["inputs"].items()},
+                      "companions": {k: snapshot(root, v, deadline=deadline, require_nonempty=True)
+                                     for k, v in obj["companions"].items()}}
+        elif command == "inspect":
             result = {"script_sha256": snapshot(root, obj["script"])}
             if "input" in obj:
                 result["input_sha256"] = snapshot(root, obj["input"])
