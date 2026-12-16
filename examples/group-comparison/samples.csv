@@ -1,0 +1,9 @@
+sample_id,subject_id,group,batch,unit
+S01,site01,A,east,Celsius
+S02,site02,A,east,Celsius
+S03,site03,A,west,Celsius
+S04,site04,A,west,Celsius
+S05,site05,B,east,Celsius
+S06,site06,B,east,Celsius
+S07,site07,B,west,Celsius
+S08,site08,B,west,Celsius

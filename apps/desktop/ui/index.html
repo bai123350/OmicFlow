@@ -296,6 +296,8 @@
           <label><span data-en="Script path relative to root">脚本相对路径</span><input id="experiment-script" placeholder="analyze.py" required></label>
         </div>
         <label><span data-en="Input files · alias=relative path, one per line">输入文件 · 每行填写 别名=相对路径</span><textarea id="experiment-inputs" placeholder="observations=data/stations.csv" required></textarea></label>
+        <label><span data-en="Shared files · alias=relative path, one per line">附加文件 · 每行填写 别名=相对路径</span><textarea id="experiment-companions" placeholder="samples=data/samples.csv"></textarea></label>
+        <label><input id="experiment-lock" type="checkbox" checked><span data-en="Lock Python standard library and all inputs. External packages and R require unlocked mode.">锁定 Python 标准库环境和全部输入。外部包或 R 需取消勾选。</span></label>
         <label><span data-en="Output dataset · path relative to the run directory (optional)">输出数据集 · 相对于运行目录的文件路径（可选）</span><input id="experiment-dataset-output" placeholder="result.tsv" aria-describedby="experiment-output-help"></label>
         <small id="experiment-output-help" data-en="Enter the CSV, TSV, Parquet, Arrow, Feather or RDS file your script produces. Leave blank for scripts that report metrics in metrics.csv.">填写脚本生成的 CSV、TSV、Parquet、Arrow、Feather 或 RDS 文件。仅用 metrics.csv 报告指标时留空。</small>
         <label><span data-en="Allowed parameters · name=value1,value2, one per line (optional)">允许参数 · 每行填写 名称=值1,值2（可选）</span><textarea id="experiment-parameters" placeholder="subset=all,paired"></textarea></label>

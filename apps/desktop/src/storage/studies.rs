@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
+mod comparison;
+pub(crate) use comparison::valid_comparison;
+
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +143,16 @@ fn secret(v: &Value, keys: &CredentialSnapshot) -> bool {
 }
 
 fn append(conn: &Connection, obs: Observation<'_>, data: Value) -> Result<(), String> {
+    append_scoped(conn, None, obs, data)
+}
+
+// A worker can finish after another conversation or study has been selected.
+// It must never inherit that selection or recreate a deleted study.
+fn append_to(conn: &Connection, study: i64, obs: Observation<'_>, data: Value) -> Result<(), String> {
+    append_scoped(conn, Some(study), obs, data)
+}
+
+fn append_scoped(conn: &Connection, pinned: Option<i64>, obs: Observation<'_>, data: Value) -> Result<(), String> {
     let Observation {
         project,
         session,
@@ -167,7 +180,14 @@ fn append(conn: &Connection, obs: Observation<'_>, data: Value) -> Result<(), St
     .to_string();
     // The first write pins an operation. A late analysis receipt cannot
     // follow a different study selected while the Linux worker was busy.
-    let study = if let Some((id, _)) = &previous {
+    let study = if let Some(id) = pinned {
+        if previous.as_ref().is_some_and(|(prior,_)| *prior != id)
+            || !conn.query_row("SELECT EXISTS(SELECT 1 FROM desktop_studies WHERE project=?1 AND id=?2)",
+                params![project,id], |r|r.get::<_,bool>(0)).map_err(db)? {
+            return Err("课题已删除或回执归属与请求不符。".into());
+        }
+        id
+    } else if let Some((id, _)) = &previous {
         *id
     } else {
         let title = if redacted { "课题" } else { title };
