@@ -86,6 +86,7 @@
   <script src="features/research-sidebar/hypotheses.js" defer></script>
   <script src="features/research-desk/records.js" defer></script>
   <script src="features/research-desk/study-view.js" defer></script>
+  <script src="features/research-desk/study-actions.js" defer></script>
   <script src="features/research-desk/studies.js" defer></script>
   <script src="features/research-desk/review.js" defer></script>
   <script src="features/research-desk/desk.js" defer></script>
@@ -1138,7 +1139,7 @@
           <button type="button" id="voice-pause" hidden>暂停播报</button>
           <button type="button" id="voice-close" data-en="Close">关闭</button>
         </div>
-        <p id="voice-hint" data-en="Local speech. Discussion text goes to the selected model. Public searches use Anthropic’s PubMed connector. Say “briefing” or “open the second paper”.">本机识别。讨论文字发送至所选模型，公开检索使用 Anthropic 的 PubMed 连接器。试说“讲结论”“依据呢”“打开第二篇”。</p>
+        <p id="voice-hint" data-en="Local speech. Discussion goes to the selected model. Public queries go to enabled search services, including Anthropic for PubMed. Try “briefing”, “datasets” or “what changed”.">本机识别。讨论文字发往所选模型，公开检索词发往启用的检索服务，PubMed 经 Anthropic 连接。试说“讲结论”“看数据”“有什么变化”。说“运行已锁定的两组比较”可启动已登记计算。</p>
         <div id="voice-caption" translate="no"></div>
         <div id="voice-answer" translate="no" aria-live="polite"></div>
         <div id="voice-detail" translate="no"></div>

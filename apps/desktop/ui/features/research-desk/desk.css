@@ -122,3 +122,20 @@
   #desk-welcome:not([hidden]) { margin-top: 3px; }
   #desk-welcome button { padding: 5px 10px; }
 }
+
+#study-archive .study-submit { background: var(--accent); color: var(--panel); border: 1px solid transparent; }
+#study-archive .study-withheld > p:not(.desk-small) { color: var(--amber); }
+#study-archive form input { flex-basis: min(14rem, 100%); }
+#study-archive .study-plot {
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-block: 10px;
+  background: var(--panel); font-variant-numeric: tabular-nums;
+}
+#study-archive .study-point {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr) minmax(0,1.3fr);
+  width: 100%; align-items: center; border: 0; gap: 10px; background: transparent;
+  text-align: start; white-space: normal; overflow-wrap: anywhere; padding: 7px 4px;
+}
+#study-archive .study-point:hover { background: var(--raised); }
+.study-axis { position:relative; height: 18px; background: linear-gradient(90deg,transparent 49.7%,var(--dim) 49.7% 50.3%,transparent 50.3%); }
+.study-bar { position:absolute; top:4px; height:10px; min-width:2px; background:var(--accent); border-radius: 2px; }
+#study-archive .study-plot pre { margin-bottom: 0; padding: 8px; font-size: 12px; color: var(--dim); }

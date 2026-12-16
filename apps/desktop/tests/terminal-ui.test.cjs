@@ -3945,6 +3945,10 @@ test("custom quick action attaches the bound workflow and selected text to a nor
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("study archive keeps old evidence and rejects stale responses", () =>
   runConsoleRegression("960,820", require("./study-archive.cjs")));
+test("study discovery connects the public search and an eligible locked pair", () =>
+  runConsoleRegression("960,820", require("./study-discovery.cjs")));
+test("study verification traces plotted effects, imports and corrections on a narrow screen", () =>
+  runConsoleRegression("560,600", require("./study-validation.cjs")));
 test("voice dialogue keeps drafts private and reads the spoken citation", () =>
   runConsoleRegression("960,820", require("./voice-dialogue.cjs")));
 for (const size of ["560,440", "1200,820"]) {

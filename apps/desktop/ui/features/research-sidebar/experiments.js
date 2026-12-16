@@ -584,7 +584,7 @@
           if (receipt.status === "succeeded" && file.name === recipe.dataset_output) fileRow.append(node("strong",tr("已核验输出数据集","Verified output dataset")));
           fileRow.append(node("code",path + " · " + file.sha256,true));
           if (safe && window.KagentFleet.nodes().some(host => !host.local && host.host === recipe.host)) {
-            fileRow.append(action("experiment-file","在文件中查看","View in Files",() => {
+            fileRow.append(action("experiment-file","查看当前文件（未重新校验）","View current file (not reverified)",() => {
               if (current(view) && window.KagentFiles.openFile(path,recipe.host)) dialog.close();
             }));
           }

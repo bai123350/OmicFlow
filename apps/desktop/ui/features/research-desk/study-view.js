@@ -16,6 +16,14 @@
   }
   function sources(v) {
     const data = v.data;
+    if(v.kind==="discovery")return (data.papers||[]).map((p,i)=>{
+      // The host downgrades inconsistent excerpts to bibliography, even if one hit has text.
+      const passage=p.level==="abstract"&&p.sources?.find(s=>s.abstract?.text)?.abstract;
+      return {id:i+1,title:p.title,urls:p.url?[p.url]:[],discovery:true,
+        level:passage?tr("摘要","Abstract"):tr("题录","Bibliography"),
+        text:passage?.text||null,truncated:!!passage?.truncated,
+        origin:v.origin,session:v.session,version:v.id};
+    });
     const saved = data.evidence?.sources || [];
     return (data.sources || saved).map(s => {
       const matches = saved.filter(x => x.id === s.id);
@@ -49,6 +57,9 @@
     const d = v.data;
     if (d.damaged) return tr("内容校验失败，这一版不可用。","Integrity check failed. This version is unavailable.");
     if (d.hidden) return tr("这条记录包含凭据，已隐藏。","Record hidden because it contains credentials.");
+    if (d.validation_warning) return d.validation_warning;
+    if (["discovery","observation","validation","notice","briefing"].includes(v.kind))
+      return d.summary || tr("没有可引用的简报。","No verifiable summary.");
     if (v.kind === "analysis") {
       const r = d.receipt;
       if (!r) return tr("已登记分析，尚无运行回执。","Registered. No receipt yet.");
@@ -56,6 +67,14 @@
       if (r.status !== "succeeded") return tr("分析状态为 ","Analysis status · ") + r.status;
       if (!r.input_sha256 || !r.script_sha256 || r.script_sha256 !== d.recipe?.script_sha256)
         return tr("缺少匹配的输入或代码指纹，暂不引用数值。","Input or script fingerprint missing or inconsistent.");
+      const lock=d.recipe?.environment_lock;
+      if(lock && (!lock.sha256||lock.sha256!==r.environment?.sha256))return tr("环境与锁不匹配，暂不引用结果。","Environment mismatch. Results withheld.");
+      if(lock && r.comparison?.points?.length){
+        const c=r.comparison,p=c.points[0];
+        return tr("首项描述性比较 · ","Primary descriptive comparison · ")+p.feature+" · "+c.groups[1]+" − "+c.groups[0]+
+          tr(" 的均值差为 "," mean difference ")+p.effect+" "+c.unit+tr("，标准误为 ",", standard error ")+p.se+
+          tr("。仅代表这次运行。",". This run only.");
+      }
       const values = Object.entries(r.metrics || {}).filter(([,value]) => Number.isFinite(value));
       return tr("本次运行完成。","Run completed. ") +
         values.slice(0,3).map(([k,value]) => k+" "+value).join(" · ") +

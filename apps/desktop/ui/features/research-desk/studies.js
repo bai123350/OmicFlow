@@ -17,9 +17,11 @@
     b.onclick=fn;
     return b;
   };
-  let scope, archive, epoch=0, history=false;
+  const tools=window.KagentStudyActions({el,button,tr});
+  let scope, archive, epoch=0, history=false,timer;
   const fetch = (scope,options={}) => window.KagentNavigation.invoke("study_archive",{...scope,...options});
   function reset() {
+    clearTimeout(timer);
     ++epoch;
     scope=archive=null;
     history=false;
@@ -29,10 +31,13 @@
     const item=el("details","");
     item.dataset.version=v.id;
     const name = {literature:tr("文献","Literature"),analysis:tr("分析","Analysis"),
-      workflow:tr("协作","Workflow"),hypothesis:tr("假设","Hypothesis")}[v.kind];
+      workflow:tr("协作","Workflow"),hypothesis:tr("假设","Hypothesis"),discovery:tr("联合检索","Discovery"),
+      validation:tr("验证计划","Validation plan"),observation:tr("观测对照","Observation"),notice:tr("变更报告","Notice"),briefing:tr("变化简报","Briefing")}[v.kind];
     const line = el("summary",name+" · "+view.title(v));
     const stamp=el("p",tr("会话 ","Chat ")+v.session+" · v"+v.id+" · "+new Date(v.created).toLocaleString(),"desk-small");
     item.append(line,stamp,el("p",view.brief(v)));
+    if(v.data.validation_warning)item.classList.add("study-withheld");
+    tools.decorate(item,v,{a:archive,load,scope});
     for (const claim of view.claims(v)) {
       const box=el("div","","study-claim");
       box.append(el("strong",claim.text));
@@ -45,7 +50,7 @@
       }
       item.append(box);
     }
-    for (const s of view.sources(v)) {
+    if(v.kind==="literature")for (const s of view.sources(v)) {
       const paper=el("details","");
       paper.dataset.source=s.id;
       paper.append(el("summary","["+s.id+"] "+s.title));
@@ -54,15 +59,13 @@
       for (const url of s.urls) paper.append(el("p",url,"desk-small"));
       item.append(paper);
     }
-    if (v.kind==="analysis" && !v.data.hidden && !v.data.damaged) {
-      item.append(el("p",tr("按回执归档，环境未锁定。","Archived from receipt. Environment not locked."),"desk-small"));
-    }
     for (const msg of v.data.messages||[]) {
       item.append(el("strong",msg.specialist?.name||msg.workflow?.title||"Agent"),el("p",msg.instructions),
         el("blockquote",msg.reply||tr("未返回","No response")));
     }
     const raw=el("details","");
-    raw.append(el("summary",tr("原始记录与校验值","Receipt and fingerprint")),el("pre",v.origin+"\nSHA-256 · "+v.digest+"\n"+JSON.stringify(v.data,null,2)));
+    const {validation_warning,template,...body}=v.data;
+    raw.append(el("summary",tr("原始记录与校验值","Receipt and fingerprint")),el("pre",v.origin+"\nSHA-256 · "+v.digest+"\n"+JSON.stringify(body,null,2)));
     item.append(raw);
     return item;
   }
@@ -94,8 +97,12 @@
     form.append(input,save);
     form.onsubmit=e=>{e.preventDefault(); if(input.value.trim()) void load({action:"create",title:input.value.trim()});};
     header.append(button(tr("新课题","New study"),()=>{form.hidden=!form.hidden;if(!form.hidden)input.focus();}));
-    const brief=el("p",view.brief(archive.versions[0]),"study-brief");
+    const latest=archive.versions.find(v=>!["validation","briefing"].includes(v.kind))||archive.versions[0];
+    const brief=el("p",view.brief(latest),"study-brief");
     root.append(header,form,brief);
+    const changes=archive.versions.find(v=>v.kind==="briefing");
+    if(changes && changes!==latest)root.append(el("p",view.brief(changes),"desk-small"));
+    tools.intake(root,archive,load);
     const drawer=el("details","");
     drawer.id="study-versions";
     drawer.append(el("summary",tr("查看依据和历史版本","Show evidence and revisions")));
@@ -114,10 +121,23 @@
     if (archive.more) drawer.append(button(tr("更早记录","Earlier records"),()=>load(null,true)));
     root.append(drawer);
   }
+  function poll(token){
+    clearTimeout(timer);
+    const m=archive?.monitor;
+    if(!m || m.paused || m.error || !scope)return;
+    if(!m.search && !m.pending && !archive.versions.some(v=>v.kind==="analysis"&&!v.data.validation_warning&&
+      (!v.data.receipt||v.data.receipt.status==="running")))return;
+    timer=setTimeout(()=>{
+      if(epoch!==token)return;
+      if(root.querySelector("form:focus-within, form[data-edited]"))return poll(token);
+      void load();
+    },3000);
+  }
   async function load(action=null,more=false){
     if(!scope)return;
     const token=++epoch;
     const open=document.getElementById("study-versions")?.open;
+    const expanded=[...root.querySelectorAll("[data-version][open]")].map(d=>d.dataset.version);
     const before=more?archive.versions.at(-1).id:null;
     root.inert=true;
     try{
@@ -129,8 +149,20 @@
       if(action)document.dispatchEvent(new Event("kagent:study-changed"));
       render();
       document.getElementById("study-versions").open=!!open && !action;
+      if(!action)for(const id of expanded){
+        const entry=root.querySelector('[data-version="'+id+'"]');
+        if(entry)entry.open=true;
+      }
+      poll(token);
     }catch(e){
-      if(token===epoch)root.replaceChildren(el("p",String(e),"desk-warning"),button(tr("重新读取","Reload"),()=>load()));
+      if(token===epoch){
+        const error=el("p",String(e),"desk-warning");
+        error.setAttribute("role","alert");
+        if(action&&archive){
+          root.querySelector("[role=alert]")?.remove();
+          root.prepend(error);
+        }else root.replaceChildren(error,button(tr("重新读取","Reload"),()=>load()));
+      }
     }finally{if(token===epoch)root.inert=false;}
   }
   function refresh(current){
@@ -138,5 +170,9 @@
     scope=current;
     return load();
   }
+  root.addEventListener("input",e=>{
+    const form=e.target.closest("form");
+    if(form)form.dataset.edited="true";
+  });
   window.KagentStudies={refresh,reset,fetch,record};
 })();
