@@ -124,6 +124,54 @@ async fn different_lanes_keep_actual_queries_failures_aliases_and_partial_result
 }
 
 #[tokio::test]
+async fn fixed_corpus_recovers_the_counter_query_only_paper_once() {
+    // Synthetic identifiers measure adapter recall and attribution here,
+    // not real-world literature relevance or the stance of an article.
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().to_str().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    ExtensionPreferences::set(&store, "pubmed", false)
+        .await
+        .unwrap();
+    let report=sources::SEARCH_PAGE_FIXTURE.scope(
+        |db,args|{
+            let question=args["query"].as_str().unwrap();
+            let counter=question.ends_with("null results")||question.ends_with("alternative explanation");
+            let name=if counter { "opposing" } else { "trial" };
+            let url=format!("https://doi.org/10.1234/{name}");
+            let row=if db=="openalex" {
+                let work=if counter {"W2"}else{"W1"};
+                json!({"id":work,"title":"Same title","url":format!("https://openalex.org/{work}"),"identity_urls":[url]})
+            } else {
+                assert_eq!(db,"crossref");
+                json!({"id":format!("10.1234/{name}"),"title":"Same title","url":url})
+            };
+            json!({"records":[row],"has_more":false})
+        },
+        datasets::DATASET_FIXTURE.scope(repositories,run(&store,project,"睡眠与记忆"))
+    ).await.unwrap();
+    let papers = report["papers"].as_array().unwrap();
+    assert_eq!(papers.len(), 2);
+    for (name, lane) in [("trial", "primary"), ("opposing", "counter")] {
+        let doi = json!(format!("https://doi.org/10.1234/{name}"));
+        let actual = papers
+            .iter()
+            .find(|p| p["identifiers"].as_array().unwrap().contains(&doi))
+            .unwrap();
+        assert_eq!(actual["lanes"], json!([lane]));
+        assert_eq!(actual["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(actual["level"], "bibliography");
+        let expected = if lane == "primary" {
+            json!([1])
+        } else {
+            json!([])
+        };
+        assert_eq!(actual["related_datasets"], expected);
+    }
+    assert_eq!(report["budget"]["used_pages"], 8);
+}
+
+#[tokio::test]
 async fn small_budget_reserves_a_page_per_lane_and_never_contacts_disabled_sources() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().to_str().unwrap();
