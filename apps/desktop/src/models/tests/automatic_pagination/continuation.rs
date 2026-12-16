@@ -757,10 +757,16 @@ async fn unreadable_or_unsupported_cursor_keeps_the_original_receipt() {
         .unwrap();
     assert!(store.load().await.is_err());
     let receipt = ChatReceipt::sent(turn.clone(), &store, None).await;
-    assert_eq!(
-        serde_json::to_value(receipt).unwrap(),
-        serde_json::to_value(turn).unwrap()
-    );
+    let mut projected = serde_json::to_value(receipt).unwrap();
+    // The warning is derived from the retained turn even if the live
+    // cursor is unreadable. Every original field must survive verbatim.
+    let assessment = projected
+        .as_object_mut()
+        .unwrap()
+        .remove("claim_assessment")
+        .unwrap();
+    assert_eq!(assessment["claims"][0]["missing_source_ids"], json!([5]));
+    assert_eq!(projected, serde_json::to_value(turn).unwrap());
 }
 
 #[tokio::test]
