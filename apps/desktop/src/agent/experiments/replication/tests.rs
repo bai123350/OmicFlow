@@ -139,6 +139,26 @@ async fn chat_replays_an_explicit_seed_budget_and_reports_measured_variation() {
             .await
             .unwrap_err()
             .contains("lost acknowledgement"));
+        let partial = respond(&agent, &format!("复核结果 {id}"), None)
+            .await
+            .unwrap();
+        assert!(partial.answer.contains("seed 2 · 失败"));
+        assert!(partial.answer.contains("seed 3 · 待回执"));
+        let missing = records::list(&store, &project, 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.receipt.is_none())
+            .unwrap();
+        let status = respond(&agent, &format!("实验结果 {}", missing.run_id), None)
+            .await
+            .unwrap();
+        assert!(status.answer.contains("尚未确认远端执行情况"));
+        REMOTE.with(|r| {
+            let remote = r.borrow();
+            assert_eq!(remote.runs.len(), 2);
+            assert!(remote.packets[5..].iter().all(|(op, _)| op == "lookup"));
+        });
         let finished = respond(&agent, question, Some(&id)).await.unwrap();
         assert!(finished.answer.contains("总运行时限 30 秒"));
         assert!(finished.answer.contains("seed 2 · 失败"));

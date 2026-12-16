@@ -224,7 +224,7 @@ with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
             let finished=tokio::time::timeout(Duration::from_secs(30),async{
                 loop{
                     let run=records::get(&fresh,&project,1,&id).await.unwrap();
-                    let run=advance(&fresh,run).await.unwrap();
+                    let run=observe(&fresh,run).await.unwrap();
                     if run.receipt.as_ref().unwrap()["status"]!="running"{break run}
                     tokio::time::sleep(Duration::from_millis(80)).await;
                 }
@@ -277,7 +277,7 @@ with tempfile.TemporaryDirectory(prefix='omicflow-station-') as root:
             let mut run = submitted;
             while run.receipt.as_ref().unwrap()["status"] == "running" {
                 tokio::time::sleep(Duration::from_millis(80)).await;
-                run = advance(&reopened, run).await.unwrap();
+                run = observe(&reopened, run).await.unwrap();
             }
             run
         }).await.unwrap();

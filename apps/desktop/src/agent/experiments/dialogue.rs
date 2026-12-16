@@ -1,4 +1,4 @@
-use super::{advance, catalog, records, replication, start, Choice, Run};
+use super::{catalog, dispatch, observe, records, replication, start, Choice, Run};
 use crate::{agent::service::DesktopAgent, models, storage::chat::ChatStore};
 use kagent_core::chat::ChatTurn;
 use serde_json::{json, Value};
@@ -73,6 +73,8 @@ fn summary(run: &Run) -> String {
         if let Some(path) = r["run_dir"].as_str() {
             answer.push_str(&format!("\n结果目录：{path}"));
         }
+    } else {
+        answer.push_str("\n状态：尚未确认远端执行情况。本次查看没有启动实验。");
     }
     if let Some(base) = &run.baseline_id {
         answer.push_str(&format!("\n对照基线：{base}"));
@@ -226,7 +228,7 @@ pub(in crate::agent) async fn chat(
     }
     if let Some(id) = lookup {
         let run = records::get(agent.store, project, session, id.trim()).await?;
-        let run = advance(agent.store, run).await?;
+        let run = observe(agent.store, run).await?;
         return reply(agent, question, report(agent, &run).await).await;
     }
     let id = request_id.ok_or("运行实验需要有效的请求编号。")?;
@@ -275,7 +277,7 @@ pub(in crate::agent) async fn chat(
         if bound.question.as_deref() != Some(question) {
             return Err("该编号已用于其他实验请求。".into());
         }
-        let run = advance(agent.store, bound).await?;
+        let run = dispatch::submit(agent.store, bound).await?;
         return submitted(agent, question, &run).await;
     }
     let request = request.unwrap_or_default();
@@ -307,7 +309,7 @@ pub(in crate::agent) async fn chat(
             .as_ref()
             .is_some_and(|r| r["status"] == "running")
         {
-            advance(agent.store, previous).await?
+            observe(agent.store, previous).await?
         } else {
             previous
         };

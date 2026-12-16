@@ -442,6 +442,7 @@ fn main() {
             app.manage(projects::ProjectStore::open(directory.clone())?);
             let store = ChatStore::open(directory)?;
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
+            tauri::async_runtime::spawn(agent::experiments::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::decision::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::mixed::run_worker(
                 app.handle().clone(),

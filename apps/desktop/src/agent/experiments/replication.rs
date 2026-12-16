@@ -1,4 +1,4 @@
-use super::{advance, catalog, helper, records, transport, Dispatcher, Recipe, Run};
+use super::{catalog, dispatch, helper, observe, records, transport, Dispatcher, Recipe, Run};
 use crate::{projects::ProjectStore, storage::chat::ChatStore};
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
@@ -108,13 +108,9 @@ pub(super) async fn refresh(
     if runs.is_empty() {
         return Err("当前项目和会话中没有这个复核组。".into());
     }
-    advance_runs(store, runs).await
-}
-
-async fn advance_runs(store: &ChatStore, runs: Vec<Run>) -> Result<Vec<Run>, String> {
     let mut updated = Vec::with_capacity(runs.len());
     for run in runs {
-        updated.push(advance(store, run).await?);
+        updated.push(observe(store, run).await?);
     }
     Ok(updated)
 }
@@ -252,7 +248,11 @@ pub(super) async fn launch(
         &hash,
     )
     .await?;
-    advance_runs(store, runs).await
+    let mut submitted = Vec::with_capacity(runs.len());
+    for run in runs {
+        submitted.push(dispatch::submit(store, run).await?);
+    }
+    Ok(submitted)
 }
 
 #[tauri::command]

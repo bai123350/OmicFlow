@@ -1,6 +1,8 @@
 //! Run a versioned, project-registered scientific script on its enrolled Linux host.
 mod catalog;
 mod dialogue;
+mod dispatch;
+pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;
 mod records;
@@ -181,13 +183,7 @@ fn request_packet(
     Ok(packet)
 }
 
-async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {
-    let action = match run.receipt.as_ref().and_then(|v| v["status"].as_str()) {
-        Some("running") => "status",
-        Some("succeeded" | "failed" | "timed_out") => return Ok(run),
-        None => "start",
-        _ => return Err("已保存的实验状态格式无效。".into()),
-    };
+fn run_packet(run: &Run) -> Result<serde_json::Value, String> {
     let mut packet = request_packet(
         &run.recipe,
         &run.run_id,
@@ -198,15 +194,20 @@ async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {
     if let Some(hash) = &run.expected_input_sha256 {
         packet["spec"]["expected_input_sha256"] = json!(hash);
     }
-    if action == "start" && run.replication_id.is_some() {
-        let observed =
-            transport::call(&run.recipe.host, &run.helper, "lookup", packet.clone()).await?;
-        if observed != json!({"run_id":run.run_id,"missing":true}) {
-            let receipt = transport::validated_receipt(&run, observed)?;
-            return records::update(store, &run, receipt).await;
-        }
-    }
-    let value = transport::call(&run.recipe.host, &run.helper, action, packet)
+    Ok(packet)
+}
+
+// All read paths end here. An unknown receipt confers no authority to execute.
+async fn observe(store: &ChatStore, run: Run) -> Result<Run, String> {
+    let action = match &run.receipt {
+        None => "lookup",
+        Some(r) => match r["status"].as_str() {
+            Some("running") => "status",
+            Some("succeeded" | "failed" | "timed_out") => return Ok(run),
+            _ => return Err("已保存的实验状态格式无效。".into()),
+        },
+    };
+    let value = transport::call(&run.recipe.host, &run.helper, action, run_packet(&run)?)
         .await
         .map_err(|e| {
             format!(
@@ -214,6 +215,10 @@ async fn advance(store: &ChatStore, run: Run) -> Result<Run, String> {
                 run.run_id
             )
         })?;
+    if action == "lookup" && value == json!({"run_id":run.run_id,"missing":true}) {
+        // A separate worker may have saved a receipt during the remote read.
+        return records::get(store, &run.project, run.session_id, &run.run_id).await;
+    }
     let receipt = transport::validated_receipt(&run, value)?;
     records::update(store, &run, receipt).await
 }
@@ -241,7 +246,7 @@ async fn start(
         {
             return Err("该请求编号已绑定其他实验参数。".into());
         }
-        return advance(store, existing).await;
+        return dispatch::submit(store, existing).await;
     }
     let recipe = match expected {
         Some(recipe) if recipe.name == choice.name => recipe.clone(),
@@ -286,7 +291,7 @@ async fn start(
         &recipe,
     )
     .await?;
-    advance(store, run).await
+    dispatch::submit(store, run).await
 }
 
 #[tauri::command]
@@ -393,7 +398,7 @@ pub(crate) async fn refresh_registered_experiment(
 ) -> Result<Run, String> {
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
-    advance(
+    observe(
         &store,
         records::get(&store, &project_path, session_id, &request_id).await?,
     )

@@ -50,7 +50,13 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
         spec TEXT NOT NULL, receipt TEXT);
         CREATE INDEX IF NOT EXISTS desktop_experiment_runs_scope
         ON desktop_experiment_runs(project,session_id);
-        CREATE TABLE IF NOT EXISTS desktop_experiment_retired_ids(run_id TEXT PRIMARY KEY);",
+        CREATE TABLE IF NOT EXISTS desktop_experiment_retired_ids(run_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS desktop_experiment_dispatch(
+            run_id TEXT PRIMARY KEY REFERENCES desktop_experiment_runs(run_id) ON DELETE CASCADE,
+            attempted INTEGER NOT NULL DEFAULT 0,
+            due INTEGER NOT NULL DEFAULT (unixepoch()+15),
+            lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS desktop_experiment_due ON desktop_experiment_dispatch(due);",
     )
     .map_err(db)
 }
@@ -274,6 +280,13 @@ pub(super) fn insert(tx: &Connection, run: &Run) -> Result<(), String> {
         params![run.run_id, run.project, run.session_id, spec],
     )
     .map_err(db)?;
+    // Only a newly committed launch request creates dispatch authority. Legacy
+    // runs without receipts are never enqueued on upgrade or by a status read.
+    tx.execute(
+        "INSERT INTO desktop_experiment_dispatch(run_id) VALUES(?1)",
+        [&run.run_id],
+    )
+    .map_err(db)?;
     Ok(())
 }
 
@@ -414,6 +427,10 @@ pub(super) async fn update(store: &ChatStore, run: &Run, receipt: Value) -> Resu
                 params![encoded, prior.run_id, prior.project, prior.session_id],
             ).map_err(db)?;
             saved.receipt = Some(receipt);
+            if is_terminal {
+                tx.execute("DELETE FROM desktop_experiment_dispatch WHERE run_id=?1",
+                    [&saved.run_id]).map_err(db)?;
+            }
         }
         tx.commit().map_err(db)?;
         Ok(saved)

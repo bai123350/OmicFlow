@@ -334,7 +334,7 @@
   }
   const states = {running:["运行中","Running"],succeeded:["已完成","Succeeded"],failed:["失败","Failed"],timed_out:["已超时","Timed out"]};
   const pending = run => !run.receipt || run.receipt.status === "running";
-  const autoRefresh = run => run.receipt?.status === "running" || (run.replication_id && !run.receipt);
+  const autoRefresh = pending;
   function showSubmitted(view, runs, message) {
     const received = new Map(runs.map(run => [run.run_id, run]));
     for (const id of received.keys()) {
@@ -498,6 +498,9 @@
       const recipe = run.recipe, receipt = run.receipt;
       const state = states[receipt?.status] || ["等待远端回执", "Awaiting remote receipt"];
       row.append(node("h4", recipe.name + " · " + tr(...state)));
+      if (!receipt) row.append(node("p", tr(
+        "尚未确认远端执行情况。刷新仅查询原编号，不会启动计算。",
+        "Execution is unconfirmed. Refresh checks the original ID without starting a run.")));
       if (run.replication_id) {
         row.append(node("p", tr("复核组 ", "Replicate group ") + run.replication_id));
         const group = groups.get(run.replication_id);
