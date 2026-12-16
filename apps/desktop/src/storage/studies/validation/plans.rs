@@ -59,6 +59,29 @@ fn set_metric(p: &mut Value, d: &Value, metric: &str) {
     }
 }
 
+// Automatic pairing deliberately excludes the output value, server name and
+// run ID. A changed result must not cause us to select a different comparator.
+pub(super) fn repeat_key(d: &Value) -> Option<String> {
+    let r = &d["receipt"];
+    if !analysis_ready(d)
+        || !d["params"].is_object()
+        || !d["input"].is_string()
+        || fingerprint(&d["recipe"]["environment_lock"]["sha256"]).is_none()
+    {
+        return None;
+    }
+    let contract = json!([
+        d["recipe"]["name"],
+        d["input"],
+        d["params"],
+        r["script_sha256"],
+        r["input_sha256"],
+        r["companions"],
+        r["environment"]["sha256"]
+    ]);
+    Some(format!("{:x}", Sha256::digest(contract.to_string())))
+}
+
 fn repeat(p: &mut Value, d: &Value) {
     let r = &d["receipt"];
     p["controls"] = json!([
@@ -86,6 +109,9 @@ fn repeat(p: &mut Value, d: &Value) {
     };
     set_metric(p, d, key);
     p["rule"] = json!("exact");
+    p["repeat_key"] = json!(repeat_key(d));
+    p["tolerance"] = json!(0);
+    p["evidence"][0]["locator"] = json!(format!("receipt.metrics.{key}"));
     p["expected"] = r["metrics"][key].clone();
     p["predictions"] = json!([
         format!("复算的 {key} 等于 {}。", p["expected"]),

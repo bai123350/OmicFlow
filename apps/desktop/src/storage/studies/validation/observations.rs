@@ -198,16 +198,49 @@ pub(super) fn import(scope: &Scope<'_>, session: i64, id: i64, file: &str) -> Re
     Ok(())
 }
 
+// An unlabelled rerun is paired only with the most recently registered plan
+// for the same locked contract. A declared hypothesis or baseline always wins.
+fn prior_repeat(scope: &Scope<'_>, d: &Value, first: i64) -> Result<Option<Version>, String> {
+    let Some(key) = plans::repeat_key(d) else {
+        return Ok(None);
+    };
+    let id=scope.conn.query_row(
+        "SELECT id FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='validation'
+         AND id<?3 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.repeat_key') END=?4
+         ORDER BY id DESC LIMIT 1",
+        params![scope.project,scope.study,first,key],|r|r.get(0)).optional().map_err(db)?;
+    let Some(id) = id else { return Ok(None) };
+    let plan = scope.load(id)?;
+    if plan.data["rule"] != "exact" || scope.warning(&plan, None, 0)?.is_some() {
+        return Ok(None);
+    }
+    let Some(parent) = plan.data["evidence"][0]["version"].as_i64() else {
+        return Ok(None);
+    };
+    let source = scope.load(parent)?;
+    Ok(
+        (source.kind == "analysis" && plans::repeat_key(&source.data).as_ref() == Some(&key))
+            .then_some(source),
+    )
+}
+
 pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version>, String> {
     let d = &v.data;
     let receipt = &d["receipt"];
     if v.kind != "analysis" || receipt["status"] != "succeeded" {
         return Ok(None);
     }
+    let first:i64=scope.conn.query_row(
+        "SELECT min(id) FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='analysis' AND session=?3 AND origin=?4",
+        params![scope.project,scope.study,v.session,v.origin],|r|r.get(0)).map_err(db)?;
     let mut prior = scope.latest_before("hypothesis", &v.origin, v.id)?;
+    let mut auto = false;
     if prior.is_none() {
         if let Some(id) = d["baseline_id"].as_str() {
             prior = scope.latest_before("analysis", id, v.id)?;
+        } else if d["baseline_id"].is_null() {
+            prior = prior_repeat(scope, d, first)?;
+            auto = true;
         }
     }
     let Some(source) = prior else { return Ok(None) };
@@ -223,7 +256,6 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
     } else {
         &source.data
     };
-    let first:i64=scope.conn.query_row("SELECT min(id) FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='analysis' AND session=?3 AND origin=?4",params![scope.project,scope.study,v.session,v.origin],|r|r.get(0)).map_err(db)?;
     let observed = receipt["timeline"]
         .as_array()
         .and_then(|events| events.last())
@@ -248,6 +280,9 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
     };
     let mut body = json!({
         "type":"receipt","plan":plan.id,"plan_sha256":plan.digest,"source":v.origin,
+        "pairing":if auto{"locked_repeat"}else if source.kind=="hypothesis"{"hypothesis"}else{"declared_baseline"},
+        "registration_version":first,"baseline_version":source.id,
+        "repeat_key":plan.data["repeat_key"],"tolerance":plan.data["tolerance"],
         "metric":metric,"value":receipt["metrics"][metric],"unit":plans::unit(receipt,metric),
         "input_sha256":receipt["input_sha256"],"script_sha256":receipt["script_sha256"],
         "companions":receipt["companions"],"environment_sha256":receipt["environment"]["sha256"],
@@ -256,6 +291,13 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
         "evidence":[link(&plan,"rule"),link(v,&format!("receipt.metrics.{metric}"))]
     });
     evaluate(&plan, &mut body, blocked);
+    if auto {
+        body["summary"] = json!(format!(
+            "自动匹配复算计划 v{}。{}",
+            plan.id,
+            body["summary"].as_str().unwrap_or("")
+        ));
+    }
     scope
         .save(
             "observation",

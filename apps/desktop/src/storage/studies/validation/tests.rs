@@ -383,3 +383,66 @@ fn a_data_correction_only_reaches_runs_with_both_input_hashes() {
     assert!(current.warning(&measured, None, 0).unwrap().is_some());
     assert!(current.warning(&unrelated, None, 0).unwrap().is_none());
 }
+
+#[test]
+fn implicit_repeats_choose_latest_locked_prior_contract_not_a_matching_value() {
+    let conn = super::super::super::test_connection();
+    let id = create(&conn, "P", 1, "study").unwrap();
+    let scope = Scope::new(&conn, "P", id).unwrap();
+    write(&scope, "analysis", "a", run(1.5));
+    reconcile(&conn, "P", id).unwrap();
+    let second = write(&scope, "analysis", "b", run(1.6));
+    reconcile(&conn, "P", id).unwrap();
+    let plan = newest(&scope, "validation");
+    assert_eq!(plan.data["tolerance"], 0);
+    let third = scope.save("analysis", 2, "c", run(1.5)).unwrap();
+    reconcile(&conn, "P", id).unwrap();
+    let observation = newest(&scope, "observation");
+    let data = &observation.data;
+    assert_eq!(data["plan"], plan.id);
+    assert_eq!(data["baseline_version"], second.id);
+    assert_eq!(data["registration_version"], third.id);
+    assert_eq!(data["pairing"], "locked_repeat");
+    assert_eq!(data["status"], "diverged");
+    assert_eq!(data["value"], 1.5);
+    assert_eq!(
+        scope.load(second.id).unwrap().data["receipt"]["metrics"]["effect"],
+        1.6
+    );
+    for scenario in [
+        "params",
+        "environment",
+        "input",
+        "script",
+        "sample",
+        "unlocked",
+        "baseline",
+    ] {
+        let mut changed = run(1.5);
+        match scenario {
+            "params" => changed["params"]["scale"] = json!(2),
+            "environment" => {
+                changed["recipe"]["environment_lock"]["sha256"] = json!("f".repeat(64));
+                changed["receipt"]["environment"]["sha256"] = json!("f".repeat(64));
+            }
+            "input" => changed["receipt"]["input_sha256"] = json!("f".repeat(64)),
+            "script" => {
+                changed["recipe"]["script_sha256"] = json!("f".repeat(64));
+                changed["receipt"]["script_sha256"] = json!("f".repeat(64));
+            }
+            "sample" => {
+                changed["receipt"]["companions"]["samples"]["sha256"] = json!("f".repeat(64))
+            }
+            "unlocked" => changed["recipe"]["environment_lock"] = Value::Null,
+            "baseline" => changed["baseline_id"] = json!("missing"),
+            _ => unreachable!(),
+        }
+        write(&scope, "analysis", scenario, changed);
+        reconcile(&conn, "P", id).unwrap();
+        assert_eq!(
+            newest(&scope, "observation").id,
+            observation.id,
+            "{scenario}"
+        );
+    }
+}
