@@ -1,4 +1,4 @@
-use super::{sources, Stored};
+use super::{assessment, sources, Stored};
 use crate::projects::{
     evidence_package::{EvidenceSection, FrozenReport},
     report::{literal, Format},
@@ -17,6 +17,33 @@ use std::{
 
 fn text(value: &str) -> String {
     literal(value, Format::Markdown)
+}
+
+fn source_ids(ids: &[usize]) -> String {
+    ids.iter()
+        .map(|id| format!("[{id}]"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn limitations(status: &assessment::ClaimStatus) -> String {
+    let mut notes = vec![];
+    if status.supporting_source_ids.is_empty() {
+        notes.push("缺少支持性原文".to_owned());
+    }
+    for (label, ids) in [
+        ("缺少结果证据", &status.missing_source_ids),
+        ("有相反证据标注", &status.contrary_source_ids),
+        ("原文已截断", &status.truncated_source_ids),
+    ] {
+        if !ids.is_empty() {
+            notes.push(format!("{label} {}", source_ids(ids)));
+        }
+    }
+    if notes.is_empty() {
+        return "已定位引文，尚未证实解释。".into();
+    }
+    notes.join(" · ")
 }
 
 pub(super) fn render(
@@ -86,22 +113,8 @@ pub(super) fn render(
                     "题录" | "题录（未收录摘要）" | "目录元数据" | "摘要" | "全文节选"
                 )
         });
-    let prose = intro
-        .strip_prefix("科研回答")
-        .and_then(|s| s.split_once("\n\n"))
-        .map_or(intro, |(_, s)| s);
-    // Only the exact suffix recorded by the host may cite non-visible hits.
-    // A model-written copy of the heading still belongs to the model's prose.
-    let (prose, facets) = tool
-        .source_evidence
-        .as_ref()
-        .filter(|e| e.project.as_deref() == project)
-        .and_then(|e| e.facet_summary.as_deref())
-        .and_then(|summary| {
-            let body = prose.strip_suffix(summary)?.strip_suffix('\n')?;
-            Some((body.trim_end_matches('\n'), Some(summary)))
-        })
-        .unwrap_or((prose, None));
+    let saved = assessment::scoped(tool, project);
+    let (prose, facets) = assessment::prose(intro, saved);
     let incomplete = tool.status == kagent_core::agent::research_loop::ResearchToolStatus::Failed
         || turn.agent_run.is_some_and(|r| {
             matches!(
@@ -112,9 +125,32 @@ pub(super) fn render(
     let accepted = !incomplete
         && valid_visible
         && cites_known_sources(prose, |id| visible.iter().any(|s| s.id == id));
-    let sections = project.map(|project| evidence_sections(turn, &rows, accepted, prose, project));
+    let assessment = assessment::assess_prose(tool, prose, &rows, saved);
+    let sections = project.map(|project| {
+        evidence_sections(turn, &rows, accepted, prose, project, assessment.as_ref())
+    });
     body.push_str("## 调研总结\n\n");
     if accepted {
+        if let Some(check) = assessment.as_ref() {
+            if check.limited() {
+                body.push_str(
+                    "### 待核实的综述草稿\n\n以下内容存在证据局限，不能作为已确认的研究结果。\n\n",
+                );
+                if check.uncovered {
+                    body.push_str("- 部分正文缺少逐句核对记录。\n");
+                }
+                let mut notes = BTreeSet::new();
+                for status in check.claims.iter().filter(|s| !s.traceable()) {
+                    let note = limitations(status);
+                    if notes.insert(note.clone()) {
+                        writeln!(body, "- {note}").ok()?;
+                    }
+                }
+                body.push('\n');
+            } else {
+                body.push_str("已定位引文，原文是否支持相应解释仍有不确定性。\n\n");
+            }
+        }
         writeln!(body, "{}\n", text(prose)).ok()?;
         if let Some(summary) =
             facets.filter(|s| cites_known_sources(s, |id| (1..=count).contains(&id)))
@@ -281,8 +317,9 @@ fn evidence_sections(
     accepted: bool,
     prose: &str,
     project: &str,
+    assessment: Option<&assessment::ClaimAssessment>,
 ) -> Vec<EvidenceSection> {
-    use kagent_core::agent::research_loop::{ClaimRelation, EvidenceLevel, SourceEvidence};
+    use kagent_core::agent::research_loop::{ClaimRelation, EvidenceLevel};
     let tool = turn
         .research_tool
         .as_ref()
@@ -307,29 +344,10 @@ fn evidence_sections(
         text: parameters,
     }];
     sections.extend(tool.database_searches.iter().map(database_section));
-    let saved = tool
-        .source_evidence
-        .as_ref()
-        .filter(|receipt| receipt.project.as_deref() == Some(project))
-        .filter(|_| {
-            tool.pubmed_bibliography
-                .as_ref()
-                .is_none_or(|bib| bib.project.as_deref() == Some(project))
-                && tool
-                    .continuation_project
-                    .as_deref()
-                    .is_none_or(|p| p == project)
-        });
-    let mut matched = BTreeMap::<usize, &SourceEvidence>::new();
+    let saved = assessment::scoped(tool, Some(project));
+    let mut matched = BTreeMap::new();
     for row in rows {
-        let source = saved.and_then(|receipt| {
-            let mut candidates = receipt.sources.iter().filter(|s| s.id == row.id);
-            let first = candidates.next()?;
-            (candidates.next().is_none()
-                && !first.title.is_empty()
-                && crate::research::byte_prefix(&row.title, 500) == first.title)
-                .then_some(first)
-        });
+        let source = saved.and_then(|receipt| assessment::matched(receipt, row));
         let mut material = Vec::new();
         if !row.details.is_empty() {
             material.push(row.details.clone());
@@ -381,38 +399,35 @@ fn evidence_sections(
             text: material.join("\n"),
         });
     }
-    for claim in saved
+    if let Some(check) = assessment.filter(|check| accepted && check.uncovered) {
+        sections.push(EvidenceSection {
+            title: "部分正文缺少逐句核对记录".into(),
+            text: if check.unreviewed_ids.is_empty() {
+                "本轮综述仅供追查。".into()
+            } else {
+                format!(
+                    "未核对引用 {}。本轮综述仅供追查。",
+                    source_ids(&check.unreviewed_ids)
+                )
+            },
+        });
+    }
+    for (claim, status) in saved
         .into_iter()
         .flat_map(|r| &r.claims)
-        .filter(|c| accepted && !c.text.is_empty() && prose.contains(&c.text))
+        .zip(assessment.into_iter().flat_map(|a| &a.claims))
+        .filter(|(c, _)| accepted && !c.text.is_empty() && prose.contains(&c.text))
     {
-        let mut parts = Vec::new();
+        let mut parts = vec![limitations(status)];
         if !claim.conditions.is_empty() && claim.text.contains(&claim.conditions) {
             parts.push(format!("结论适用条件：{}", claim.conditions));
         }
-        let mut missing: BTreeSet<_> = claim
-            .missing_source_ids
-            .iter()
-            .copied()
-            .filter(|id| rows.iter().any(|r| r.id == *id))
-            .collect();
-        let mut linked = BTreeSet::new();
-        for entry in &claim.evidence {
-            let Some(text) = matched
-                .get(&entry.source_id)
-                .filter(|s| s.level != EvidenceLevel::Bibliography)
-                .and_then(|s| s.text.as_deref())
-                .filter(|s| {
-                    !entry.quote.trim().is_empty()
-                        && crate::models::contains_paper_quote(s, &entry.quote)
-                })
-            else {
-                if rows.iter().any(|r| r.id == entry.source_id) {
-                    missing.insert(entry.source_id);
-                }
-                continue;
-            };
-            linked.insert(entry.source_id);
+        for index in &status.matched_entries {
+            let entry = &claim.evidence[*index];
+            let text = matched[&entry.source_id]
+                .text
+                .as_deref()
+                .unwrap_or_default();
             let role = match entry.relation {
                 ClaimRelation::Supports => "支持证据",
                 ClaimRelation::Contradicts => "相反证据",
@@ -426,17 +441,6 @@ fn evidence_sections(
                     entry.source_id, entry.condition
                 ));
             }
-        }
-        let missing: Vec<_> = missing
-            .difference(&linked)
-            .map(|id| format!("[{id}]"))
-            .collect();
-        if !missing.is_empty() || linked.is_empty() {
-            parts.push(
-                format!("缺少结果证据 {}", missing.join(" "))
-                    .trim_end()
-                    .into(),
-            );
         }
         sections.push(EvidenceSection {
             title: format!("结论 · {}", claim.text),

@@ -112,6 +112,13 @@
   border-top: 1px solid var(--line);
 }
 .claim-review h4 { margin: 0 0 .4rem; font-size: .95rem; }
+.claim-notice { margin: .55rem 0; font-size: .88rem; color: var(--dim); }
+.claim-notice[data-limited], .claim-review > .claim-gap {
+  color: inherit;
+  padding: .4rem .6rem;
+  background: var(--raised);
+  border-inline-start: 3px solid var(--accent);
+}
 .claim-review details { padding-block: .45rem; border-bottom: 1px solid var(--line); }
 .claim-review summary { cursor: pointer; font-weight: 550; }
 .claim-review details[open] > summary { color: var(--accent); }

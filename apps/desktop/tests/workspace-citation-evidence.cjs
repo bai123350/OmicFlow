@@ -58,6 +58,11 @@ module.exports = async function checkWorkspaceCitationEvidence() {
     await projectDocument();
     window.KagentNavigation.openWorkspace(project);
     const modern = turn(requestId, requestTitle, "modern");
+    modern.desk_literature = {project:project.path, sources:[]};
+    modern.claim_assessment = {uncovered:false, unreviewed_ids:[], claims:[
+      {missing_source_ids:[], supporting_source_ids:[2], contrary_source_ids:[3], truncated_source_ids:[2], matched_entries:[0,1]},
+      {missing_source_ids:[1], supporting_source_ids:[], contrary_source_ids:[], truncated_source_ids:[], matched_entries:[]}
+    ]};
     modern.research_tool.source_evidence = {project:project.path,sources:[
       {id:1,title:titles[0],level:"bibliography"},
       {id:2,title:titles[1],level:"fulltext_excerpt",text,truncated:true,page:7,wisp_study:{library_id:"L-approved-library",paper_id:"approved-paper",page:7}},
@@ -82,6 +87,11 @@ module.exports = async function checkWorkspaceCitationEvidence() {
     const reply = title => [...get("chat-log").querySelectorAll(".chat-turn")]
       .find(row => row.querySelector(".chat-user")?.textContent === title);
     const review = reply(requestTitle).querySelector(".claim-review");
+    const caution = reply(requestTitle).querySelector(".claim-notice[data-limited]");
+    check(caution && caution.textContent.includes("待核实") && caution.textContent.includes("有相反证据") &&
+      caution.textContent.includes("缺少结果证据") && caution.textContent.includes("原文已截断") &&
+      caution.nextElementSibling.classList.contains("answer-prose"),
+      "projected limitations appear before a synthesis without requiring expansion");
     check(review && !reply(oldTitle).querySelector(".claim-review") && !reply(wrongTitle).querySelector(".claim-review"),
       "only the current project's structured synthesis receipt creates a claim review");
     const details = review.querySelectorAll("details");

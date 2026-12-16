@@ -59,72 +59,11 @@ fn check_quote(
     Some(quote)
 }
 
-/// Older providers can return a valid answer without structured interpretations.
-/// Its cited prose can still expose missing evidence without guessing a relation.
 fn cited_sentences(answer: &str) -> Vec<&str> {
-    let mut result = Vec::new();
-    let mut fence = None;
-    for line in answer.lines() {
-        let trimmed = line.trim_start_matches(' ');
-        let marker = trimmed.as_bytes().first().copied();
-        let length = trimmed.bytes().take_while(|ch| Some(*ch) == marker).count();
-        if matches!(marker, Some(b'`' | b'~')) && length >= 3 {
-            if let Some((opening, count)) = fence {
-                if marker == opening && length >= count && trimmed[length..].trim().is_empty() {
-                    fence = None;
-                }
-            } else {
-                fence = Some((marker, length));
-            }
-        } else if fence.is_none() && !line.starts_with("    ") && !line.starts_with('\t') {
-            let line = prose_line(trimmed);
-            let mut start = 0;
-            for (index, ch) in line.char_indices() {
-                if index < start {
-                    continue;
-                }
-                let mut end = index + ch.len_utf8();
-                let suffix = &line[end..];
-                // A trailing citation belongs to the preceding sentence. Periods
-                // inside numbers and identifiers do not end a sentence.
-                if suffix.is_empty()
-                    || matches!(ch, '。' | '！' | '？')
-                    || (matches!(ch, '.' | '!' | '?')
-                        && (suffix.starts_with(char::is_whitespace) || suffix.starts_with('[')))
-                {
-                    while let Some((digits, rest)) = line[end..]
-                        .trim_start()
-                        .strip_prefix('[')
-                        .and_then(|tail| tail.split_once(']'))
-                    {
-                        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                            break;
-                        }
-                        end = line.len() - rest.len();
-                    }
-                    let sentence = line[start..end].trim();
-                    if sentence.contains('[') && sentence.len() <= 1600 {
-                        result.push(sentence);
-                    }
-                    start = end;
-                }
-            }
-        }
-    }
-    result
-}
-
-fn prose_line(line: &str) -> &str {
-    if let Some((marker, text)) = line.split_once(' ') {
-        if matches!(marker, "-" | "+" | "*" | ">")
-            || marker
-                .strip_suffix(['.', ')'])
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-        {
-            return text.trim_start();
-        }
-    }
-    line
+    crate::research::citation_evidence::claim_sentences(answer)
+        .into_iter()
+        .filter(|text| text.contains('[') && text.len() <= 1600)
+        .collect()
 }
 
 pub(super) fn verify(

@@ -134,6 +134,22 @@ fn render(session: i64, turns: &[ChatTurn], settings: ReportSettings) -> String 
         if settings.include_questions {
             writeln!(body, "提问\n\n{}\n", literal(&turn.user, settings.format)).unwrap();
         }
+        // Keep the original turn verbatim, including its evidence limits, even
+        // when exporting without the detailed source list. Never copy excerpts
+        // or project identifiers into another project's transcript.
+        if let Some(tool) = &turn.research_tool {
+            let origin = tool
+                .source_evidence
+                .as_ref()
+                .and_then(|e| e.project.as_deref());
+            if let Some(check) = super::literature_summary::assess(turn, origin) {
+                body.push_str(if check.limited() {
+                    "待核实的综述草稿，存在证据局限，不能作为已确认的研究结果。\n\n"
+                } else {
+                    "已定位引文，尚未证实解释。\n\n"
+                });
+            }
+        }
         // An iterative review can contain model-written text next to Crossref's source list.
         let verified_sources = (markdown
             && matches!(turn.action, Action::LiteratureSearch | Action::Research))
@@ -301,6 +317,36 @@ mod tests {
     use super::*;
     use kagent_core::agent::research_loop::AgentRun;
     use kagent_core::chat::Evidence;
+
+    #[test]
+    fn transcript_warns_before_unreviewed_claims_even_if_details_are_off() {
+        let url = "https://pubmed.ncbi.nlm.nih.gov/101/";
+        let turn: ChatTurn = serde_json::from_value(serde_json::json!({
+            "action":"research", "mode":"model", "user":"查文献", "evidence":[],
+            "answer":format!("科研回答\n\n该结果有待核实 [1]。\n\n来源\n\n[1] Paper · 摘要\nPMID 101 · {url}"),
+            "source_urls":[url],
+            "research_tool":{"label":"PubMed","status":"succeeded",
+                "synthesis_sources":[{"id":1,"level":"摘要","text_truncated":false}],
+                "source_evidence":{"project":"private project","sources":[
+                    {"id":1,"title":"Paper","level":"abstract","text":"private excerpt"}
+                ]}}
+        })).unwrap();
+        for format in [Format::Text, Format::Markdown] {
+            let report = render(
+                1,
+                std::slice::from_ref(&turn),
+                ReportSettings {
+                    format,
+                    include_evidence: false,
+                    ..ReportSettings::default()
+                },
+            );
+            assert!(
+                report.find("待核实的综述草稿").unwrap() < report.find("该结果有待核实").unwrap()
+            );
+            assert!(!report.contains("private"));
+        }
+    }
 
     #[test]
     fn report_exports_verified_citation_directions_when_evidence_is_included() {

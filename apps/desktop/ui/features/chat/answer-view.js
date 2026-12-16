@@ -229,6 +229,8 @@
     const sources = bib && sourceSection(bib, link, activity, readAbstract);
     if (bib) bibliographyByTurn.set(turn, {bib, cited, sourceControl, focusSource:sources.focusSource});
     const prose = element("div", "answer-prose");
+    const assessment = window.KagentClaimReview.notice(turn, projectPath);
+    if (assessment) body.append(assessment);
     if (turn.research_tool?.status === "no_results") prose.classList.add("research-answer-empty");
     const text = (bib ? bib.intro : lines).join("\n");
     if (turn.mode === "local" && !link) {

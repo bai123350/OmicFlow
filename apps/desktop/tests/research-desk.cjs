@@ -82,6 +82,18 @@ module.exports = async function researchDesk() {
       "the last successful reply cannot hide a stop or a failed subsequent step");
     check(missing.attention && missing.note.includes("未留存") && truncated.attention &&
       truncated.note.includes("截断") && !kept.attention,"reading depth and retained source coverage differ");
+    const incompleteSource = {id:1,title:"Study",level:"abstract",text:"No difference detected."};
+    const gapTurn = {...literature,desk_literature:{project:project.path,sources:[incompleteSource]},
+      research_tool:{source_evidence:{project:project.path,sources:[incompleteSource],
+        claims:[{text:"The difference is significant [1].",missing_source_ids:[1],evidence:[]}]}}};
+    const getGap = () => window.KagentDeskRecords.collect({sessionId:1,projectPath:project.path},[gapTurn],[],[])
+      .get("literature:"+request+"/1");
+    check(getGap().attention && getGap().note.includes("缺少原文依据"),
+      "a readable abstract does not clear a recorded gap for a cited claim");
+    gapTurn.research_tool.source_evidence.claims = [];
+    gapTurn.claim_assessment = {claims:[],uncovered:true,unreviewed_ids:[1]};
+    check(getGap().attention && getGap().note.includes("逐句核对"),
+      "a host assessment also covers references omitted from the bounded review list");
     check(get("desk-toggle")?.checkVisibility(),"a project has a research desk next to the conversation");
     get("desk-toggle").click();
     const source = kind => desk.querySelector('[data-kind="'+kind+'"] .desk-link');

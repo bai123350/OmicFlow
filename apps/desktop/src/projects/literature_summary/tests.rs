@@ -24,6 +24,113 @@ fn review(project: Option<&str>) -> (Conversation, ChatTurn) {
     (chat, saved)
 }
 #[test]
+fn missing_passages_have_identical_flags_in_desktop_and_frozen_reports() {
+    let project = Some("project A");
+    let (chat, mut turn) = review(project);
+    let receipt = turn
+        .research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap();
+    receipt.sources[0].truncated = false;
+    receipt.claims[0].evidence.clear();
+    receipt.claims[0].missing_source_ids = vec![1];
+    let check = assess(&turn, project).unwrap();
+    assert!(!check.uncovered);
+    assert_eq!(check.claims[0].missing_source_ids, [1]);
+    assert!(!check.claims[0].traceable());
+    let view = json!(crate::chat_receipt::ChatReceipt::from_history(
+        &turn, &chat, project
+    ));
+    assert_eq!(view["claim_assessment"], json!(check));
+    let other = json!(crate::chat_receipt::ChatReceipt::from_history(
+        &turn,
+        &chat,
+        Some("project B")
+    ));
+    assert!(other.get("claim_assessment").is_none());
+    let doc = render::render(&turn, 1, &turn.user, project).unwrap();
+    assert!(doc.markdown.contains("待核实的综述草稿"));
+    assert!(doc.markdown.contains("缺少结果证据 [1]"));
+    assert!(doc.package.unwrap().contains("缺少结果证据 [1]"));
+}
+
+#[test]
+fn a_valid_quote_cannot_cover_another_sentence_or_cancel_counterevidence() {
+    use kagent_core::agent::research_loop::ClaimRelation;
+    let project = Some("project A");
+    let (_, mut turn) = review(project);
+    let check = assess(&turn, project).unwrap();
+    assert_eq!(check.claims[0].truncated_source_ids, [1]);
+    assert!(!check.claims[0].traceable());
+    let tool = turn.research_tool.as_mut().unwrap();
+    tool.synthesis_sources.as_mut().unwrap()[0].text_truncated = false;
+    tool.source_evidence.as_mut().unwrap().sources[0].truncated = false;
+    let check = assess(&turn, project).unwrap();
+    assert!(check.claims[0].traceable());
+    assert!(!check.uncovered);
+    turn.answer = turn
+        .answer
+        .replace("\n\n来源", " 另一条主张。未记录的主张 [1]。\n\n来源");
+    let check = assess(&turn, project).unwrap();
+    assert!(check.uncovered);
+    assert_eq!(check.unreviewed_ids, [1]);
+    assert!(render::render(&turn, 1, &turn.user, project)
+        .unwrap()
+        .markdown
+        .contains("缺少逐句核对记录"));
+    let claim = &mut turn
+        .research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap()
+        .claims[0];
+    let mut counter = claim.evidence[0].clone();
+    counter.relation = ClaimRelation::Contradicts;
+    claim.evidence.push(counter);
+    let status = &assess(&turn, project).unwrap().claims[0];
+    assert!(!status.traceable());
+    assert_eq!(status.contrary_source_ids, [1]);
+    assert_eq!(status.supporting_source_ids, [1]);
+    assert!(render::render(&turn, 1, &turn.user, project)
+        .unwrap()
+        .markdown
+        .contains("有相反证据标注 [1]"));
+}
+
+#[test]
+fn changed_material_or_ambiguous_identity_cannot_supply_a_passage() {
+    let project = Some("project A");
+    for damage in ["text", "duplicate", "title", "depth"] {
+        let (_, mut turn) = review(project);
+        let sources = &mut turn
+            .research_tool
+            .as_mut()
+            .unwrap()
+            .source_evidence
+            .as_mut()
+            .unwrap()
+            .sources;
+        match damage {
+            "text" => sources[0].text = Some("Something else.".into()),
+            "duplicate" => sources.push(sources[0].clone()),
+            "title" => sources[0].title = "Other title".into(),
+            _ => sources[0].level = kagent_core::agent::research_loop::EvidenceLevel::Bibliography,
+        }
+        let status = &assess(&turn, project).unwrap().claims[0];
+        assert!(status.matched_entries.is_empty());
+        assert_eq!(status.missing_source_ids, [1]);
+        let doc = render::render(&turn, 1, &turn.user, project).unwrap();
+        assert!(doc.markdown.contains("缺少结果证据 [1]"));
+        assert!(!doc.package.unwrap().contains("支持证据 [1]"));
+    }
+}
+
+#[test]
 fn only_owned_contiguous_citations_can_supply_followups_or_claims() {
     let (chat, mut turn) = review(Some("project A"));
     let rows = sources_for_turn(&chat, &turn, Some("project A")).unwrap();

@@ -73,6 +73,8 @@ pub(crate) struct ChatReceipt {
     continuation_intent: Option<ContinuationIntent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     desk_literature: Option<DeskLiterature>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claim_assessment: Option<literature_summary::ClaimAssessment>,
 }
 
 impl ChatReceipt {
@@ -114,6 +116,14 @@ impl ChatReceipt {
             }
         }
         let desk_literature = scope_literature(&mut turn, chat, project);
+        let claim_assessment = if desk_literature.is_some()
+            || (project.is_none()
+                && chat.is_none_or(|c| literature_summary::belongs_to_project(c, &turn, project)))
+        {
+            literature_summary::assess(&turn, project)
+        } else {
+            None
+        };
         let continuation_intent = chat.and_then(|chat| {
             let id = turn.request_id.as_deref()?;
             let tool = turn.research_tool.as_ref()?;
@@ -131,6 +141,7 @@ impl ChatReceipt {
             turn,
             continuation_intent,
             desk_literature,
+            claim_assessment,
         }
     }
 }

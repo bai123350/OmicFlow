@@ -1,7 +1,9 @@
 //! One immutable document per saved investigation. The chat receipt supplies the
 //! evidence; clients can identify it but cannot provide document content.
+mod assessment;
 mod render;
 mod sources;
+pub(crate) use assessment::{assess, ClaimAssessment};
 pub(crate) use sources::{belongs as belongs_to_project, sources_for_turn, SummarySource};
 
 use super::{evidence_package::FrozenReport, ProjectStore};

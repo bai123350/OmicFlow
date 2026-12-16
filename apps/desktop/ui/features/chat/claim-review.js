@@ -71,6 +71,34 @@
     return card;
   }
 
+  function flags(status) {
+    const notes = [];
+    if (status.missing_source_ids.length) notes.push(["缺少结果证据","Missing passages"]);
+    else if (!status.supporting_source_ids.length) notes.push(["缺少支持性原文","No supporting passage"]);
+    if (status.contrary_source_ids.length) notes.push(["有相反证据标注","Counterevidence flagged"]);
+    if (status.truncated_source_ids.length) notes.push(["原文已截断","Truncated material"]);
+    return notes;
+  }
+
+  // Present the limits before the model's prose, even when a claim failed to
+  // produce a review row or the entire bibliography is all that was retained.
+  function notice(turn, projectPath) {
+    const assessment = turn.claim_assessment;
+    if (!assessment || (turn.desk_literature?.project ?? null) !== (projectPath ?? null)) return null;
+    const notes = new Map();
+    for (const status of assessment.claims) {
+      for (const [zh, en] of flags(status)) notes.set(zh, en);
+    }
+    if (assessment.uncovered) notes.set("部分正文缺少逐句核对记录","Some text has no claim review");
+    const notice = notes.size
+      ? node("p","待核实的综述草稿 · " + [...notes.keys()].join(" · "),
+        "Unverified draft · " + [...notes.values()].join(" · "))
+      : node("p","已定位引文，尚未证实解释。","Passages located. Interpretation not verified.");
+    notice.className = "claim-notice";
+    if (notes.size) notice.dataset.limited = "";
+    return notice;
+  }
+
   function render(turn, projectPath, bib, prose, citation) {
     const tool = turn.research_tool;
     const receipt = tool?.source_evidence;
@@ -95,6 +123,15 @@
     for (const [claimIndex, claim] of receipt.claims.entries()) {
       if (typeof claim?.text !== "string" || !claim.text.trim()) continue;
       const details = document.createElement("details");
+      const status = turn.claim_assessment?.claims[claimIndex];
+      if (status) {
+        const notes = flags(status);
+        if (notes.length) {
+          const hint = node("p", notes.map(note => note[0]).join(" · "), notes.map(note => note[1]).join(" · "));
+          hint.className = "claim-gap";
+          review.append(hint);
+        }
+      }
       details.append(node("summary", claim.text));
       const conditions = document.createElement("p");
       conditions.className = "claim-conditions";
@@ -104,8 +141,9 @@
       details.append(conditions);
       const grid = document.createElement("div");
       grid.className = "claim-sources";
-      const gaps = new Set(Array.isArray(claim.missing_source_ids) ? claim.missing_source_ids : []);
-      for (const entry of Array.isArray(claim.evidence) ? claim.evidence : []) {
+      const gaps = new Set(status?.missing_source_ids ?? claim.missing_source_ids ?? []);
+      for (const [index, entry] of (claim.evidence || []).entries()) {
+        if (status && !status.matched_entries.includes(index)) continue;
         const id = entry?.source_id;
         const source = sources.get(id);
         if (!records.get(id) || !["supports", "contradicts"].includes(entry?.relation)) continue;
@@ -136,5 +174,5 @@
     return review.querySelector("details") ? review : null;
   }
 
-  window.KagentClaimReview = {render};
+  window.KagentClaimReview = {render,notice};
 })();

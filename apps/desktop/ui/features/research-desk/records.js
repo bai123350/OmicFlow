@@ -21,21 +21,33 @@
     const evidence = turn.research_tool?.source_evidence;
     const claims = evidence?.project === project ? evidence.claims || [] : [];
     const excerpts = evidence?.project === project ? evidence.sources || [] : [];
+    const assessment = turn.claim_assessment;
     for (const source of binding.sources) {
       const level = levels[source.level];
       const readable = ["abstract","fulltext_excerpt"].includes(source.level);
-      const counter = claims.some(claim => claim.evidence?.some(item =>
+      const marked = field => assessment?.claims?.some(status => status[field]?.includes(source.id));
+      const counter = marked("contrary_source_ids") ?? claims.some(claim => claim.evidence?.some(item =>
         item.source_id === source.id && item.relation === "contradicts"));
+      const missing = marked("missing_source_ids") ?? claims.some(claim =>
+        claim.missing_source_ids?.includes(source.id));
+      const unchecked = assessment?.unreviewed_ids?.includes(source.id);
+      const partialReview = assessment?.uncovered && !assessment.unreviewed_ids?.length;
+      const clipped = marked("truncated_source_ids");
       const flags = [level ? tr(...level) : tr("深度未知","Depth unknown")];
       const matches = excerpts.filter(item => item.id === source.id);
       const saved = matches.length === 1 && matches[0].level === source.level ? matches[0] : null;
       const retained = Boolean(saved?.text?.trim());
       if (readable && !retained) flags.push(tr("回执未留存原文","No text retained in receipt"));
       else if (readable && saved?.truncated) flags.push(tr("回执原文已截断","Text truncated in receipt"));
+      else if (clipped) flags.push(tr("综述所用原文已截断","Passage used in synthesis truncated"));
+      if (missing) flags.push(tr("引用该文的主张缺少原文依据","A claim citing this source lacks a verified passage"));
+      if (unchecked) flags.push(tr("有引用缺少逐句核对记录","Citation without claim review"));
+      if (partialReview) flags.push(tr("综述部分正文缺少逐句核对记录","Review contains unchecked text"));
       if (counter) flags.push(tr("有相反证据标注","Counterevidence flagged"));
       const title = label(source.title) || tr("文献","Source") + " " + source.id;
       add({kind:"literature",id:turn.request_id + "/" + source.id,title,
-        note:"[" + source.id + "] " + flags.join(" · "),attention:!readable || !retained || saved?.truncated || counter,
+        note:"[" + source.id + "] " + flags.join(" · "),
+        attention:Boolean(!readable || !retained || saved?.truncated || clipped || missing || unchecked || partialReview || counter),
         requestId:turn.request_id,number:source.id,turn,urls:source.urls});
     }
   }
