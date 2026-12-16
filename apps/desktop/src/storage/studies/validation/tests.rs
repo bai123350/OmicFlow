@@ -41,6 +41,7 @@ fn later_run_is_compared_once_and_withdrawal_invalidates_descendants_only() {
     let observation = newest(&scope, "observation");
     assert_eq!(observation.data["plan"], plan.id);
     assert_eq!(observation.data["status"], "diverged");
+    assert!(observation.data["qc"].is_null());
     let latest = newest(&scope, "briefing");
     reconcile(&conn, "P", study).unwrap();
     assert_eq!(latest.id, newest(&scope, "briefing").id);
@@ -88,7 +89,7 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
     write(&scope, "analysis", "base", run(1.5));
     reconcile(&conn, root, id).unwrap();
     let mut plan = newest(&scope, "validation");
-    // Make the ordering independent of the platform wall-clock resolution.
+    // A backdated archive timestamp may not make a retrospective observation prospective.
     conn.execute(
         "UPDATE desktop_study_versions SET created='2020-01-01T00:00:00.000Z' WHERE id=?1",
         [plan.id],
@@ -99,7 +100,8 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
     assert!(scope.load(plan.id).unwrap().data["template"].is_null());
     let mut content = plan.data["template"].clone();
     content["value"] = json!(1.5);
-    content["observed_at"] = json!("2020-01-01T01:00:00Z");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    content["observed_at"] = json!(chrono::Utc::now());
     content["source"] = json!("record 1");
     content["qc"] = json!("pass");
     let file = "reading.json";
@@ -140,7 +142,7 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
         ("environment_sha256", json!("d".repeat(64))),
         ("companions", json!({})),
         ("qc", json!("fail")),
-        ("observed_at", json!("2010-05-01T00:00:00Z")),
+        ("observed_at", json!("2020-05-01T00:00:00Z")),
     ] {
         let mut changed = content.clone();
         changed["source"] = json!(format!("record {key}"));
@@ -281,4 +283,103 @@ fn damaged_and_out_of_scope_records_fail_closed_without_rewriting_snapshots() {
     .unwrap();
     assert!(scope.warning(&plan, None, 0).unwrap().is_some());
     assert_eq!(plan.digest, scope.load(plan.id).unwrap().digest);
+}
+
+#[test]
+fn same_article_reopened_in_another_chat_checks_stable_ids_not_titles() {
+    let conn = super::super::super::test_connection();
+    let id = create(&conn, "P", 1, "study").unwrap();
+    let scope = Scope::new(&conn, "P", id).unwrap();
+    let first = write(
+        &scope,
+        "literature",
+        "one",
+        json!({"sources":[
+        {"id":1,"title":"Title","urls":["https://doi.org/10.1234/A","https://pubmed.ncbi.nlm.nih.gov/21/"]},
+        {"id":2,"title":"Title","urls":["https://doi.org/10.1234/B"]}]}),
+    );
+    let second = scope
+        .save(
+            "literature",
+            2,
+            "two",
+            json!({"sources":[{"id":8,"urls":["https://doi.org/10.1234/a"]}]}),
+        )
+        .unwrap();
+    let unrelated = write(
+        &scope,
+        "literature",
+        "three",
+        json!({"sources":[{"id":1,"title":"Title","urls":["https://doi.org/10.1234/B"]}]}),
+    );
+    let supplement = write(
+        &scope,
+        "literature",
+        "four",
+        json!({"pubmed_read":{"pmid":"21","source_id":8}}),
+    );
+    let observed = write(
+        &scope,
+        "discovery",
+        "five",
+        json!({"papers":[{"identifiers":["https://pubmed.ncbi.nlm.nih.gov/21"]}]}),
+    );
+    apply(
+        &conn,
+        "P",
+        1,
+        id,
+        Action::Notice {
+            target: first.id,
+            source_id: Some(1),
+            state: "withdrawn".into(),
+            reason: "reported".into(),
+            source: "supplier".into(),
+        },
+    )
+    .unwrap();
+    let current = Scope::new(&conn, "P", id).unwrap();
+    for record in [second, supplement, observed] {
+        assert!(current
+            .warning(&record, None, 0)
+            .unwrap()
+            .unwrap()
+            .contains("同一来源"));
+    }
+    assert!(current.warning(&unrelated, None, 0).unwrap().is_none());
+    assert!(current.warning(&first, Some(2), 0).unwrap().is_none());
+}
+
+#[test]
+fn a_data_correction_only_reaches_runs_with_both_input_hashes() {
+    let conn = super::super::super::test_connection();
+    let id = create(&conn, "P", 1, "study").unwrap();
+    let scope = Scope::new(&conn, "P", id).unwrap();
+    let source = write(
+        &scope,
+        "discovery",
+        "one",
+        json!({"datasets":[{"matrix_sha256":"a".repeat(64),"samples_sha256":"c".repeat(64)}]}),
+    );
+    let measured = write(&scope, "analysis", "two", run(1.5));
+    let mut changed = run(1.5);
+    changed["receipt"]["companions"]["samples"]["sha256"] = json!("f".repeat(64));
+    let unrelated = write(&scope, "analysis", "three", changed);
+    apply(
+        &conn,
+        "P",
+        1,
+        id,
+        Action::Notice {
+            target: source.id,
+            source_id: None,
+            state: "corrected".into(),
+            reason: "column".into(),
+            source: "upstream metadata".into(),
+        },
+    )
+    .unwrap();
+    let current = Scope::new(&conn, "P", id).unwrap();
+    assert!(current.warning(&measured, None, 0).unwrap().is_some());
+    assert!(current.warning(&unrelated, None, 0).unwrap().is_none());
 }

@@ -3,6 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 
+mod identity;
 mod observations;
 mod plans;
 
@@ -45,6 +46,7 @@ struct Scope<'a> {
     study: i64,
     keys: std::sync::Arc<CredentialSnapshot>,
     notices: HashMap<i64, Vec<(Option<usize>, String)>>,
+    related: HashMap<String, String>,
     unknown_notice: bool,
 }
 
@@ -56,6 +58,7 @@ impl<'a> Scope<'a> {
             study,
             keys: CredentialSnapshot::read(),
             notices: HashMap::new(),
+            related: HashMap::new(),
             unknown_notice: false,
         };
         let mut query=conn.prepare("SELECT id FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='notice' ORDER BY id DESC").map_err(db)?;
@@ -68,6 +71,17 @@ impl<'a> Scope<'a> {
                     .as_str()
                     .unwrap_or("收到变更报告，暂不引用。")
                     .to_owned();
+                if matches!(v.data["state"].as_str(), Some("withdrawn" | "corrected")) {
+                    if let Ok(original) = scope.load(target) {
+                        if original.digest == v.data["target_sha256"] {
+                            for key in identity::keys(&original, id, true) {
+                                scope.related.entry(key).or_insert_with(|| {
+                                    format!("同一来源有变更记录 v{}。{warning}", v.id)
+                                });
+                            }
+                        }
+                    }
+                }
                 scope.notices.entry(target).or_default().push((id, warning));
             } else {
                 // A damaged notice cannot be safely attributed.
@@ -158,6 +172,14 @@ impl<'a> Scope<'a> {
                 .find(|(id, _)| source.is_none() || id.is_none() || *id == source)
         }) {
             return Ok(Some(warning.clone()));
+        }
+        if !self.related.is_empty() {
+            if let Some(message) = identity::keys(v, source, false)
+                .iter()
+                .find_map(|key| self.related.get(key))
+            {
+                return Ok(Some(message.clone()));
+            }
         }
         let newer:bool=self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM desktop_study_versions WHERE project=?1 AND study=?2 AND session=?3 AND kind=?4 AND origin=?5 AND id>?6)",
