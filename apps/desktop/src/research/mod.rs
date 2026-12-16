@@ -3,6 +3,7 @@ pub(crate) mod claim_check;
 pub(crate) mod coverage;
 mod crossref;
 pub(crate) mod custom_mcp;
+pub(crate) mod discovery;
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static CROSSREF_ENDPOINT: String;
