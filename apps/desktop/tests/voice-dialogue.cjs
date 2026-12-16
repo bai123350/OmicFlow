@@ -13,7 +13,7 @@ module.exports = async function voiceDialogue() {
   const other = {name:"另一研究",path:"C:\\Research\\VoiceB"};
   const first = {id:7,title:"First report",level:"abstract",text:"First retained sentence."};
   const second = {id:12,title:"Second report",level:"abstract",text:"Second retained sentence."};
-  const papers = [first,second];
+  const papers = [{id:1,title:"Uncited",level:"bibliography"},second,first];
   const claim = "归档中的两项观察 [7][12]。";
   const archive = {active:1,revision:22,more:false,studies:[{id:1,title:"已保存课题"}],versions:[{
     id:22,session:88,kind:"literature",origin:"3e462c31-61fa-4723-82b1-ea15d8100301",
@@ -21,10 +21,12 @@ module.exports = async function voiceDialogue() {
       question:"旧对话中的问题",
       sources:papers.map(({id,title,level}) => ({id,title,level,urls:["https://doi.org/10.1234/report-"+id]})),
       evidence:{project:project.path,sources:papers,claims:[{text:claim,missing_source_ids:[],
-        evidence:papers.map(p => ({source_id:p.id,relation:"supports",quote:p.text}))}]},
+        evidence:[first,second].map(p => ({source_id:p.id,relation:"supports",quote:p.text}))},
+        {text:"另一个有争议的解释 [7]。",missing_source_ids:[],
+          evidence:[{source_id:7,relation:"contradicts",quote:first.text}]}]},
       assessment:{uncovered:false,unreviewed_ids:[],claims:[{
         missing_source_ids:[],supporting_source_ids:[7,12],contrary_source_ids:[],truncated_source_ids:[],matched_entries:[0,1]
-      }]}
+      },{missing_source_ids:[],supporting_source_ids:[],contrary_source_ids:[7],truncated_source_ids:[],matched_entries:[0]}]}
     }
   }]};
 
@@ -96,12 +98,14 @@ module.exports = async function voiceDialogue() {
     await until(() => !get("voice-pause").hidden,"wait for playback");
     emit("final","停一下");
     await until(() => controls.at(-1)?.name === "voice_pause","interrupt speech");
-    emit("final","继续讲");
+    emit("final","接着说");
     await until(() => controls.at(-1)?.name === "voice_resume","resume the same playback");
     check(controls.every(c => c.voiceId === start.voiceId) && !window.stopRequests.length && !stops.length,
       "speech controls cannot cancel a research request or end the conversation");
     holdPlayback = false;
     emit("ended","",{playback_id:plays.at(-1).playbackId});
+    emit("final","反证呢");
+    await until(() => plays.at(-1).text.includes("这句没有留存匹配的反证原句"),"never borrow a different claim's contrary evidence");
     emit("final","打开第二篇");
     await until(() => get("voice-detail").textContent.includes(second.title),"resolve the second spoken source to number 12");
     await tick();

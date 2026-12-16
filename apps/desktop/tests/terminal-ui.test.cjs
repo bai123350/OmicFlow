@@ -2944,8 +2944,9 @@ async function exerciseChat() {
   const controls = [...form.querySelectorAll("button, input, [role=button]")];
   const controlNames = controls.map(node => [node.title, node.getAttribute("aria-label"), node.textContent].join(" "));
   check(!form.querySelector("audio,[x-webkit-speech]") &&
-    !controlNames.some(name => /语音|录音|听写|麦克风|microphone|dictat|voice/i.test(name)),
-    "the composer offers text input without voice controls");
+    controlNames.some(name => /语音|voice/i.test(name)) &&
+    sel("#voice-toggle").getAttribute("aria-pressed") === "false" && sel("#voice-panel").hidden,
+    "the composer offers opt-in local speech and leaves the microphone off by default");
   let shell = input.parentElement;
   while (form.contains(shell) && !(shell.contains(send) && parseFloat(getComputedStyle(shell).borderTopLeftRadius) > 0)) {
     shell = shell.parentElement;
@@ -3944,6 +3945,8 @@ test("custom quick action attaches the bound workflow and selected text to a nor
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
 test("study archive keeps old evidence and rejects stale responses", () =>
   runConsoleRegression("960,820", require("./study-archive.cjs")));
+test("voice dialogue keeps drafts private and reads the spoken citation", () =>
+  runConsoleRegression("960,820", require("./voice-dialogue.cjs")));
 for (const size of ["560,440", "1200,820"]) {
   test("research desk links scoped evidence to a human journal at " + size, () =>
     runConsoleRegression(size, require("./research-desk.cjs")));

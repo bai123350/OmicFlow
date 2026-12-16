@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="features/workspace-tools/tools.css">
   <link rel="stylesheet" href="features/research-sidebar/research.css">
   <link rel="stylesheet" href="features/research-desk/desk.css">
+  <link rel="stylesheet" href="features/voice/voice.css">
   <link rel="stylesheet" href="features/research-sidebar/research-context.css">
   <link rel="stylesheet" href="features/research-sidebar/experiments.css">
   <link rel="stylesheet" href="features/research-sidebar/hypotheses.css">
@@ -90,6 +91,7 @@
   <script src="features/research-desk/desk.js" defer></script>
   <script src="features/chat/file-references.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
+  <script src="features/voice/voice.js" defer></script>
   <script src="features/settings/extensions.js" defer></script>
   <script src="features/sidebar/sidebar.js" defer></script>
   <script src="features/settings/research.js" defer></script>
@@ -1128,6 +1130,17 @@
         <button id="chat-cancel-clear" type="button">取消</button>
         <button id="chat-do-clear" type="button">确认清空</button>
       </div>
+      <section id="voice-panel" aria-label="语音对话" data-en-aria-label="Voice conversation" hidden>
+        <div class="voice-controls">
+          <strong id="voice-state" role="status" translate="no"></strong>
+          <button type="button" id="voice-pause" hidden>暂停播报</button>
+          <button type="button" id="voice-close" data-en="Close">关闭</button>
+        </div>
+        <p id="voice-hint" data-en="Local speech. Discussion text goes to the selected model. Public searches use Anthropic’s PubMed connector. Say “briefing” or “open the second paper”.">本机识别。讨论文字发送至所选模型，公开检索使用 Anthropic 的 PubMed 连接器。试说“讲结论”“依据呢”“打开第二篇”。</p>
+        <div id="voice-caption" translate="no"></div>
+        <div id="voice-answer" translate="no" aria-live="polite"></div>
+        <div id="voice-detail" translate="no"></div>
+      </section>
       <section id="research-desk" aria-labelledby="desk-question" hidden>
         <div class="desk-inner">
           <header class="desk-header">
@@ -1266,6 +1279,10 @@
                   </div>
                 </div>
               </div>
+              <button type="button" id="voice-toggle" aria-label="开启语音对话" data-en-aria-label="Start voice conversation" aria-pressed="false" aria-controls="voice-panel" title="开启语音对话 · 本机识别，讨论文字发送至所选模型，检索词发送至 Anthropic 的 PubMed 连接器" data-en-title="Start local speech. Discussion text goes to the selected model and public queries to Anthropic’s PubMed connector." hidden>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6"/></svg>
+                <span data-en="Voice">语音</span>
+              </button>
               <span id="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
               <div class="model-control">
                 <button type="button" id="chat-model-toggle" aria-label="选择模型" aria-controls="chat-model-picker" aria-expanded="false">

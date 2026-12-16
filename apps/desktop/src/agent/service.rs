@@ -40,10 +40,22 @@ pub(crate) use automatic::ContinuationIntent;
 mod hypothesis;
 mod numbered;
 mod papers;
+mod spoken;
 #[cfg(test)]
 mod tests;
 
 impl DesktopAgent<'_> {
+    pub(crate) async fn spoken_turn(
+        &self,
+        text: &str,
+        id: &str,
+        voice: &str,
+        read: Option<(&str, usize)>,
+        cursor: Option<&str>,
+    ) -> Result<ChatTurn, String> {
+        spoken::respond(self, text, id, voice, read, cursor).await
+    }
+
     pub(crate) async fn read_from_bibliography(
         &self,
         question: &str,

@@ -224,6 +224,8 @@ fn stop_automatic_research(request_id: String, store: State<'_, ChatStore>) -> b
 #[tauri::command]
 async fn chat_send(
     question: String,
+    voice_id: Option<String>,
+    spoken_source: Option<usize>,
     specialist_id: Option<String>,
     workflow_id: Option<String>,
     acp_id: Option<String>,
@@ -239,14 +241,51 @@ async fn chat_send(
     let store = app.state::<ChatStore>();
     let _session = store.session_gate.read().await;
     store.verify_session(session_id).await?;
+    if let Some(voice) = voice_id.as_deref() {
+        let (Some(project), Some(session), Some(id)) =
+            (project_path.as_deref(), session_id, request_id.as_deref())
+        else {
+            return Err("语音输入缺少会话绑定。".into());
+        };
+        if specialist_id.is_some()
+            || acp_id.is_some()
+            || workflow_id.is_some()
+            || read_from.is_some() != spoken_source.is_some()
+            || max_iterations.is_some()
+        {
+            return Err("语音输入不支持这项工具操作。".into());
+        }
+        let final_text = app
+            .state::<voice::VoiceSessions>()
+            .consume(voice, project, session, id)?;
+        if final_text != question {
+            return Err("语音转写与原始请求不符。".into());
+        }
+        if let Some(origin) = read_from.as_deref().or(continue_from.as_deref()) {
+            storage::studies::verify_literature_origin(&store, project, session, origin).await?;
+        }
+        project_permissions::ensure(
+            &store,
+            Some(project),
+            project_permissions::Capability::PowerShell,
+        )
+        .await?;
+    }
     let routes = network::load(&store).await?;
-    let hooks = agent_hooks::TurnHooks::begin(
-        &store,
-        project_path.as_deref(),
-        session_id,
-        request_id.as_deref(),
-    )
-    .await?;
+    // A microphone turn may not launch external command hooks.
+    let hooks = if voice_id.is_none() {
+        Some(
+            agent_hooks::TurnHooks::begin(
+                &store,
+                project_path.as_deref(),
+                session_id,
+                request_id.as_deref(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let pet_turn = pet::Turn::start(&app);
     let announced_control = std::sync::atomic::AtomicBool::new(false);
     let progress = |_: &kagent_core::agent::research_loop::AgentRun,
@@ -314,6 +353,16 @@ async fn chat_send(
     );
     // Keep the routed turn on the heap as it passes through several scoped futures.
     let work = Box::pin(recorder.clone().run(async {
+        if let Some(voice) = voice_id.as_deref() {
+            return Box::pin(agent.spoken_turn(
+                &question,
+                request_id.as_deref().ok_or("缺少语音请求编号")?,
+                voice,
+                read_from.as_deref().zip(spoken_source),
+                continue_from.as_deref(),
+            ))
+            .await;
+        }
         if let Some(id) = acp_id.as_deref() {
             if continue_from.is_some()
                 || read_from.is_some()
@@ -395,9 +444,11 @@ async fn chat_send(
             eprintln!("保存文献调研总结失败：{error}");
         }
     }
-    hooks
-        .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
-        .await;
+    if let Some(hooks) = hooks {
+        hooks
+            .finish(&store, result.is_ok(), recorder.snapshot().as_ref())
+            .await;
+    }
     pet_turn.finish(result.is_ok());
     general_notice::turn_finished(&app, &store, &result).await;
     if announced_control.load(std::sync::atomic::Ordering::Relaxed) {

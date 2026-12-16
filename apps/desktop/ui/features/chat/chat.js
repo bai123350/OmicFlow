@@ -749,6 +749,7 @@
     };
     researchSidebar?.update(workspace);
     window.KagentDesk.update(workspace);
+    window.KagentVoice?.update(workspace);
   }
 
   function publishSessionChange(previousSession) {
@@ -961,6 +962,10 @@
     literatureAnswer,
     sourceControl,
     get sessionId() { return activeSession; },
+    get readyForVoice() { return !chatBusy() && !sessionUnavailable(); },
+    sendSpoken(text,voiceId,utteranceId,binding) {
+      return submitTurn(text,true,{voiceId,utteranceId,binding});
+    },
     focusTurn,
     draftContext,
     recordDraftFile,
@@ -1350,6 +1355,8 @@
     const currentScope = () => document.body.dataset.view === "workspace" &&
       projectPath === historyProject() && sessionId === activeSession;
     const snapshot = fromHistory ? null : captureDraft();
+    const spoken = sourceAction?.voiceId;
+    let response;
     const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
     let request = fromHistory ? sourceAction?.request : snapshot.request;
     const modelSelection = selectedModel ?? {provider:"local", model:null};
@@ -1398,7 +1405,8 @@
       }
       if (request?.question !== draft || request.maxIterations !== maxIterations ||
           request.workflowId !== workflowId || request.specialistId !== specialistId || request.acpId !== acpId || changedScope) {
-        request = {question:draft, requestId:crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId, acpId};
+        request = {question:draft, requestId:sourceAction?.utteranceId || crypto.randomUUID(), maxIterations, projectPath, modelSelection, workflowId, specialistId, acpId};
+        if (spoken) request.voiceId=spoken;
       }
       if (sourceAction) sourceAction.request = request;
       const subscription = runView.begin(request.requestId, projectPath, sessionId, draft);
@@ -1408,6 +1416,7 @@
           if (projectPath) document.dispatchEvent(new CustomEvent("kagent:project-context-updated", {detail:{projectPath, sessionId}}));
         });
       if (sourceAction) sourceAction.request = undefined;
+      response = turn;
       const following = log.scrollTop + log.clientHeight >= log.scrollHeight - 3;
       turnsByRequest.set(turn.request_id || request.requestId, turn.user);
       const row = currentScope() ? renderTurn(turn, true) : null;
@@ -1415,7 +1424,7 @@
       else pending.remove();
       syncResearchSidebar();
       const sourceNotice = row?.querySelector(".preferred-source-notice");
-      if (sourceNotice && turn.action !== "job_report" && turn.agent_run?.stop_reason !== "user_stopped" && sessionId === activeSession &&
+      if (!spoken && sourceNotice && turn.action !== "job_report" && turn.agent_run?.stop_reason !== "user_stopped" && sessionId === activeSession &&
           document.body.dataset.view === "workspace" && projectPath === (history.state?.project?.path ?? null)) {
         openPreferred(turn.source_urls, sourceNotice, true);
       }
@@ -1456,6 +1465,7 @@
       }
     }
     if (!currentScope() || (!question.value && !failedAttempt)) loadHistory();
+    return response;
   }
   for (const event of ["kagent:project-opened", "kagent:workspace-left"]) {
     document.addEventListener(event, () => {

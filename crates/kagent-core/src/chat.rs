@@ -712,6 +712,29 @@ impl Conversation {
         self.local_turn(Action::Research, question, answer)
     }
 
+    /// Device-scoped dialogue never becomes tool evidence or a reusable command.
+    pub fn record_spoken_discussion(
+        &mut self,
+        id: &str,
+        binding: String,
+        question: &str,
+        answer: String,
+    ) -> ChatTurn {
+        self.review_bindings.insert(id.to_owned(), binding);
+        self.append_turn(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Discuss,
+            user: question.to_owned(),
+            answer,
+            mode: "voice_discussion".into(),
+            source_urls: Vec::new(),
+            evidence: Vec::new(),
+            agent_run: None,
+            execution_trace: None,
+            research_tool: None,
+        })
+    }
+
     pub fn record_pubmed(
         &mut self,
         request: Option<(&str, String)>,
@@ -967,6 +990,7 @@ impl Conversation {
             .rev()
             .take(count * 2)
             .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
+            .filter(|t| t.mode != "voice_discussion")
             .filter(|t| {
                 // Older databases may contain explicit tool commands as ordinary dialogue.
                 matches!(crate::agent::memory::parse_command(&t.user), Ok(None))

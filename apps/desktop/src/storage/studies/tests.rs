@@ -2,6 +2,103 @@ use super::*;
 use kagent_core::agent::research_loop::{DatabaseSearch, SearchKind};
 
 #[tokio::test]
+async fn spoken_search_and_bound_abstract_reach_the_same_study() {
+    use crate::{
+        agent::{dispatcher::Dispatcher, service::DesktopAgent},
+        models::mock_exchange,
+        research::pubmed::FIXTURE_ENDPOINT,
+        servers::local_console::Scope,
+    };
+    use kagent_core::monitor::FleetMonitor;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(root.path().into());
+    let projects = ProjectStore::new(root.path().into());
+    let project = projects.test_project(root.path(), "voice-study");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for search in [true, false] {
+            let mut calls = vec![
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+                Value::Null,
+                json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
+            ];
+            if search {
+                calls.push(json!({"structuredContent":{"pmids":["21"],"total_count":1}}));
+            }
+            calls.push(json!({"structuredContent":{"articles":[{
+                "identifiers":{"pmid":"21"}, "title":"Sleep fixture", "abstract":"Example retained passage."
+            }]}}));
+            for result in calls {
+                mock_exchange(&listener, "200 OK", |_, rpc| {
+                    if rpc["params"]["name"] == "get_article_metadata" {
+                        assert_eq!(rpc["params"]["arguments"]["pmids"], json!(["21"]));
+                    }
+                    json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}).to_string()
+                });
+            }
+        }
+    });
+    let agent = DesktopAgent {
+        max_iterations: None,
+        progress: None,
+        store: &store,
+        projects: &projects,
+        session_id: Some(1),
+        fleet: &FleetMonitor::new(),
+        routes: &Dispatcher::default(),
+        model_selection: None,
+        console: Scope {
+            console: &Default::default(),
+            project: Some(&project),
+        },
+    };
+    let origin = "12345678-1234-4123-8123-123456789011";
+    let followup = "12345678-1234-4123-8123-123456789012";
+    FIXTURE_ENDPOINT
+        .scope(endpoint, async {
+            let turn = agent
+                .spoken_turn("检索文献 睡眠", origin, "mic", None, None)
+                .await
+                .unwrap();
+            let receipt =
+                crate::chat_receipt::ChatReceipt::sent(turn, &store, Some(&project)).await;
+            let projection = serde_json::to_value(receipt).unwrap();
+            assert_eq!(
+                projection["desk_literature"]["sources"][0]["title"],
+                "Sleep fixture"
+            );
+            verify_literature_origin(&store, &project, 1, origin)
+                .await
+                .unwrap();
+            agent
+                .spoken_turn("读摘要", followup, "mic", Some((origin, 1)), None)
+                .await
+                .unwrap();
+        })
+        .await;
+    server.join().unwrap();
+    store.clear_session(1).await.unwrap();
+    store
+        .run(move |conn| {
+            let page = read(&conn, &project, 2, None, false)?;
+            assert_eq!(page.versions.len(), 2);
+            assert_eq!(page.versions[1].origin, origin);
+            assert_eq!(page.versions[0].origin, followup);
+            let d = &page.versions[0].data;
+            assert_eq!(d["pubmed_read"]["bibliography_request_id"], origin);
+            assert_eq!(
+                d["evidence"]["sources"][0]["text"],
+                "Example retained passage."
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn an_empty_search_is_a_scoped_receipt_even_without_a_bibliography() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());

@@ -29,7 +29,7 @@ try {
     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
     $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
     $controls = if ($language -eq 'zh-CN') {
-        '停一下','暂停播报','别念了','继续讲','继续播报','打开第二篇','读摘要','讲结论','看分析结果'
+        '停一下','暂停播报','别念了','继续讲','接着说','继续播报','打开第二篇','读摘要','讲结论','依据呢','看分析结果'
     } else {
         'pause','stop speaking','resume','continue speaking','read the abstract','open the second paper'
     }
@@ -109,7 +109,7 @@ try {
                         if ($result.Confidence -lt 0.45 -or $text.Length -gt 2000) {
                             Send-VoiceMessage 'warning' '未听清这句话，已跳过。请靠近麦克风再说一遍。'
                         } elseif ($paused -and !$action -and
-                            $text -match '^(继续讲|继续播报|继续|resume|continue speaking)[。.!！]?$') {
+                            $text -match '^(继续讲|接着说|继续播报|继续|resume|continue speaking)[。.!！]?$') {
                             $action = @{ kind='resume' }
                         } elseif ($text.Length -gt 0) {
                             Send-VoiceMessage 'final' $text

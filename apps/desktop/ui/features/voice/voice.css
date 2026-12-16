@@ -1,0 +1,23 @@
+#voice-toggle:not([hidden]) {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  gap: 4px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); background: transparent; font-size: 13px;
+}
+#voice-toggle:hover,#voice-toggle[aria-pressed=true] {
+  color: var(--accent); background: color-mix(in srgb,var(--accent) 12%,transparent);
+}
+#voice-panel {
+  margin: 4px 0; flex: none; max-height: min(30dvh,17rem); overflow: auto;
+  padding: 9px 14px; border-radius: 12px; font-size: 13px; line-height: 1.55;
+  background: var(--raised); border: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.voice-controls {display: flex; align-items: center; flex-wrap: wrap; gap: 8px;}
+.voice-controls button {font-size: 12px; padding: 3px 8px;}
+#voice-state { color: var(--accent); flex: 1; }
+#voice-hint,#voice-caption { color: var(--dim); font-size: 12px; margin: 4px 0; }
+#voice-caption,#voice-answer,#voice-detail { white-space: pre-wrap; }
+#voice-detail:not(:empty) { padding-left: 10px; border-left: 2px solid var(--accent); margin: 6px 0; }
+@container chat-layout (max-width: 680px) {
+  #voice-toggle span {display: none;}
+  #voice-toggle:not([hidden]) {padding: 5px;}
+}
