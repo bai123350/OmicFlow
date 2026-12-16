@@ -190,6 +190,97 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
 }
 
 #[test]
+fn replacement_requires_the_latest_external_version_and_a_direct_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let conn = super::super::super::test_connection();
+    let id = create(&conn, root, 1, "study").unwrap();
+    let scope = Scope::new(&conn, root, id).unwrap();
+    write(&scope, "analysis", "run", run(1.5));
+    reconcile(&conn, root, id).unwrap();
+    let plan = newest(&scope, "validation");
+    let mut reading = observations::template(&plan);
+    assert!(reading["supersedes"].is_null());
+    reading["value"] = json!(2);
+    reading["qc"] = json!("pass");
+    reading["source"] = json!("station");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    reading["observed_at"] = json!(chrono::Utc::now());
+    let file = "measurement.json";
+    let import = |v: &Value| {
+        std::fs::write(dir.path().join(file), v.to_string()).unwrap();
+        apply(
+            &conn,
+            root,
+            1,
+            id,
+            Action::Import {
+                plan: plan.id,
+                file: file.into(),
+            },
+        )
+    };
+    let report = |target: i64, state: &str| {
+        apply(
+            &conn,
+            root,
+            1,
+            id,
+            Action::Notice {
+                target,
+                source_id: None,
+                state: state.into(),
+                reason: "station offset".into(),
+                source: "meter log".into(),
+            },
+        )
+        .unwrap()
+    };
+    import(&reading).unwrap();
+    reconcile(&conn, root, id).unwrap();
+    let old = newest(&scope, "observation");
+    let old_brief = newest(&scope, "briefing");
+    assert_eq!(old.data["status"], "diverged");
+    reading["value"] = json!(1.5);
+    reading["supersedes"] = json!({"version":old.id,"digest":old.digest});
+    assert!(import(&reading).is_err());
+    report(old.id, "corrected");
+    let notice = newest(&scope, "notice");
+    for (field, value) in [
+        ("source", json!("other station")),
+        ("observed_at", json!("2022-01-01T00:00:00Z")),
+        ("supersedes", Value::Null),
+        ("supersedes", json!({"version":old.id,"digest":plan.digest})),
+        ("supersedes", json!({"version":plan.id,"digest":old.digest})),
+    ] {
+        let mut invalid = reading.clone();
+        invalid[field] = value;
+        assert!(import(&invalid).is_err(), "{field}");
+    }
+    import(&reading).unwrap();
+    let fresh = newest(&scope, "observation");
+    assert_eq!(fresh.data["supersedes"], reading["supersedes"]);
+    assert_eq!(fresh.data["evidence"][1], link(&notice, "target"));
+    assert_eq!(fresh.data["status"], "matched");
+    assert_eq!(scope.load(old.id).unwrap().data, old.data);
+    import(&reading).unwrap();
+    assert_eq!(newest(&scope, "observation").id, fresh.id);
+    let current = Scope::new(&conn, root, id).unwrap();
+    assert!(current.warning(&old, None, 0).unwrap().is_some());
+    assert!(current.warning(&old_brief, None, 0).unwrap().is_some());
+    assert!(current.warning(&fresh, None, 0).unwrap().is_none());
+    reading["value"] = json!(1.6);
+    report(fresh.id, "corrected");
+    assert!(import(&reading).is_err(), "cannot skip a version");
+    reading["supersedes"] = json!({"version":fresh.id,"digest":fresh.digest});
+    report(fresh.id, "withdrawn");
+    assert!(
+        import(&reading).is_err(),
+        "withdrawal precludes replacement"
+    );
+}
+
+#[test]
 fn predeclared_intervals_use_exact_quotes_and_propagate_only_matching_notices() {
     let conn = super::super::super::test_connection();
     let id = create(&conn, "P", 1, "study").unwrap();

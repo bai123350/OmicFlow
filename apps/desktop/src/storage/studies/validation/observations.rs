@@ -4,9 +4,17 @@ use std::{io::Read, path::Path};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct Supersedes {
+    version: i64,
+    digest: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Reading {
     plan: i64,
     plan_sha256: String,
+    supersedes: Option<Supersedes>,
     source: String,
     observed_at: String,
     metric: String,
@@ -25,7 +33,7 @@ struct Reading {
 
 pub(super) fn template(plan: &Version) -> Value {
     let p = &plan.data;
-    json!({"plan":plan.id,"plan_sha256":plan.digest,"source":null,"observed_at":null,"metric":p["metric"],
+    json!({"plan":plan.id,"plan_sha256":plan.digest,"supersedes":null,"source":null,"observed_at":null,"metric":p["metric"],
       "unit":p["unit"],"value":null,"qc":null,"input":p["input"],"params":p["params"],
       "input_sha256":p["input_sha256"],"script_sha256":p["script_sha256"],
       "environment_sha256":p["environment_sha256"],"companions":p["companions"]})
@@ -158,6 +166,41 @@ fn read_file(project: &str, name: &str) -> Result<(Reading, String), String> {
     Ok((record, fingerprint))
 }
 
+// Only an explicit correction of this exact version permits a replacement.
+// Keep the old measurement in supersedes, outside the evidence supporting the
+// new value. The correction notice is a separate, digest-checked citation.
+fn correction(scope: &Scope<'_>, prior: &Version, target: &Supersedes) -> Result<Value, String> {
+    if target.version != prior.id
+        || target.digest != prior.digest
+        || prior.data["type"] != "external"
+    {
+        return Err("supersedes 必须指向同一来源和时间的最新外部观测版本及其归档指纹。".into());
+    }
+    let mut stmt = scope
+        .conn
+        .prepare(
+            "SELECT id FROM desktop_study_versions WHERE project=?1 AND study=?2 AND kind='notice'
+         AND id>?3 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.target') END=?3
+         ORDER BY id DESC",
+        )
+        .map_err(db)?;
+    let mut rows = stmt
+        .query(params![scope.project, scope.study, prior.id])
+        .map_err(db)?;
+    let mut report = None;
+    while let Some(row) = rows.next().map_err(db)? {
+        let v = scope.load(row.get(0).map_err(db)?)?;
+        if v.data["state"] != "corrected"
+            || v.data["target_sha256"] != prior.digest
+            || !v.data["source_id"].is_null()
+        {
+            return Err("原观测有撤回、反证或无法核实的变更记录，不能直接更正。".into());
+        }
+        report.get_or_insert_with(|| link(&v, "target"));
+    }
+    report.ok_or_else(|| "请先对原观测登记更正原因和来源。".into())
+}
+
 pub(super) fn import(scope: &Scope<'_>, session: i64, id: i64, file: &str) -> Result<(), String> {
     let plan = scope.load(id)?;
     if plan.kind != "validation"
@@ -185,17 +228,21 @@ pub(super) fn import(scope: &Scope<'_>, session: i64, id: i64, file: &str) -> Re
         "observation/{id}/{:x}",
         Sha256::digest(json!([record.source.trim(), time.to_utc()]).to_string())
     );
+    let mut evidence = vec![link(&plan, "rule")];
     if let Some(previous) = scope.latest_before("observation", &origin, i64::MAX)? {
         if previous.data["sha256"] == sha {
             return Ok(());
         }
-        return Err("同一来源及时间已有不同记录，请保留原版并登记更正。".into());
+        let target = record.supersedes.as_ref().ok_or("同一来源及时间已有不同记录。请先登记更正，在 supersedes 中填写原观测的 version 和 digest。")?;
+        evidence.push(correction(scope, &previous, target)?);
+    } else if record.supersedes.is_some() {
+        return Err("此计划没有同一来源及时间的原始观测，无法更正。".into());
     }
     let mut body = serde_json::to_value(record).map_err(|_| "观测无法存档。")?;
     body["type"] = json!("external");
     body["file"] = json!(file);
     body["sha256"] = json!(sha);
-    body["evidence"] = json!([link(&plan, "rule")]);
+    body["evidence"] = Value::Array(evidence);
     evaluate(
         &plan,
         &mut body,
