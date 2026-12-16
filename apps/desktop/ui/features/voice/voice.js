@@ -101,7 +101,10 @@
         if(!current(s))return;
         if(!turn){status(tr("请求未完成，请查看对话。","Request failed. See chat."));continue;}
         s.discussion=turn.mode==="voice_discussion";
-        if(s.discussion)await speak(s,turn.answer);
+        if(turn.mode==="study_discovery"){
+          s.last=null;s.papers=[];s.focus=s.ordered=null;
+          await speak(s,turn.answer+tr(" 可以说“看数据”或“有什么变化”。"," Say “datasets” or “what changed”."));
+        }else if(s.discussion)await speak(s,turn.answer);
         else if(turn.research_tool?.pubmed_read){
           const source=turn.research_tool.source_evidence?.sources?.[0];
           if(source?.text && s.focus && s.focus.origin===binding.readFrom && s.focus.id===binding.spokenSource &&
@@ -152,13 +155,17 @@
       return matches.length===1?matches[0]:null;
     });
   }
-  async function lookup(s,kind){
+  async function lookup(s,kind,exact){
     let before=null,prior;
     for(;;){
       const data=await window.KagentStudies.fetch({projectPath:s.projectPath,sessionId:s.sessionId},{before});
       if(!current(s))return;
       if(prior && (prior.active!==data.active || prior.revision!==data.revision))throw Error(tr("课题已更新，请重试。","Study changed. Try again."));
-      const v=data.versions.find(x=>!kind||x.kind===kind);
+      if(s.study!=null && s.study!==data.active)throw Error(tr("课题已变更，请重新开启语音。","Study changed. Restart voice."));
+      s.study=data.active;
+      const v=data.versions.find(x=>exact?x.origin===exact.origin&&x.session===exact.session&&x.kind===exact.kind:
+        kind==="papers"?["literature","discovery"].includes(x.kind):
+        kind?x.kind===kind:!["validation","briefing"].includes(x.kind));
       if(v||!data.more||!data.versions.length)return v;
       const next=data.versions.at(-1).id;
       if(before!==null&&next>=before)return;
@@ -167,7 +174,7 @@
   }
   function focus(s,ref){
     s.focus=ref;
-    if(ref.session===s.sessionId){
+    if(!ref.discovery&&ref.session===s.sessionId){
       const turn=workspace.turns?.find(t=>t.request_id===ref.origin && t.desk_literature?.project===s.projectPath);
       if(turn&&chat.focusTurn(ref.origin,s) && !window.KagentResearchSidebar.showCitation(turn,ref.id,{returnFocus:get("toggle")})){
         window.KagentAnswerView.focusSource(turn,ref.id);
@@ -193,20 +200,61 @@
         return submit(s,p,{continueFrom:turn.request_id});
       return speak(s,tr("没有可继续的检索位置。","No live continuation available."));
     }
+    if(t==="运行已锁定的两组比较"){
+      const v=await lookup(s,"discovery");
+      if(!current(s))return;
+      const candidates=(v?.data?.datasets||[]).filter(x=>x.eligibility==="exploratory"&&x.databases?.includes("local"));
+      if(!s.study||v?.data?.validation_warning||candidates.length!==1)
+        return speak(s,tr("没有唯一、有效且通过检查的本地输入，未发起计算。","No unique, eligible local input. No analysis started."));
+      const x=candidates[0];
+      const result=await window.KagentExperiments.startComparison({projectPath:s.projectPath,sessionId:s.sessionId},
+        x.matrix_sha256,x.samples_sha256,s.study,p.utterance_id,s.id);
+      if(!current(s))return;
+      s.last=null;s.papers=[];s.focus=s.ordered=null;s.discussion=false;
+      return speak(s,tr("已登记两组比较。说“看分析结果”可查询回执。","Comparison registered. Say “analysis results” for the receipt."),result.run_id);
+    }
+    const followup=/^(看数据|数据检查|有哪些数据|看检索记录|联合检索结果|datasets|discovery)$/u.test(t)?"discovery":
+      /^(验证计划|看验证计划|下一步怎么验证|validation plan)$/u.test(t)?"validation":
+      /^(观测结果|看观测结果|实际结果|observations)$/u.test(t)?"observation":
+      /^(有什么变化|最新变化|变化简报|what changed)$/u.test(t)?"briefing":null;
+    if(followup){
+      const v=await lookup(s,followup);
+      if(!current(s))return;
+      s.last=v;s.papers=[];s.focus=s.ordered=null;s.discussion=false;
+      if(!v)return speak(s,tr("当前课题尚无对应回执。","No matching receipt in this study."));
+      if(v.kind==="discovery"&&!v.data.validation_warning&&!v.data.damaged&&!v.data.hidden)s.papers=view.sources(v);
+      const detail=v.data.validation_warning?"":[...(v.data.changes||[]),...(v.data.predictions||[]),
+        ...(v.data.gaps||[]),...(v.data.datasets||[]).map(x=>x.title+" · "+x.eligibility)].join("\n");
+      return speak(s,view.brief(v),"v"+v.id+" · "+v.digest+"\n"+detail);
+    }
     const review=/^(?:请|帮我)?(?:讲|说|读|汇报|介绍|看|查看|回顾)?(?:一下|讲|说)?(?:课题)?(?:简报|结论|研究进展|分析结果|实验结果|协作记录|研究假设)$|^(briefing|summary|results|analysis results)$/u.test(t);
     const proof=/^(依据呢|有什么依据|依据是什么|为什么|证据呢|反证呢|最强反例|有什么反证|evidence|why|counterevidence)$/u.test(t);
     const list=/^(读文献列表|列出文献|有哪些文献|list papers)$/u.test(t);
     const paper=/^(?:请|帮我)?(?:打开|看|查看|读|读一下|阅读|朗读)?(?:刚才的?)?(?:(?:这篇|第\s*[一二三四五六七八九十\d]+\s*(?:篇|条)|来源\s*\d+)(?:论文|文献)?(?:的?(?:摘要|原文))?|摘要|原文)$|^open the (first|second|third|fourth|fifth) paper$|^read the abstract$/u.test(t);
     if(!review&&!proof&&!list&&!paper)return submit(s,p);
     if(proof&&s.discussion)return speak(s,tr("刚才是未核验的讨论，没有绑定文献或运行回执。","The discussion has no verified evidence."));
+    if((proof||paper)&&s.last?.origin){
+      const saved=await lookup(s,null,s.last);
+      if(!current(s))return;
+      if(!saved||saved.data.validation_warning||saved.data.damaged||saved.data.hidden||
+         (s.last.digest && saved.digest!==s.last.digest)){
+        s.last=null;s.papers=[];s.focus=s.ordered=null;
+        return speak(s,saved?.data?.validation_warning||tr("原版本已更新或无法核实。请重新听简报。","Evidence changed or unavailable. Ask for a new briefing."));
+      }
+      s.last=saved;
+    }
     if(review||proof||list||(!s.papers.length&&!s.last)){
-      const kind=/分析|实验|results/u.test(t)?"analysis":/协作/u.test(t)?"workflow":/假设/u.test(t)?"hypothesis":list||paper?"literature":null;
+      const kind=/分析|实验|results/u.test(t)?"analysis":/协作/u.test(t)?"workflow":/假设/u.test(t)?"hypothesis":list||paper?"papers":null;
       const v=proof&&s.last?s.last:await lookup(s,kind);
       if(!current(s))return;
       if(!v)return speak(s,view.brief());
+      if(v.data.validation_warning||v.data.damaged||v.data.hidden){
+        s.last=v;s.papers=[];s.focus=s.ordered=null;
+        return speak(s,view.brief(v));
+      }
       s.discussion=false;
       s.last=v;
-      s.papers=v.kind==="literature"?view.sources(v):[];
+      s.papers=["literature","discovery"].includes(v.kind)?view.sources(v):[];
       s.focus=null;
       if(!proof)s.ordered=null;
       const checked=view.claims(v);
@@ -236,6 +284,7 @@
     const detail=focus(s,ref);
     if(/摘要|abstract/u.test(t)){
       if(ref.text && ref.level===tr("摘要","Abstract"))return speak(s,(ref.truncated?tr("摘要节选。","Abstract excerpt. "):tr("摘要。","Abstract. "))+ref.text,detail);
+      if(ref.discovery)return speak(s,tr("这条候选题录没有可核对的摘要。","This candidate has no verifiable saved abstract."),detail);
       if(ref.session===s.sessionId)return submit(s,p,{readFrom:ref.origin,spokenSource:ref.id});
       return speak(s,tr("旧会话未留存这篇摘要。","No abstract was retained in that chat."),detail);
     }

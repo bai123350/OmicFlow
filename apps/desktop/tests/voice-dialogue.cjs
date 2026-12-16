@@ -136,6 +136,42 @@ module.exports = async function voiceDialogue() {
     await tick();
     check(window.chatRequests.length === 1 && input.value === draft &&
       window.KagentChat.draftContext().assistant,"a repeated final cannot submit again even after completion");
+    emit("final","讲结论");
+    await until(()=>plays.at(-1).text.includes(claim),"read the same interpretation again");
+    archive.versions[0].data.validation_warning="收到撤回报告，暂停引用。";
+    emit("final","依据呢");
+    await until(()=>plays.at(-1).text.includes("暂停引用"),"refresh source validity before repeating a quote");
+    archive.versions.unshift({id:25,session:1,origin:"changes",kind:"briefing",digest:"c".repeat(64),
+      data:{summary:"已暂停旧判断",changes:["v22 暂停引用"]}});
+    emit("final","有什么变化");
+    await until(()=>plays.at(-1).text.includes("已暂停旧判断"),"read a new briefing");
+    const comparisons=[];
+    window.KagentExperiments.startComparison=async (...args)=>{comparisons.push(args);return {run_id:args[4]};};
+    emit("final","运行已锁定的两组比较");
+    await until(()=>plays.at(-1).text.includes("未发起计算"),"missing eligible pair cannot launch");
+    check(!comparisons.length,"missing data must remain read only");
+    archive.versions.unshift({id:26,session:1,origin:"discovery",kind:"discovery",digest:"d".repeat(64),
+      data:{summary:"有一份可探索数据",datasets:[{databases:["local"],eligibility:"exploratory",matrix_sha256:"a".repeat(64),samples_sha256:"b".repeat(64)}]}});
+    archive.versions[0].data.papers=[
+      {title:"联合检索第一篇",level:"bibliography",sources:[{abstract:{text:"冲突的旧片段"}}]},
+      {title:"联合检索第二篇",level:"abstract",sources:[{abstract:{text:"联合检索的摘要片段",truncated:true}}]}
+    ];
+    emit("final","看数据");
+    await until(()=>plays.at(-1).text.includes("有一份可探索数据"),"review the joint search");
+    emit("final","打开第二篇");
+    await until(()=>plays.at(-1).text.includes("联合检索第二篇"),"resolve the spoken candidate in this discovery");
+    emit("final","读摘要");
+    await until(()=>plays.at(-1).text.includes("摘要节选。联合检索的摘要片段"),"keep the truncation marker");
+    emit("final","列出文献");
+    await until(()=>plays.at(-1).text.includes("联合检索第一篇"),"list candidates from the latest search");
+    emit("final","读第一篇摘要");
+    await until(()=>plays.at(-1).text.includes("没有可核对的摘要"),"never read a rejected excerpt or fetch the wrong turn");
+    const runId=crypto.randomUUID();
+    emit("final","运行已锁定的两组比较",{utterance_id:runId});
+    emit("final","运行已锁定的两组比较",{utterance_id:runId});
+    await until(()=>plays.at(-1).text.includes("已登记两组比较"),"start one scoped comparison");
+    check(comparisons.length===1 && comparisons[0][3]===1 && comparisons[0][4]===runId && comparisons[0][5]===start.voiceId,
+      "the original speech token, study and request bind the run");
     window.KagentNavigation.openWorkspace(other);
     await until(() => stops.some(s => s.voiceId === start.voiceId) && get("voice-panel").hidden,
       "switching projects stops local speech");

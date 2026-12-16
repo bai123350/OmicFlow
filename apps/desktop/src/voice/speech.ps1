@@ -29,7 +29,8 @@ try {
     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
     $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
     $controls = if ($language -eq 'zh-CN') {
-        '停一下','暂停播报','别念了','继续讲','接着说','继续播报','打开第二篇','读摘要','讲结论','依据呢','看分析结果'
+        '停一下','暂停播报','别念了','继续讲','接着说','继续播报','打开第二篇','读摘要','讲结论','依据呢','看分析结果',
+        '看数据','看验证计划','看观测结果','有什么变化','运行已锁定的两组比较'
     } else {
         'pause','stop speaking','resume','continue speaking','read the abstract','open the second paper'
     }
