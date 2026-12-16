@@ -1,6 +1,6 @@
 //! Built-in read-only scholarly MCP profiles. A profile only contacts its fixed public API.
 mod citations;
-mod datasets;
+pub(crate) mod datasets;
 mod literature;
 mod specialized;
 mod stdio;

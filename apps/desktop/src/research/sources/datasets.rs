@@ -26,6 +26,10 @@ pub(super) const SOURCES: &[Source] = &[
 ];
 
 pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
+    parse(source, &fetch(source, query).await?)
+}
+
+async fn fetch(source: &str, query: &str) -> Result<Value, String> {
     let client = client()?;
     let limit = LIMIT.to_string();
     let request = match source {
@@ -48,11 +52,13 @@ pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, Str
             .query(&[("q", query), ("per_page", limit.as_str())]),
         _ => return Err("未知的数据集来源。".into()),
     };
-    parse(source, &json(request).await?)
+    json(request).await
 }
 
-fn parse(source: &str, value: &Value) -> Result<Vec<Record>, String> {
-    let (rows, parse_row): (&Value, fn(&Value) -> Option<Record>) = match source {
+type Parser = fn(&Value) -> Option<Record>;
+
+fn rows<'a>(source: &str, value: &'a Value) -> Result<(&'a [Value], Parser), String> {
+    let (rows, parse_row): (&Value, Parser) = match source {
         "datacite" => (&value["data"], datacite_record),
         "zenodo" => (&value["hits"]["hits"], zenodo_record),
         "figshare" => (value, figshare_record),
@@ -60,12 +66,112 @@ fn parse(source: &str, value: &Value) -> Result<Vec<Record>, String> {
         _ => return Err("未知的数据集来源。".into()),
     };
     if let Some(rows) = rows.as_array() {
-        return Ok(rows.iter().filter_map(parse_row).take(LIMIT).collect());
+        return Ok((rows, parse_row));
     }
     if source == "dryad" && rows.is_null() && value["total"].as_u64() == Some(0) {
-        return Ok(Vec::new());
+        return Ok((&[], parse_row));
     }
     Err("数据集来源返回了无法识别的记录列表。".into())
+}
+
+fn parse(source: &str, value: &Value) -> Result<Vec<Record>, String> {
+    let (rows, parse_row) = rows(source, value)?;
+    Ok(rows.iter().filter_map(parse_row).take(LIMIT).collect())
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static DATASET_FIXTURE: fn(&str,&str)->Value;
+}
+
+pub(crate) struct DatasetPage {
+    pub records: Vec<(Record, Metadata)>,
+    pub omitted: usize,
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct Metadata {
+    pub version: Option<String>,
+    pub license: Option<String>,
+    pub access: Option<String>,
+    pub related: Vec<Relation>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Relation {
+    pub relation: String,
+    pub url: String,
+}
+
+pub(crate) async fn discover(source: &str, query: &str) -> Result<DatasetPage, String> {
+    super::validate_public_query(query)?;
+    #[cfg(test)]
+    if let Ok(value) = DATASET_FIXTURE.try_with(|f| f(source, query)) {
+        return details(source, &value);
+    }
+    details(source, &fetch(source, query).await?)
+}
+
+fn details(source: &str, value: &Value) -> Result<DatasetPage, String> {
+    let (rows, parse) = rows(source, value)?;
+    let records: Vec<_> = rows
+        .iter()
+        .filter_map(|row| Some((parse(row)?, metadata(source, row))))
+        .take(LIMIT)
+        .collect();
+    Ok(DatasetPage {
+        omitted: rows.len().saturating_sub(records.len()),
+        records,
+    })
+}
+
+// Only project declared metadata. Repository landing pages, licenses and
+// public metadata are not proof that the underlying files can be used.
+fn metadata(source: &str, row: &Value) -> Metadata {
+    let m = match source {
+        "datacite" => &row["attributes"],
+        "zenodo" => &row["metadata"],
+        _ => row,
+    };
+    let label = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    let version = label(&m["version"]).or_else(|| m["version"].as_u64().map(|n| n.to_string()));
+    let license = match source {
+        "datacite" => label(&m["rightsList"][0]["rightsIdentifier"])
+            .or_else(|| label(&m["rightsList"][0]["rights"])),
+        _ => label(&m["license"]["id"])
+            .or_else(|| label(&m["license"]["name"]))
+            .or_else(|| label(&m["license"])),
+    };
+    let access = match source {
+        "zenodo" => label(&m["access_right"]).or_else(|| label(&row["access"]["files"])),
+        "figshare" if row["is_embargoed"] == true => Some("embargoed".into()),
+        _ => None,
+    };
+    let related = m["relatedIdentifiers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            if r["relatedIdentifierType"] != "DOI" {
+                return None;
+            }
+            Some(Relation {
+                relation: label(&r["relationType"])?,
+                url: doi_url(r["relatedIdentifier"].as_str()?)?,
+            })
+        })
+        .take(12)
+        .collect();
+    Metadata {
+        version,
+        license,
+        access,
+        related,
+    }
 }
 
 fn datacite_record(row: &Value) -> Option<Record> {
@@ -169,6 +275,31 @@ fn dryad_record(row: &Value) -> Option<Record> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn discovery_limits_relationships_to_present_valid_dois_and_preserves_access_gaps() {
+        let data = json!({"data":[{"id":"10.1234/sample","attributes":{
+            "types":{"resourceTypeGeneral":"Dataset"},"titles":[{"title":"A"}],"version":"v2",
+            "rightsList":[{"rightsIdentifier":"cc-by-4.0"}],
+            "relatedIdentifiers":[{"relatedIdentifierType":"DOI","relationType":"IsSupplementTo","relatedIdentifier":"10.1234/one"},
+             {"relatedIdentifierType":"DOI","relationType":"IsSupplementTo","relatedIdentifier":"https://invalid.example"}]
+        }},{"id":"broken"}]});
+        let result = details("datacite", &data).unwrap();
+        let info = &result.records[0].1;
+        assert_eq!(info.related.len(), 1);
+        assert_eq!(info.version.as_deref(), Some("v2"));
+        assert_eq!(info.license.as_deref(), Some("cc-by-4.0"));
+        assert!(info.access.is_none());
+        assert_eq!(result.omitted, 1);
+        let info = metadata(
+            "zenodo",
+            &json!({"metadata":{"version":"3","access_right":"restricted"}}),
+        );
+        assert_eq!(info.access.as_deref(), Some("restricted"));
+        for source in ["datacite", "zenodo", "dryad", "figshare"] {
+            assert!(details(source, &json!({"error":"bad"})).is_err());
+        }
+    }
 
     #[test]
     fn public_dataset_records_use_stable_repository_identifiers() {
