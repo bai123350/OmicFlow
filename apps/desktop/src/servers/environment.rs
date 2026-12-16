@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 #[cfg(windows)]
-pub(super) fn windows_system_directory() -> Result<PathBuf, String> {
+pub(crate) fn windows_system_directory() -> Result<PathBuf, String> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buffer = [0u16; 260];
@@ -14,7 +14,7 @@ pub(super) fn windows_system_directory() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-pub(super) const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
+pub(crate) const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
 
 #[derive(Serialize)]
 pub(crate) struct LocalEnvironment {

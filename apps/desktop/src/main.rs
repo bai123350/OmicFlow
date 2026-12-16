@@ -21,6 +21,7 @@ mod storage_settings;
 mod token_usage;
 mod updates;
 mod user_habits;
+mod voice;
 mod workspace_files;
 
 use agent::{
@@ -423,6 +424,7 @@ fn main() {
     tauri::Builder::default()
         .manage(FleetMonitor::new())
         .manage(Dispatcher::default())
+        .manage(voice::VoiceSessions::default())
         .manage(ModelPicker::default())
         .manage(pet::PetHost::default())
         .manage(remote_access::RemoteAccess::default())
@@ -454,6 +456,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(false)
+                )
+            {
+                window.state::<voice::VoiceSessions>().close();
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 pet::main_closed(window.app_handle());
             }
@@ -463,6 +473,7 @@ fn main() {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
+                webview.state::<voice::VoiceSessions>().close();
                 let routes = webview.state::<Dispatcher>();
                 let mut paths = routes.subscriptions.lock().expect("subscriptions poisoned");
                 paths.clear();
@@ -470,6 +481,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_play,
+            voice::voice_pause,
+            voice::voice_resume,
             agent::quick_actions::quick_action_list,
             general_notice::get_general_notice_settings,
             general_notice::save_general_notice_settings,
