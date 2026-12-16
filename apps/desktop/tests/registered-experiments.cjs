@@ -251,6 +251,7 @@ module.exports = async function registeredExperiments() {
     get("experiment-close").click();
     await open();
     await wait(() => history.textContent.includes("等待远端回执"), "restore partially acknowledged group");
+    check(history.textContent.includes("刷新仅查询原编号，不会启动计算"), "explain unconfirmed read-only status");
     const originalIds = runs.filter(run => run.replication_id).map(run => run.run_id);
     let failStaleRead;
     checkStatus = () => new Promise((resolve, reject) => { failStaleRead = reject; });

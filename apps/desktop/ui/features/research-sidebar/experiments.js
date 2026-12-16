@@ -334,7 +334,7 @@
   }
   const states = {running:["运行中","Running"],succeeded:["已完成","Succeeded"],failed:["失败","Failed"],timed_out:["已超时","Timed out"]};
   const pending = run => !run.receipt || run.receipt.status === "running";
-  const autoRefresh = pending;
+  const autoRefresh = run => run.receipt?.status === "running" || (run.replication_id && !run.receipt);
   function showSubmitted(view, runs, message) {
     const received = new Map(runs.map(run => [run.run_id, run]));
     for (const id of received.keys()) {
