@@ -29,6 +29,7 @@ try {
 $files = [ordered]@{
     'OmicFlow.exe' = $binary.FullName
     'WINDOWS.md' = Join-Path $PSScriptRoot 'WINDOWS.md'
+    'architecture/agent/study-workflow.md' = Join-Path $repo 'architecture/agent/study-workflow.md'
     'extensions/.mcp.json' = Join-Path $repo '.mcp.json'
 }
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {

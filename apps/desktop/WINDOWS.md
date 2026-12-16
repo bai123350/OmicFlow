@@ -349,9 +349,13 @@ s02,cat,dog
 
 从「课题工作台 → 组学分析」或「研究 → 运行项目实验」打开实验窗口。选择已登记脚本后，点「运行前查看登记脚本」，核对当前代码、输入和参数。预览只读，不会触发计算。执行后从对应的运行记录点「查看脚本快照」，读取该次运行的副本。两处都核对完整文件的 SHA-256，只预览不超过 128 KiB 的 UTF-8 脚本。
 
-已有主机需更新 `remote/kagent_experiment.py`。新运行按远端 UTC 时间显示实际经过的阶段、进程退出情况和日志长度。旧回执不会补造时间线。回到[课题工作台](../../architecture/agent/research-desk.md)后，可以把运行与具体论文、假设或协作记录一起关联到复核意见中。
+已有主机请将本版 `remote/` 中的文件一起更新。将 `kagent_experiment.py`、`kagent_environment.py` 和 `kagent_comparison.py` 放在已配置的 `kagent_tmux.py` 旁。新运行按远端 UTC 时间显示实际经过的阶段、进程退出情况和日志长度。旧回执不会补造时间线。
 
-远端账号需要能读取脚本和输入，并在实验根目录创建运行目录。将包内的 `kagent_experiment.py` 放在已配置的 `kagent_tmux.py` 旁。Python 脚本使用该节点的 Python 3，R 脚本使用节点 PATH 中的 `Rscript`。脚本以该 SSH 账号的权限运行，所需软件包须安装在节点上。
+远端账号需要能读取脚本和输入，并在实验根目录创建运行目录。登记时默认锁定 Python 3.8 及以上的标准库环境和全部输入。运行时如检测到环境或输入变化，会阻止沿用旧锁。R 和依赖第三方包的脚本需取消环境锁，回执会标明未锁定。R 使用节点 PATH 中的 `Rscript`。脚本以该 SSH 账号的权限运行，所需软件包须安装在节点上。
+
+**从课题直接运行两组比较**
+
+将 `examples/group-comparison/` 下两个 CSV 放入本地测试项目根目录，将相同 CSV 和 `compare.py` 放在远端同一目录。登记时保留锁，输入填 `matrix=matrix.csv`，附加文件填 `samples=samples.csv`，参数和输出数据集留空。说“联合检索 城市绿地与气温”，在数据检查结束后说“运行已锁定的两组比较”。点「分析与图表」中的行即可核对模拟站点的均值差。完整步骤、外部观测格式和独立后台进程见包内 `architecture/agent/study-workflow.md`。
 
 **用站点数据跑一次基线和对照**
 
@@ -363,7 +367,7 @@ s02,cat,dog
 
 **登记自己的计算脚本**
 
-一次运行使用一个 Python 或 R 入口脚本、一个已登记的输入文件和一组具名参数。程序依次收到输入快照与 `params.json` 的绝对路径，参数值为字符串。当前工作目录为远端 `实验根目录/.omicflow-runs/运行编号/`。相对导入的额外源码需要打包为节点上已安装的依赖。
+一次运行使用一个 Python 或 R 入口脚本、一个已登记的主输入文件和一组具名参数。程序依次收到输入快照与 `params.json` 的绝对路径，参数值为字符串。当前工作目录为远端 `实验根目录/.omicflow-runs/运行编号/`。锁定模式的附加输入按别名从 `.inputs/files.json` 读取。需要第三方依赖时请使用未锁定模式。
 
 登记时可在「输出数据集」填写脚本会生成的相对路径，如 `tables/result.tsv`。支持 CSV、TSV、Parquet、Arrow、Feather 和 RDS。正常退出后，服务器核对指定文件存在、非空并计算 SHA-256。选择留空的指标型脚本须写出 `metrics.csv`。数据集脚本也可同时生成此文件，第一行填写各不相同的指标名称，第二行填写一行有限数值。完整标准输出和错误分别保存在 `stdout.log` 和 `stderr.log`。
 
@@ -373,8 +377,8 @@ s02,cat,dog
 
 ### 用 Python 或 R 在服务器处理数据集
 
-1. 将本版 `remote/kagent_experiment.py` 更新到已登记的 Linux 主机，并将安装包或仓库中 `examples/order-totals/` 下的三个文件放入该主机同一个目录，例如 `/srv/orders`。
-2. 在「研究 → 运行项目实验 → 注册实验脚本」中，分别把 `totals.py` 和 `totals.R` 登记为 `orders-python` 和 `orders-r`。两次都选择该主机，根目录填实际目录，输入填 `orders=orders.csv`，输出数据集填 `result.tsv`，允许参数留空。核验脚本后保存。
+1. 将本版 `remote/` 下的程序一起更新到已登记的 Linux 主机，并将安装包或仓库中 `examples/order-totals/` 下的三个文件放入该主机同一个目录，例如 `/srv/orders`。
+2. 在「研究 → 运行项目实验 → 注册实验脚本」中，分别把 `totals.py` 和 `totals.R` 登记为 `orders-python` 和 `orders-r`。登记 R 脚本时取消环境锁。两次都选择该主机，根目录填实际目录，输入填 `orders=orders.csv`，输出数据集填 `result.tsv`，允许参数留空。核验脚本后保存。
 3. 在面板选择其中一项，或在项目对话中发送 `数据集计算：{"name":"orders-r","input":"orders","params":{},"timeout_seconds":60}`。改为 `orders-python` 即可使用 Python。两个脚本都把数量乘以单价，三行订单金额依次为 375、700 和 300 分。
 4. 记下运行编号。桌面或 SSH 客户端关闭后，已启动的计算由服务器上的独立进程继续执行。重新打开同一项目和会话，发送 `实验结果 <运行编号>`，或在实验面板刷新。回执记录已核验的文件名、SHA-256 和远端运行目录。每次独立运行有自己的目录，可保留同名的 Python 和 R 结果。
 5. 两次完成后发送 `比较数据集 <Python 运行编号> <R 运行编号>`。对话从本会话的完成回执分别核对输入和输出的 SHA-256，并列出对应脚本和文件。即使服务器已离线也可比较。结果反映完成时的文件字节；行序、换行或序列化格式改变也会影响摘要。若执行了锁定基线的参数对照，`实验结果 <对照编号>` 同样会显示输出与基线是否逐字节一致。
@@ -385,7 +389,7 @@ s02,cat,dog
 
 ### 按多个随机种子复核
 
-将本版 `kagent_experiment.py` 更新到实验主机。脚本应从 `params.json` 读取并使用 `seed`。例如给脚本登记 `seed=1,2,3` 后，在实验面板勾选「按多个登记种子复核」，选择所需种子和每次时限。每个种子使用相同的脚本版本、输入 SHA-256 和其他参数。三次各 10 秒的总运行时限为 30 秒。
+将本版 `remote/` 下的程序一起更新到实验主机。脚本应从 `params.json` 读取并使用 `seed`。例如给脚本登记 `seed=1,2,3` 后，在实验面板勾选「按多个登记种子复核」，选择所需种子和每次时限。每个种子使用相同的脚本版本、输入 SHA-256 和其他参数。三次各 10 秒的总运行时限为 30 秒。
 
 对已登记为 `score`、输入别名为 `test`、其余参数为 `fold=test` 的脚本，也可直接发送 `运行实验：{"name":"score","input":"test","params":{"fold":"test"},"seeds":["1","2","3"],"timeout_seconds":10,"budget_seconds":30}`。每个种子有独立的编号、状态和日志，每项指标显示成功测量的最小值、最大值和样本数。
 
@@ -428,4 +432,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop
 .\apps\desktop\package-windows.ps1 -Executable .\target\x86_64-pc-windows-msvc\release\kagent-desktop.exe
 ```
 
-打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、`extensions/` 中的科研扩展、`remote/` 中的 Linux 辅助脚本，以及 `examples/` 下可登记运行的站点指标与订单数据集示例。
+打包脚本核对可执行文件的架构、产品名和版本，输出 `target/OmicFlow-0.11.1-windows-x64.zip` 及 SHA-256。包内含 `OmicFlow.exe`、本指南、课题使用示例、`extensions/` 中的科研扩展、`remote/` 中的 Linux 辅助脚本，以及 `examples/` 下的站点指标、订单数据集和两组比较示例。
