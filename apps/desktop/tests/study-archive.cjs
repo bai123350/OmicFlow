@@ -51,6 +51,19 @@ module.exports = async function studyArchive() {
 
   try {
     await projectDocument();
+    const projection = window.KagentStudyView;
+    const empty = structuredClone(version);
+    empty.data = {status:"no_results",sources:null,evidence:null};
+    check(projection.brief(empty).includes("本次检索未命中"),"never reuse a previous hit for an empty search");
+    const mismatched = structuredClone(version);
+    mismatched.data.evidence.sources[0].title = "Retained";
+    check(!projection.sources(mismatched)[0].text,"a short matching prefix cannot identify a source");
+    const longTitle = "研".repeat(166);
+    mismatched.data.sources[0].title = longTitle+"究";
+    mismatched.data.evidence.sources[0].title = longTitle;
+    check(projection.sources(mismatched)[0].text===quote,"match exact UTF-8 clipping at the host title boundary");
+    mismatched.data.evidence.sources.push({...source,title:"Other"});
+    check(!projection.sources(mismatched)[0].text,"ambiguous IDs cannot carry a quotation");
     window.KagentNavigation.openWorkspace(project);
     await until(() => window.KagentChat.sessionId === 1 && !get("chat-model-toggle").disabled,"open project");
     const root = get("study-archive");

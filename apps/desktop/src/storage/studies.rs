@@ -271,6 +271,9 @@ fn record_turn(
             let tool = &projected["research_tool"];
             if projected["desk_literature"]["sources"].is_array()
                 || tool["source_evidence"]["sources"].is_array()
+                || tool["database_searches"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
             {
                 let data = json!({"question":title, "sources":projected["desk_literature"]["sources"],
                     "evidence":tool["source_evidence"], "assessment":projected["claim_assessment"],
@@ -317,6 +320,33 @@ fn record_turn(
         }
     }
     Ok(())
+}
+
+// A conversation can switch studies without changing its session or project.
+// Check the originating receipt while chat_send holds the session read guard.
+pub(crate) async fn verify_literature_origin(
+    store: &ChatStore,
+    project: &str,
+    session: i64,
+    origin: &str,
+) -> Result<(), String> {
+    let (project, origin) = (project.to_owned(), origin.to_owned());
+    store
+        .run(move |conn| {
+            let study = selected(&conn, &project, session, false)?;
+            let found: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM desktop_study_versions
+             WHERE project=?1 AND session=?2 AND kind='literature' AND origin=?3 AND study=?4)",
+                    params![project, session, origin, study],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            found
+                .then_some(())
+                .ok_or_else(|| "当前课题没有对应的文献回执。请切回原课题或重新检索。".into())
+        })
+        .await
 }
 
 fn save_local(

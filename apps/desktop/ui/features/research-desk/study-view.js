@@ -4,13 +4,23 @@
 // and actual result fields for both the desk and speech.
 (() => {
   const tr = (zh,en) => window.KagentLocale.text(zh,en);
+  // Mirror the host's 500-byte UTF-8 title limit, including character boundaries.
+  function sameTitle(title, saved) {
+    if (!saved || !title.startsWith(saved)) return false;
+    const encoder = new TextEncoder();
+    const size = encoder.encode(saved).length;
+    if (size > 500) return false;
+    if (title === saved) return true;
+    const next = String.fromCodePoint(title.codePointAt(saved.length));
+    return size + encoder.encode(next).length > 500;
+  }
   function sources(v) {
     const data = v.data;
     const saved = data.evidence?.sources || [];
     return (data.sources || saved).map(s => {
-      const matches = saved.filter(x => x.id === s.id && x.level === s.level &&
-        (x.title === s.title || (x.title && s.title.startsWith(x.title))));
-      const row = matches.length === 1 ? matches[0] : {};
+      const matches = saved.filter(x => x.id === s.id);
+      const row = matches.length === 1 && matches[0].level === s.level &&
+        sameTitle(s.title,matches[0].title) ? matches[0] : {};
       const level = {abstract:tr("摘要","Abstract"),fulltext_excerpt:tr("全文节选","Excerpt")}[s.level];
       return {id:s.id,title:s.title,urls:s.urls || [],page:row.page,level:level || tr("题录","Bibliography"),
         text:level ? row.text : null, truncated:!!row.truncated,origin:v.origin,session:v.session,version:v.id};
@@ -27,7 +37,7 @@
       if (status?.contrary_source_ids.length) gaps.push(tr("有相反证据","Conflicting evidence"));
       if (status?.truncated_source_ids.length) gaps.push(tr("原文有截断","Truncated material"));
       if (!quotes.length && !gaps.length) gaps.push(tr("无法定位","Unresolved"));
-      return {text:claim.text,gaps,quotes};
+      return {text:claim.text,conditions:claim.conditions,gaps,quotes};
     });
   }
   function title(v) {
@@ -53,12 +63,16 @@
     }
     if (v.kind === "workflow") return tr("已归档 Agent 分工与回复，不能作为独立验证。","Agent messages archived. They are not independent verification.");
     if (v.kind === "hypothesis") return d.pending ? tr("尚无假设生成回执。","No hypothesis receipt yet.") : tr("这些是待验证的解释，尚无实验结论。","Proposed explanations awaiting validation.");
+    if (d.status === "no_results") return tr("本次检索未命中。只能说明这次没有找到匹配项。","No results for this search. Other searches may differ.");
+    if (d.status === "failed") return tr("本次检索未成功，请查看检索回执。","Search failed. See the search receipt.");
+    if (d.status === "stopped") return tr("本次检索已停止，结果可能不完整。","Search stopped. Results may be incomplete.");
     const items = claims(v);
     const good = items.find(c => !c.gaps.length);
     const gaps = new Set(items.flatMap(c => c.gaps));
     if (d.assessment?.uncovered) gaps.add(tr("部分正文缺少逐句依据","Some sentences lack evidence"));
     let result = good ? tr("可回查引文的解读 · ","Interpretation with traceable quotations · ") + good.text :
       tr("归档来源 "+sources(v).length+" 项，尚无可完整定位的结论。",sources(v).length+" sources. No fully traceable conclusion yet.");
+    if (good?.conditions) result += tr(" 解读中注明的条件 · "," Conditions in the interpretation · ") + good.conditions;
     if (gaps.size) result += " " + [...gaps].join(" · ");
     return result;
   }

@@ -2,6 +2,52 @@ use super::*;
 use kagent_core::agent::research_loop::{DatabaseSearch, SearchKind};
 
 #[tokio::test]
+async fn an_empty_search_is_a_scoped_receipt_even_without_a_bibliography() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    let id = "12345678-1234-4123-8123-123456789010";
+    let mut search = DatabaseSearch::planned("pubmed", "PubMed", SearchKind::Topic);
+    search.begin_batch(1, "sleep", None);
+    search.page(0);
+    chat.record_pubmed_result(
+        Some((id, json!(["pubmed", "A"]).to_string())),
+        "检索文献 sleep",
+        "没有命中".into(),
+        vec![],
+        Some(
+            serde_json::from_value(json!({
+                "label":"PubMed","status":"no_results","database_searches":[search]
+            }))
+            .unwrap(),
+        ),
+    );
+    store.save(revision, chat).await.unwrap();
+    verify_literature_origin(&store, "A", 1, id).await.unwrap();
+    assert!(verify_literature_origin(&store, "B", 1, id).await.is_err());
+    assert!(verify_literature_origin(&store, "A", 2, id).await.is_err());
+    store
+        .run(|conn| {
+            let page = read(&conn, "A", 2, None, false)?;
+            let d = &page.versions[0].data;
+            assert_eq!(d["status"], "no_results");
+            assert_eq!(d["searches"][0]["returned"], 0);
+            assert!(d["sources"].is_null());
+            change(
+                &conn,
+                "A",
+                1,
+                Change::Create {
+                    title: "Different question".into(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+    assert!(verify_literature_origin(&store, "A", 1, id).await.is_err());
+}
+
+#[tokio::test]
 async fn project_evidence_outlives_the_chat_and_backfills_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());

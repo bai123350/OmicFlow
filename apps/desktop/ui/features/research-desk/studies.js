@@ -36,8 +36,13 @@
     for (const claim of view.claims(v)) {
       const box=el("div","","study-claim");
       box.append(el("strong",claim.text));
+      if (claim.conditions) box.append(el("p",tr("适用条件 · ","Conditions · ")+claim.conditions));
       if (claim.gaps.length) box.append(el("p",claim.gaps.join(" · "),"desk-warning"));
-      for (const q of claim.quotes) box.append(el("blockquote","["+q.source_id+"] "+q.quote));
+      for (const q of claim.quotes) {
+        if (q.relation==="contradicts") box.append(el("strong",tr("相反证据","Counterevidence"),"desk-warning"));
+        box.append(el("blockquote","["+q.source_id+"] "+q.quote));
+        if (q.condition) box.append(el("p",q.condition,"desk-small"));
+      }
       item.append(box);
     }
     for (const s of view.sources(v)) {
