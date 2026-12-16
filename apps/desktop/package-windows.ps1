@@ -43,6 +43,9 @@ foreach ($sample in 'station.py','observations.csv') {
 foreach ($sample in 'orders.csv','totals.py','totals.R') {
     $files["examples/order-totals/$sample"] = Join-Path $repo "examples/order-totals/$sample"
 }
+foreach ($sample in 'compare.py','matrix.csv','samples.csv') {
+    $files["examples/group-comparison/$sample"] = Join-Path $repo "examples/group-comparison/$sample"
+}
 [IO.Directory]::CreateDirectory($target) | Out-Null
 $destination = Join-Path $target "OmicFlow-$version-windows-x64.zip"
 $tempFile = Join-Path $target ("OmicFlow-" + [guid]::NewGuid().ToString('N') + '.part')

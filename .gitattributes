@@ -1,0 +1,5 @@
+# Match the exact method and helper bytes on Windows and Linux.
+/examples/group-comparison/* text eol=lf
+/remote/kagent_comparison.py text eol=lf
+/remote/kagent_environment.py text eol=lf
+/remote/kagent_experiment.py text eol=lf
