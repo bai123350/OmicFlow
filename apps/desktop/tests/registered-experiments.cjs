@@ -18,7 +18,7 @@ module.exports = async function registeredExperiments() {
   const other = {name:"独立项目",path:"C:\\Research\\Other"};
   const digest = "a".repeat(64), artifactHash = "b".repeat(64);
   const recipes = [], runs = [], starts = [], inspections = [], groupStarts = [];
-  const scriptReads = [];
+  const scriptReads = [], matched = [];
   const previews = [];
   const source = 'print("<strong>测站</strong>")\n';
   let snapshotReply;
@@ -55,6 +55,11 @@ module.exports = async function registeredExperiments() {
       }} : args.recipe;
       recipes.push(recipe);
       return recipe;
+    }
+    if (cmd === "start_matched_comparison") {
+      matched.push(args);
+      return {run_id:args.requestId,project:args.projectPath,session_id:args.sessionId,
+        recipe:recipes.at(-1),input:"matrix"};
     }
     if (cmd === "start_experiment_repetitions") {
       groupStarts.push(args.requestId);
@@ -420,6 +425,16 @@ module.exports = async function registeredExperiments() {
     check(get("experiment-description").textContent.includes("3".repeat(64)) &&
       get("experiment-description").textContent.includes("samples.csv") &&
       get("experiment-description").textContent.includes(artifactHash),"show the server lock and companion hashes");
+    const voiceId=crypto.randomUUID(), request=crypto.randomUUID();
+    const scope={projectPath:project.path,sessionId:window.KagentChat.sessionId};
+    const compare=(ctx,matrix)=>window.KagentExperiments.startComparison(ctx,matrix,artifactHash,8,request,voiceId);
+    await compare({...scope,sessionId:0},digest).then(()=>check(false,"rejected stale session"),()=>{});
+    check(!matched.length,"never submit from a stale study panel");
+    await compare(scope,digest);
+    check(matched.length===1 && matched[0].studyId===8 && matched[0].voiceId===voiceId &&
+      matched[0].requestId===request && matched[0].matrixSha===digest && matched[0].samplesSha===artifactHash &&
+      !matched[0].recipe && !matched[0].script,"send the scope and immutable measurements only");
+    await compare(scope,"c".repeat(64)).then(()=>check(false,"reject mismatched matrix response"),()=>{});
     get("experiment-close").click();
     hold = true;
     await open();

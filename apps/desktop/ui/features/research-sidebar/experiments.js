@@ -666,7 +666,21 @@
     void load(active);
   }
   entry.onclick = () => openExperiments(null, null);
-  window.KagentExperiments = {showRun:openExperiments};
+  async function startComparison(expected,matrixSha,samplesSha,studyId,requestId,voiceId){
+    const here=scope();
+    if (!here.projectPath || !Number.isSafeInteger(here.sessionId) ||
+        here.projectPath!==expected.projectPath || here.sessionId!==expected.sessionId) {
+      throw Error(tr("会话已切换。","Conversation changed."));
+    }
+    const run=await invoke("start_matched_comparison",{...here,matrixSha,samplesSha,studyId,requestId,voiceId});
+    if (run.run_id!==requestId || run.project!==here.projectPath || run.session_id!==here.sessionId ||
+        run.recipe.environment_lock?.inputs?.[run.input]!==matrixSha ||
+        run.recipe.environment_lock?.companions?.samples!==samplesSha) {
+      throw Error(tr("比较回执与输入或会话不一致。","Comparison receipt does not match this chat or its inputs."));
+    }
+    return run;
+  }
+  window.KagentExperiments = {showRun:openExperiments,startComparison};
   get("register-toggle").onclick = () => {
     const form = get("registration");
     form.hidden = !form.hidden;

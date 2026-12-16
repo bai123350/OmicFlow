@@ -239,22 +239,19 @@ pub(super) async fn save_recipe(
 
 pub(super) async fn recipes(store: &ChatStore, project: &str) -> Result<Vec<Recipe>, String> {
     let project = project_key(project)?;
-    store
-        .run(move |conn| {
-            initialize(&conn)?;
-            let mut stmt = conn
-                .prepare(
-                    "SELECT recipe FROM desktop_experiment_recipes WHERE project=?1 ORDER BY name",
-                )
-                .map_err(db)?;
-            let rows = stmt
-                .query_map([project], |row| row.get::<_, String>(0))
-                .map_err(db)?;
-            rows.map(|row| {
-                serde_json::from_str(&row.map_err(db)?)
-                    .map_err(|_| "已登记的实验配方无法读取。".to_owned())
-            })
-            .collect()
-        })
-        .await
+    store.run(move |conn| all(&conn, &project)).await
+}
+
+pub(super) fn all(conn: &Connection, project: &str) -> Result<Vec<Recipe>, String> {
+    initialize(conn)?;
+    let mut stmt = conn
+        .prepare("SELECT recipe FROM desktop_experiment_recipes WHERE project=?1 ORDER BY name")
+        .map_err(db)?;
+    let rows = stmt
+        .query_map([project], |row| row.get::<_, String>(0))
+        .map_err(db)?;
+    rows.map(|row| {
+        serde_json::from_str(&row.map_err(db)?).map_err(|_| "已登记的实验配方无法读取。".to_owned())
+    })
+    .collect()
 }

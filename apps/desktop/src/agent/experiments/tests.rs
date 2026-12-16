@@ -73,21 +73,54 @@ with tempfile.TemporaryDirectory(prefix='omicflow-lock-') as root:
                 timeout_seconds: 30,
             };
             let mut previous: Option<Run> = None;
-            for _ in 0..2 {
-                let id = uuid::Uuid::new_v4().to_string();
-                let mut run = start(
-                    &store,
-                    &routes,
-                    "A",
-                    1,
-                    &id,
-                    &choice,
-                    None,
-                    previous.as_ref().map(|r| r.run_id.as_str()),
-                    Some(&recipe),
-                )
+            let lock = recipe.environment_lock.as_ref().unwrap();
+            let matrix = lock.inputs["matrix"].clone();
+            let samples = lock.companions["samples"].clone();
+            let study = store
+                .run(move |conn| {
+                    crate::storage::studies::fixture_comparison(&conn, &matrix, &samples)
+                })
                 .await
                 .unwrap();
+            let request = |id: String, study| matched::Request {
+                id,
+                study,
+                project: "A".into(),
+                session: 1,
+                matrix: lock.inputs["matrix"].clone(),
+                samples: lock.companions["samples"].clone(),
+            };
+            let test_id = uuid::Uuid::new_v4().to_string();
+            assert!(request(test_id.clone(), study + 1)
+                .submit(&store, &routes)
+                .await
+                .is_err());
+            assert!(records::find(&store, "A", 1, &test_id)
+                .await
+                .unwrap()
+                .is_none());
+            for _ in 0..2 {
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut run = if previous.is_none() {
+                    request(id.clone(), study)
+                        .submit(&store, &routes)
+                        .await
+                        .unwrap()
+                } else {
+                    start(
+                        &store,
+                        &routes,
+                        "A",
+                        1,
+                        &id,
+                        &choice,
+                        None,
+                        previous.as_ref().map(|r| r.run_id.as_str()),
+                        Some(&recipe),
+                    )
+                    .await
+                    .unwrap()
+                };
                 for _ in 0..24 {
                     if run
                         .receipt
@@ -109,6 +142,11 @@ with tempfile.TemporaryDirectory(prefix='omicflow-lock-') as root:
                 if let Some(prior) = previous {
                     assert_eq!(r["metrics"], prior.receipt.unwrap()["metrics"]);
                     assert_eq!(run.baseline_id.as_deref(), Some(prior.run_id.as_str()));
+                } else {
+                    assert_eq!(
+                        request(id, study).submit(&store, &routes).await.unwrap(),
+                        run
+                    );
                 }
                 for field in [
                     "/environment/sha256",

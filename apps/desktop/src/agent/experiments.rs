@@ -3,6 +3,7 @@ mod catalog;
 mod dialogue;
 mod dispatch;
 mod environment;
+mod matched;
 pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;
@@ -307,6 +308,49 @@ async fn start(
     )
     .await?;
     dispatch::submit(store, run).await
+}
+
+#[tauri::command]
+pub(crate) async fn start_matched_comparison(
+    project_path: String,
+    session_id: i64,
+    study_id: i64,
+    request_id: String,
+    matrix_sha: String,
+    samples_sha: String,
+    voice_id: Option<String>,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+    routes: State<'_, Dispatcher>,
+    voices: State<'_, crate::voice::VoiceSessions>,
+) -> Result<Run, String> {
+    let _guard = store.session_gate.read().await;
+    projects.registered_name(project_path.clone()).await?;
+    records::check_id(&request_id)?;
+    if let Some(voice) = voice_id {
+        let text = voices.consume(&voice, &project_path, session_id, &request_id)?;
+        if !matches!(
+            text.trim(),
+            "运行已锁定的两组比较" | "运行已锁定的两组比较。"
+        ) {
+            return Err("语音请求并未明确指定已锁定的两组比较。".into());
+        }
+        crate::project_permissions::ensure(
+            &store,
+            Some(&project_path),
+            crate::project_permissions::Capability::PowerShell,
+        )
+        .await?;
+    }
+    let request = matched::Request {
+        project: project_path,
+        session: session_id,
+        study: study_id,
+        id: request_id,
+        matrix: matrix_sha,
+        samples: samples_sha,
+    };
+    request.submit(&store, &routes).await
 }
 
 #[tauri::command]
