@@ -43,10 +43,13 @@ fn add_gap(p: &mut Value, s: &str) {
     p["gaps"].as_array_mut().unwrap().push(json!(s));
 }
 
-fn set_metric(p: &mut Value, d: &Value, metric: &str) {
+fn set_metric(p: &mut Value, d: &Value, selection: &Value, metric: &str) {
     let r = &d["receipt"];
     p["metric"] = json!(metric);
     p["unit"] = json!(unit(r, metric));
+    // A hypothesis may deliberately change the baseline's parameters.
+    p["input"] = selection["input"].clone();
+    p["params"] = selection["params"].clone();
     p["input_sha256"] = r["input_sha256"].clone();
     p["script_sha256"] = r["script_sha256"].clone();
     p["environment_sha256"] = r["environment"]["sha256"].clone();
@@ -107,7 +110,7 @@ fn repeat(p: &mut Value, d: &Value) {
         add_gap(p, "本次回执没有可对照的数值指标。");
         return;
     };
-    set_metric(p, d, key);
+    set_metric(p, d, d, key);
     p["rule"] = json!("exact");
     p["repeat_key"] = json!(repeat_key(d));
     p["tolerance"] = json!(0);
@@ -330,7 +333,7 @@ fn hypotheses(scope: &Scope<'_>, p: &mut Value, v: &Version) -> Result<(), Strin
         return Ok(());
     }
     attach(p, link(&run, &format!("receipt.metrics.{metric}")));
-    set_metric(p, &run.data, metric);
+    set_metric(p, &run.data, selected, metric);
     p["rule"] = json!("intervals");
     p["ranges"] = selected["ranges"].clone();
     p["summary"] = json!(format!(

@@ -99,6 +99,8 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
     assert!(plan.data["template"]["value"].is_null());
     assert!(scope.load(plan.id).unwrap().data["template"].is_null());
     let mut content = plan.data["template"].clone();
+    assert_eq!(content["input"], "observations");
+    assert_eq!(content["params"], json!({"scale":1}));
     content["value"] = json!(1.5);
     std::thread::sleep(std::time::Duration::from_millis(25));
     content["observed_at"] = json!(chrono::Utc::now());
@@ -137,6 +139,8 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
     for (key, value) in [
         ("unit", json!("F")),
         ("metric", json!("mean")),
+        ("input", json!("other")),
+        ("params", json!({"scale":2})),
         ("input_sha256", json!("x".repeat(64))),
         ("script_sha256", Value::Null),
         ("environment_sha256", json!("d".repeat(64))),
@@ -147,6 +151,18 @@ fn imported_files_keep_provenance_and_block_clock_unit_and_scope_mismatches() {
         let mut changed = content.clone();
         changed["source"] = json!(format!("record {key}"));
         changed[key] = value;
+        save(&changed);
+        import(file).unwrap();
+        assert_eq!(
+            newest(&scope, "observation").data["status"],
+            "inconclusive",
+            "{key}"
+        );
+    }
+    for key in ["input", "params"] {
+        let mut changed = content.clone();
+        changed["source"] = json!(format!("missing {key}"));
+        changed.as_object_mut().unwrap().remove(key);
         save(&changed);
         import(file).unwrap();
         assert_eq!(
@@ -192,15 +208,19 @@ fn predeclared_intervals_use_exact_quotes_and_propagate_only_matching_notices() 
             {"explanation":"first","prediction":"low","evidence":[{"kind":"literature","reference":"paper/7","quote":"Example passage."}]},
             {"explanation":"second","prediction":"high","evidence":[{"kind":"experiment","reference":"base","quote":"effect = 1.5"}]}],
         "selected":{"metric":"effect","ranges":[{"max":1.5},{"min":2.5}],
-            "baseline_id":"base","recipe":base.data["recipe"],"input":"observations","params":{"scale":1}}});
+            "baseline_id":"base","recipe":base.data["recipe"],"input":"observations","params":{"scale":2}}});
     write(&scope, "hypothesis", "hyp", h.clone());
     reconcile(&conn, "P", id).unwrap();
     let plan = newest(&scope, "validation");
     assert_eq!(plan.data["rule"], "intervals");
-    write(&scope, "analysis", "hyp", run(2.5));
+    assert_eq!(observations::template(&plan)["params"], json!({"scale":2}));
+    let mut measured = run(2.5);
+    measured["params"] = h["selected"]["params"].clone();
+    write(&scope, "analysis", "hyp", measured);
     reconcile(&conn, "P", id).unwrap();
     let observation = newest(&scope, "observation");
     assert_eq!(observation.data["status"], "second");
+    assert_eq!(observation.data["params"], h["selected"]["params"]);
     for (source_id, warn) in [(12, false), (7, true)] {
         let op = Action::Notice {
             target: source.id,

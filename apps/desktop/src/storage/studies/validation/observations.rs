@@ -13,6 +13,9 @@ struct Reading {
     unit: String,
     value: serde_json::Number,
     qc: String,
+    input: Option<String>,
+    #[serde(default)]
+    params: Value,
     input_sha256: Option<String>,
     script_sha256: Option<String>,
     environment_sha256: Option<String>,
@@ -23,7 +26,8 @@ struct Reading {
 pub(super) fn template(plan: &Version) -> Value {
     let p = &plan.data;
     json!({"plan":plan.id,"plan_sha256":plan.digest,"source":null,"observed_at":null,"metric":p["metric"],
-      "unit":p["unit"],"value":null,"qc":null,"input_sha256":p["input_sha256"],"script_sha256":p["script_sha256"],
+      "unit":p["unit"],"value":null,"qc":null,"input":p["input"],"params":p["params"],
+      "input_sha256":p["input_sha256"],"script_sha256":p["script_sha256"],
       "environment_sha256":p["environment_sha256"],"companions":p["companions"]})
 }
 
@@ -89,6 +93,8 @@ fn evaluate(plan: &Version, record: &mut Value, block: Option<&str>) {
     let mismatch = [
         "metric",
         "unit",
+        "input",
+        "params",
         "input_sha256",
         "script_sha256",
         "environment_sha256",
@@ -100,6 +106,8 @@ fn evaluate(plan: &Version, record: &mut Value, block: Option<&str>) {
         ("inconclusive", reason.to_owned())
     } else if (record["type"] == "external" || !record["qc"].is_null()) && record["qc"] != "pass" {
         ("inconclusive", "质控未通过或未知。".into())
+    } else if p["input"].as_str().is_none_or(|s| s.trim().is_empty()) || !p["params"].is_object() {
+        ("inconclusive", "原计划未固定输入别名和参数。".into())
     } else if let Some(key) = mismatch {
         ("inconclusive", format!("{key} 缺失或与计划不一致。"))
     } else {
@@ -284,6 +292,7 @@ pub(super) fn automatic(scope: &Scope<'_>, v: &Version) -> Result<Option<Version
         "registration_version":first,"baseline_version":source.id,
         "repeat_key":plan.data["repeat_key"],"tolerance":plan.data["tolerance"],
         "metric":metric,"value":receipt["metrics"][metric],"unit":plans::unit(receipt,metric),
+        "input":d["input"],"params":d["params"],
         "input_sha256":receipt["input_sha256"],"script_sha256":receipt["script_sha256"],
         "companions":receipt["companions"],"environment_sha256":receipt["environment"]["sha256"],
         "qc":receipt["qc"],
