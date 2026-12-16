@@ -159,20 +159,76 @@ async fn project_evidence_outlives_the_chat_and_backfills_once() {
         DatabaseSearch::planned("crossref", "Crossref", SearchKind::Topic),
     );
     store.save(revision, chat).await.unwrap();
-    store.run(|mut conn|{
-        let v=read(&conn,"A",1,None,false)?;
-        assert_eq!(v.versions.len(),1);
-        assert_eq!(v.versions[0].data["sources"][0]["title"],"Study A");
-        conn.execute_batch("DROP TABLE desktop_study_versions; DROP TABLE desktop_study_selection; DROP TABLE desktop_studies").unwrap();
-        initialize(&mut conn)?;
-        initialize(&mut conn)?;
-        assert_eq!(read(&conn,"A",2,None,false)?.versions.len(),1);
-        assert!(read(&conn,"B",1,None,false)?.versions.is_empty());
-        Ok(())
-    }).await.unwrap();
+    let backup = dir.path().join("before-studies.sqlite3");
+    let destination = backup.to_str().unwrap().to_owned();
+    let expected = store
+        .run(move |conn| {
+            let v = read(&conn, "A", 1, None, false)?;
+            assert_eq!(v.versions.len(), 1);
+            assert_eq!(v.versions[0].data["sources"][0]["title"], "Study A");
+            // Reconstruct the v5 fixture without the additive archive tables.
+            conn.execute_batch(
+                "DROP TABLE desktop_study_versions;
+                 DROP TABLE desktop_study_selection;
+                 DROP TABLE desktop_studies;
+                 DROP TABLE desktop_study_retired;",
+            )
+            .unwrap();
+            conn.execute("VACUUM INTO ?1", [destination]).unwrap();
+            Ok(v.versions[0].data.clone())
+        })
+        .await
+        .unwrap();
+    drop(store);
+    let before =
+        Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        before
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert!(!exists(&before, "desktop_study_versions").unwrap());
+    let old_chat: String = before
+        .query_row("SELECT body FROM conversation WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    // Open two independent copies through the normal desktop entry point.
+    // Neither migration may change the chat or the pre-migration backup.
+    let mut migrated = Vec::new();
+    for name in ["upgrade", "restore"] {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::copy(&backup, path.join("conversation.sqlite3")).unwrap();
+        let store = ChatStore::open(path).unwrap();
+        let body = old_chat.clone();
+        let data = expected.clone();
+        store
+            .run(move |mut conn| {
+                initialize(&mut conn)?;
+                let page = read(&conn, "A", 2, None, false)?;
+                assert_eq!(page.versions.len(), 1);
+                assert_eq!(page.versions[0].data, data);
+                assert!(read(&conn, "B", 1, None, false)?.versions.is_empty());
+                let current: String = conn
+                    .query_row("SELECT body FROM conversation WHERE id=1", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(current, body);
+                assert_eq!(
+                    conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                        .unwrap(),
+                    "ok"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        migrated.push(store);
+    }
+    assert!(!exists(&before, "desktop_study_versions").unwrap());
+    let store = migrated.pop().unwrap();
     store.clear_session(1).await.unwrap();
     drop(store);
-    ChatStore::new(dir.path().into())
+    ChatStore::new(dir.path().join("restore"))
         .run(|conn| {
             let a = read(&conn, "A", 2, None, false)?;
             assert_eq!(a.versions.len(), 1);
