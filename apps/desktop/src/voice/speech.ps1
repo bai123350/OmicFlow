@@ -17,6 +17,11 @@ $errorMessage = '请在 Windows 语言设置中安装所选语言的语音识别
 try {
     $language = $reader.ReadLine()
     if ($language -notin @('zh-CN','en-US')) { return }
+    # A session transition can leave the focused webview alive. Stop capturing on
+    # lock, user switch, disconnect or logoff, independently of window focus.
+    $errorMessage = '无法监测 Windows 锁屏状态，已停用语音。'
+    Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier VoiceSessionSwitch
+    $errorMessage = '请在 Windows 语言设置中安装所选语言的语音识别包。'
     Add-Type -AssemblyName System.Speech
     $info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
         Where-Object { $_.Culture.Name -eq $language } | Select-Object -First 1
@@ -66,6 +71,12 @@ try {
             Remove-Event -EventIdentifier $record.EventIdentifier
             $details = $record.SourceEventArgs
             switch ($record.SourceIdentifier) {
+                'VoiceSessionSwitch' {
+                    if ($details.Reason.ToString() -in 'SessionLock','ConsoleDisconnect','RemoteDisconnect','SessionLogoff') {
+                        Send-VoiceMessage 'error' 'Windows 已锁屏或会话已断开，已关闭语音。'
+                        return
+                    }
+                }
                 'RecognizeCompleted' { throw 'recognition ended' }
                 'SpeakCompleted' {
                     if ($prompt -and [object]::ReferenceEquals($details.Prompt, $prompt)) {
