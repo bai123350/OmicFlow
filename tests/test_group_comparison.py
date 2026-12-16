@@ -19,19 +19,24 @@ class GroupComparison(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "study"
+        self.helpers = ROOT / "remote"
         shutil.copytree(ROOT / "examples/group-comparison", self.root)
 
     def invoke(self, action, data):
         token = base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=")
-        cmd = [sys.executable, "-B", str(ROOT / "remote/kagent_experiment.py"), action, token]
+        cmd = [sys.executable, "-B", str(self.helpers / "kagent_experiment.py"), action, token]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def execute(self):
+    def lock(self):
+        return self.invoke("lock", dict(root=str(self.root), script="compare.py",
+                           inputs={"matrix":"matrix.csv"}, companions={"samples":"samples.csv"}))
+
+    def execute(self, lock=None):
         path = str(self.root)
-        lock = self.invoke("lock",dict(root=path,script="compare.py",
-                           inputs={"matrix":"matrix.csv"},companions={"samples":"samples.csv"}))
+        if lock is None:
+            lock = self.lock()
         request = dict(root=path,run_id=str(uuid.uuid4()),spec=dict(
             script="compare.py",script_sha256=lock["script_sha256"],input="matrix.csv",
             expected_input_sha256=lock["inputs"]["matrix"],params={},timeout_seconds=20,
@@ -44,6 +49,30 @@ class GroupComparison(unittest.TestCase):
             if receipt["status"]!="running":
                 return receipt
         self.fail("worker timeout")
+
+    def test_moving_a_locked_study_between_installations_checks_the_original_environment(self):
+        # Separate installations on the same Linux system. Never regenerate
+        # the original lock after moving the project to the other location.
+        other = self.root.parent / "other-study"
+        shutil.copytree(self.root, other)
+        original = self.lock()
+        first = self.execute(original)
+        self.assertEqual(first["status"], "succeeded", first)
+        self.root = other
+        self.helpers = other.parent / "helpers"
+        self.helpers.mkdir()
+        for name in ("kagent_experiment.py", "kagent_environment.py", "kagent_comparison.py"):
+            shutil.copyfile(ROOT / "remote" / name, self.helpers / name)
+        second = self.execute(original)
+        self.assertEqual(second["status"], "succeeded", second)
+        self.assertEqual(first["comparison"], second["comparison"])
+        self.assertEqual(first["environment"], second["environment"])
+        with (self.helpers / "kagent_comparison.py").open("ab") as file:
+            file.write(b"\n# different verifier version\n")
+        drifted = self.execute(original)
+        self.assertEqual(drifted["status"], "failed", drifted)
+        self.assertIn("environment SHA-256 mismatch", drifted["error"])
+        self.assertFalse((Path(drifted["run_dir"]) / "stdout.log").exists())
 
     def test_all_rows_have_verified_effects_and_replay(self):
         first,second = self.execute(),self.execute()
