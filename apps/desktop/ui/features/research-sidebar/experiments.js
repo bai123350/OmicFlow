@@ -162,9 +162,16 @@
         inputs:mapping(get("inputs").value, false), parameters:mapping(get("parameters").value, true), max_seconds:get("maximum").valueAsNumber};
       const dataset = get("dataset-output").value.trim();
       if (dataset) recipe.dataset_output = dataset;
-      await invoke("save_experiment_recipe", {projectPath:view.scope.projectPath, recipe});
+      const companions = mapping(get("companions").value,false);
+      const lockEnvironment = get("lock").checked;
+      if (Object.keys(companions).length) recipe.companions = companions;
+      if (recipe.companions && !lockEnvironment) throw Error(tr("附加文件需要环境锁。","Shared inputs require an environment lock."));
+      if (lockEnvironment) status("registration-status",tr("正在核对解释器、标准库和全部输入…","Checking Python, its standard library and all inputs…"));
+      const saved = await invoke("save_experiment_recipe", {projectPath:view.scope.projectPath, recipe,lockEnvironment});
       if (!current(view)) return;
-      view.recipes = [...view.recipes.filter(item => item.name !== recipe.name), recipe];
+      if (!saved || saved.name!==recipe.name || saved.script_sha256!==recipe.script_sha256 ||
+          (lockEnvironment && !saved.environment_lock?.sha256)) throw Error(tr("没有收到匹配的登记回执。","No matching registration receipt."));
+      view.recipes = [...view.recipes.filter(item => item.name !== recipe.name), saved];
       renderRecipes(recipe.name);
       if (verified === verification) {
         get("registration").hidden = true;
@@ -193,6 +200,12 @@
     get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
     get("preview").replaceChildren(scriptReader(active,recipe));
     if (recipe.dataset_output) get("description").textContent += tr(" · 输出数据集 ", " · Output dataset ") + recipe.dataset_output;
+    const lock=recipe.environment_lock;
+    get("description").textContent += lock ? tr(" · Python 标准库环境锁 "," · Python standard-library lock ") + lock.sha256
+      : tr(" · 环境未锁定"," · Environment unlocked");
+    for (const [alias,path] of Object.entries(recipe.companions||{})) {
+      get("description").textContent += " · " + alias + " = " + path + " · SHA-256 " + lock.companions[alias];
+    }
     options(get("input"), Object.keys(recipe.inputs));
     for (const option of get("input").options) option.textContent = option.value + " · " + recipe.inputs[option.value];
     if (previous && Object.hasOwn(recipe.inputs, previous.input)) get("input").value = previous.input;
@@ -233,11 +246,13 @@
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     const input = get("input").value;
     const same = ["host","root","script","script_sha256","dataset_output"].every(k => recipe[k] === base.recipe[k]) &&
+      JSON.stringify([recipe.environment_lock,recipe.companions])===JSON.stringify([base.recipe.environment_lock,base.recipe.companions]) &&
       base.input === input && recipe.inputs[input] === base.recipe.inputs[input] && /^[a-f0-9]{64}$/.test(base.receipt.input_sha256);
     control.disabled = !same;
     if (setDefault || !same) control.checked = same;
     get("baseline-note").textContent = (control.checked
-      ? tr("请更改参数。远端将核对输入与此基线的一致性。", "Change a parameter. The server will verify that the input matches this baseline.")
+      ? recipe.environment_lock ? tr("参数不变时复跑基线，也可更改参数进行对照。","Keep parameters to reproduce this run, or change them for a comparison.")
+        : tr("请更改参数。远端将核对输入与此基线的一致性。", "Change a parameter. The server will verify that the input matches this baseline.")
       : same ? tr("将作为独立实验运行。", "This will be an independent run.")
         : tr("脚本版本、输入或输出与基线不匹配，只能独立运行。", "The script, input or output differs from the baseline. Only an independent run is available.")) +
       " · " + base.run_id;
@@ -256,7 +271,7 @@
   }
   function requestKey(scope, recipe, input, params, seconds, baselineId, seeds = []) {
     return JSON.stringify([scope.projectPath,scope.sessionId,recipe.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
-      recipe.dataset_output,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
+      recipe.dataset_output,recipe.environment_lock,recipe.companions,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
   }
   function reservedRequestId(view, key, seeds) {
     if (!seeds.length) {
@@ -292,7 +307,7 @@
     if (seeds.length) delete params.seed;
     if (view.baseline && get("baseline").checked && !get("baseline").disabled) {
       const old = view.baseline.params;
-      if (Object.keys(old).length === Object.keys(params).length && Object.entries(params).every(([key,value]) => old[key] === value)) {
+      if (!args.expectedRecipe.environment_lock && Object.keys(old).length === Object.keys(params).length && Object.entries(params).every(([key,value]) => old[key] === value)) {
         status("run-status", tr("请更改至少一个参数，或取消基线对照以独立运行。", "Change at least one parameter, or clear the baseline option for an independent run."), true);
         return;
       }
@@ -520,7 +535,26 @@
       const data = node("dl", "");
       dataRow(data, tr("运行编号","Run ID"), run.run_id);
       if (run.baseline_id) dataRow(data, tr("对照基线编号","Baseline run ID"), run.baseline_id);
-      if (run.expected_input_sha256) dataRow(data,tr("基线输入 SHA-256","Baseline input SHA-256"),run.expected_input_sha256);
+      if (run.expected_input_sha256) dataRow(data,run.baseline_id?tr("基线输入 SHA-256","Baseline input SHA-256"):tr("锁定输入 SHA-256","Pinned input SHA-256"),run.expected_input_sha256);
+      const lock=recipe.environment_lock;
+      dataRow(data,tr("运行环境","Runtime environment"),lock?.sha256||tr("未锁定","Unlocked"));
+      if (receipt?.environment) dataRow(data,tr("实测环境 SHA-256","Measured environment SHA-256"),receipt.environment.sha256);
+      if (lock) {
+        const details=node("details","");
+        details.append(node("summary",tr("环境清单与差异","Environment and differences")));
+        const list=node("dl","");
+        for(const [k,value] of Object.entries(lock.manifest)) {
+          const actual=receipt?.environment?.manifest[k];
+          dataRow(list,k,actual!=null && value!==actual ? value+" → "+actual : value);
+        }
+        for(const [key,path] of Object.entries(recipe.companions||{})) {
+          dataRow(list,key,path+" · "+lock.companions[key]);
+          const file=receipt?.companions?.[key];
+          if (file) dataRow(list,tr("快照","Snapshot"),file.path+" · "+file.sha256);
+        }
+        details.append(list);
+        row.append(details);
+      }
       dataRow(data, tr("脚本","Script"), recipe.host + " · " + recipe.root + "/" + recipe.script);
       dataRow(data, tr("输入","Input"), run.input + " · " + recipe.inputs[run.input]);
       if (recipe.dataset_output && receipt?.status !== "succeeded") dataRow(data,tr("预期输出数据集","Expected dataset"),recipe.dataset_output);

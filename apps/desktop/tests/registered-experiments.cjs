@@ -49,7 +49,13 @@ module.exports = async function registeredExperiments() {
       const reply = {run_id:args.requestId,sha256:digest,source};
       return snapshotReply ? snapshotReply(reply) : reply;
     }
-    if (cmd === "save_experiment_recipe") { recipes.push(args.recipe); return; }
+    if (cmd === "save_experiment_recipe") {
+      const recipe = args.lockEnvironment ? {...args.recipe,environment_lock:{
+        sha256:"3".repeat(64),manifest:{python:"3.11"},inputs:{matrix:digest},companions:{samples:artifactHash}
+      }} : args.recipe;
+      recipes.push(recipe);
+      return recipe;
+    }
     if (cmd === "start_experiment_repetitions") {
       groupStarts.push(args.requestId);
       const {seeds,params,input,timeout_seconds,budget_seconds} = args.repetitions;
@@ -124,6 +130,8 @@ module.exports = async function registeredExperiments() {
     await open();
     await wait(() => !get("experiment-register-toggle").disabled, "registration available");
     get("experiment-register-toggle").click();
+    check(get("experiment-lock").checked,"new Python registrations default to locked execution");
+    get("experiment-lock").checked=false;
     for (const [id,value] of Object.entries({name:"station",host:"node-a",root:"/srv/stations",script:"analyze.py",
       inputs:"observations=data/stations.csv",parameters:"subset=all,paired",maximum:"90"})) change("experiment-" + id, value);
     get("experiment-inspect").click();
@@ -136,6 +144,10 @@ module.exports = async function registeredExperiments() {
     change("experiment-script", "analyze.py");
     get("experiment-inspect").click();
     await wait(() => !get("experiment-save").disabled, "reinspect the restored path");
+    change("experiment-companions","samples=data/samples.csv");
+    get("experiment-save").click();
+    await wait(() => !recipes.length && get("experiment-registration-status").textContent.includes("环境锁"),"multiple inputs never silently downgrade");
+    change("experiment-companions","");
     get("experiment-save").click();
     await wait(() => get("experiment-recipe").value === "station", "saved recipe selected");
     const recipe = recipes[0];
@@ -277,6 +289,7 @@ module.exports = async function registeredExperiments() {
       inputs:"stations=data/stations.csv","dataset-output":"tables/result.tsv",parameters:"",maximum:"60"})) change("experiment-" + id, value);
     get("experiment-inspect").click();
     await wait(() => !get("experiment-save").disabled, "verify the R script");
+    get("experiment-lock").checked=false;
     get("experiment-save").click();
     await wait(() => get("experiment-recipe").value === "clean", "select the saved dataset recipe");
     check(get("experiment-description").textContent.includes("tables/result.tsv"), "show the output file before starting");
@@ -397,6 +410,16 @@ module.exports = async function registeredExperiments() {
     settleSnapshot();
     await wait(() => get("experiment-recipe").value === "station" && !get("experiment-runs").querySelector("article"), "shared project recipes, separate session runs");
     check(!history.textContent.includes(source), "a delayed script response stays out of another conversation");
+    get("experiment-register-toggle").click();
+    for (const [id,value] of Object.entries({name:"paired",host:"node-a",root:"/srv/stations",
+      script:"compare.py",inputs:"matrix=values.csv",companions:"samples=samples.csv",maximum:"60"})) change("experiment-" + id, value);
+    get("experiment-inspect").click();
+    await wait(() => !get("experiment-save").disabled, "verified comparison script");
+    get("experiment-save").click();
+    await wait(() => get("experiment-recipe").value==="paired","register the locked comparison");
+    check(get("experiment-description").textContent.includes("3".repeat(64)) &&
+      get("experiment-description").textContent.includes("samples.csv") &&
+      get("experiment-description").textContent.includes(artifactHash),"show the server lock and companion hashes");
     get("experiment-close").click();
     hold = true;
     await open();
