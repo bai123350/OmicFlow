@@ -1,6 +1,53 @@
 use super::*;
 use kagent_core::agent::research_loop::AgentSettings;
 
+#[tokio::test]
+async fn one_pubmed_page_binds_a_retained_excerpt_without_sending_project_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let project = dir.path().to_str().unwrap();
+    store
+        .set_project_agent_settings(
+            project.into(),
+            Some(AgentSettings {
+                max_search_pages: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for result in [
+            json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            Value::Null,
+            json!({"tools":[{"name":"search_articles"},{"name":"get_article_metadata"}]}),
+            json!({"structuredContent":{"pmids":["21"],"total_count":1}}),
+            json!({"structuredContent":{"articles":[{"identifiers":{"pmid":"21"},"title":"Fixture",
+                "abstract":format!("First. {} Last.","content ".repeat(400))}]}}),
+        ] {
+            crate::models::mock_exchange(&listener, "200 OK", |_, rpc| {
+                if rpc["params"]["name"] == "search_articles" {
+                    assert_eq!(rpc["params"]["arguments"]["query"], "sleep AND memory");
+                }
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}).to_string()
+            });
+        }
+    });
+    let report = pubmed::FIXTURE_ENDPOINT
+        .scope(endpoint, run(&store, project, "睡眠与记忆"))
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let paper = &report["papers"][0];
+    assert_eq!(paper["sources"][0]["abstract"]["pmid"], "21");
+    assert_eq!(paper["level"], "abstract");
+    assert_eq!(paper["truncated"], true);
+    assert!(paper["detail"].as_str().unwrap().contains("已截断"));
+    assert_eq!(report["budget"]["used_pages"], 1);
+}
+
 fn articles(source: &str, args: &Value) -> Value {
     let query = args["query"].as_str().unwrap();
     assert!(query.starts_with("sleep AND memory"));

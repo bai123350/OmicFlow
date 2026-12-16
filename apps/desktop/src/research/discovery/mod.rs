@@ -151,7 +151,27 @@ async fn fetch(s: &Search) -> Result<Batch, String> {
         if q.terms() != s.query {
             return Err("检索词与登记的查询不一致".to_owned());
         }
-        let result = pubmed::search(&q).await?;
+        // Keep only text returned in this metadata page. Do not issue extra
+        // abstract requests, infer its stance or exceed the search budget.
+        let mut pages = pubmed::SearchPages::new(q);
+        pages.capture_abstracts();
+        let result = pages.next(pubmed::PAGE_SIZE).await?;
+        let abstracts = result
+            .articles
+            .iter()
+            .filter_map(|a| {
+                let raw = pages.cached_abstract(&a.id)?;
+                if crate::models::contains_provider_key(raw) {
+                    return None;
+                }
+                let text = pubmed::abstract_within_bytes(raw, 1400);
+                let truncated = text.len() < raw.len() || text.contains(pubmed::ABSTRACT_GAP);
+                Some((
+                    a.id.clone(),
+                    json!({"pmid":a.id,"text":text,"truncated":truncated}),
+                ))
+            })
+            .collect();
         let records = result
             .articles
             .into_iter()
@@ -170,6 +190,7 @@ async fn fetch(s: &Search) -> Result<Batch, String> {
             .collect();
         return Ok(Batch {
             records,
+            abstracts,
             has_more: Some(result.has_more),
             total: Some(result.total),
             ..Default::default()

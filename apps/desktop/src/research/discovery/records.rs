@@ -1,10 +1,11 @@
 use super::{datasets, Record, Search};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Batch {
     pub records: Vec<(Record, Option<datasets::Metadata>)>,
+    pub abstracts: BTreeMap<String, Value>,
     pub omitted: usize,
     pub has_more: Option<bool>,
     pub total: Option<u64>,
@@ -31,6 +32,7 @@ impl Candidate {
         ids: BTreeSet<String>,
         record: Record,
         extra: Option<datasets::Metadata>,
+        passage: Option<&Value>,
     ) {
         self.ids.extend(ids);
         self.databases.insert(s.database);
@@ -42,13 +44,44 @@ impl Candidate {
             self.related
                 .extend(metadata.related.iter().map(|r| r.url.to_ascii_lowercase()));
         }
-        self.sources.push(json!({"search":position,"database":s.database,"lane":s.lane,"record":record,"metadata":extra}));
+        self.sources.push(
+            json!({"search":position,"database":s.database,"lane":s.lane,
+            "record":record,"metadata":extra,"abstract":passage}),
+        );
     }
 
     fn view(&self) -> Value {
         let first = &self.sources[0]["record"];
         json!({"title":first["title"],"url":first["url"],"detail":first["detail"],
             "identifiers":self.ids,"databases":self.databases,"lanes":self.lanes,"sources":self.sources})
+    }
+    fn paper(&self) -> Value {
+        let mut row = self.view();
+        let mut passages = self
+            .sources
+            .iter()
+            .map(|s| &s["abstract"])
+            .filter(|a| !a.is_null());
+        row["level"] = json!("bibliography");
+        if let Some(first) = passages.next() {
+            if passages.any(|p| p != first) {
+                row["detail"] = json!("同一题录的摘要回执不一致，请核对各次检索记录。");
+                return row;
+            }
+            row["level"] = json!("abstract");
+            row["truncated"] = first["truncated"].clone();
+            let label = if first["truncated"] == true {
+                "摘要节选，已截断"
+            } else {
+                "摘要"
+            };
+            row["detail"] = json!(format!(
+                "PMID {} · {label}\n{}",
+                first["pmid"].as_str().unwrap_or_default(),
+                first["text"].as_str().unwrap_or_default()
+            ));
+        }
+        row
     }
     fn dataset(&self) -> Value {
         let mut row = self.view();
@@ -185,12 +218,13 @@ impl Index {
                 targets.push(Candidate::default());
                 targets.len() - 1
             };
-            targets[index].include(pos, query, ids, row, extra);
+            let passage = batch.abstracts.get(&row.id);
+            targets[index].include(pos, query, ids, row, extra, passage);
         }
     }
 
     pub fn resolve(&self, local: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
-        let mut papers: Vec<_> = self.papers.iter().map(Candidate::view).collect();
+        let mut papers: Vec<_> = self.papers.iter().map(Candidate::paper).collect();
         let mut datasets: Vec<_> = self.datasets.iter().map(Candidate::dataset).collect();
         // These are links as reported by the repository, not a claim that
         // the article used that dataset, or that the studies are independent.
@@ -207,7 +241,6 @@ impl Index {
         }
         for (paper, links) in papers.iter_mut().zip(reverse) {
             paper["related_datasets"] = json!(links);
-            paper["level"] = json!("bibliography");
         }
         // A local pair is an independently checked file version. Never promote
         // repository metadata solely because the project declared its DOI.
