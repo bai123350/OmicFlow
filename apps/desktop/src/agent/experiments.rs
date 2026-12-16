@@ -404,3 +404,18 @@ pub(crate) async fn refresh_registered_experiment(
     )
     .await
 }
+
+/// A migrated local receipt must pass the same checks as a fresh SSH result
+/// before its metrics can be included in a study brief.
+pub(crate) fn checked_archive_receipt(
+    spec: &str,
+    value: serde_json::Value,
+) -> Option<serde_json::Value> {
+    let run: Run = serde_json::from_str(spec).ok()?;
+    records::check_id(&run.run_id).ok()?;
+    run.recipe.validate().ok()?;
+    run.recipe
+        .check_selection(&run.input, &run.params, run.timeout_seconds)
+        .ok()?;
+    transport::validated_receipt(&run, value).ok()
+}

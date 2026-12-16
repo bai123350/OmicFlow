@@ -37,6 +37,21 @@
   font: 550 clamp(22px,3cqi,34px)/1.4 "Baskervville", Georgia, "Noto Serif CJK SC","Songti SC","SimSun",serif;
 }
 #desk-question:focus { outline: none; }
+#study-archive:not(:empty) {
+  padding: 14px 16px; margin-top: 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--raised);
+}
+#study-archive .desk-row:not([hidden]) { justify-content: flex-start; margin-block: 6px; }
+#study-archive [hidden] { display: none; }
+#study-archive select, #study-archive input { min-width: 0; flex: 1; max-width: 30rem; }
+#study-archive input { padding: 6px 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+#study-archive summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+#study-archive p { white-space: pre-wrap; margin-block: 6px; }
+#study-archive details details { padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+#study-archive blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--accent); }
+#study-archive pre { padding: 12px; max-height: 32vh; overflow: auto; white-space: pre-wrap; background: var(--panel); }
+#study-archive .study-brief { line-height: 1.65; margin-block: 10px; }
+#study-versions[open] { max-height: 48vh; overflow-y: auto; }
 #research-desk :is(button,select,textarea) { max-width: 100%; min-width: 0; font-size: 13px; }
 .desk-actions button { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .desk-actions .task-icon { color: var(--accent); }

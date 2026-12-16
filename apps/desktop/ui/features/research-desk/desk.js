@@ -156,6 +156,7 @@
   async function refresh() {
     if (!scope || desk.hidden || draft.saving) return;
     const current = ++version;
+    void window.KagentStudies.refresh(scope);
     loading = true;
     controls();
     const alert = get("alert");
@@ -196,6 +197,7 @@
   function close() {
     if (desk.hidden) return;
     ++version;
+    window.KagentStudies.reset();
     desk.hidden = true;
     toggle.setAttribute("aria-expanded","false");
     toggle.textContent = tr("课题工作台","Research desk");
@@ -320,5 +322,5 @@
     toggle.textContent = desk.hidden ? tr("课题工作台","Research desk") : tr("返回对话","Back to chat");
     if (!desk.hidden) {renderSources(); renderJournal(); controls();}
   });
-  window.KagentDesk = {update,close,clear};
+  window.KagentDesk = {update,open,close,clear};
 })();

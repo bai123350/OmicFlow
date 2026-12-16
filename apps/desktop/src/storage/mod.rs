@@ -14,6 +14,7 @@ mod report_schema;
 pub(crate) mod research_journal;
 pub(crate) mod research_settings;
 pub(crate) mod sessions;
+pub(crate) mod studies;
 pub(crate) mod workflow_history;
 pub(crate) mod workspace_research;
 

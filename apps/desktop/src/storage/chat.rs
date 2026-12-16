@@ -91,6 +91,7 @@ pub(crate) fn save_snapshot(
     if changed != 1 {
         return Err("对话已更新，请重新载入对话后再发送。".into());
     }
+    super::studies::record_latest(tx, conversation)?;
     for turn in conversation.take_evicted_turns() {
         let json = serde_json::to_string(&turn).map_err(|e| e.to_string())?;
         tx.execute(

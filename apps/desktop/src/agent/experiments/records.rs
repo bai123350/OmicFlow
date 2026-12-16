@@ -280,6 +280,7 @@ pub(super) fn insert(tx: &Connection, run: &Run) -> Result<(), String> {
         params![run.run_id, run.project, run.session_id, spec],
     )
     .map_err(db)?;
+    crate::storage::studies::record_run(tx, &run.project, run.session_id, &run.run_id)?;
     // Only a newly committed launch request creates dispatch authority. Legacy
     // runs without receipts are never enqueued on upgrade or by a status read.
     tx.execute(
@@ -421,12 +422,20 @@ pub(super) async fn update(store: &ChatStore, run: &Run, receipt: Value) -> Resu
         // Completions are independent of the current UI session. A slow poll may
         // arrive after finalization, or after a newer nonterminal observation.
         let finished = saved.receipt.as_ref().and_then(|r| r["status"].as_str()).is_some_and(terminal);
-        if !finished && (is_terminal || saved.receipt == prior.receipt) {
+        let first = saved.receipt.is_none();
+        if !finished && saved.receipt.as_ref() != Some(&receipt)
+            && (is_terminal || saved.receipt == prior.receipt)
+        {
             tx.execute(
                 "UPDATE desktop_experiment_runs SET receipt=?1 WHERE run_id=?2 AND project=?3 AND session_id=?4",
                 params![encoded, prior.run_id, prior.project, prior.session_id],
             ).map_err(db)?;
             saved.receipt = Some(receipt);
+            // Keep changing log tails live without recording each poll as a
+            // fresh research result. The terminal receipt includes the timeline.
+            if first || is_terminal {
+                crate::storage::studies::record_run(&tx, &saved.project, saved.session_id, &saved.run_id)?;
+            }
             if is_terminal {
                 tx.execute("DELETE FROM desktop_experiment_dispatch WHERE run_id=?1",
                     [&saved.run_id]).map_err(db)?;
@@ -439,3 +448,92 @@ pub(super) async fn update(store: &ChatStore, run: &Run, receipt: Value) -> Resu
 
 #[cfg(test)]
 mod tests;
+
+#[tokio::test]
+async fn archive_revalidates_receipts_and_only_versions_run_transitions() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let run = Run {
+        project: "P".into(),
+        session_id: 1,
+        run_id: uuid::Uuid::new_v4().to_string(),
+        recipe: Recipe {
+            name: "Score".into(),
+            script: "score.py".into(),
+            script_sha256: "a".repeat(64),
+            host: "node-a".into(),
+            root: "/srv/check".into(),
+            dataset_output: None,
+            parameters: BTreeMap::new(),
+            inputs: [("pilot".into(), "pilot.csv".into())].into(),
+            max_seconds: 60,
+        },
+        input: "pilot".into(),
+        timeout_seconds: 30,
+        params: BTreeMap::new(),
+        baseline_id: None,
+        replication_id: None,
+        expected_input_sha256: Some("b".repeat(64)),
+        helper: "remote/kagent_experiment.py".into(),
+        question: None,
+        receipt: None,
+    };
+    let saved = run.clone();
+    store
+        .run(move |conn| {
+            initialize(&conn)?;
+            insert(&conn, &saved)
+        })
+        .await
+        .unwrap();
+    let spec = serde_json::to_string(&run).unwrap();
+    let mut receipt = json!({
+        "run_id":run.run_id, "run_dir":format!("/srv/check/.omicflow-runs/{}",run.run_id),
+        "status":"running","stdout_tail":"one","stderr_tail":"",
+        "metrics":{},"artifacts":[], "script_sha256":"a".repeat(64), "input_sha256":"b".repeat(64)
+    });
+    let first = update(&store, &run, receipt.clone()).await.unwrap();
+    receipt["stdout_tail"] = json!("two");
+    let second = update(&store, &first, receipt.clone()).await.unwrap();
+    assert_eq!(second.receipt.as_ref().unwrap()["stdout_tail"], "two");
+    receipt["status"] = json!("succeeded");
+    receipt["metrics"] = json!({"score":1.0});
+    receipt["artifacts"] = json!([{"name":"metrics.csv","sha256":"c".repeat(64)}]);
+    for (key, invalid) in [
+        ("run_id", json!(uuid::Uuid::new_v4().to_string())),
+        ("run_dir", json!("/another/run")),
+        ("input_sha256", json!("d".repeat(64))),
+        ("script_sha256", json!("e".repeat(64))),
+        ("artifacts", json!([])),
+    ] {
+        let mut bad = receipt.clone();
+        bad[key] = invalid;
+        assert!(
+            super::checked_archive_receipt(&spec, bad).is_none(),
+            "{key}"
+        );
+    }
+    update(&store, &second, receipt).await.unwrap();
+    store
+        .run(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT body FROM desktop_study_versions WHERE kind='analysis' ORDER BY id",
+                )
+                .map_err(db)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(db)?;
+            let versions: Vec<Value> = rows
+                .map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+                .collect();
+            assert_eq!(versions.len(), 3);
+            assert!(versions[0]["receipt"].is_null());
+            assert_eq!(versions[1]["receipt"]["stdout_tail"], "one");
+            assert_eq!(versions[2]["receipt"]["metrics"]["score"], 1.0);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}

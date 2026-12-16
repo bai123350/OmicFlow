@@ -1,0 +1,66 @@
+"use strict";
+
+// No free-form model response enters a brief. Use the archived host assessment
+// and actual result fields for both the desk and speech.
+(() => {
+  const tr = (zh,en) => window.KagentLocale.text(zh,en);
+  function sources(v) {
+    const data = v.data;
+    const saved = data.evidence?.sources || [];
+    return (data.sources || saved).map(s => {
+      const matches = saved.filter(x => x.id === s.id && x.level === s.level &&
+        (x.title === s.title || (x.title && s.title.startsWith(x.title))));
+      const row = matches.length === 1 ? matches[0] : {};
+      const level = {abstract:tr("摘要","Abstract"),fulltext_excerpt:tr("全文节选","Excerpt")}[s.level];
+      return {id:s.id,title:s.title,urls:s.urls || [],page:row.page,level:level || tr("题录","Bibliography"),
+        text:level ? row.text : null, truncated:!!row.truncated,origin:v.origin,session:v.session,version:v.id};
+    });
+  }
+  function claims(v) {
+    const data = v.data;
+    return (data.evidence?.claims || []).map((claim,i) => {
+      const status = data.assessment?.claims?.[i];
+      const quotes = (status?.matched_entries || []).map(n => claim.evidence[n]).filter(Boolean);
+      const gaps = [];
+      if (!status || !status.supporting_source_ids.length || status.missing_source_ids.length)
+        gaps.push(tr("缺少支持原句","Missing supporting text"));
+      if (status?.contrary_source_ids.length) gaps.push(tr("有相反证据","Conflicting evidence"));
+      if (status?.truncated_source_ids.length) gaps.push(tr("原文有截断","Truncated material"));
+      if (!quotes.length && !gaps.length) gaps.push(tr("无法定位","Unresolved"));
+      return {text:claim.text,gaps,quotes};
+    });
+  }
+  function title(v) {
+    return v.data.question || v.data.phenomenon || v.data.recipe?.name ||
+      tr("课题记录","Study record");
+  }
+  function brief(v) {
+    if (!v) return tr("还没有归档材料。可直接检索文献或运行已登记分析。","No archived evidence yet. Search the literature or run an analysis.");
+    const d = v.data;
+    if (d.damaged) return tr("内容校验失败，这一版不可用。","Integrity check failed. This version is unavailable.");
+    if (d.hidden) return tr("这条记录包含凭据，已隐藏。","Record hidden because it contains credentials.");
+    if (v.kind === "analysis") {
+      const r = d.receipt;
+      if (!r) return tr("已登记分析，尚无运行回执。","Registered. No receipt yet.");
+      if (r.status === "unverified") return tr("回执未通过校验，暂不引用结果。","Receipt verification failed. No results quoted.");
+      if (r.status !== "succeeded") return tr("分析状态为 ","Analysis status · ") + r.status;
+      if (!r.input_sha256 || !r.script_sha256 || r.script_sha256 !== d.recipe?.script_sha256)
+        return tr("缺少匹配的输入或代码指纹，暂不引用数值。","Input or script fingerprint missing or inconsistent.");
+      const values = Object.entries(r.metrics || {}).filter(([,value]) => Number.isFinite(value));
+      return tr("本次运行完成。","Run completed. ") +
+        values.slice(0,3).map(([k,value]) => k+" "+value).join(" · ") +
+        tr(" 仅代表这次运行。"," · This run only.");
+    }
+    if (v.kind === "workflow") return tr("已归档 Agent 分工与回复，不能作为独立验证。","Agent messages archived. They are not independent verification.");
+    if (v.kind === "hypothesis") return d.pending ? tr("尚无假设生成回执。","No hypothesis receipt yet.") : tr("这些是待验证的解释，尚无实验结论。","Proposed explanations awaiting validation.");
+    const items = claims(v);
+    const good = items.find(c => !c.gaps.length);
+    const gaps = new Set(items.flatMap(c => c.gaps));
+    if (d.assessment?.uncovered) gaps.add(tr("部分正文缺少逐句依据","Some sentences lack evidence"));
+    let result = good ? tr("可回查引文的解读 · ","Interpretation with traceable quotations · ") + good.text :
+      tr("归档来源 "+sources(v).length+" 项，尚无可完整定位的结论。",sources(v).length+" sources. No fully traceable conclusion yet.");
+    if (gaps.size) result += " " + [...gaps].join(" · ");
+    return result;
+  }
+  window.KagentStudyView = {sources,claims,brief,title};
+})();

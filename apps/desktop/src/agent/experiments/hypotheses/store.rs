@@ -80,6 +80,9 @@ pub(super) async fn reserve(
              VALUES(?1,?2,?3,?4,?5,?6)",
             params![id, project, session, phenomenon, baseline, base],
         ).map_err(db)?;
+        // Record ownership before the model call. A task may finish after the
+        // researcher has selected another study in this same project and chat.
+        crate::storage::studies::pin_hypothesis(&tx, &project, session, &id, &phenomenon)?;
         tx.commit().map_err(db)?;
         Ok(Bound::Pending(base))
     }).await
@@ -96,6 +99,7 @@ pub(super) async fn finish(store: &ChatStore, plan: Plan) -> Result<Plan, String
         if changed == 0 {
             return read(&tx, &plan.project, plan.session_id, &plan.plan_id);
         }
+        crate::storage::studies::record_hypothesis(&tx, &plan.project, plan.session_id, &plan.plan_id)?;
         tx.commit().map_err(db)?;
         Ok(plan)
     }).await
@@ -138,4 +142,44 @@ pub(super) async fn history(
         let rows = stmt.query_map(params![project, session], |r| r.get(0)).map_err(db)?;
         rows.map(|r| decode(r.map_err(db)?)).collect()
     }).await
+}
+
+#[tokio::test]
+async fn pending_hypothesis_keeps_its_original_study_when_selection_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let id = uuid::Uuid::new_v4().to_string();
+    reserve(&store, "P", 1, &id, "Observation", None)
+        .await
+        .unwrap();
+    let original = store.run(|conn| {
+        let id = conn.query_row(
+            "SELECT study FROM desktop_study_versions WHERE kind='hypothesis' AND json_extract(body,'$.pending')=1",
+            [],|r|r.get::<_,i64>(0)
+        ).map_err(db)?;
+        conn.execute("INSERT INTO desktop_studies(project,title) VALUES('P','Second')",[]).map_err(db)?;
+        conn.execute("UPDATE desktop_study_selection SET study=?1 WHERE session=1",[conn.last_insert_rowid()]).map_err(db)?;
+        Ok(id)
+    }).await.unwrap();
+    finish(
+        &store,
+        Plan {
+            plan_id: id,
+            project: "P".into(),
+            session_id: 1,
+            phenomenon: "Observation".into(),
+            baseline_id: None,
+            explanations: vec![],
+            selected: None,
+            alternatives: vec![],
+            missing: vec!["No data".into()],
+        },
+    )
+    .await
+    .unwrap();
+    store.run(move |conn| {
+        let saved = conn.query_row("SELECT study FROM desktop_study_versions WHERE kind='hypothesis' AND json_extract(body,'$.plan_id') IS NOT NULL",[],|r|r.get::<_,i64>(0)).map_err(db)?;
+        assert_eq!(saved,original);
+        Ok(())
+    }).await.unwrap();
 }

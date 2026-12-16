@@ -3942,6 +3942,8 @@ test("narrow console switches between full-width terminals and the Agent compose
 test("custom quick action attaches the bound workflow and selected text to a normal chat send", () =>
   runConsoleRegression("720,800", checkQuickWorkflowChat));
 test("minimum window keeps conversation, task receipts and composer in view", () => runConsoleRegression("560,440"));
+test("study archive keeps old evidence and rejects stale responses", () =>
+  runConsoleRegression("960,820", require("./study-archive.cjs")));
 for (const size of ["560,440", "1200,820"]) {
   test("research desk links scoped evidence to a human journal at " + size, () =>
     runConsoleRegression(size, require("./research-desk.cjs")));

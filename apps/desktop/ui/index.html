@@ -84,6 +84,8 @@
   <script src="features/research-sidebar/hypothesis-result.js" defer></script>
   <script src="features/research-sidebar/hypotheses.js" defer></script>
   <script src="features/research-desk/records.js" defer></script>
+  <script src="features/research-desk/study-view.js" defer></script>
+  <script src="features/research-desk/studies.js" defer></script>
   <script src="features/research-desk/review.js" defer></script>
   <script src="features/research-desk/desk.js" defer></script>
   <script src="features/chat/file-references.js" defer></script>
@@ -1121,6 +1123,7 @@
       <div id="selection-actions" role="group" aria-label="所选文字的快捷动作" hidden></div>
       <div id="chat-confirm" hidden>
         <span>清空对话和已结束的任务记录？进行中的任务会继续跟踪。</span>
+        <span data-en="Study archives are retained. Delete them separately in the research desk.">跨会话课题档案会保留，可在课题工作台单独删除。</span>
         <label><input type="checkbox" id="clear-journal"> <span data-en="Also delete this chat's journal across all projects">同时删除本会话所有项目下的课题日志</span></label>
         <button id="chat-cancel-clear" type="button">取消</button>
         <button id="chat-do-clear" type="button">确认清空</button>
@@ -1143,6 +1146,7 @@
             </nav>
           </header>
           <p id="desk-alert" role="status" hidden></p>
+          <section id="study-archive" aria-label="跨会话课题档案" data-en-aria-label="Study archive"></section>
           <div class="desk-columns">
             <section class="desk-records">
               <div class="desk-row">
