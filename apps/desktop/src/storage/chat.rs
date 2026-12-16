@@ -284,8 +284,11 @@ impl ChatStore {
             .map_err(|e| e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
             if clear_journal {
-                tx.execute("DELETE FROM research_journal_entries WHERE session_id=?1", [session])
-                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "DELETE FROM research_journal_entries WHERE session_id=?1",
+                    [session],
+                )
+                .map_err(|e| e.to_string())?;
             }
             crate::agent::experiments::clear_finished(&tx)?;
             crate::agent::experiments::hypotheses::clear_active(&tx)?;
@@ -294,28 +297,21 @@ impl ChatStore {
                 [session],
             )
             .map_err(|e| e.to_string())?;
-            let shared: bool = tx.query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| r.get(0))
+            let shared: bool = tx
+                .query_row("SELECT count(*) > 1 FROM desktop_chat_sessions", [], |r| {
+                    r.get(0)
+                })
                 .map_err(|e| e.to_string())?;
             if shared {
-                tx.execute("UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1", [])
-                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
                 return tx.commit().map_err(|e| e.to_string());
             }
-            tx.execute_batch(
-                "UPDATE conversation SET revision = revision + 1, body = '{}' WHERE id = 1;
-                DELETE FROM jobs WHERE operation IN (
-                    SELECT operation FROM agent_jobs WHERE operation NOT IN (
-                        SELECT operation FROM mixed_steps WHERE operation IS NOT NULL
-                    ) AND task_id IN (
-                        SELECT task_id FROM agent_jobs GROUP BY task_id
-                        HAVING max(state NOT IN ('succeeded','failed','blocked'))=0
-                    )
-                );
-                DELETE FROM workflow_steps WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE request_id=batch_id);
-                DELETE FROM workflow_contracts WHERE NOT EXISTS (SELECT 1 FROM workflow_steps WHERE request_id=workflow_contracts.id);
-                UPDATE job_requests SET turn = NULL WHERE turn IS NOT NULL;",
-            )
-            .map_err(|e| format!("清空对话失败：{e}"))?;
+            tx.execute_batch(include_str!("sql/clear_completed.sql"))
+                .map_err(|e| format!("清空对话失败：{e}"))?;
             tx.commit().map_err(|e| e.to_string())?;
             Ok(())
         })
@@ -330,6 +326,45 @@ mod legacy_pubmed_tests;
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn candidate_research_schema_survives_real_desktop_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(dir.path().into());
+        store
+            .run(|conn| {
+                conn.execute_batch(include_str!(
+                    "../../../../architecture/agent/storage/schema.sql"
+                ))
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO research_runs(id,request_key,goal) VALUES ('a','key','study')",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.clear_session(1).await.unwrap();
+        store
+            .run(|conn| {
+                let goal: String = conn
+                    .query_row("SELECT goal FROM research_runs WHERE id='a'", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(goal, "study");
+                assert!(!conn
+                    .prepare("PRAGMA foreign_key_check")
+                    .unwrap()
+                    .exists([])
+                    .unwrap());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 
     impl ChatStore {
         pub(crate) async fn clear(&self) -> Result<(), String> {

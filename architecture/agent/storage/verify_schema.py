@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 
 DESIGN = Path(__file__).resolve().parent
 STORAGE = DESIGN.parents[2] / "apps/desktop/src/storage"
-CHAT_RS = (STORAGE / "chat.rs").read_text(encoding="utf-8")
+SCHEMA_RS = (STORAGE / "schema.rs").read_text(encoding="utf-8")
+CLEAR_SQL = (STORAGE / "sql/clear_completed.sql").read_text(encoding="utf-8")
 DDL = (DESIGN / "schema.sql").read_text(encoding="utf-8")
 BATCH = re.compile(r'tx\.execute_batch\(\s*(?:"([^"]+)"|include_str!\("([^"]+)"\))\s*,?\s*\)')
 
@@ -64,7 +65,7 @@ class ResearchSchemaTest(unittest.TestCase):
         self.db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA foreign_keys = ON")
-        schema, version_marker, _ = CHAT_RS.partition('tx.pragma_update(None, "user_version", 5)')
+        schema, version_marker, _ = SCHEMA_RS.partition('tx.pragma_update(None, "user_version", 5)')
         self.assertTrue(version_marker, "Review v5 setup against ChatStore migrations")
         apply_desktop_batches(self.db, schema)
         # ChatStore also installs these additive v5 structures on each older desktop database.
@@ -111,8 +112,7 @@ class ResearchSchemaTest(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT task_id,state,exit_code FROM agent_jobs WHERE operation='old-op'"
         ).fetchone(), ("old-request", "succeeded", 0))
-        clear = CHAT_RS.split("pub async fn clear(", 1)[1].split("#[cfg(test)]", 1)[0]
-        apply_desktop_batches(self.db, clear)
+        self.db.executescript(CLEAR_SQL)
         self.assertEqual(self.db.execute("SELECT count(*) FROM jobs").fetchone(), (0,))
         self.assertEqual(self.db.execute("SELECT count(*) FROM job_log_progress").fetchone(), (0,))
         self.assertEqual(self.db.execute("SELECT turn FROM job_requests").fetchone(), (None,))
@@ -359,8 +359,7 @@ class ResearchSchemaTest(unittest.TestCase):
         self.db.execute("INSERT INTO chat_model_preference VALUES (1,?)", ('{"provider":"local"}',))
 
         # Exercise the proposed DELETE in precisely the existing clear transaction.
-        clear_source = CHAT_RS.split("pub async fn clear(", 1)[1]
-        clear_sql = BATCH.search(clear_source).group(1)
+        clear_sql = CLEAR_SQL
         replacement = (DESIGN / "clear_completed_jobs.sql").read_text(encoding="utf-8")
         clear_sql, changes = re.subn(r"DELETE FROM jobs WHERE.*?;", lambda _: replacement,
                                      clear_sql, count=1, flags=re.DOTALL)
