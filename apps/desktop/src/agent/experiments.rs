@@ -327,6 +327,7 @@ pub(crate) async fn start_matched_comparison(
     let _guard = store.session_gate.read().await;
     projects.registered_name(project_path.clone()).await?;
     records::check_id(&request_id)?;
+    let spoken = voice_id.is_some();
     if let Some(voice) = voice_id {
         let text = voices.consume(&voice, &project_path, session_id, &request_id)?;
         if !matches!(
@@ -343,6 +344,7 @@ pub(crate) async fn start_matched_comparison(
         .await?;
     }
     let request = matched::Request {
+        spoken,
         project: project_path,
         session: session_id,
         study: study_id,

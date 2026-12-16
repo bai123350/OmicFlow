@@ -7,6 +7,7 @@ use rusqlite::TransactionBehavior;
 use sha2::{Digest, Sha256};
 
 pub(super) struct Request {
+    pub spoken: bool,
     pub project: String,
     pub session: i64,
     pub study: i64,
@@ -65,6 +66,7 @@ impl Request {
             self.study,
             &self.matrix,
             &self.samples,
+            self.spoken,
         )
         .await?;
         let (recipe, input) = self.select(catalog::recipes(store, &self.project).await?)?;
@@ -82,6 +84,7 @@ impl Request {
                     self.study,
                     &self.matrix,
                     &self.samples,
+                    self.spoken,
                 )?;
                 let (current, alias) = self.select(catalog::all(&tx, &self.project)?)?;
                 if current != recipe || alias != input {
@@ -142,6 +145,7 @@ fn registration_name_cannot_substitute_for_method_or_input_identity() {
     let matrix = "a".repeat(64);
     let samples = "b".repeat(64);
     let request = Request {
+        spoken: true,
         project: "A".into(),
         session: 1,
         study: 1,

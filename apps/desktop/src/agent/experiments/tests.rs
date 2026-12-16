@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix='omicflow-lock-') as root:
                 .await
                 .unwrap();
             let request = |id: String, study| matched::Request {
+                spoken: true,
                 id,
                 study,
                 project: "A".into(),

@@ -3,6 +3,32 @@ use super::*;
 const ID: &str = "eacefc06-caa1-43b6-a66d-61a29fbcfef3";
 
 #[test]
+fn only_an_explicit_row_can_select_between_eligible_pairs() {
+    let db = crate::storage::test_connection();
+    let (matrix, samples) = ("a".repeat(64), "b".repeat(64));
+    let study = fixture_comparison(&db, &matrix, &samples).unwrap();
+    let check = |spoken| verify_comparison_in(&db, "A", 1, study, &matrix, &samples, spoken);
+    check(true).unwrap();
+    let pair = |hash: &str| json!({"eligibility":"exploratory","databases":["local"],"matrix_sha256":hash,"samples_sha256":samples});
+    append_to(
+        &db,
+        study,
+        Observation {
+            project: "A",
+            session: 1,
+            kind: "discovery",
+            origin: ID,
+            title: "more files",
+            legacy: false,
+        },
+        json!({"datasets":[pair(&matrix),pair(&"c".repeat(64))]}),
+    )
+    .unwrap();
+    assert!(check(true).is_err());
+    check(false).unwrap();
+}
+
+#[test]
 fn duplicate_submission_stale_finish_and_switch_cannot_reassign_results() {
     let mut db = crate::storage::test_connection();
     let first = enqueue(&db, "A", 1, None, ID, "rainfall").unwrap();

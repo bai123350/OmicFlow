@@ -427,6 +427,7 @@ pub(crate) fn verify_comparison_in(
     study: i64,
     matrix: &str,
     samples: &str,
+    spoken: bool,
 ) -> Result<(), String> {
     report_exports::active_session(conn, Some(session))?;
     if selected(conn, project, session, false)? != Some(study)
@@ -447,18 +448,23 @@ pub(crate) fn verify_comparison_in(
                 && v.data["pending"] != true
         })
         .ok_or("数据版本已失效或仍在检查。")?;
-    let matches = row.data["datasets"]
+    let eligible = row.data["datasets"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|d| {
             d["eligibility"] == "exploratory"
-                && d["matrix_sha256"] == matrix
-                && d["samples_sha256"] == samples
                 && d["databases"]
                     .as_array()
                     .is_some_and(|dbs| dbs.iter().any(|name| name == "local"))
-        })
+        });
+    // A spoken command supplies no row selection. Repeat this check under
+    // the reservation transaction in case another worker updated the study.
+    if spoken && eligible.clone().count() != 1 {
+        return Err("存在多份或缺少可用输入，语音未启动比较。".into());
+    }
+    let matches = eligible
+        .filter(|d| d["matrix_sha256"] == matrix && d["samples_sha256"] == samples)
         .count();
     if matches != 1 || matrix.len() != 64 || samples.len() != 64 {
         return Err("当前数据记录缺失、冲突或未通过两组比较条件。".into());
@@ -473,10 +479,13 @@ pub(crate) async fn verify_comparison(
     study: i64,
     matrix: &str,
     samples: &str,
+    spoken: bool,
 ) -> Result<(), String> {
     let (project, matrix, samples) = (project.to_owned(), matrix.to_owned(), samples.to_owned());
     store
-        .run(move |conn| verify_comparison_in(&conn, &project, session, study, &matrix, &samples))
+        .run(move |conn| {
+            verify_comparison_in(&conn, &project, session, study, &matrix, &samples, spoken)
+        })
         .await
 }
 
