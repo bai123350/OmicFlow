@@ -163,6 +163,9 @@ impl<'a> Scope<'a> {
         if v.kind == "notice" {
             return Ok(None);
         }
+        if v.kind == "analysis" && v.data["binding_unverified"] == true {
+            return Ok(Some("启动时的输入关联无法核实，暂不引用。".into()));
+        }
         if self.unknown_notice {
             return Ok(Some("变更记录无法核对，暂不引用课题结论。".into()));
         }
@@ -187,7 +190,10 @@ impl<'a> Scope<'a> {
         if newer {
             return Ok(Some("已有更新版本，旧记录仅供回查。".into()));
         }
-        if !matches!(v.kind.as_str(), "validation" | "observation" | "briefing") {
+        if !matches!(
+            v.kind.as_str(),
+            "validation" | "observation" | "briefing" | "analysis"
+        ) {
             return Ok(None);
         }
         for edge in v.data["evidence"].as_array().into_iter().flatten() {
@@ -220,6 +226,12 @@ impl<'a> Scope<'a> {
             unreachable!()
         };
         let v = self.load(target)?;
+        if v.data["pending"] == true
+            || (v.kind == "analysis"
+                && (v.data["receipt"].is_null() || v.data["receipt"]["status"] == "running"))
+        {
+            return Err("尚未收到完整回执，不能对临时记录登记变更。".into());
+        }
         if unavailable(&v)
             || !matches!(
                 v.kind.as_str(),

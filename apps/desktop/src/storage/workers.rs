@@ -23,6 +23,9 @@ pub(super) fn observe(conn: &Connection) -> watch::Sender<()> {
                 | "mixed_steps"
                 | "research_decisions"
                 | "research_controls"
+                | "desktop_study_tasks"
+                | "desktop_study_versions"
+                | "desktop_study_monitor"
         ) {
             changed.store(true, Ordering::Relaxed);
         }

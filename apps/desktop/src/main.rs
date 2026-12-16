@@ -353,6 +353,27 @@ async fn chat_send(
     );
     // Keep the routed turn on the heap as it passes through several scoped futures.
     let work = Box::pin(recorder.clone().run(async {
+        if acp_id.is_none()
+            && specialist_id.is_none()
+            && workflow_id.is_none()
+            && read_from.is_none()
+            && continue_from.is_none()
+            && max_iterations.is_none()
+        {
+            if let Some(query) = storage::studies::worker::public_topic(&question) {
+                let project = project_path.as_deref().ok_or("请先打开课题所在项目。")?;
+                agent.projects.registered_name(project.to_owned()).await?;
+                return storage::studies::worker::submit(
+                    &store,
+                    project,
+                    session_id,
+                    request_id.as_deref(),
+                    &question,
+                    query,
+                )
+                .await;
+            }
+        }
         if let Some(voice) = voice_id.as_deref() {
             return Box::pin(agent.spoken_turn(
                 &question,
@@ -462,7 +483,15 @@ async fn chat_send(
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mcp-source")) {
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--study-worker")) {
+        if let Err(message) = storage::studies::worker::headless(args) {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--mcp-source")) {
         let status = match (
             args.next().and_then(|arg| arg.into_string().ok()),
             args.next(),
@@ -494,6 +523,15 @@ fn main() {
             };
             app.manage(projects::ProjectStore::open(directory.clone())?);
             let store = ChatStore::open(directory)?;
+            let registered = app.state::<projects::ProjectStore>().inner().clone();
+            let monitor = store.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) =
+                    storage::studies::worker::run(monitor, registered, false, false).await
+                {
+                    eprintln!("课题后台任务已停止。{error}");
+                }
+            });
             tauri::async_runtime::spawn(dispatcher::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::experiments::run_worker(store.clone()));
             tauri::async_runtime::spawn(agent::decision::run_worker(store.clone()));
@@ -678,6 +716,7 @@ fn main() {
             agent::experiments::inspect_experiment_script,
             agent::experiments::save_experiment_recipe,
             agent::experiments::start_registered_experiment,
+            agent::experiments::start_matched_comparison,
             agent::experiments::replication::start_experiment_repetitions,
             agent::experiments::hypothesis_run::start_hypothesis_experiment,
             agent::experiments::registered_experiment_runs,

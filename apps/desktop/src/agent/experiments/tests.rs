@@ -135,6 +135,17 @@ with tempfile.TemporaryDirectory(prefix='omicflow-lock-') as root:
                 let r = run.receipt.as_ref().unwrap();
                 assert_eq!(r["status"], "succeeded", "{r}");
                 assert_eq!(r["comparison"]["version"], 1);
+                let origin = id.clone();
+                let archived = store.run(move |db| {
+                    let raw: String = db.query_row(
+                        "SELECT body FROM desktop_study_versions WHERE study=?1 AND kind='analysis' AND origin=?2 ORDER BY id DESC LIMIT 1",
+                        rusqlite::params![study, origin], |row| row.get(0)
+                    ).map_err(|err| err.to_string())?;
+                    serde_json::from_str::<serde_json::Value>(&raw).map_err(|err|err.to_string())
+                }).await.unwrap();
+                assert_eq!(archived["evidence"][0]["locator"],"datasets[0]");
+                assert_eq!(archived["receipt"]["comparison"],r["comparison"]);
+                assert_eq!(archived["receipt"]["environment"],r["environment"]);
                 assert_eq!(
                     r["environment"]["sha256"],
                     recipe.environment_lock.as_ref().unwrap().sha256

@@ -712,6 +712,31 @@ impl Conversation {
         self.local_turn(Action::Research, question, answer)
     }
 
+    /// Acknowledges acceptance only. The independent study archive owns results.
+    pub fn record_discovery(
+        &mut self,
+        id: &str,
+        binding: String,
+        question: &str,
+        study: i64,
+    ) -> ChatTurn {
+        self.review_bindings.insert(id.to_owned(), binding);
+        self.append_turn(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Research,
+            user: question.to_owned(),
+            answer: format!(
+                "已登记课题 #{study} 的联合检索。文献、反例线索和数据检查将在课题工作台更新。"
+            ),
+            mode: "study_discovery".into(),
+            source_urls: Vec::new(),
+            evidence: Vec::new(),
+            agent_run: None,
+            execution_trace: None,
+            research_tool: None,
+        })
+    }
+
     /// Device-scoped dialogue never becomes tool evidence or a reusable command.
     pub fn record_spoken_discussion(
         &mut self,

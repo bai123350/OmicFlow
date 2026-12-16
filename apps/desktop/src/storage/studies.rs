@@ -13,6 +13,30 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 mod comparison;
+#[cfg(test)]
+pub(crate) fn fixture_comparison(
+    conn: &Connection,
+    matrix: &str,
+    samples: &str,
+) -> Result<i64, String> {
+    let id = create(conn, "A", 1, "Numerical example")?;
+    append_to(
+        conn,
+        id,
+        Observation {
+            project: "A",
+            session: 1,
+            kind: "discovery",
+            origin: "fixture-comparison",
+            title: "Numerical example",
+            legacy: false,
+        },
+        json!({"datasets":[{"eligibility":"exploratory","databases":["local"],"matrix_sha256":matrix,"samples_sha256":samples}]}),
+    )?;
+    Ok(id)
+}
+mod validation;
+pub(crate) mod worker;
 pub(crate) use comparison::valid_comparison;
 
 #[cfg(test)]
@@ -148,11 +172,21 @@ fn append(conn: &Connection, obs: Observation<'_>, data: Value) -> Result<(), St
 
 // A worker can finish after another conversation or study has been selected.
 // It must never inherit that selection or recreate a deleted study.
-fn append_to(conn: &Connection, study: i64, obs: Observation<'_>, data: Value) -> Result<(), String> {
+fn append_to(
+    conn: &Connection,
+    study: i64,
+    obs: Observation<'_>,
+    data: Value,
+) -> Result<(), String> {
     append_scoped(conn, Some(study), obs, data)
 }
 
-fn append_scoped(conn: &Connection, pinned: Option<i64>, obs: Observation<'_>, data: Value) -> Result<(), String> {
+fn append_scoped(
+    conn: &Connection,
+    pinned: Option<i64>,
+    obs: Observation<'_>,
+    data: Value,
+) -> Result<(), String> {
     let Observation {
         project,
         session,
@@ -181,9 +215,15 @@ fn append_scoped(conn: &Connection, pinned: Option<i64>, obs: Observation<'_>, d
     // The first write pins an operation. A late analysis receipt cannot
     // follow a different study selected while the Linux worker was busy.
     let study = if let Some(id) = pinned {
-        if previous.as_ref().is_some_and(|(prior,_)| *prior != id)
-            || !conn.query_row("SELECT EXISTS(SELECT 1 FROM desktop_studies WHERE project=?1 AND id=?2)",
-                params![project,id], |r|r.get::<_,bool>(0)).map_err(db)? {
+        if previous.as_ref().is_some_and(|(prior, _)| *prior != id)
+            || !conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM desktop_studies WHERE project=?1 AND id=?2)",
+                    params![project, id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(db)?
+        {
             return Err("课题已删除或回执归属与请求不符。".into());
         }
         id
@@ -354,19 +394,188 @@ pub(crate) async fn verify_literature_origin(
     store
         .run(move |conn| {
             let study = selected(&conn, &project, session, false)?;
-            let found: bool = conn
+            let found: Option<i64> = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM desktop_study_versions
-             WHERE project=?1 AND session=?2 AND kind='literature' AND origin=?3 AND study=?4)",
+                    "SELECT max(id) FROM desktop_study_versions
+             WHERE project=?1 AND session=?2 AND kind='literature' AND origin=?3 AND study=?4",
                     params![project, session, origin, study],
                     |r| r.get(0),
                 )
                 .map_err(db)?;
-            found
-                .then_some(())
-                .ok_or_else(|| "当前课题没有对应的文献回执。请切回原课题或重新检索。".into())
+            let id = found.ok_or("当前课题没有对应的文献回执。请切回原课题或重新检索。")?;
+            let page = read(&conn, &project, session, id.checked_add(1), false)?;
+            page.versions
+                .first()
+                .filter(|v| {
+                    v.id == id
+                        && v.data["validation_warning"].is_null()
+                        && v.data["damaged"] != true
+                        && v.data["hidden"] != true
+                })
+                .map(|_| ())
+                .ok_or_else(|| "此依据已变更或无法验证，请重新检索。".into())
         })
         .await
+}
+
+// Only the newest eligible local pair can be handed off to a locked recipe.
+// Never use titles, URLs or the client-provided eligibility as authorization.
+pub(crate) fn verify_comparison_in(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+    study: i64,
+    matrix: &str,
+    samples: &str,
+) -> Result<(), String> {
+    report_exports::active_session(conn, Some(session))?;
+    if selected(conn, project, session, false)? != Some(study)
+        || worker::status(conn, Some(study))?.paused
+    {
+        return Err("课题已切换或暂停。".into());
+    }
+    let id:i64=conn.query_row("SELECT max(id) FROM desktop_study_versions WHERE study=?1 AND project=?2 AND kind='discovery'",
+        params![study,project], |r|r.get::<_,Option<i64>>(0)).map_err(db)?.ok_or("当前课题没有数据准入记录。")?;
+    let page = read(conn, project, session, Some(id + 1), false)?;
+    let row = page
+        .versions
+        .first()
+        .filter(|v| {
+            v.id == id
+                && v.kind == "discovery"
+                && v.data["validation_warning"].is_null()
+                && v.data["pending"] != true
+        })
+        .ok_or("数据版本已失效或仍在检查。")?;
+    let matches = row.data["datasets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| {
+            d["eligibility"] == "exploratory"
+                && d["matrix_sha256"] == matrix
+                && d["samples_sha256"] == samples
+                && d["databases"]
+                    .as_array()
+                    .is_some_and(|dbs| dbs.iter().any(|name| name == "local"))
+        })
+        .count();
+    if matches != 1 || matrix.len() != 64 || samples.len() != 64 {
+        return Err("当前数据记录缺失、冲突或未通过两组比较条件。".into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_comparison(
+    store: &ChatStore,
+    project: &str,
+    session: i64,
+    study: i64,
+    matrix: &str,
+    samples: &str,
+) -> Result<(), String> {
+    let (project, matrix, samples) = (project.to_owned(), matrix.to_owned(), samples.to_owned());
+    store
+        .run(move |conn| verify_comparison_in(&conn, &project, session, study, &matrix, &samples))
+        .await
+}
+
+// Carry forward the exact discovery row selected before a matched run.
+// A later discovery with the same files cannot replace this input record.
+fn bind_inputs(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+    origin: &str,
+    data: &mut Value,
+) -> Result<(), String> {
+    let Some(alias) = data["input"].as_str() else {
+        return Ok(());
+    };
+    let lock = &data["recipe"]["environment_lock"];
+    let (Some(matrix), Some(samples)) = (
+        lock["inputs"][alias].as_str(),
+        lock["companions"]["samples"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    let first:Option<(i64,String,String)>=conn.query_row(
+        "SELECT study,digest,body FROM desktop_study_versions WHERE project=?1 AND session=?2 AND kind='analysis' AND origin=?3 ORDER BY id LIMIT 1",
+        params![project,session,origin],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db)?;
+    if let Some((study, sha, body)) = first {
+        let obs = Observation {
+            project,
+            session,
+            kind: "analysis",
+            origin,
+            title: "",
+            legacy: false,
+        };
+        // Never reconstruct a running job's dependencies from today's discovery.
+        // Retain the link even if the parent is now unreadable, so warning()
+        // can suppress all of its dependants without discarding the receipt.
+        match serde_json::from_str::<Value>(&body) {
+            Ok(saved)
+                if digest(study, &obs, &body) == sha
+                    && saved["input"] == alias
+                    && saved["recipe"]["environment_lock"] == *lock =>
+            {
+                if let Some(edges) = saved.get("evidence") {
+                    data["evidence"] = edges.clone();
+                }
+            }
+            _ => data["binding_unverified"] = json!(true),
+        }
+        return Ok(());
+    }
+    let Some(study) = selected(conn, project, session, false)? else {
+        return Ok(());
+    };
+    let row: Option<(i64, i64, String, String, String)> = conn
+        .query_row(
+            "SELECT id,session,origin,digest,body FROM desktop_study_versions
+        WHERE study=?1 AND project=?2 AND kind='discovery' ORDER BY id DESC LIMIT 1",
+            params![study, project],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some((id, source_session, source, sha, body)) = row {
+        let obs = Observation {
+            project,
+            session: source_session,
+            kind: "discovery",
+            origin: &source,
+            title: "",
+            legacy: false,
+        };
+        if digest(study, &obs, &body) != sha {
+            return Ok(());
+        }
+        let Ok(d) = serde_json::from_str::<Value>(&body) else {
+            return Ok(());
+        };
+        let mut pairs = d["datasets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, pair)| {
+                pair["eligibility"] == "exploratory"
+                    && pair["databases"]
+                        .as_array()
+                        .is_some_and(|dbs| dbs.iter().any(|name| name == "local"))
+                    && pair["matrix_sha256"] == matrix
+                    && pair["samples_sha256"] == samples
+            });
+        if let Some((i, _)) = pairs.next() {
+            if pairs.next().is_none() {
+                data["evidence"] =
+                    json!([{"version":id,"digest":sha,"locator":format!("datasets[{i}]")}]);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn save_local(
@@ -390,6 +599,9 @@ fn save_local(
     if kind == "analysis" {
         if data["run_id"] != origin {
             return Ok(());
+        }
+        if !legacy {
+            bind_inputs(conn, project, session, origin, &mut data)?;
         }
         data["receipt"] = match receipt {
             Some(r) => serde_json::from_str(&r)
@@ -476,6 +688,7 @@ struct Version {
 }
 #[derive(Serialize)]
 pub(crate) struct Archive {
+    monitor: worker::Monitor,
     studies: Vec<Study>,
     active: Option<i64>,
     revision: i64,
@@ -486,13 +699,72 @@ pub(crate) struct Archive {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
-    Create { title: String },
-    Select { id: i64 },
-    Delete { id: i64, revision: i64 },
+    Discover {
+        id: Option<i64>,
+        revision: i64,
+        request: String,
+        question: String,
+    },
+    Monitor {
+        id: i64,
+        revision: i64,
+        paused: bool,
+    },
+    Validate {
+        id: i64,
+        revision: i64,
+        op: validation::Action,
+    },
+    Create {
+        title: String,
+    },
+    Select {
+        id: i64,
+    },
+    Delete {
+        id: i64,
+        revision: i64,
+    },
 }
 
 fn change(conn: &Connection, project: &str, session: i64, action: Change) -> Result<(), String> {
     let id = match action {
+        Change::Discover {
+            id,
+            revision,
+            request,
+            question,
+        } => {
+            worker::enqueue(
+                conn,
+                project,
+                session,
+                Some((id, revision)),
+                &request,
+                question.trim(),
+            )?;
+            return Ok(());
+        }
+        Change::Monitor {
+            id,
+            revision,
+            paused,
+        } => {
+            require_current(conn, project, session, id, revision)?;
+            conn.execute(
+                "INSERT INTO desktop_study_monitor(study,paused) VALUES(?1,?2)
+                ON CONFLICT(study) DO UPDATE SET paused=excluded.paused, retry=0",
+                params![id, paused],
+            )
+            .map_err(db)?;
+            return Ok(());
+        }
+        Change::Validate { id, revision, op } => {
+            require_current(conn, project, session, id, revision)?;
+            // Invalidating evidence must succeed even if a previous briefing
+            // is damaged. The worker reconciles this new version after commit.
+            return validation::apply(conn, project, session, id, op);
+        }
         Change::Create { title } => {
             let title = title.trim();
             if title.is_empty()
@@ -537,6 +809,26 @@ fn change(conn: &Connection, project: &str, session: i64, action: Change) -> Res
     };
     // A new conversation inherits this choice. Existing sessions keep their own selection.
     select(conn, project, 0, id)
+}
+
+fn require_current(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+    study: i64,
+    revision: i64,
+) -> Result<(), String> {
+    let newest: i64 = conn
+        .query_row(
+            "SELECT coalesce(max(id),0) FROM desktop_study_versions WHERE project=?1 AND study=?2",
+            params![project, study],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if newest != revision || selected(conn, project, session, false)? != Some(study) {
+        return Err("课题或依据版本已更新，请刷新后重试。".into());
+    }
+    Ok(())
 }
 
 fn read(
@@ -618,7 +910,11 @@ fn read(
         };
         versions.push(v);
     }
+    if let Some(study) = active {
+        validation::annotate(conn, project, study, &mut versions)?;
+    }
     Ok(Archive {
+        monitor: worker::status(conn, active)?,
         active,
         revision,
         studies,
