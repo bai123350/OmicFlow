@@ -127,6 +127,12 @@ async fn reserve(
     input_hash: &str,
 ) -> Result<Vec<Run>, String> {
     let selections = repetitions.selections(recipe)?;
+    recipe.validate()?;
+    if recipe.environment_lock.as_ref().is_some_and(|lock| {
+        lock.inputs.get(&repetitions.input).map(String::as_str) != Some(input_hash)
+    }) {
+        return Err("输入版本与登记环境锁不符，已停止重复运行。".into());
+    }
     records::check_id(id)?;
     let project = catalog::project_key(project)?;
     if !transport::digest(input_hash) {

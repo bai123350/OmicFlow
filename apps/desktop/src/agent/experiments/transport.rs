@@ -1,4 +1,4 @@
-use super::records::Run;
+use super::{environment, records::Run};
 use crate::servers::ssh;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub(super) async fn call(
     }
     // Seed groups hash the entire input before reserving any runs. Script
     // previews and run acknowledgements still use the normal SSH deadline.
-    let data = if action == "inspect" && packet.get("input").is_some() {
+    let data = if action == "lock" || (action == "inspect" && packet.get("input").is_some()) {
         ssh::read_ssh_with_timeout(host, &command, RECEIPT_LIMIT, INPUT_INSPECTION_TIMEOUT).await?
     } else {
         ssh::read_ssh(host, &command, RECEIPT_LIMIT).await?
@@ -82,6 +82,12 @@ struct Receipt {
     run_dir: String,
     script_sha256: Option<String>,
     input_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment: Option<environment::Environment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    companions: Option<BTreeMap<String, environment::File>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<Value>,
     metrics: BTreeMap<String, f64>,
     artifacts: Vec<Artifact>,
     stdout_tail: String,
@@ -186,6 +192,39 @@ pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String
         || !valid_log(&r.stderr_tail, r.stderr_bytes)
     {
         return Err("实验运行过程、退出码或日志长度与回执不符。".into());
+    }
+    let measured = r.status == "succeeded"
+        || r.timeline
+            .as_ref()
+            .is_some_and(|items| items.iter().any(|m| m.stage == "input_verified"));
+    if run.recipe.environment_lock.is_some() && r.timeline.is_none() {
+        return Err("锁定运行缺少执行时间线，请更新 Linux 辅助程序。".into());
+    }
+    environment::verify(
+        run,
+        r.environment.as_ref(),
+        r.companions.as_ref(),
+        r.input_sha256.as_deref(),
+        measured,
+    )?;
+    if r.comparison.is_some() || r.metrics.contains_key("comparison_version") {
+        let c = r.comparison.as_ref().ok_or("比较结果缺少独立复算回执。")?;
+        let samples = r
+            .companions
+            .as_ref()
+            .and_then(|files| files.get("samples"))
+            .ok_or("比较结果缺少样本清单。")?;
+        if r.status != "succeeded"
+            || c["matrix_sha256"].as_str() != r.input_sha256.as_deref()
+            || c["samples_sha256"] != samples.sha256
+            || !r
+                .artifacts
+                .iter()
+                .any(|a| a.name == "effects.csv" && c["table_sha256"] == a.sha256)
+            || !crate::storage::studies::valid_comparison(c, &r.metrics)
+        {
+            return Err("比较结果与输入、产物或独立复算数值不一致。".into());
+        }
     }
     let mut names = BTreeSet::new();
     if r.artifacts.iter().any(|a| {

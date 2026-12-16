@@ -9,6 +9,8 @@ fn recipe(name: &str, seconds: u32) -> Recipe {
         script: "calc.py".into(),
         script_sha256: "a".repeat(64),
         dataset_output: None,
+        companions: Default::default(),
+        environment_lock: None,
         inputs: BTreeMap::from([("stations".into(), "sample.csv".into())]),
         parameters: BTreeMap::new(),
         max_seconds: seconds,

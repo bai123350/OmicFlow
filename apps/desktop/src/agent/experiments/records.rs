@@ -164,12 +164,16 @@ pub(super) fn baseline_input(
         || previous.script != recipe.script
         || previous.script_sha256 != recipe.script_sha256
         || previous.dataset_output != recipe.dataset_output
+        || previous.environment_lock != recipe.environment_lock
+        || previous.companions != recipe.companions
         || baseline.input != input
         || previous.inputs.get(input) != recipe.inputs.get(input)
     {
         return Err("对照实验必须使用基线的脚本版本、主机、目录和登记输入。".into());
     }
-    if &baseline.params == params {
+    if recipe.environment_lock.is_some() {
+        super::transport::validated_receipt(baseline, receipt.clone())?;
+    } else if &baseline.params == params {
         return Err("请选择至少一个不同于基线的实验参数。".into());
     }
     receipt["input_sha256"]
@@ -249,7 +253,10 @@ pub(super) async fn reserve(
                     .ok_or("未找到当前项目和会话的实验基线。")?;
                 Some(baseline_input(&baseline, &recipe, &input, &params)?)
             } else {
-                None
+                recipe
+                    .environment_lock
+                    .as_ref()
+                    .map(|lock| lock.inputs[&input].clone())
             };
             let run = Run {
                 run_id,
@@ -465,6 +472,8 @@ async fn archive_revalidates_receipts_and_only_versions_run_transitions() {
             host: "node-a".into(),
             root: "/srv/check".into(),
             dataset_output: None,
+            companions: Default::default(),
+            environment_lock: None,
             parameters: BTreeMap::new(),
             inputs: [("pilot".into(), "pilot.csv".into())].into(),
             max_seconds: 60,

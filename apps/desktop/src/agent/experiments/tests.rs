@@ -2,6 +2,132 @@ use super::*;
 mod dataset;
 mod dataset_baseline;
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires KAGENT_TEST_WSL_DISTRO with Python 3.8+"]
+async fn locked_comparison_replays_and_rejects_changed_inputs_and_receipts() {
+    use std::os::windows::process::CommandExt;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let distro = std::env::var("KAGENT_TEST_WSL_DISTRO").unwrap();
+    let mut fixture = Command::new("wsl.exe")
+        .creation_flags(0x08000000)
+        .args([
+            "-d",
+            &distro,
+            "--exec",
+            "python3",
+            "-B",
+            "-c",
+            r#"
+import pathlib, shutil, sys, tempfile
+with tempfile.TemporaryDirectory(prefix='omicflow-lock-') as root:
+    for name in ('compare.py','matrix.csv','samples.csv'):
+        shutil.copy(pathlib.Path('examples/group-comparison') / name, root)
+    for name in ('kagent_experiment.py','kagent_environment.py','kagent_comparison.py'):
+        shutil.copy(pathlib.Path('remote') / name, root)
+    print(root, flush=True)
+    sys.stdin.buffer.read()
+"#,
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut root = String::new();
+    BufReader::new(fixture.stdout.take().unwrap())
+        .read_line(&mut root)
+        .unwrap();
+    let root = root.trim();
+    assert!(root.starts_with("/tmp/omicflow-lock-"));
+    transport::TEST_WSL
+        .scope(distro, async {
+            let routes = Dispatcher::default();
+            routes
+                .subscriptions
+                .lock()
+                .unwrap()
+                .insert(1, ("node-a".into(), format!("{root}/kagent_tmux.py")));
+            let sha = inspect(&routes, "node-a", root, "compare.py")
+                .await
+                .unwrap();
+            let mut recipe = sample_recipe(root, &sha);
+            recipe.script = "compare.py".into();
+            recipe.inputs = BTreeMap::from([("matrix".into(), "matrix.csv".into())]);
+            recipe.companions = BTreeMap::from([("samples".into(), "samples.csv".into())]);
+            recipe.parameters.clear();
+            recipe.environment_lock = Some(environment::inspect(&routes, &recipe).await.unwrap());
+            recipe.validate().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let store = ChatStore::new(dir.path().into());
+            catalog::save_recipe(&store, "A", recipe.clone())
+                .await
+                .unwrap();
+            let choice = Choice {
+                name: recipe.name.clone(),
+                input: "matrix".into(),
+                params: BTreeMap::new(),
+                timeout_seconds: 30,
+            };
+            let mut previous: Option<Run> = None;
+            for _ in 0..2 {
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut run = start(
+                    &store,
+                    &routes,
+                    "A",
+                    1,
+                    &id,
+                    &choice,
+                    None,
+                    previous.as_ref().map(|r| r.run_id.as_str()),
+                    Some(&recipe),
+                )
+                .await
+                .unwrap();
+                for _ in 0..24 {
+                    if run
+                        .receipt
+                        .as_ref()
+                        .is_some_and(|r| r["status"] != "running")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    run = observe(&store, run).await.unwrap();
+                }
+                let r = run.receipt.as_ref().unwrap();
+                assert_eq!(r["status"], "succeeded", "{r}");
+                assert_eq!(r["comparison"]["version"], 1);
+                assert_eq!(
+                    r["environment"]["sha256"],
+                    recipe.environment_lock.as_ref().unwrap().sha256
+                );
+                if let Some(prior) = previous {
+                    assert_eq!(r["metrics"], prior.receipt.unwrap()["metrics"]);
+                    assert_eq!(run.baseline_id.as_deref(), Some(prior.run_id.as_str()));
+                }
+                for field in [
+                    "/environment/sha256",
+                    "/comparison/table_sha256",
+                    "/companions/samples/sha256",
+                    "/input_sha256",
+                ] {
+                    let mut bad = r.clone();
+                    *bad.pointer_mut(field).unwrap() = json!("0".repeat(64));
+                    assert!(transport::validated_receipt(&run, bad).is_err(), "{field}");
+                }
+                previous = Some(run);
+            }
+        })
+        .await;
+    drop(fixture.stdin.take());
+    assert!(fixture.wait().unwrap().success());
+}
+
 fn sample_recipe(root: &str, hash: &str) -> Recipe {
     Recipe {
         name: "station".into(),
@@ -10,6 +136,8 @@ fn sample_recipe(root: &str, hash: &str) -> Recipe {
         script: "station.py".into(),
         script_sha256: hash.into(),
         dataset_output: None,
+        companions: Default::default(),
+        environment_lock: None,
         inputs: BTreeMap::from([("observations".into(), "observations.csv".into())]),
         parameters: BTreeMap::from([("subset".into(), vec!["all".into(), "paired".into()])]),
         max_seconds: 60,

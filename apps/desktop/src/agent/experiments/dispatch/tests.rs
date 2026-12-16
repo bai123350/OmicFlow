@@ -11,6 +11,8 @@ async fn reserve(store: &ChatStore) -> Run {
         script: "count.py".into(),
         script_sha256: "a".repeat(64),
         dataset_output: None,
+        companions: Default::default(),
+        environment_lock: None,
         inputs: BTreeMap::from([("input".into(), "observations.csv".into())]),
         parameters: BTreeMap::new(),
         max_seconds: 60,

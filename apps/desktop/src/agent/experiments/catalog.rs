@@ -14,6 +14,10 @@ pub(crate) struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dataset_output: Option<String>,
     pub(crate) inputs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) companions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) environment_lock: Option<super::environment::Lock>,
     pub(crate) parameters: BTreeMap<String, Vec<String>>,
     pub(crate) max_seconds: u32,
 }
@@ -89,6 +93,17 @@ impl Recipe {
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
+        self.validate_fields()?;
+        match &self.environment_lock {
+            Some(lock) if !lock.valid_for(self) => Err("登记环境和输入文件的指纹无效。".into()),
+            None if !self.companions.is_empty() => {
+                Err("附加文件需要锁定 Python 标准库环境。".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn validate_fields(&self) -> Result<(), String> {
         if self.name.trim() != self.name
             || self.name.is_empty()
             || self.name.len() > 160
@@ -117,6 +132,18 @@ impl Recipe {
             })
         {
             return Err("请登记 1 至 64 个具名输入，每个输入应指向根目录内的独立数据文件。".into());
+        }
+        if self.companions.len() > 16
+            || self.companions.values().collect::<BTreeSet<_>>().len() != self.companions.len()
+            || self.companions.iter().any(|(alias, path)| {
+                !identifier(alias)
+                    || self.inputs.contains_key(alias)
+                    || !relative_file(path)
+                    || path == &self.script
+                    || self.inputs.values().any(|p| p == path)
+            })
+        {
+            return Err("最多登记 16 个附加文件，名称和路径不能重复或与主输入冲突。".into());
         }
         if self.parameters.len() > 64
             || self.parameters.iter().any(|(key, values)| {

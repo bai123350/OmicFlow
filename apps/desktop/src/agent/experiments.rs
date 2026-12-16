@@ -2,6 +2,7 @@
 mod catalog;
 mod dialogue;
 mod dispatch;
+mod environment;
 pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;
@@ -153,17 +154,26 @@ pub(crate) async fn experiment_recipes(
 #[tauri::command]
 pub(crate) async fn save_experiment_recipe(
     project_path: String,
-    recipe: Recipe,
+    mut recipe: Recipe,
+    lock_environment: Option<bool>,
     projects: State<'_, ProjectStore>,
     store: State<'_, ChatStore>,
     routes: State<'_, Dispatcher>,
-) -> Result<(), String> {
+) -> Result<Recipe, String> {
     projects.registered_name(project_path.clone()).await?;
-    recipe.validate()?;
-    if inspect(&routes, &recipe.host, &recipe.root, &recipe.script).await? != recipe.script_sha256 {
+    recipe.validate_fields()?;
+    if recipe.environment_lock.is_some() {
+        return Err("环境锁须由服务器实测生成。".into());
+    }
+    if lock_environment.unwrap_or(false) {
+        recipe.environment_lock = Some(environment::inspect(&routes, &recipe).await?);
+    } else if inspect(&routes, &recipe.host, &recipe.root, &recipe.script).await?
+        != recipe.script_sha256
+    {
         return Err("脚本自预览后已更改，请重新读取并登记当前版本。".into());
     }
-    catalog::save_recipe(&store, &project_path, recipe).await
+    catalog::save_recipe(&store, &project_path, recipe.clone()).await?;
+    Ok(recipe)
 }
 
 fn request_packet(
@@ -180,6 +190,7 @@ fn request_packet(
     if let Some(output) = &recipe.dataset_output {
         packet["spec"]["dataset_output"] = json!(output);
     }
+    environment::apply(&mut packet["spec"], recipe, input)?;
     Ok(packet)
 }
 
@@ -192,6 +203,10 @@ fn run_packet(run: &Run) -> Result<serde_json::Value, String> {
         run.timeout_seconds,
     )?;
     if let Some(hash) = &run.expected_input_sha256 {
+        if run.recipe.environment_lock.is_some() && packet["spec"]["expected_input_sha256"] != *hash
+        {
+            return Err("预期输入与登记的环境锁不一致。".into());
+        }
         packet["spec"]["expected_input_sha256"] = json!(hash);
     }
     Ok(packet)
