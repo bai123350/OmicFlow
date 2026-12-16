@@ -50,9 +50,9 @@ async fn scoped_model_requests_keep_project_memory_and_exclude_general_dialogue(
         },
     };
     let questions = [
-        "什么是均值？",
-        "什么是方差？",
-        "什么是中位数？",
+        "什么是 JEPA？",
+        "跟现在的LLM有啥区别",
+        "能举个例子吗？",
         "关于 node-a 的 /papers，报告如何组织？",
     ];
     let model = std::thread::spawn(move || {
@@ -73,7 +73,13 @@ async fn scoped_model_requests_keep_project_memory_and_exclude_general_dialogue(
     .unwrap();
     crate::session_context::scope(&store, async {
         for question in questions {
-            assert_eq!(respond(&agent, question, None).await?.mode, "model");
+            let turn = respond(&agent, question, None).await?;
+            assert_eq!(turn.mode, "model");
+            assert!(
+                turn.answer.ends_with("示例答复"),
+                "{question}: {}",
+                turn.answer
+            );
         }
         Ok(())
     })
@@ -83,6 +89,7 @@ async fn scoped_model_requests_keep_project_memory_and_exclude_general_dialogue(
     let history = general["recent_dialogue"].as_array().unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0]["question"], questions[1]);
+    assert!(history[0]["reply"].as_str().unwrap().ends_with("示例答复"));
     assert!(scoped.get("recent_dialogue").is_none());
     assert_eq!(scoped["project_preference"]["value"], "报告末尾列出 DOI");
 }

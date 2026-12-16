@@ -379,6 +379,28 @@ fn provider_history_excludes_legacy_discussion_that_used_local_research_or_repor
 }
 
 #[test]
+fn comparisons_with_current_models_keep_the_discussion_reply_after_a_host_query() {
+    let mut chat = Conversation::default();
+    let hosts = fleet();
+    ask(&mut chat, "lab 的 CPU", &hosts);
+    let mut proposal = Plan::new(Action::Discuss);
+    let reply = "JEPA 预测特征，典型的自回归语言模型预测下一个词元。";
+    proposal.message = Some(reply.into());
+    for question in [
+        "跟现在的LLM有啥区别",
+        "它和当前的大语言模型有哪些区别？",
+        "和目前的 GPT-4 相比有什么不同？",
+    ] {
+        let turn = chat
+            .apply(proposal.clone(), question, &hosts, "model")
+            .unwrap();
+        assert!(turn.answer.ends_with(reply), "{question}: {}", turn.answer);
+        assert_eq!(turn.action, Action::Discuss);
+        assert!(turn.evidence.is_empty());
+    }
+}
+
+#[test]
 fn distinguishes_live_readings_from_general_technical_discussion() {
     let mut chat = Conversation::default();
     let hosts = fleet();
@@ -396,6 +418,14 @@ fn distinguishes_live_readings_from_general_technical_discussion() {
     assert_eq!(live.action, Action::InspectHost);
     assert!(live.answer.contains("70.0%"));
     assert!(!live.answer.contains("示例文字"));
+    for question in ["当前 alpha 的 CPU 有什么区别？", "alpha 现在是什么状态？"] {
+        let turn = chat
+            .apply(proposal.clone(), question, &hosts, "model")
+            .unwrap();
+        assert_eq!(turn.action, Action::Clarify, "{question}");
+        assert!(turn.evidence.is_empty());
+        assert!(!turn.answer.contains("示例文字"));
+    }
     let docs = chat
         .apply(proposal, "什么是 CPU 使用率？", &hosts, "model")
         .unwrap();
@@ -497,6 +527,7 @@ fn research_questions_about_methods_are_not_fleet_queries() {
         "有哪些方法可以比较两组实验结果？",
         "汇总文献中常见的评估方法",
         "当前这项研究应该采集多少数据？",
+        "当前实验温度应该设为多少？",
     ] {
         let turn = ask(&mut conversation, question, &hosts);
         assert_eq!(turn.action, Action::Discuss, "{question}");

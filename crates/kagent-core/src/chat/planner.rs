@@ -240,25 +240,30 @@ impl Conversation {
         .filter_map(|(m, selected)| selected.then_some(m))
         .collect();
         let metric = (metrics.len() == 1).then(|| metrics[0]);
-        // "有哪些", "当前" and "汇总" occur in research questions just as
-        // often as in fleet queries. Only attach telemetry when a host or a
-        // resource is actually part of the question.
-        if hosts.is_empty()
-            && metrics.is_empty()
-            && includes(&q, &["研究", "论文", "文献", "实验", "数据集"])
-            && !includes(
+        let unsupported_hardware = includes(&q, &["显存", "gpu", "磁盘"]);
+        let unsupported_resource = unsupported_hardware
+            || includes(
                 &q,
                 &[
-                    "服务器",
-                    "主机",
-                    "本机",
-                    "节点",
-                    "哪台",
-                    "显存",
-                    "磁盘",
-                    "gpu",
+                    "存储空间",
+                    "带宽",
+                    "温度",
+                    "错误日志",
+                    "终端输出",
+                    "作业进度",
                 ],
-            )
+            );
+        // A time word can describe the concepts being compared. Resolve these
+        // questions before an acronym in Chinese prose is treated as a host alias.
+        let conceptual_followup = (conceptual || includes(&q, &["相比", "差异", "不同"]))
+            && !unsupported_resource
+            && !includes(&q, &["这台", "那台", "状态", "采样"]);
+        let research_question =
+            includes(&q, &["研究", "论文", "文献", "实验", "数据集"]) && !unsupported_hardware;
+        if hosts.is_empty()
+            && metrics.is_empty()
+            && (conceptual_followup || research_question)
+            && !includes(&q, &["服务器", "主机", LOCAL_WINDOWS, "节点", "哪台"])
         {
             return Plan::new(Action::Discuss);
         }
@@ -339,20 +344,7 @@ impl Conversation {
         if unknown_name(question, sources) {
             return Plan::new(Action::Clarify);
         }
-        if includes(
-            &q,
-            &[
-                "显存",
-                "gpu",
-                "磁盘",
-                "存储空间",
-                "带宽",
-                "温度",
-                "错误日志",
-                "终端输出",
-                "作业进度",
-            ],
-        ) {
+        if unsupported_resource {
             return Plan::new(Action::Unsupported);
         }
         if order.is_some() || includes(&q, &["排行", "哪台", "排名"]) {
