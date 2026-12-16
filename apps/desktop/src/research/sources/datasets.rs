@@ -2,7 +2,7 @@ use super::{client, doi_url, json, record, Record, Source, LIMIT};
 use reqwest::Url;
 use serde_json::Value;
 
-pub(super) const SOURCES: &[Source] = &[
+pub(crate) const SOURCES: &[Source] = &[
     Source {
         id: "datacite",
         title: "DataCite",

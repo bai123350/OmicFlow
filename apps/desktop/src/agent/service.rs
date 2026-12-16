@@ -269,7 +269,8 @@ impl AgentServices for DesktopAgent<'_> {
             return Err("输入包含模型凭据，请移除后再发送。".into());
         }
         let selected = self.store.model_for_turn(self.model_selection).await?;
-        if selected.provider == models::catalog::ModelProvider::Local {
+        let dataset_topic = automatic::datasets::explicit_topic(question)?;
+        if selected.provider == models::catalog::ModelProvider::Local && dataset_topic.is_none() {
             return Ok(None);
         }
         context["recent_dialogue"] = conversation
@@ -341,7 +342,9 @@ impl AgentServices for DesktopAgent<'_> {
             iterations: 0,
             ..AgentRun::single_decision(settings)
         };
-        let decision = if let Some(decision) = catalog.known_pubmed_request(question) {
+        let decision = if let Some(topic) = dataset_topic {
+            Some(automatic::datasets::request(&catalog, question, topic)?)
+        } else if let Some(decision) = catalog.known_pubmed_request(question) {
             // Selection normally validates the model and its bound credential before retrieval.
             models::validate_selection(&selected)?;
             Some(decision)

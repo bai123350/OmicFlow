@@ -28,6 +28,7 @@ mod citations;
 mod claim_review;
 mod comparison;
 mod continuation;
+pub(super) mod datasets;
 mod followup;
 mod followup_intent;
 use crate::research::coverage;
@@ -798,6 +799,7 @@ async fn synthesize(
 
 enum Delivery {
     Model(models::ResearchAnswer, Value),
+    Datasets(String),
     Bibliography,
     SavedBibliography,
     Checkpoint(ContinuationIntent),
@@ -844,6 +846,7 @@ fn outcome(
         Ok(Delivery::Bibliography) => {
             text.push_str(&format!("本次收录 {} 条题录。", evidence.len()))
         }
+        Ok(Delivery::Datasets(summary)) => text.push_str(&summary),
         Ok(Delivery::SavedBibliography) => {
             text.push_str(&format!(
                 "已按原编号整理 {} 条已保存的文献来源。",
@@ -1075,7 +1078,8 @@ pub(super) async fn execute(
     if !resuming && coverage::first_page_only(question) {
         run.max_search_pages = Some(1);
     }
-    let secondary_index = if resuming || required.is_some() {
+    let dataset_request = datasets::Plan::new(catalog, question, call.as_ref(), requested)?;
+    let secondary_index = if resuming || required.is_some() || dataset_request.is_some() {
         None
     } else {
         pair.map(|[_, secondary]| secondary.to_owned())
@@ -1179,6 +1183,7 @@ pub(super) async fn execute(
     );
     let mut checks = SynthesisChecks::default();
     if !resuming
+        && dataset_request.is_none()
         && run.iterations >= run.max_iterations
         && evidence_depth != synthesis_evidence::Depth::Bibliography
     {
@@ -1275,7 +1280,17 @@ pub(super) async fn execute(
         requested,
     };
     let work = async {
-        if let Some(call) = call.as_mut().filter(|_| !resume_saved_evidence) {
+        if let Some(plan) = dataset_request {
+            let lookup_only =
+                run.iterations == 0 || evidence_depth == synthesis_evidence::Depth::Bibliography;
+            let summary = plan
+                .collect(agent, model, &mut run, fetched, &mut state.search)
+                .await?;
+            if lookup_only || fetched.evidence.is_empty() {
+                return Ok(Delivery::Datasets(summary));
+            }
+            fetched.append_note(&summary);
+        } else if let Some(call) = call.as_mut().filter(|_| !resume_saved_evidence) {
             let result = fetched
                 .collect(
                     agent,

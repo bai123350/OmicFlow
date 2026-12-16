@@ -1,0 +1,342 @@
+//! Dataset repositories return a single page per query. Search the requested
+//! topics before spending further pages on repositories for missing topics.
+mod topics;
+
+use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
+use sources::datasets::SOURCES;
+
+pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option<&str>, String> {
+    let lower = question.to_ascii_lowercase();
+    if (lower.contains("数据集") || lower.contains("dataset"))
+        && [
+            "不要联网",
+            "禁止联网",
+            "不联网",
+            "无需联网",
+            "离线查",
+            "仅本地",
+            "只查本地",
+            "offline only",
+            "do not go online",
+        ]
+        .iter()
+        .any(|restriction| lower.contains(restriction))
+    {
+        return Err("本次未联网。公开数据集检索需要访问数据仓储，本地数据请在项目中查看。".into());
+    }
+    Ok(topics::explicit_topic(question))
+}
+
+fn is_repository(id: &str) -> bool {
+    SOURCES.iter().any(|source| source.id == id)
+}
+
+pub(in crate::agent::service) fn request(
+    catalog: &Catalog,
+    question: &str,
+    topic: &str,
+) -> Result<models::ChatDecision, String> {
+    let named = coverage::named_sources(question).next();
+    let source = catalog
+        .sources
+        .iter()
+        .find(|s| is_repository(s.id) && named.is_none_or(|id| s.id == id))
+        .ok_or("请在设置的连接中启用所需的数据集来源。")?;
+    Ok(models::ChatDecision::Research {
+        tool: Some(ResearchTool::SourceSearch {
+            source: source.id.into(),
+            query: topic.into(),
+        }),
+        skill: None,
+        survey: false,
+        secondary_index: None,
+        subquestions: Vec::new(),
+    })
+}
+
+#[derive(Default)]
+struct Topic<'a> {
+    label: &'a str,
+    terms: String,
+    single_cell_omics: bool,
+    ids: Vec<usize>,
+    attempts: usize,
+    failed: usize,
+}
+
+impl Topic<'_> {
+    async fn resolve(
+        &mut self,
+        agent: &DesktopAgent<'_>,
+        model: &ModelSelection,
+        run: &mut AgentRun,
+    ) -> Result<(), String> {
+        if let Some(english) = topics::english(self.label) {
+            self.terms = english.into();
+            return Ok(());
+        }
+        let q = pubmed::Query::new(self.label)?;
+        self.terms = q.terms().into();
+        if q.needs_translation()
+            && run.iterations < run.max_iterations
+            && model.provider != models::catalog::ModelProvider::Local
+        {
+            agent.store.model_for_turn(Some(model)).await?;
+            if let Ok(Some(terms)) =
+                models::reformulate_search("datasets", self.label, None, model, || {
+                    run.iterations += 1;
+                    agent.report_progress(run, Phase::Thinking, None);
+                })
+                .await
+            {
+                self.terms = terms;
+            }
+        }
+        Ok(())
+    }
+
+    fn query(&self, source: &sources::Source) -> String {
+        // DataCite otherwise treats the words as optional across all metadata.
+        // Only interpolate controlled terms into field search syntax.
+        if source.id == "datacite" && self.single_cell_omics {
+            r#"titles.title:("single-cell" AND (transcriptomics OR proteomics OR genomics OR "RNA-seq" OR "RNA sequencing" OR "multi-omics"))"#.into()
+        } else if source.id == "datacite" && topics::english(self.label).is_some() {
+            format!("titles.title:\"{}\"", self.terms)
+        } else {
+            self.terms.clone()
+        }
+    }
+
+    fn summary(&self) -> String {
+        let mut line = format!("- {}", self.label);
+        if !self.terms.is_empty() && !self.label.eq_ignore_ascii_case(&self.terms) {
+            line.push_str(&format!("（{}）", self.terms));
+        }
+        if !self.ids.is_empty() {
+            for id in &self.ids {
+                line.push_str(&format!(" [{id}]"));
+            }
+        } else if self.attempts == 0 {
+            line.push_str(" · 未查询");
+        } else if self.failed == self.attempts {
+            line.push_str(" · 查询失败，未能核实");
+        } else {
+            line.push_str(" · 已查页面未找到匹配记录");
+            if self.failed > 0 {
+                line.push_str("，部分来源查询失败");
+            }
+        }
+        line
+    }
+}
+
+fn normalized(text: &str) -> String {
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn select(records: &mut Vec<Evidence>, topic: &Topic<'_>) {
+    let phrase = topics::english(topic.label).map(|term| format!(" {} ", normalized(term)));
+    let mut titles = std::collections::HashSet::new();
+    records.retain(|row| {
+        let title = format!(" {} ", normalized(&row.title));
+        // A repository may also match descriptions, authors or a single
+        // word. For mapped modalities require a matching title. Show one
+        // representative per repeated title, keeping its own DOI intact.
+        if phrase.as_ref().is_some_and(|term| !title.contains(term)) {
+            return false;
+        }
+        // "Single-cell" alone also covers patch-clamp recordings and imaging.
+        if topic.single_cell_omics
+            && !["omics", "omic ", "rna seq", "rnaseq", "atac seq"]
+                .iter()
+                .any(|marker| title.contains(marker))
+        {
+            return false;
+        }
+        titles.insert(title)
+    });
+}
+
+pub(super) struct Plan<'a> {
+    topics: Vec<Topic<'a>>,
+    repositories: Vec<&'static sources::Source>,
+    maximum: usize,
+}
+
+impl<'a> Plan<'a> {
+    pub(super) fn new(
+        catalog: &Catalog,
+        question: &str,
+        call: Option<&Call<'a>>,
+        requested: coverage::Coverage,
+    ) -> Result<Option<Self>, String> {
+        let Some(Call::Source(primary, topic, _)) = call else {
+            return Ok(None);
+        };
+        if !is_repository(primary.id) {
+            return Ok(None);
+        }
+        let topics: Vec<_> = topics::split(topic)
+            .into_iter()
+            .map(|label| Topic {
+                label,
+                single_cell_omics: question.contains("组学")
+                    && topics::english(label) == Some("single-cell"),
+                ..Default::default()
+            })
+            .collect();
+        if topics.is_empty() {
+            return Err("请提供公开的数据集主题，不要包含私人编号、文件或其他指令。".into());
+        }
+        let named = coverage::named_sources(question).next().is_some();
+        let repositories = std::iter::once(*primary)
+            .chain(
+                catalog
+                    .sources
+                    .iter()
+                    .copied()
+                    .filter(|s| !named && s.id != primary.id && is_repository(s.id)),
+            )
+            .collect();
+        Ok(Some(Self {
+            repositories,
+            topics,
+            maximum: requested.max_sources.unwrap_or(usize::MAX),
+        }))
+    }
+
+    pub(super) async fn collect(
+        self,
+        agent: &DesktopAgent<'_>,
+        model: &ModelSelection,
+        run: &mut AgentRun,
+        fetched: &mut Retrieved,
+        search: &mut LiteratureSearch,
+    ) -> Result<String, String> {
+        let Self {
+            repositories,
+            mut topics,
+            maximum,
+        } = self;
+        fetched.research_tool = Some(ResearchToolActivity {
+            label: "数据集检索".into(),
+            status: ResearchToolStatus::Succeeded,
+            database_searches: Vec::new(),
+            source_providers: Vec::new(),
+            pubmed_bibliography: None,
+            pubmed_read: None,
+            source_relations: Vec::new(),
+            synthesis_sources: None,
+            source_evidence: None,
+            can_continue: false,
+            continuation_project: None,
+        });
+        'repositories: for source in repositories {
+            let mut remaining = topics.iter().filter(|p| p.ids.is_empty()).count();
+            for part in topics.iter_mut().filter(|p| p.ids.is_empty()) {
+                let capacity = maximum.saturating_sub(fetched.evidence.len());
+                if capacity == 0 {
+                    break 'repositories;
+                }
+                let limit = fetched.evidence.len() + capacity.div_ceil(remaining);
+                remaining -= 1;
+                if run
+                    .max_search_pages
+                    .is_some_and(|limit| run.tool_calls >= limit)
+                {
+                    run.stop_reason = StopReason::SearchPageLimit;
+                    break 'repositories;
+                }
+                if part.terms.is_empty() {
+                    part.resolve(agent, model, run).await?;
+                }
+                let query = part.query(source);
+                let mut call = Call::Source(source, &query, PublicationYears::default());
+                if let Err(reason) = call.recheck_source(agent).await {
+                    if let Some(row) = fetched.topic_search(call.topic_database()) {
+                        row.stop(SearchStatus::Skipped, &reason);
+                    }
+                    fetched.publish_searches(None);
+                    continue 'repositories;
+                }
+                let command = format!("{} · 数据集 · {}", source.title, part.label);
+                let op = agent.console.start(Source::Research, &command)?;
+                op.append(&call.input());
+                let mut cursor = IndexCursor::default();
+                fetched.begin_topic(&call, &cursor);
+                part.attempts += 1;
+                run.tool_calls += 1;
+                agent.report_progress(run, Phase::Searching, Some(&command));
+                match call.fetch(0, pubmed::PAGE_SIZE, |_| {}).await {
+                    Ok(mut page) => {
+                        if let Some(row) = fetched.topic_search(call.topic_database()) {
+                            row.page(page.records.len());
+                        }
+                        select(&mut page.records, part);
+                        let before = fetched.evidence.len();
+                        cursor.accept(page, &call);
+                        part.ids = cursor.take_records(&mut fetched.evidence, search, limit);
+                        if let Some(&first) = part.ids.first() {
+                            fetched.kept_sources.push(first);
+                        }
+                        let added = fetched.evidence.len() - before;
+                        fetched.admit_topic(&call, &cursor, false, added);
+                        if part.ids.is_empty() {
+                            op.no_results("本页未取得匹配的数据集。");
+                        } else {
+                            for &id in &part.ids {
+                                op.append(&fetched.evidence[id - 1].console_output(id));
+                            }
+                            op.finish(Ok(&format!("新增 {added} 条数据集记录。")));
+                        }
+                    }
+                    Err(error) => {
+                        part.failed += 1;
+                        if let Some(row) = fetched.topic_search(call.topic_database()) {
+                            row.stop(SearchStatus::Failed, &error);
+                        }
+                        op.finish(Err(&error));
+                    }
+                }
+                fetched.publish_searches(None);
+            }
+        }
+        let matched = topics.iter().filter(|p| !p.ids.is_empty()).count();
+        let failed = topics.iter().any(|p| p.ids.is_empty() && p.failed > 0)
+            || (run.tool_calls == 0 && maximum > 0);
+        let mut summary = format!(
+            "{} 个方向中有 {matched} 个找到候选数据集，共 {} 条。",
+            topics.len(),
+            fetched.evidence.len()
+        );
+        if run.stop_reason == StopReason::SearchPageLimit {
+            summary.push_str("已达到本次检索页数上限。");
+        } else if failed {
+            run.stop_reason = StopReason::ToolError;
+        } else if fetched.evidence.len() >= maximum {
+            summary.push_str("已达到本次收录数量上限。");
+        } else if matched < topics.len() {
+            run.stop_reason = StopReason::EvidenceExhausted;
+        }
+        if matched > 0 {
+            summary.push_str("仅核对了目录记录，文件内容和访问权限尚未核实。");
+        }
+        if let Some(tool) = &mut fetched.research_tool {
+            if failed {
+                tool.status = ResearchToolStatus::Failed;
+            } else if matched == 0 {
+                tool.status = ResearchToolStatus::NoResults;
+            }
+        }
+        summary.push('\n');
+        for part in topics {
+            summary.push('\n');
+            summary.push_str(&part.summary());
+        }
+        Ok(summary)
+    }
+}
