@@ -13,6 +13,19 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) fn from_question(text: &str) -> Self {
+        if text.contains("数据集") || text.contains("dataset") {
+            Self::Datasets
+        } else if ["论文", "文章", "书目", "文献", "paper", "article"]
+            .iter()
+            .any(|word| text.contains(word))
+        {
+            Self::Papers
+        } else {
+            Self::Any
+        }
+    }
+
     fn accepts(self, turn: &ChatTurn) -> bool {
         match self {
             Self::Any => true,
@@ -46,9 +59,14 @@ impl Resolved<'_> {
     }
 }
 
-fn receipt(turn: &ChatTurn) -> bool {
+fn receipt(chat: &Conversation, turn: &ChatTurn) -> bool {
     turn.mode != "replay"
-        && turn.request_id.is_some()
+        && turn.request_id.as_ref().is_some_and(|id| {
+            !chat
+                .review_binding(id)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .is_some_and(|v| v[0] == "literature-summary")
+        })
         && turn
             .research_tool
             .as_ref()
@@ -69,7 +87,7 @@ pub(super) async fn resolve<'a>(
     let project = agent.console.project;
     let focus = chat.research_focus();
     let candidate =
-        |t: &ChatTurn| receipt(t) && kind.accepts(t) && belongs_to_project(chat, t, project);
+        |t: &ChatTurn| receipt(chat, t) && kind.accepts(t) && belongs_to_project(chat, t, project);
     let need_archive = focus.is_some_and(|f| {
         !chat
             .history()
@@ -95,7 +113,10 @@ pub(super) async fn resolve<'a>(
             .rposition(|t| t.request_id.as_ref() == Some(&focus.origin))
         {
             let turn = &turns[index];
-            if receipt(turn) && kind.accepts(turn) && belongs_to_project(&history, turn, project) {
+            if receipt(&history, turn)
+                && kind.accepts(turn)
+                && belongs_to_project(&history, turn, project)
+            {
                 return Ok(Some(Resolved {
                     history,
                     index,
@@ -108,17 +129,24 @@ pub(super) async fn resolve<'a>(
             return Ok(None);
         }
     }
-    let Some(index) = turns
-        .iter()
-        .rposition(|t| receipt(t) && kind.accepts(t) && belongs_to_project(&history, t, project))
-    else {
+    let Some(index) = turns.iter().rposition(|t| {
+        receipt(&history, t) && kind.accepts(t) && belongs_to_project(&history, t, project)
+    }) else {
         return Ok(None);
     };
     let turn = &turns[index];
-    let anchor = turns[index..]
+    // Legacy replays lack an origin ID. Never infer their parent across
+    // another receipt, even when the two bibliographies share URLs.
+    let end = turns[index + 1..]
+        .iter()
+        .position(|t| receipt(&history, t))
+        .map_or(turns.len(), |offset| index + 1 + offset);
+    let start = index.max(turns.len().saturating_sub(depth));
+    let anchor = turns
+        .get(start..end)
+        .unwrap_or_default()
         .iter()
         .rev()
-        .take(depth)
         .find(|t| t.request_id == turn.request_id || replay_in_project(&history, t, project));
     let Some(anchor) = anchor else {
         return Ok(None);

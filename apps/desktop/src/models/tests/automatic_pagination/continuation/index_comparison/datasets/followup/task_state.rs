@@ -1,6 +1,42 @@
 use super::*;
 
 #[tokio::test]
+async fn a_direction_ordinal_does_not_select_one_row() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"discuss","message":"第2个方向是空间转录组。"}"#,
+    ]);
+    review
+        .send("介绍第2个方向", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    assert_eq!(calls[0]["context"]["previous_sources"]["count"], 4);
+    let links = review.send("给我这些的链接", LAST, PROJECT).await.unwrap();
+    assert_eq!(links.source_urls, first.source_urls);
+}
+
+#[tokio::test]
+async fn unrelated_topic_does_not_revive_a_dataset_introduction() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"new_topic","message":"这两种理论可分别展开。"}"#,
+        r#"{"action":"discuss","message":"分别讨论两种理论。"}"#,
+    ]);
+    review
+        .send("介绍两种热力学理论", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let next = review.send("分别介绍一下", LAST, PROJECT).await.unwrap();
+    let calls = model.join().unwrap();
+    assert!(next.source_urls.is_empty());
+    assert!(calls[1]["context"].get("previous_sources").is_none());
+    assert!(calls[1]["context"].get("records").is_none());
+}
+
+#[tokio::test]
 async fn long_dialogue_yields_space_to_the_active_receipt_and_directions() {
     let review = configured(4).await;
     let store = ChatStore::new(review.directory.path().into());

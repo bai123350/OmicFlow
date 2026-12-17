@@ -33,7 +33,25 @@ fn requested_ids(text: &str) -> Vec<usize> {
         } else {
             rest.split_once(['个', '条', '篇', '项', '份'])
         };
-        if let Some(id) = number.and_then(|(n, _)| source_number(n.trim())) {
+        let Some((n, tail)) = number else { continue };
+        if marker == "第"
+            && [
+                "方向",
+                "研究方向",
+                "主题",
+                "问题",
+                "步骤",
+                "任务",
+                "组",
+                "类别",
+                "领域",
+            ]
+            .iter()
+            .any(|noun| tail.trim_start().starts_with(noun))
+        {
+            continue;
+        }
+        if let Some(id) = source_number(n.trim()) {
             if !ids.contains(&id) {
                 ids.push(id);
             }
@@ -170,14 +188,7 @@ pub(super) async fn summary_scope<'a>(
     question: &str,
 ) -> Result<Option<(std::borrow::Cow<'a, Conversation>, ResearchFocus)>, String> {
     let text = question.to_ascii_lowercase();
-    let kind = if ["论文", "文章", "书目", "文献", "paper", "article"]
-        .iter()
-        .any(|word| text.contains(word))
-    {
-        Kind::Papers
-    } else {
-        Kind::Any
-    };
+    let kind = Kind::from_question(&text);
     let Some(resolved) = resolve(agent, chat, kind, usize::MAX).await? else {
         if kind == Kind::Papers
             && chat
@@ -214,15 +225,10 @@ pub(super) async fn summary_scope<'a>(
 async fn current(
     agent: &DesktopAgent<'_>,
     chat: &Conversation,
-    datasets_only: bool,
+    kind: Kind,
     depth: usize,
     original: bool,
 ) -> Option<Window> {
-    let kind = if datasets_only {
-        Kind::Datasets
-    } else {
-        Kind::Any
-    };
     let resolved = resolve(agent, chat, kind, depth).await.ok()??;
     let turn = resolved.turn();
     let records = resolved.records(agent.console.project, original)?;
@@ -284,9 +290,15 @@ impl Window {
             return None;
         }
         let depth = if references_sources(&text) { depth } else { 1 };
-        let datasets_only = text.contains("数据集") || text.contains("dataset");
         let ids = requested_ids(&text);
-        let mut window = current(agent, chat, datasets_only, depth, !ids.is_empty()).await?;
+        let mut window = current(
+            agent,
+            chat,
+            Kind::from_question(&text),
+            depth,
+            !ids.is_empty(),
+        )
+        .await?;
         if !ids.is_empty() {
             window.records.retain(|r| ids.contains(&r.id));
             if window.records.len() != ids.len() {

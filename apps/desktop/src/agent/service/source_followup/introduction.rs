@@ -286,14 +286,23 @@ pub(in crate::agent::service) async fn introduce(
     if let Some(previous) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(previous));
     }
-    let depth = session_context::dialogue();
+    let depth = if request.explicit {
+        session_context::dialogue()
+    } else {
+        session_context::dialogue().min(1)
+    };
     let original = !request.ids.is_empty();
-    let recent = current(agent, &chat, request.explicit, depth, original).await;
+    let kind = if request.explicit {
+        super::Kind::Datasets
+    } else {
+        super::Kind::Any
+    };
+    let recent = current(agent, &chat, kind, depth, original).await;
     let local = recent.is_none()
         || request.offline
         || model.provider == models::catalog::ModelProvider::Local;
     let list = if recent.is_none() && request.explicit {
-        current(agent, &chat, true, usize::MAX, original).await
+        current(agent, &chat, kind, usize::MAX, original).await
     } else {
         recent
     };

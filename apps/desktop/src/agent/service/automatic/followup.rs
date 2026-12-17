@@ -253,6 +253,7 @@ pub(in crate::agent::service) async fn try_summarize(
             return Err("当前选择为空或原编号无法核对，请指定需要总结的记录。".into());
         }
     }
+    let selected = selected.filter(|ids| ids.len() < fetched.evidence.len());
     let retained = ResearchFocus {
         origin: source.into(),
         selection: selected.map(<[usize]>::to_vec),
@@ -300,7 +301,19 @@ pub(in crate::agent::service) async fn try_summarize(
         require_readable_citation: !readable.is_empty(),
         progress: None,
     };
-    let result = if model.provider == models::catalog::ModelProvider::Local {
+    let text = question.to_ascii_lowercase();
+    let offline = [
+        "不联网",
+        "不要联网",
+        "禁止联网",
+        "离线",
+        "仅本地",
+        "offline",
+        "do not go online",
+    ]
+    .iter()
+    .any(|word| text.contains(word));
+    let result = if offline || model.provider == models::catalog::ModelProvider::Local {
         run.stop_reason = StopReason::LocalOnly;
         Ok(Delivery::SavedBibliography)
     } else {

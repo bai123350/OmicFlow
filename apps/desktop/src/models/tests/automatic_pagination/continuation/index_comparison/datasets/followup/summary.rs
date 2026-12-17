@@ -1,6 +1,25 @@
 use super::*;
 
 #[tokio::test]
+async fn offline_summary_of_all_links_keeps_the_original_reopenable() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    review.send(LINKS, NEXT_TURN, PROJECT).await.unwrap();
+    let question = "总结这些检索结果，不要联网";
+    let summary = review.send(question, LAST, PROJECT).await.unwrap();
+    assert_ne!(summary.mode, "replay");
+    assert_eq!(summary.source_urls, first.source_urls);
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    chat.record_research("unrelated", "unrelated".into());
+    store.save(revision, chat).await.unwrap();
+    let second = review.send(question, AGAIN, PROJECT).await.unwrap();
+    assert_eq!(second.source_urls, first.source_urls);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn summary_uses_the_selected_original_ids_and_keeps_the_same_scope_for_links() {
     let review = configured(4).await;
     let first = lookup(&review).await;
