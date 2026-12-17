@@ -19,7 +19,6 @@ use std::collections::HashMap;
 struct Request {
     explicit: bool,
     ids: Vec<usize>,
-    offline: bool,
     table: bool,
     english: bool,
 }
@@ -64,7 +63,6 @@ fn request(question: &str) -> Option<Request> {
     Some(Request {
         explicit,
         ids,
-        offline: has("不联网 不要联网 禁止联网 仅本地 离线 offline"),
         table: has("表格 table"),
         english: has("英语 英文 english") || text.is_ascii(),
     })
@@ -268,10 +266,11 @@ fn render(
 
 pub(in crate::agent::service) async fn introduce(
     agent: &DesktopAgent<'_>,
-    question: &str,
+    input: &super::super::TurnInput<'_>,
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
-    let Some(request) = request(question) else {
+    let question = input.question;
+    let Some(request) = request(input.intent()) else {
         return Ok(None);
     };
     if models::contains_provider_key(question) {
@@ -299,7 +298,7 @@ pub(in crate::agent::service) async fn introduce(
     };
     let recent = current(agent, &chat, kind, depth, original).await;
     let local = recent.is_none()
-        || request.offline
+        || input.offline()
         || model.provider == models::catalog::ModelProvider::Local;
     let list = if recent.is_none() && request.explicit {
         current(agent, &chat, kind, usize::MAX, original).await
@@ -314,7 +313,7 @@ pub(in crate::agent::service) async fn introduce(
             let ids = list.records.iter().map(|r| r.id).collect();
             (Some(list.focus(Some(ids), false)), list.records)
         }
-        None if !request.explicit && !request.offline => return Ok(None),
+        None if !request.explicit && !input.offline() => return Ok(None),
         None => (None, Vec::new()),
     };
     let settings = agent.run_settings().await?;

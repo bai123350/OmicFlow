@@ -44,6 +44,9 @@ mod source_followup;
 mod spoken;
 #[cfg(test)]
 mod tests;
+mod turn_input;
+pub(crate) use turn_input::require_online;
+use turn_input::TurnInput;
 
 impl DesktopAgent<'_> {
     pub(crate) async fn spoken_turn(
@@ -54,6 +57,7 @@ impl DesktopAgent<'_> {
         read: Option<(&str, usize)>,
         cursor: Option<&str>,
     ) -> Result<ChatTurn, String> {
+        require_online(text)?;
         spoken::respond(self, text, id, voice, read, cursor).await
     }
 
@@ -63,6 +67,7 @@ impl DesktopAgent<'_> {
         request_id: Option<&str>,
         source: &str,
     ) -> Result<ChatTurn, String> {
+        require_online(question)?;
         if !kagent_core::agent::valid_request_id(source) {
             return Err("原文献书目编号无效。".into());
         }
@@ -80,6 +85,7 @@ impl DesktopAgent<'_> {
         request_id: Option<&str>,
         source: &str,
     ) -> Result<ChatTurn, String> {
+        require_online(question)?;
         if !kagent_core::agent::valid_request_id(source) {
             return Err("原文献回执编号无效。".into());
         }
@@ -123,29 +129,46 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         request_id: Option<&str>,
     ) -> Result<Option<ChatTurn>, String> {
-        if let Some(turn) = Box::pin(super::experiments::chat(self, question, request_id)).await? {
+        let input = TurnInput::new(question);
+        if !input.offline() {
+            if let Some(turn) =
+                Box::pin(super::experiments::chat(self, question, request_id)).await?
+            {
+                return Ok(Some(turn));
+            }
+            if let Some(turn) = numbered::try_read(self, question, request_id, None).await? {
+                return Ok(Some(turn));
+            }
+            if let Some(turn) =
+                Box::pin(automatic::datasets::try_extend(self, question, request_id)).await?
+            {
+                return Ok(Some(turn));
+            }
+            if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
+                return Ok(Some(turn));
+            }
+        }
+        if let Some(turn) = source_followup::try_links(self, &input, request_id).await? {
             return Ok(Some(turn));
         }
-        if let Some(turn) = numbered::try_read(self, question, request_id, None).await? {
+        if let Some(turn) = Box::pin(source_followup::introduce(self, &input, request_id)).await? {
             return Ok(Some(turn));
         }
-        if let Some(turn) =
-            Box::pin(automatic::datasets::try_extend(self, question, request_id)).await?
-        {
+        if let Some(turn) = Box::pin(automatic::try_summarize(self, &input, request_id)).await? {
             return Ok(Some(turn));
         }
-        if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
-            return Ok(Some(turn));
-        }
-        if let Some(turn) = source_followup::try_links(self, question, request_id).await? {
-            return Ok(Some(turn));
-        }
-        if let Some(turn) = Box::pin(source_followup::introduce(self, question, request_id)).await?
-        {
-            return Ok(Some(turn));
-        }
-        if let Some(turn) = Box::pin(automatic::try_summarize(self, question, request_id)).await? {
-            return Ok(Some(turn));
+        if input.offline() {
+            return match research::parse(question) {
+                Some(LocalResearch::Catalog(_) | LocalResearch::ExplainBoundary) => {
+                    local::handle(question, self.store, self.console, request_id).await
+                }
+                None if research::paper_command(question).is_none()
+                    && research::natural_paper_command(question).is_none() =>
+                {
+                    Ok(None)
+                }
+                _ => Err(turn_input::OFFLINE_MESSAGE.into()),
+            };
         }
         let explicit = research::paper_command(question);
         let is_explicit = explicit.is_some();
@@ -216,6 +239,7 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         plan: kagent_core::agent::mixed::MixedPlan,
     ) -> Result<ChatTurn, String> {
+        require_online(question)?;
         super::plans::submit(self, id, question, plan).await
     }
     async fn answer_clarification(
@@ -261,6 +285,9 @@ impl AgentServices for DesktopAgent<'_> {
         question: &str,
         plan: Result<WorkflowPlan, String>,
     ) -> Result<ChatTurn, String> {
+        if plan.is_ok() {
+            require_online(question)?;
+        }
         self.routes
             .submit(
                 plan,
@@ -288,8 +315,9 @@ impl AgentServices for DesktopAgent<'_> {
         if models::contains_provider_key(question) {
             return Err("输入包含模型凭据，请移除后再发送。".into());
         }
+        require_online(question)?;
         let selected = self.store.model_for_turn(self.model_selection).await?;
-        let dataset_topic = automatic::datasets::explicit_topic(question)?;
+        let dataset_topic = automatic::datasets::explicit_topic(question);
         if selected.provider == models::catalog::ModelProvider::Local && dataset_topic.is_none() {
             return Ok(None);
         }

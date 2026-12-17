@@ -271,6 +271,10 @@ async fn chat_send(
         )
         .await?;
     }
+    // Explicit assistants bypass the ordinary model planner.
+    if acp_id.is_some() || specialist_id.is_some() || workflow_id.is_some() {
+        agent::service::require_online(&question)?;
+    }
     let routes = network::load(&store).await?;
     // A microphone turn may not launch external command hooks.
     let hooks = if voice_id.is_none() {
@@ -361,6 +365,7 @@ async fn chat_send(
             && max_iterations.is_none()
         {
             if let Some(query) = storage::studies::worker::public_topic(&question) {
+                agent::service::require_online(&question)?;
                 let project = project_path.as_deref().ok_or("请先打开课题所在项目。")?;
                 agent.projects.registered_name(project.to_owned()).await?;
                 return storage::studies::worker::submit(

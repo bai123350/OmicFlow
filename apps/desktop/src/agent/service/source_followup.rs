@@ -426,10 +426,11 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
 
 pub(super) async fn try_links(
     agent: &DesktopAgent<'_>,
-    question: &str,
+    input: &super::TurnInput<'_>,
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
-    let Some(request) = link_request(question) else {
+    let question = input.question;
+    let Some(request) = link_request(input.intent()) else {
         return Ok(None);
     };
     let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;

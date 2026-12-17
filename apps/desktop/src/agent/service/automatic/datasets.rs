@@ -16,31 +16,13 @@ pub(in crate::agent::service) fn is_quota_refinement(question: &str) -> bool {
         .is_some_and(|q| q.search.is_none() && q.quantity != quota::Quantity::Continue)
 }
 
-pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option<&str>, String> {
-    let lower = question.to_ascii_lowercase();
-    if (lower.contains("数据集") || lower.contains("dataset"))
-        && [
-            "不要联网",
-            "禁止联网",
-            "不联网",
-            "无需联网",
-            "离线查",
-            "仅本地",
-            "只查本地",
-            "offline only",
-            "do not go online",
-        ]
-        .iter()
-        .any(|restriction| lower.contains(restriction))
-    {
-        return Err("本次未联网。公开数据集检索需要访问数据仓储，本地数据请在项目中查看。".into());
-    }
+pub(in crate::agent::service) fn explicit_topic(question: &str) -> Option<&str> {
     // A quantity-only request cannot become a public keyword if no active
     // dataset task exists or the user has disabled history.
     if let Some(q) = quota::parse(question) {
-        return Ok(q.search.and_then(topics::explicit_topic));
+        return q.search.and_then(topics::explicit_topic);
     }
-    Ok(topics::explicit_topic(question))
+    topics::explicit_topic(question)
 }
 
 fn is_repository(id: &str) -> bool {

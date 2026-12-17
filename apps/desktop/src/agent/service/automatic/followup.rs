@@ -203,10 +203,11 @@ fn original<'a>(
 
 pub(in crate::agent::service) async fn try_summarize(
     agent: &DesktopAgent<'_>,
-    question: &str,
+    input: &super::super::TurnInput<'_>,
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
-    if !super::followup_intent::requested(question) {
+    let question = input.question;
+    if !super::followup_intent::requested(input.intent()) {
         return Ok(None);
     }
     if models::contains_provider_key(question) {
@@ -301,19 +302,7 @@ pub(in crate::agent::service) async fn try_summarize(
         require_readable_citation: !readable.is_empty(),
         progress: None,
     };
-    let text = question.to_ascii_lowercase();
-    let offline = [
-        "不联网",
-        "不要联网",
-        "禁止联网",
-        "离线",
-        "仅本地",
-        "offline",
-        "do not go online",
-    ]
-    .iter()
-    .any(|word| text.contains(word));
-    let result = if offline || model.provider == models::catalog::ModelProvider::Local {
+    let result = if input.offline() || model.provider == models::catalog::ModelProvider::Local {
         run.stop_reason = StopReason::LocalOnly;
         Ok(Delivery::SavedBibliography)
     } else {
