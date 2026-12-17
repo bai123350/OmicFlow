@@ -291,12 +291,12 @@ pub(in crate::agent::service) async fn introduce(
     } else {
         super::Kind::Any
     };
-    let recent = current(agent, &chat, kind, depth, original).await;
+    let recent = current(agent, &chat, kind, depth, original).await?;
     let local = recent.is_none()
         || input.offline()
         || model.provider == models::catalog::ModelProvider::Local;
     let list = if recent.is_none() && request.explicit {
-        current(agent, &chat, kind, usize::MAX, original).await
+        current(agent, &chat, kind, usize::MAX, original).await?
     } else {
         recent
     };

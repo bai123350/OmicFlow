@@ -407,7 +407,7 @@ impl AgentServices for DesktopAgent<'_> {
                     settings.max_context_sources,
                     &mut context,
                 )
-                .await;
+                .await?;
             }
             models::propose(prompt, context, &selected, || {
                 run.iterations += 1;

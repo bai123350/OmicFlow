@@ -210,10 +210,19 @@ async fn current(
     kind: Kind,
     depth: usize,
     original: bool,
+) -> Result<Option<Window>, String> {
+    Ok(resolve(agent, chat, kind, depth)
+        .await?
+        .and_then(|resolved| verified_window(resolved, agent.console.project, original)))
+}
+
+fn verified_window(
+    resolved: task::Resolved<'_>,
+    project: Option<&str>,
+    original: bool,
 ) -> Option<Window> {
-    let resolved = resolve(agent, chat, kind, depth).await.ok()??;
     let turn = resolved.turn();
-    let records = resolved.records(agent.console.project, original)?;
+    let records = resolved.records(project, original)?;
     // Do not forward local library titles, custom connector output, or
     // arbitrary text from the intervening replies.
     let providers = &turn.research_tool.as_ref()?.source_providers;
@@ -266,38 +275,43 @@ impl Window {
         question: &str,
         limit: Option<u32>,
         context: &mut Value,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, String> {
         let depth = crate::session_context::dialogue();
         let text = question.to_ascii_lowercase();
-        if depth == 0 {
-            return None;
+        if depth == 0 || changes_topic(&text) {
+            return Ok(None);
         }
-        if changes_topic(&text) {
-            return None;
-        }
-        let requested = Selection::parse(&text)?;
+        let Some(requested) = Selection::parse(&text) else {
+            return Ok(None);
+        };
         let depth = if references_sources(&text, &requested) {
             depth
         } else {
             1
         };
-        let mut window = current(
+        let Some(mut window) = current(
             agent,
             chat,
             Kind::from_question(&text),
             depth,
             requested.original(),
         )
-        .await?;
+        .await?
+        else {
+            return Ok(None);
+        };
         if requested.explicit() {
             requested.retain(&mut window.records);
             if !requested.missing(&window.records).is_empty() {
-                return None;
+                return Ok(None);
             }
             window.selection = Some(window.records.iter().map(|r| r.id).collect());
         }
-        context["previous_sources"] = window.project(chat, agent.console.project, limit, &text)?;
-        Some(window)
+        let Some(fields) = window.project(chat, agent.console.project, limit, &text) else {
+            return Ok(None);
+        };
+        context["previous_sources"] = fields;
+        Ok(Some(window))
     }
 
     pub(super) fn focus(&self, ids: Option<Vec<usize>>, pending: bool) -> ResearchFocus {

@@ -1,6 +1,68 @@
 use super::*;
 
 #[tokio::test]
+async fn archived_focus_reads_only_its_receipt_and_rejects_ambiguous_history_before_inference() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    for _ in 0..20 {
+        chat.record_research("other", "unrelated".into());
+    }
+    store.save(revision, chat).await.unwrap();
+    review
+        .send("给我第2个数据集的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    // An unrelated archive row lacks the fields of a complete ChatTurn.
+    store
+        .run(|db| {
+            db.execute(
+                "INSERT INTO desktop_chat_archive(session_id,turn) VALUES(1,'{}')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let provider = review.model(vec![
+        r#"{"action":"discuss","message":"题名没有明确提及物种。"}"#,
+    ]);
+    review
+        .send("这个数据集的物种是什么？", LAST, PROJECT)
+        .await
+        .unwrap();
+    let calls = provider.join().unwrap();
+    assert_eq!(
+        calls[0]["context"]["previous_sources"]["records"][0]["id"],
+        2
+    );
+    store
+        .run(|db| {
+            let inserted = db
+                .execute(
+                    "INSERT INTO desktop_chat_archive(session_id,turn)
+            SELECT session_id,turn FROM desktop_chat_archive
+            WHERE session_id=1 AND json_extract(turn,'$.request_id')=?1",
+                    [FIRST],
+                )
+                .map_err(|e| e.to_string())?;
+            assert_eq!(inserted, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let error = review
+        .send("还有别的说明吗", AGAIN, PROJECT)
+        .await
+        .unwrap_err();
+    assert!(error.contains("多条历史记录"), "{error}");
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn a_small_context_prioritizes_named_directions_without_changing_the_selection() {
     let review = configured(4).await;
     let first = lookup(&review).await;

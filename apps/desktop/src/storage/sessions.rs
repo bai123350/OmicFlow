@@ -1,5 +1,5 @@
 use super::chat::ChatStore;
-use kagent_core::chat::Conversation;
+use kagent_core::chat::{ArchivedTurn, Conversation, ResearchFocus};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use tauri::State;
@@ -98,9 +98,58 @@ fn session_tail(conn: &Connection, id: i64) -> Result<Conversation, String> {
     serde_json::from_str(&body).map_err(|_| "无法解析所选会话。".into())
 }
 
+/// A replay has its own ID and never owns the original bibliography.
+fn archived_receipt(
+    conn: &Connection,
+    session: i64,
+    origin: &str,
+) -> Result<Option<ArchivedTurn>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT turn FROM desktop_chat_archive
+             WHERE session_id=?1 AND json_extract(turn,'$.request_id')=?2
+               AND json_extract(turn,'$.mode') <> 'replay'
+             LIMIT 2",
+        )
+        .map_err(db_error)?;
+    let mut rows = stmt.query(params![session, origin]).map_err(db_error)?;
+    let Some(row) = rows.next().map_err(db_error)? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0).map_err(db_error)?;
+    if rows.next().map_err(db_error)?.is_some() {
+        return Err("原检索编号对应多条历史记录，请重新检索。".into());
+    }
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|_| "无法解析历史书目。".into())
+}
+
 impl ChatStore {
     pub(crate) async fn shared_transcript(&self, id: i64) -> Result<Conversation, String> {
         self.run(move |conn| session_tail(&conn, id)).await
+    }
+
+    /// A read-only projection of the bounded tail and one archived origin.
+    /// Verify that a concurrent change hasn't replaced the selected task.
+    pub(crate) async fn active_research_context(
+        &self,
+        expected_session: Option<i64>,
+        expected: &ResearchFocus,
+    ) -> Result<Conversation, String> {
+        let expected = expected.clone();
+        self.run(move |mut conn| {
+            let tx = conn.transaction().map_err(db_error)?;
+            let session = super::report_exports::active_session(&tx, expected_session)?;
+            let chat = session_tail(&tx, session)?;
+            if chat.research_focus() != Some(&expected) {
+                return Err("当前检索已变化，请重新选择要查看的记录。".into());
+            }
+            let turn = archived_receipt(&tx, session, &expected.origin)?
+                .ok_or("无法找到当前检索的历史记录，请重新选择来源。")?;
+            Ok(chat.with_earlier_turns(vec![turn]))
+        })
+        .await
     }
 
     /// Read the active snapshot and the explicitly selected bibliography together.
@@ -116,23 +165,8 @@ impl ChatStore {
             let session = super::report_exports::active_session(&tx, expected_session)?;
             let (revision, mut chat) = super::chat::load_snapshot(&tx)?;
             if chat.pubmed_bibliography(&origin).is_none() {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT turn FROM desktop_chat_archive
-                         WHERE session_id=?1 AND json_extract(turn,'$.request_id')=?2
-                           AND json_extract(turn,'$.mode') <> 'replay'
-                         LIMIT 2",
-                    )
-                    .map_err(db_error)?;
-                let mut rows = stmt.query(params![session, origin]).map_err(db_error)?;
-                if let Some(row) = rows.next().map_err(db_error)? {
-                    let raw: String = row.get(0).map_err(db_error)?;
-                    if rows.next().map_err(db_error)?.is_some() {
-                        return Err("原书目编号对应多条历史记录，请重新检索。".into());
-                    }
-                    chat.restore_archived_bibliography(
-                        serde_json::from_str(&raw).map_err(|_| "无法解析历史书目。")?,
-                    );
+                if let Some(turn) = archived_receipt(&tx, session, &origin)? {
+                    chat.restore_archived_bibliography(turn);
                 }
             }
             Ok((revision, chat))

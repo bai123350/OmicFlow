@@ -88,26 +88,22 @@ pub(super) async fn resolve<'a>(
     let focus = chat.research_focus();
     let candidate =
         |t: &ChatTurn| receipt(chat, t) && kind.accepts(t) && belongs_to_project(chat, t, project);
-    let need_archive = focus.is_some_and(|f| {
-        !chat
+    if let Some(focus) = focus {
+        let history = if chat
             .history()
             .iter()
-            .any(|t| t.request_id.as_ref() == Some(&f.origin))
-    }) || (!chat.history().iter().any(candidate)
-        && (depth == usize::MAX
-            || chat
-                .history()
-                .iter()
-                .rev()
-                .take(depth)
-                .any(|t| replay_in_project(chat, t, project))));
-    let history = if need_archive {
-        Cow::Owned(agent.store.active_transcript(agent.session_id).await?)
-    } else {
-        Cow::Borrowed(chat)
-    };
-    let turns = history.history();
-    if let Some(focus) = focus {
+            .any(|t| t.request_id.as_ref() == Some(&focus.origin))
+        {
+            Cow::Borrowed(chat)
+        } else {
+            Cow::Owned(
+                agent
+                    .store
+                    .active_research_context(agent.session_id, focus)
+                    .await?,
+            )
+        };
+        let turns = history.history();
         if let Some(index) = turns
             .iter()
             .rposition(|t| t.request_id.as_ref() == Some(&focus.origin))
@@ -129,6 +125,22 @@ pub(super) async fn resolve<'a>(
             return Ok(None);
         }
     }
+    // Inspect the full transcript only when we must discover an older
+    // receipt without a matching cursor (legacy sessions or another kind).
+    let need_archive = !chat.history().iter().any(candidate)
+        && (depth == usize::MAX
+            || chat
+                .history()
+                .iter()
+                .rev()
+                .take(depth)
+                .any(|t| replay_in_project(chat, t, project)));
+    let history = if need_archive {
+        Cow::Owned(agent.store.active_transcript(agent.session_id).await?)
+    } else {
+        Cow::Borrowed(chat)
+    };
+    let turns = history.history();
     let Some(index) = turns.iter().rposition(|t| {
         receipt(&history, t) && kind.accepts(t) && belongs_to_project(&history, t, project)
     }) else {
