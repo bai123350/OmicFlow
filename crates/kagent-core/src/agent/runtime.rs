@@ -228,15 +228,13 @@ pub async fn respond(
         }
     }
     let (revision, mut conversation) = services.load().await?;
-    let mut sources = services.snapshots();
-    let mut plan = conversation.local_plan(question, &sources);
-    let mut mode = "local";
-    let mut run = None;
-    let local_monitor_missing = question.contains(super::node::LOCAL_WINDOWS)
-        && !sources.contains_key(super::node::LOCAL_WINDOWS);
-    if plan.action == Action::Discuss || (plan.action == Action::Clarify && !local_monitor_missing)
-    {
-        if let Some(proposal) = services
+    let sources = services.snapshots();
+    // Decide once, before inference. A monitoring query (including a
+    // missing host) is answered immediately against this turn's snapshot.
+    // A proposal for ordinary dialogue cannot become a monitor query.
+    let local = conversation.local_plan(question, &sources);
+    let decision = if local.action == Action::Discuss {
+        services
             .propose(
                 question,
                 conversation.model_context(&sources),
@@ -245,20 +243,15 @@ pub async fn respond(
                 request_id.filter(|id| valid_id(id)),
             )
             .await?
-        {
-            // New samples or a disconnected host must be visible after inference.
-            sources = services.snapshots();
-            match proposal {
-                ChatProposal::Research(turn) => return Ok(*turn),
-                ChatProposal::Plan(next, receipt) => {
-                    plan = next;
-                    mode = "model";
-                    run = Some(receipt);
-                }
-            }
-        }
-    }
-    let turn = conversation.apply_with_run(plan, question, &sources, mode, run)?;
+    } else {
+        None
+    };
+    let (proposal, mode, run) = match decision {
+        Some(ChatProposal::Research(turn)) => return Ok(*turn),
+        Some(ChatProposal::Plan(plan, run)) => (Some(plan), "model", Some(run)),
+        None => (None, "local", None),
+    };
+    let turn = conversation.apply_with_run(local, proposal, question, &sources, mode, run)?;
     services.save(revision, conversation).await?;
     Ok(turn)
 }

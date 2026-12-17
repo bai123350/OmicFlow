@@ -402,6 +402,90 @@ fn comparisons_with_current_models_keep_the_discussion_reply_after_a_host_query(
 }
 
 #[test]
+fn ordinary_followups_never_bind_the_fleet_by_verb_or_ranking_alone() {
+    let mut hosts = fleet();
+    hosts.insert(
+        crate::agent::node::LOCAL_WINDOWS.into(),
+        host(10.0, 8, false),
+    );
+    let mut chat = Conversation::default();
+    let mut proposal = Plan::new(Action::Discuss);
+    proposal.message = Some("根据已保存的条目作答。".into());
+    for question in [
+        "这些里面有哪些来自人体？",
+        "列出正常胃组织样本",
+        "列出GWAS相关的",
+        "把它们按样本量从高到低汇总",
+        "目前哪个数量最多？",
+        "这些细胞的采样状态如何？",
+        "它们能做什么？",
+        "有哪些机器学习方法？",
+        "List all programs for downloading samples",
+        "List host response studies",
+        "列出 memory T cells 的样本",
+        "Show the samples with the highest viral load",
+    ] {
+        ask(&mut chat, "lab 的 CPU", &hosts);
+        assert_eq!(
+            chat.local_plan(question, &hosts).action,
+            Action::Discuss,
+            "{question}"
+        );
+        let turn = chat
+            .apply(proposal.clone(), question, &hosts, "model")
+            .unwrap();
+        assert_eq!(turn.action, Action::Discuss, "{question}");
+        assert!(
+            turn.answer.ends_with("根据已保存的条目作答。"),
+            "{question}"
+        );
+        assert!(turn.evidence.is_empty());
+    }
+}
+
+#[test]
+fn a_model_cannot_turn_a_discussion_into_host_inspection() {
+    let hosts = fleet();
+    let mut chat = Conversation::default();
+    ask(&mut chat, "lab 的 CPU", &hosts);
+    for action in [Action::ListHosts, Action::InspectHost, Action::RankHosts] {
+        let mut forged = Plan::new(action);
+        forged.host = Some("lab".into());
+        forged.metric = Some(Metric::Cpu);
+        forged.order = Some(Order::Min);
+        let turn = chat
+            .apply(forged, "这些里面有哪些来自人体？", &hosts, "model")
+            .unwrap();
+        assert!(turn.evidence.is_empty());
+        assert!(!turn.answer.contains("lab"));
+    }
+}
+
+#[test]
+fn short_status_questions_only_inherit_an_immediate_host_subject() {
+    let hosts = fleet();
+    let mut chat = Conversation::default();
+    ask(&mut chat, "lab 的 CPU", &hosts);
+    assert_eq!(
+        ask(&mut chat, "它的状态呢？", &hosts).action,
+        Action::InspectHost
+    );
+    ask(&mut chat, "解释一下单细胞测序", &hosts);
+    assert_eq!(
+        ask(&mut chat, "它的状态呢？", &hosts).action,
+        Action::Discuss
+    );
+    assert_eq!(
+        ask(&mut chat, "列出所有主机", &hosts).action,
+        Action::ListHosts
+    );
+    assert_eq!(
+        ask(&mut chat, "list hosts", &hosts).action,
+        Action::ListHosts
+    );
+}
+
+#[test]
 fn distinguishes_live_readings_from_general_technical_discussion() {
     let mut chat = Conversation::default();
     let hosts = fleet();

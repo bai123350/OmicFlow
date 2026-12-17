@@ -32,7 +32,7 @@ pub(super) fn mentions<'a>(text: &str, sources: &'a Fleet) -> Vec<&'a String> {
     names
 }
 
-pub(super) fn unknown_name(text: &str, sources: &Fleet) -> bool {
+fn unknown_name(text: &str, sources: &Fleet) -> bool {
     if text.contains(LOCAL_WINDOWS) && !sources.contains_key(LOCAL_WINDOWS) {
         return true;
     }
@@ -94,6 +94,48 @@ pub(super) fn unknown_name(text: &str, sources: &Fleet) -> bool {
             );
         looks_like_id || (!metric_word && (!text.is_ascii() || target_alias))
     })
+}
+
+/// A response can refine a discussion, but cannot authorize a different
+/// operation. Keep decisions about monitoring and writes entirely local.
+impl Plan {
+    pub(super) fn resolve(self, question: &str, proposal: Option<Self>) -> Self {
+        let Some(proposed) = proposal.filter(|_| self.action == Action::Discuss) else {
+            return self;
+        };
+        match proposed.action {
+            Action::Discuss => proposed,
+            _ if crate::agent::memory::is_scoped_discussion(question) => self,
+            Action::Clarify | Action::Unsupported | Action::Help => proposed,
+            _ => Self::new(Action::Clarify),
+        }
+    }
+}
+
+/// Status and time words are only meaningful when bound to a target. Keep
+/// abbreviated status questions with the preceding monitor turn, never an
+/// older host that was still selected before the user changed subjects.
+fn status_request(sentence: &str, previous_host: bool) -> bool {
+    let subject = sentence
+        .trim_start_matches('那')
+        .trim_start_matches('它')
+        .trim_start_matches('的')
+        .trim();
+    let rest = match host_tokens(subject)
+        .next()
+        .and_then(|alias| subject.strip_prefix(alias))
+    {
+        Some(rest) => rest,
+        None if previous_host => subject,
+        None => return false,
+    };
+    let rest = rest
+        .trim()
+        .trim_start_matches("现在")
+        .trim_start_matches("当前")
+        .trim_start_matches('的')
+        .trim_end_matches('呢');
+    matches!(rest, "状态" | "是什么状态" | "状态如何" | "状态怎么样")
 }
 
 impl Conversation {
@@ -221,26 +263,79 @@ impl Conversation {
         if write {
             return Plan::new(Action::Unsupported);
         }
-        if includes(&q, &["帮助", "能做什么", "help", "使用说明"]) {
+        if matches!(
+            sentence,
+            "帮助" | "你能做什么" | "能做什么" | "help" | "使用说明"
+        ) {
             return Plan::new(Action::Help);
         }
 
+        // Only positive monitoring evidence opens the host route. Listing,
+        // sorting, quantity and time expressions modify an existing subject;
+        // they do not establish one. Compare English metrics as whole tokens
+        // so "program" and "download" aren't read as RAM or load queries.
+        let token = |words: &[&str]| host_tokens(&q).any(|t| words.contains(&t));
+        let previous_host = self.history().last().is_some_and(|turn| {
+            matches!(
+                turn.action,
+                Action::ListHosts | Action::InspectHost | Action::RankHosts
+            )
+        });
+        let host_object = !hosts.is_empty()
+            || includes(
+                &q,
+                &[
+                    "服务器",
+                    "主机",
+                    LOCAL_WINDOWS,
+                    "计算节点",
+                    "这台",
+                    "那台",
+                    "哪台",
+                    "台机器",
+                ],
+            )
+            || token(&["server", "servers"])
+            || matches!(sentence, "hosts" | "host" | "list hosts" | "list all hosts")
+            || includes(&q, &["host status", "which host", "this host", "that host"]);
+        // "host", "memory" and "load" also occur in scientific prose.
+        // Require a monitoring target or a direct metric request.
+        let resource = |name: &str| {
+            token(&[name])
+                && (host_object
+                    || sentence == name
+                    || sentence.strip_prefix(name).is_some_and(|tail| {
+                        [" on ", " for ", " of ", " usage", " average", " available"]
+                            .iter()
+                            .any(|prefix| tail.starts_with(prefix))
+                    }))
+        };
         let metrics: Vec<_> = [
             (
                 Metric::MemoryAvailable,
-                includes(&q, &["内存", "memory", "ram"]),
+                q.contains("内存") || resource("memory") || token(&["ram", "mem"]),
             ),
             (
                 Metric::Cpu,
-                includes(&q, &["cpu", "处理器", "最空闲", "最闲", "最忙"]),
+                token(&["cpu"]) || includes(&q, &["处理器", "最空闲", "最闲", "最忙"]),
             ),
-            (Metric::Load, includes(&q, &["负载", "load"])),
+            (
+                Metric::Load,
+                q.contains("负载") || resource("load") || token(&["loadavg"]),
+            ),
         ]
         .into_iter()
         .filter_map(|(m, selected)| selected.then_some(m))
         .collect();
         let metric = (metrics.len() == 1).then(|| metrics[0]);
-        let unsupported_hardware = includes(&q, &["显存", "gpu", "磁盘"]);
+        let unsupported_hardware = includes(&q, &["显存", "磁盘"]) || token(&["gpu"]);
+        if !host_object
+            && metrics.is_empty()
+            && !unsupported_hardware
+            && !status_request(sentence, previous_host)
+        {
+            return Plan::new(Action::Discuss);
+        }
         let unsupported_resource = unsupported_hardware
             || includes(
                 &q,
@@ -253,20 +348,6 @@ impl Conversation {
                     "作业进度",
                 ],
             );
-        // A time word can describe the concepts being compared. Resolve these
-        // questions before an acronym in Chinese prose is treated as a host alias.
-        let conceptual_followup = (conceptual || includes(&q, &["相比", "差异", "不同"]))
-            && !unsupported_resource
-            && !includes(&q, &["这台", "那台", "状态", "采样"]);
-        let research_question =
-            includes(&q, &["研究", "论文", "文献", "实验", "数据集"]) && !unsupported_hardware;
-        if hosts.is_empty()
-            && metrics.is_empty()
-            && (conceptual_followup || research_question)
-            && !includes(&q, &["服务器", "主机", LOCAL_WINDOWS, "节点", "哪台"])
-        {
-            return Plan::new(Action::Discuss);
-        }
         let order = if includes(
             &q,
             &[
@@ -309,6 +390,8 @@ impl Conversation {
                 "全部",
                 "列出",
                 "list hosts",
+                "list all hosts",
+                "list servers",
                 "哪些服务器",
                 "几台",
                 "概览",
@@ -318,29 +401,6 @@ impl Conversation {
                 "总览",
             ],
         );
-        let operation = !metrics.is_empty()
-            || order.is_some()
-            || list
-            || !hosts.is_empty()
-            || includes(
-                &q,
-                &[
-                    "这台",
-                    "那台",
-                    "它",
-                    "服务器",
-                    "主机",
-                    "状态",
-                    "机器",
-                    "排行",
-                    "哪台",
-                    "节点",
-                    "采样",
-                ],
-            );
-        if !operation && !live {
-            return Plan::new(Action::Discuss);
-        }
         if unknown_name(question, sources) {
             return Plan::new(Action::Clarify);
         }
