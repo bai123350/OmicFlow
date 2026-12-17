@@ -316,6 +316,23 @@ pub struct DatasetGroup {
     pub minimum: Option<usize>,
 }
 
+/// A group can have both successful and failed requests in one search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatasetOutcome {
+    pub succeeded: bool,
+    pub failed: bool,
+}
+
+/// Work left at the current repository when a turn runs out of pages.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatasetCursor {
+    pub repository: String,
+    /// Zero-based group index and consecutive unmatched pages, in fetch order.
+    pub pending: std::collections::VecDeque<(usize, u8)>,
+    /// One outcome per original group, scoped to this interrupted search.
+    pub outcomes: Vec<DatasetOutcome>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DatasetSearch {
     pub groups: Vec<DatasetGroup>,
@@ -323,6 +340,8 @@ pub struct DatasetSearch {
     pub omics: bool,
     pub per_topic: bool,
     pub minimum: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<DatasetCursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

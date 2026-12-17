@@ -175,11 +175,11 @@ pub(super) async fn resolve<'a>(
     }))
 }
 
-pub(in crate::agent::service) async fn active_origin(
+pub(in crate::agent::service) async fn active_origin<'a>(
     agent: &DesktopAgent<'_>,
-    chat: &Conversation,
+    chat: &'a Conversation,
     depth: usize,
-) -> Result<Option<(Conversation, usize)>, String> {
+) -> Result<Option<(Cow<'a, Conversation>, usize)>, String> {
     if depth == 0 {
         return Ok(None);
     }
@@ -196,5 +196,5 @@ pub(in crate::agent::service) async fn active_origin(
         .count();
     Ok(resolve(agent, chat, Kind::Any, depth.min(corrections + 1))
         .await?
-        .map(|r| (r.history.into_owned(), r.index)))
+        .map(|r| (r.history, r.index)))
 }

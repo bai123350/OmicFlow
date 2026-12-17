@@ -6,10 +6,14 @@ mod target;
 mod topics;
 
 use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
-use kagent_core::agent::research_loop::{DatasetGroup, DatasetSearch};
+use kagent_core::agent::research_loop::{
+    DatasetCursor, DatasetGroup, DatasetOutcome, DatasetSearch,
+};
 pub(in crate::agent::service) use resume::{proposed_extension, task, try_extend};
 use sources::datasets::SOURCES;
 use target::Target;
+
+const MAX_STALE_PAGES: u8 = 2;
 
 pub(in crate::agent::service) fn is_quota_refinement(question: &str) -> bool {
     quota::parse(question)
@@ -58,8 +62,7 @@ struct Topic {
     terms: String,
     single_cell_omics: bool,
     ids: Vec<usize>,
-    attempts: usize,
-    failed: usize,
+    outcome: DatasetOutcome,
     next_datacite_page: u32,
 }
 
@@ -124,13 +127,13 @@ impl Topic {
             for id in &self.ids {
                 line.push_str(&format!(" [{id}]"));
             }
-        } else if self.attempts == 0 {
+        } else if !self.outcome.succeeded && !self.outcome.failed {
             line.push_str(" · 未查询");
-        } else if self.failed == self.attempts {
+        } else if !self.outcome.succeeded {
             line.push_str(" · 查询失败，未能核实");
         } else {
             line.push_str(" · 已查页面未找到匹配记录");
-            if self.failed > 0 {
+            if self.outcome.failed {
                 line.push_str("，部分来源查询失败");
             }
         }
@@ -176,6 +179,7 @@ fn select(records: &mut Vec<Evidence>, topic: &Topic, prior: &[Evidence]) {
 pub(in crate::agent::service) struct Plan {
     topics: Vec<Topic>,
     repositories: Vec<&'static sources::Source>,
+    cursor: Option<DatasetCursor>,
     maximum: usize,
     target: Target,
     repository: Option<String>,
@@ -223,6 +227,7 @@ impl Plan {
         Ok(Some(Self {
             repositories,
             topics,
+            cursor: None,
             maximum: if quota.is_some() {
                 usize::MAX
             } else {
@@ -249,6 +254,7 @@ impl Plan {
         let Self {
             repositories,
             mut topics,
+            mut cursor,
             maximum,
             target,
             repository,
@@ -278,12 +284,14 @@ impl Plan {
             continuation_project: None,
         });
         'repositories: for source in repositories {
-            let mut pending: std::collections::VecDeque<_> = topics
-                .iter()
-                .enumerate()
-                .filter(|(index, part)| !target.satisfied(*index, part, fetched.evidence.len()))
-                .map(|(index, _)| (index, 0))
-                .collect();
+            let mut pending = cursor.take().map(|c| c.pending).unwrap_or_else(|| {
+                topics
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, part)| !target.satisfied(*index, part, fetched.evidence.len()))
+                    .map(|(index, _)| (index, 0))
+                    .collect()
+            });
             while let Some((index, stale_pages)) = pending.pop_front() {
                 let part = &mut topics[index];
                 if target.satisfied(index, part, fetched.evidence.len()) {
@@ -300,6 +308,12 @@ impl Plan {
                     .is_some_and(|limit| run.tool_calls >= limit)
                 {
                     run.stop_reason = StopReason::SearchPageLimit;
+                    pending.push_front((index, stale_pages));
+                    cursor = Some(DatasetCursor {
+                        repository: source.id.into(),
+                        pending,
+                        outcomes: topics.iter().map(|part| part.outcome).collect(),
+                    });
                     break 'repositories;
                 }
                 if part.terms.is_empty() {
@@ -322,7 +336,6 @@ impl Plan {
                     cursor.next_page = part.next_datacite_page;
                 }
                 fetched.begin_topic(&call, &cursor);
-                part.attempts += 1;
                 run.tool_calls += 1;
                 agent.report_progress(run, Phase::Searching, Some(&command));
                 match call
@@ -330,6 +343,7 @@ impl Plan {
                     .await
                 {
                     Ok(mut page) => {
+                        part.outcome.succeeded = true;
                         if let Some(row) = fetched.topic_search(call.topic_database()) {
                             row.page(page.records.len());
                         }
@@ -358,7 +372,7 @@ impl Plan {
                                     0
                                 };
                                 if quantified
-                                    && stale < 2
+                                    && stale < MAX_STALE_PAGES
                                     && !target.satisfied(index, part, fetched.evidence.len())
                                 {
                                     pending.push_back((index, stale));
@@ -379,7 +393,7 @@ impl Plan {
                         }
                     }
                     Err(error) => {
-                        part.failed += 1;
+                        part.outcome.failed = true;
                         if let Some(row) = fetched.topic_search(call.topic_database()) {
                             row.stop(SearchStatus::Failed, &error);
                         }
@@ -399,7 +413,7 @@ impl Plan {
         let failed = topics
             .iter()
             .enumerate()
-            .any(|(i, p)| !target.satisfied(i, p, count) && p.failed > 0)
+            .any(|(i, p)| !target.satisfied(i, p, count) && p.outcome.failed)
             || (met < topics.len() && run.tool_calls == 0 && maximum > 0);
         let mut summary = target.summary(met, topics.len(), matched, count, count - old_count);
         if run.stop_reason == StopReason::SearchPageLimit {
@@ -422,6 +436,7 @@ impl Plan {
         }
         if let Some(tool) = &mut fetched.research_tool {
             tool.dataset_search = Some(DatasetSearch {
+                cursor,
                 groups: topics
                     .iter()
                     .enumerate()

@@ -5,6 +5,8 @@ const ASK: &str = "每个方向至少找3个";
 const CLARIFY: &str = "至少 3 个数据集";
 const AGAIN: &str = "00000000-0000-4000-8000-000000000306";
 
+mod budget;
+
 #[tokio::test]
 async fn model_can_refine_a_paraphrase_only_against_the_bound_public_task() {
     let review = configured(8).await;

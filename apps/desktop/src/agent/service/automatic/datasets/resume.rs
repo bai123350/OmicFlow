@@ -36,6 +36,7 @@ fn legacy(turn: &ChatTurn) -> Option<DatasetSearch> {
     }
     Some(DatasetSearch {
         groups,
+        cursor: None,
         repository: coverage::named_sources(&turn.user)
             .next()
             .map(str::to_owned),
@@ -149,15 +150,54 @@ fn restore(
     if topics.is_empty() || assigned.len() != previous.len() {
         return None;
     }
-    let repositories = catalog
+    let mut repositories: Vec<_> = catalog
         .sources
         .iter()
         .copied()
         .filter(|s| is_repository(s.id) && saved.repository.as_deref().is_none_or(|id| id == s.id))
         .collect();
+    // A changed goal can make completed groups eligible again. Resume the
+    // exact queue only when the original goal and repository are still valid.
+    let same_goal = goal.quantity == quota::Quantity::Continue
+        || match &target {
+            Target::Each(n) => saved.per_topic && saved.minimum == Some(*n),
+            Target::Total(n) => !saved.per_topic && saved.minimum == Some(*n),
+            _ => false,
+        };
+    let cursor = saved
+        .cursor
+        .filter(|cursor| {
+            let mut seen = std::collections::HashSet::new();
+            same_goal
+                && turn
+                    .agent_run
+                    .as_ref()
+                    .is_some_and(|run| run.stop_reason == StopReason::SearchPageLimit)
+                && !cursor.pending.is_empty()
+                && cursor.outcomes.len() == topics.len()
+                && cursor.pending.iter().all(|&(index, stale)| {
+                    index < topics.len()
+                        && seen.insert(index)
+                        && (stale == 0
+                            || (cursor.repository == "datacite"
+                                && stale < MAX_STALE_PAGES
+                                && topics[index].next_datacite_page > 0))
+                })
+        })
+        .and_then(|cursor| {
+            let start = repositories
+                .iter()
+                .position(|source| source.id == cursor.repository)?;
+            repositories.drain(..start);
+            for (topic, &outcome) in topics.iter_mut().zip(&cursor.outcomes) {
+                topic.outcome = outcome;
+            }
+            Some(cursor)
+        });
     Some(Plan {
         topics,
         repositories,
+        cursor,
         maximum: usize::MAX,
         target,
         repository: saved.repository,
