@@ -145,10 +145,28 @@ pub struct ResearchFocus {
     pub awaiting_clarification: bool,
 }
 
+/// The same scope controls what the model can see and where its reply belongs.
+#[derive(Clone, Copy, Default)]
+pub struct DialogueScope<'a> {
+    pub project: Option<&'a str>,
+    pub depth: usize,
+    pub new_topic: bool,
+}
+
+/// Relative offsets survive eviction and prepending the read-only archive.
+/// Missing metadata on legacy turns never establishes project ownership.
+#[derive(Clone, Serialize, Deserialize)]
+struct DialogueBinding {
+    offset: usize,
+    project: Option<String>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conversation {
     turns: Vec<ChatTurn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dialogue_bindings: Vec<DialogueBinding>,
     // The desktop commits evicted turns to the session transcript in the same
     // transaction as the bounded working snapshot.
     #[serde(skip)]
@@ -303,6 +321,16 @@ impl Conversation {
     }
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
+        self.dialogue_bindings.retain_mut(|entry| {
+            entry.offset = entry.offset.saturating_add(1);
+            entry.offset < HISTORY
+        });
+        if matches!(turn.action, Action::Discuss | Action::Clarify) {
+            self.dialogue_bindings.push(DialogueBinding {
+                offset: 0,
+                project: None,
+            });
+        }
         self.source_discussion = None;
         // Only a new receipt can start a task. Projections and model replies
         // explicitly carry a verified cursor through the same save operation.
@@ -1070,24 +1098,56 @@ impl Conversation {
     /// Recent general discussion is truncated. Raw tool results and SSH logs
     /// are excluded from provider context.
     pub fn model_context(&self, sources: &Fleet) -> Value {
+        self.context_fields(sources, self.recent_dialogue(3))
+    }
+
+    pub(crate) fn planning_context(&self, sources: &Fleet, scope: DialogueScope<'_>) -> Value {
+        self.context_fields(sources, self.scoped_dialogue(scope, true))
+    }
+
+    fn context_fields(&self, sources: &Fleet, dialogue: Vec<Value>) -> Value {
         json!({
             "hosts": sources.keys().take(24).collect::<Vec<_>>(),
             "host_count": sources.len(),
             "focus": self.focus().filter(|h| sources.contains_key(*h)),
             "last_metric": self.metric,
-            "recent_dialogue":self.recent_dialogue(3),
+            "recent_dialogue":dialogue,
             "past_turns": self.turns.len().min(HISTORY)
         })
     }
 
     /// Only bounded excerpts from ordinary dialogue may enter the model context.
     pub fn recent_dialogue(&self, count: usize) -> Vec<Value> {
-        let count = count.min(HISTORY);
+        self.scoped_dialogue(
+            DialogueScope {
+                depth: count,
+                ..Default::default()
+            },
+            false,
+        )
+    }
+
+    pub fn bind_latest_dialogue(&mut self, scope: DialogueScope<'_>) {
+        if scope.new_topic {
+            self.dialogue_bindings
+                .retain(|entry| entry.offset == 0 || entry.project.as_deref() != scope.project);
+        }
+        if let Some(entry) = self.dialogue_bindings.last_mut().filter(|e| e.offset == 0) {
+            entry.project = scope.project.map(str::to_owned);
+        }
+    }
+
+    fn scoped_dialogue(&self, scope: DialogueScope<'_>, expand_latest: bool) -> Vec<Value> {
+        if scope.new_topic {
+            return Vec::new();
+        }
+        let count = scope.depth.min(HISTORY);
         let dialogue: Vec<_> = self
-            .turns
+            .dialogue_bindings
             .iter()
             .rev()
-            .take(count * 2)
+            .filter(|e| e.project.as_deref() == scope.project && e.offset < count * 2)
+            .filter_map(|e| self.turns.iter().rev().nth(e.offset))
             .filter(|t| matches!(t.action, Action::Discuss | Action::Clarify))
             .filter(|t| t.mode != "voice_discussion")
             .filter(|t| {
@@ -1103,9 +1163,17 @@ impl Conversation {
                     && crate::agent::research::pasted_paper_request(&t.user).is_none()
             })
             .take(count)
-            .map(|t| {
-                json!({"question":dialogue_excerpt(&t.user, 160),
-                "reply":dialogue_excerpt(&t.answer, 400)})
+            .enumerate()
+            .map(|(index, t)| {
+                // Keep the middle of the last exchange for direct follow-ups.
+                // Older exchanges still use compact excerpts.
+                let (question, reply) = if expand_latest && index == 0 {
+                    (512, 1200)
+                } else {
+                    (160, 400)
+                };
+                json!({"question":dialogue_excerpt(&t.user, question),
+                "reply":dialogue_excerpt(&t.answer, reply)})
             })
             .collect();
         dialogue.into_iter().rev().collect()

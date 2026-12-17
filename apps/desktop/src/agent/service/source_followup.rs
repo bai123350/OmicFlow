@@ -60,7 +60,7 @@ fn requested_ids(text: &str) -> Vec<usize> {
     ids
 }
 
-fn changes_topic(text: &str) -> bool {
+pub(super) fn changes_topic(text: &str) -> bool {
     [
         "换个话题",
         "换一个话题",

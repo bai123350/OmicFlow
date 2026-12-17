@@ -6,7 +6,7 @@ use super::{
     workflow::{parse_workflow, WorkflowPlan},
 };
 use crate::{
-    chat::{validate_question, Action, ChatTurn, Conversation, Plan},
+    chat::{validate_question, Action, ChatTurn, Conversation, DialogueScope, Plan},
     monitor::HostStatus,
 };
 use serde_json::Value;
@@ -14,12 +14,19 @@ use std::{collections::BTreeMap, future::Future};
 
 pub enum ChatProposal {
     Plan(Plan, AgentRun, Option<crate::chat::ResearchFocus>),
+    NewTopic(Plan, AgentRun),
     Research(Box<ChatTurn>),
 }
 
 /// Application ports. Only an explicit, locally parsed workflow reaches dispatch.
 /// Model adapters return a conversation plan and have no execution capability.
 pub trait AgentServices: Sync {
+    fn dialogue_scope(&self, _question: &str) -> DialogueScope<'_> {
+        DialogueScope {
+            depth: 3,
+            ..Default::default()
+        }
+    }
     fn snapshots(&self) -> BTreeMap<String, HostStatus>;
     fn load(&self) -> impl Future<Output = Result<(i64, Conversation), String>> + Send;
     fn save(
@@ -130,7 +137,8 @@ pub async fn respond(
         let decision = services
             .propose(
                 question.trim(),
-                conversation.model_context(&services.snapshots()),
+                conversation
+                    .planning_context(&services.snapshots(), services.dialogue_scope(question)),
                 &conversation,
                 revision,
                 request_id.filter(|id| valid_id(id)),
@@ -138,7 +146,7 @@ pub async fn respond(
             .await?;
         return match decision {
             Some(ChatProposal::Research(turn)) => Ok(*turn),
-            Some(ChatProposal::Plan(plan, run, _))
+            Some(ChatProposal::Plan(plan, run, _) | ChatProposal::NewTopic(plan, run))
                 if matches!(plan.action, Action::Discuss | Action::Clarify) =>
             {
                 let message = plan
@@ -233,11 +241,12 @@ pub async fn respond(
     // missing host) is answered immediately against this turn's snapshot.
     // A proposal for ordinary dialogue cannot become a monitor query.
     let local = conversation.local_plan(question, &sources);
+    let mut scope = services.dialogue_scope(question);
     let decision = if local.action == Action::Discuss {
         services
             .propose(
                 question,
-                conversation.model_context(&sources),
+                conversation.planning_context(&sources, scope),
                 &conversation,
                 revision,
                 request_id.filter(|id| valid_id(id)),
@@ -248,10 +257,15 @@ pub async fn respond(
     };
     let (proposal, mode, run, focus) = match decision {
         Some(ChatProposal::Research(turn)) => return Ok(*turn),
+        Some(ChatProposal::NewTopic(plan, run)) => {
+            scope.new_topic = true;
+            (Some(plan), "model", Some(run), None)
+        }
         Some(ChatProposal::Plan(plan, run, focus)) => (Some(plan), "model", Some(run), focus),
         None => (None, "local", None, None),
     };
     let turn = conversation.apply_with_run(local, proposal, question, &sources, mode, run)?;
+    conversation.bind_latest_dialogue(scope);
     if let Some(focus) = focus.filter(|_| matches!(turn.action, Action::Discuss | Action::Clarify))
     {
         conversation.set_research_focus(focus);

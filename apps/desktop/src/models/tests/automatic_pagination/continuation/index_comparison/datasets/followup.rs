@@ -1,5 +1,6 @@
 use super::*;
 
+mod dialogue_scope;
 mod introductions;
 mod summary;
 mod task_state;

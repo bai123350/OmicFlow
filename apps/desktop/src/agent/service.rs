@@ -99,6 +99,13 @@ impl DesktopAgent<'_> {
 }
 
 impl AgentServices for DesktopAgent<'_> {
+    fn dialogue_scope(&self, question: &str) -> kagent_core::chat::DialogueScope<'_> {
+        kagent_core::chat::DialogueScope {
+            project: self.console.project,
+            depth: crate::session_context::dialogue(),
+            new_topic: source_followup::changes_topic(&question.to_ascii_lowercase()),
+        }
+    }
     fn snapshots(&self) -> BTreeMap<String, HostStatus> {
         self.fleet.all_snapshots()
     }
@@ -268,7 +275,7 @@ impl AgentServices for DesktopAgent<'_> {
     async fn propose(
         &self,
         question: &str,
-        mut context: Value,
+        context: Value,
         conversation: &Conversation,
         revision: i64,
         request_id: Option<&str>,
@@ -286,9 +293,6 @@ impl AgentServices for DesktopAgent<'_> {
         if selected.provider == models::catalog::ModelProvider::Local && dataset_topic.is_none() {
             return Ok(None);
         }
-        context["recent_dialogue"] = conversation
-            .recent_dialogue(crate::session_context::dialogue())
-            .into();
         let mut context = memory::augment_context(question, context, self.store).await?;
         let preferences = ExtensionPreferences::load(self.store).await?;
         let scoped = kagent_core::agent::memory::is_scoped_discussion(question);
@@ -389,7 +393,7 @@ impl AgentServices for DesktopAgent<'_> {
                 let focus = previous.as_ref().and_then(|w| w.discussion_focus(&plan));
                 Some(ChatProposal::Plan(plan, run, focus))
             }
-            Some(models::ChatDecision::NewTopic(plan)) => Some(ChatProposal::Plan(plan, run, None)),
+            Some(models::ChatDecision::NewTopic(plan)) => Some(ChatProposal::NewTopic(plan, run)),
             Some(models::ChatDecision::RefineDatasets(goal)) => {
                 let origin = previous
                     .as_ref()

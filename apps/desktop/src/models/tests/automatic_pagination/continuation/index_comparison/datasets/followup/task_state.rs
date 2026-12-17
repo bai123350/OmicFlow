@@ -56,6 +56,10 @@ async fn long_dialogue_yields_space_to_the_active_receipt_and_directions() {
             "model",
         )
         .unwrap();
+        chat.bind_latest_dialogue(kagent_core::chat::DialogueScope {
+            project: PROJECT,
+            ..Default::default()
+        });
     }
     store.save(revision, chat).await.unwrap();
     lookup(&review).await;
