@@ -7,7 +7,7 @@ mod topics;
 
 use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use kagent_core::agent::research_loop::{DatasetGroup, DatasetSearch};
-pub(in crate::agent::service) use resume::{task, try_extend};
+pub(in crate::agent::service) use resume::{proposed_extension, task, try_extend};
 use sources::datasets::SOURCES;
 use target::Target;
 

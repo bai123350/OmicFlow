@@ -390,6 +390,18 @@ impl AgentServices for DesktopAgent<'_> {
                 Some(ChatProposal::Plan(plan, run, focus))
             }
             Some(models::ChatDecision::NewTopic(plan)) => Some(ChatProposal::Plan(plan, run, None)),
+            Some(models::ChatDecision::RefineDatasets(goal)) => {
+                let origin = previous
+                    .as_ref()
+                    .and_then(|window| window.dataset_origin())
+                    .ok_or("当前没有可供补查的数据集任务。")?;
+                self.store.model_for_turn(Some(&selected)).await?;
+                let turn = Box::pin(automatic::datasets::proposed_extension(
+                    self, question, request_id, origin, revision, goal,
+                ))
+                .await?;
+                Some(ChatProposal::Research(Box::new(turn)))
+            }
             Some(models::ChatDecision::SavedSources { ids, discussion }) => {
                 let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
                 let window = previous.ok_or("本轮没有可供选择的上文来源。")?;

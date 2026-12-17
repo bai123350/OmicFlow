@@ -1097,6 +1097,9 @@ pub(super) async fn execute(
     if !resuming && coverage::first_page_only(question) {
         run.max_search_pages = Some(1);
     }
+    // A validated refinement has its own deterministic coverage report. The
+    // model may have interpreted the request, which is not a synthesis step.
+    let refining_datasets = dataset_plan.is_some();
     let dataset_request = match dataset_plan {
         Some(plan) => Some(plan),
         None => datasets::Plan::new(catalog, question, call.as_ref(), requested)?,
@@ -1303,8 +1306,9 @@ pub(super) async fn execute(
     };
     let work = async {
         if let Some(plan) = dataset_request {
-            let lookup_only =
-                run.iterations == 0 || evidence_depth == synthesis_evidence::Depth::Bibliography;
+            let lookup_only = refining_datasets
+                || run.iterations == 0
+                || evidence_depth == synthesis_evidence::Depth::Bibliography;
             let summary = plan
                 .collect(agent, model, &mut run, fetched, &mut state.search)
                 .await?;

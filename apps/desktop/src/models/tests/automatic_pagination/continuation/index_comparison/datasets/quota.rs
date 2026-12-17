@@ -6,6 +6,52 @@ const CLARIFY: &str = "至少 3 个数据集";
 const AGAIN: &str = "00000000-0000-4000-8000-000000000306";
 
 #[tokio::test]
+async fn model_can_refine_a_paraphrase_only_against_the_bound_public_task() {
+    let review = configured(8).await;
+    let first = SEARCH_PAGE_FIXTURE
+        .scope(dataset, review.send(QUESTION, FIRST, PROJECT))
+        .await
+        .unwrap();
+    let decision =
+        r#"{"action":"refine_datasets","goal":{"count":3,"per_topic":true,"additional":false}}"#;
+    let model = review.model(vec![decision, decision, decision]);
+    for (request, id) in [
+        ("每类只要显示3条，不要再搜", NEXT_TURN),
+        ("麻烦沿用原计划，每类补够2份", LAST),
+    ] {
+        let error = SEARCH_PAGE_FIXTURE
+            .scope(
+                |_, _| panic!("unverified proposal"),
+                review.send(request, id, PROJECT),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("未联网检索"), "{error}");
+    }
+    let turn = SEARCH_PAGE_FIXTURE
+        .scope(
+            three,
+            review.send("仍按之前划分的方向，劳烦每类都补够三份", AGAIN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turn.source_urls.len(), 12);
+    assert!(turn.source_urls.starts_with(&first.source_urls));
+    let run = turn.agent_run.unwrap();
+    assert_eq!(run.iterations, 1);
+    assert_eq!(run.tool_calls, 4);
+    let calls = model.join().unwrap();
+    assert_eq!(
+        calls[2]["context"]["previous_sources"]["dataset_task"]["directions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn dataset_quota_recovers_the_scope_of_a_legacy_clarification() {
     use kagent_core::chat::{Action, Plan};
     let review = local(8).await;

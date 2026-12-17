@@ -284,7 +284,18 @@ fn decode(provider: Provider, body: &[u8]) -> Result<Plan, String> {
     chat_plan(&response_text(provider, body)?)
 }
 
+/// A refinement has no query, source, task ID or tool arguments. Those may
+/// only be restored locally from the verified active dataset search.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatasetGoal {
+    pub count: usize,
+    pub per_topic: bool,
+    pub additional: bool,
+}
+
 pub(crate) enum ChatDecision {
+    RefineDatasets(DatasetGoal),
     Reply(Plan),
     NewTopic(Plan),
     ReadPaper(String),
@@ -312,6 +323,7 @@ trait ModelOutput {
 impl ModelOutput for ChatDecision {
     fn console_result(&self) -> String {
         match self {
+            Self::RefineDatasets(_) => "正在核对原检索的方向和数量要求。".into(),
             Self::Reply(plan) | Self::NewTopic(plan)
                 if matches!(
                     plan.action,
@@ -376,6 +388,9 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
     #[derive(Deserialize)]
     #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
     enum ResearchAction {
+        RefineDatasets {
+            goal: DatasetGoal,
+        },
         NewTopic {
             message: String,
         },
@@ -401,6 +416,7 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
     }
     let text = response_text(provider, body)?;
     match serde_json::from_str(&text) {
+        Ok(ResearchAction::RefineDatasets { goal }) => Ok(ChatDecision::RefineDatasets(goal)),
         Ok(ResearchAction::NewTopic { message }) => {
             if message.trim().is_empty() || contains_provider_key(&message) {
                 return Err("新话题回复内容无效。".into());
@@ -567,6 +583,10 @@ previous_sources 是用户正在讨论的实际检索结果。records 保留标�
 dataset_task.directions 是原检索的研究方向。每个 topic 下的 count 是该方向已取得的总数，visible_ids 仅列本轮可见编号。方向与记录是不同层级，不能把第几条记录当成第几个方向。minimum 是数量目标，per_topic 表示对每个方向分别计数。
 awaiting_clarification 为 true 时，将本轮短答与上一轮澄清问题和原任务合并理解。未换话题时延续清单、范围和数量要求，用户转向无关话题时返回 {"action":"new_topic","message":"直接回答新问题"} 并释放旧清单。只有明确需要新资料时才发起新检索。
 讨论、筛选、比较或重新排版已有记录时，返回 {"action":"discuss_sources","ids":[2,3],"message":"直接回答用户的问题"}。ids 列出回答实际涉及的原编号，决定后续追问所指的范围。仅提取链接用 {"action":"source_links","ids":[2,3]}。只选 records 中的编号。网址由程序提供，不要生成网址或改写编号。标题不能证实文件内容、下载权限或研究结论。只显示了部分记录时不要声称已核对全部。"#);
+    }
+    if context.pointer("/previous_sources/dataset_task").is_some() {
+        prompt.push_str(r#"
+用户明确要沿用这些方向继续查找或补足指定数量时，返回 {"action":"refine_datasets","goal":{"count":3,"per_topic":true,"additional":false}}。count 必须是本轮用户明确指定的条数。per_topic 表示逐方向，additional 表示在现有数量上再增加，补到某数量用 false。不要重写上回的检索词。查询已有数量、筛选、解释、排版或禁止联网时不得补查。"#);
     }
     model_call(
         question,

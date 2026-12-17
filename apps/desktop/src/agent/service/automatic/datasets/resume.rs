@@ -175,6 +175,31 @@ pub(in crate::agent::service) async fn try_extend(
     let Some(goal) = quota::parse(question).filter(|q| q.search.is_none()) else {
         return Ok(None);
     };
+    extend(agent, question, request_id, goal, None).await
+}
+
+pub(in crate::agent::service) async fn proposed_extension(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+    origin: &str,
+    revision: i64,
+    proposal: models::DatasetGoal,
+) -> Result<ChatTurn, String> {
+    let goal = quota::validated(question, proposal)
+        .ok_or("无法从本轮请求核对补查的数量和范围，本次未联网检索。")?;
+    extend(agent, question, request_id, goal, Some((origin, revision)))
+        .await?
+        .ok_or_else(|| "原检索范围已变化，请重新选择要补查的清单。".into())
+}
+
+async fn extend(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+    goal: quota::Quota<'_>,
+    expected: Option<(&str, i64)>,
+) -> Result<Option<ChatTurn>, String> {
     let depth = session_context::dialogue();
     if depth == 0 {
         return Ok(None);
@@ -186,7 +211,11 @@ pub(in crate::agent::service) async fn try_extend(
         return Ok(None);
     };
     let turn = &history.history()[index];
-    if task(turn).is_none() {
+    if task(turn).is_none()
+        || expected.is_some_and(|(origin, version)| {
+            version != revision || turn.request_id.as_deref() != Some(origin)
+        })
+    {
         return Ok(None);
     }
     let model = agent.store.model_for_turn(agent.model_selection).await?;
@@ -212,7 +241,7 @@ pub(in crate::agent::service) async fn try_extend(
     };
     let settings = agent.run_settings().await?;
     let run = AgentRun {
-        iterations: 0,
+        iterations: u32::from(expected.is_some()),
         max_search_pages: settings.max_search_pages,
         max_context_sources: settings.max_context_sources,
         ..AgentRun::single_decision(settings)

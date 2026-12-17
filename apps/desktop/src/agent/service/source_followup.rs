@@ -274,6 +274,10 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn dataset_origin(&self) -> Option<&str> {
+        self.task.as_ref().map(|_| self.origin.as_str())
+    }
+
     pub(super) async fn attach(
         agent: &DesktopAgent<'_>,
         chat: &Conversation,

@@ -161,6 +161,81 @@ pub(super) fn parse(question: &str) -> Option<Quota<'_>> {
     })
 }
 
+/// The model may interpret a paraphrase, never supply a query or invent the
+/// count. Reject conflicting scopes, read-only questions and negated actions.
+pub(super) fn validated(
+    question: &str,
+    goal: crate::models::DatasetGoal,
+) -> Option<Quota<'static>> {
+    let text = question.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    let numbers = counts(&text);
+    if goal.count == 0
+        || numbers.len() != 1
+        || numbers[0].2 != goal.count
+        || !has(&[
+            "找", "检索", "搜", "补", "收集", "追加", "增加", "凑", "find ", "search ", "collect ",
+            "add ",
+        ])
+        || has(&[
+            "不要",
+            "不用",
+            "不需要",
+            "不必",
+            "不许",
+            "不联网",
+            "别找",
+            "别搜",
+            "别补",
+            "别联网",
+            "别再",
+            "不再",
+            "无需",
+            "无需联网",
+            "停止",
+            "取消",
+            "禁止",
+            "离线",
+            "本地",
+            "最多",
+            "是什么意思",
+            "怎么",
+            "如何",
+            "第",
+            "论文",
+            "文献",
+            "下载",
+            "只看",
+            "仅看",
+            "已有多少",
+            "offline",
+            "don't",
+            "do not",
+            "without ",
+            "no more",
+            "only show",
+        ])
+        || has(&["合计", "总共", "一共", "in total"]) && goal.per_topic
+        || has(&["补齐", "补够", "补到", "凑到", "凑够", "达到"]) && goal.additional
+        || has(&["再找", "额外", "新增", "追加", " more ", "additional"]) && !goal.additional
+    {
+        return None;
+    }
+    let each = has(&["每", "各", "分别", "逐个", "each ", "per "]);
+    if goal.per_topic != each {
+        return None;
+    }
+    Some(Quota {
+        quantity: if goal.additional {
+            Quantity::Additional(goal.count)
+        } else {
+            Quantity::AtLeast(goal.count)
+        },
+        scope: if each { Scope::PerTopic } else { Scope::Total },
+        search: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
