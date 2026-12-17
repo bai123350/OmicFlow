@@ -360,12 +360,13 @@ impl AgentServices for DesktopAgent<'_> {
                 research::pasted_paper_request(question).map_or(question, |(head, _)| head);
             if !scoped && material.is_none() && prompt == question {
                 previous = source_followup::Window::attach(
+                    self,
                     conversation,
-                    self.console.project,
                     question,
                     settings.max_context_sources,
                     &mut context,
-                );
+                )
+                .await;
             }
             models::propose(prompt, context, &selected, || {
                 run.iterations += 1;

@@ -16,7 +16,7 @@ struct Links {
 
 fn references_sources(text: &str) -> bool {
     let mentions = |words: &str| words.split_whitespace().any(|word| text.contains(word));
-    let reference = mentions("上面 上文 上述 以上 之前 前面 刚才 刚刚 上次 这些 那些 这批 那批 这几 那几 其中 它们 你给我的 你找到的 你列出的 previous above these those");
+    let reference = mentions("上面 上文 上述 以上 之前 前面 刚才 刚刚 上次 这些 那些 这个 那个 这批 那批 这几 那几 其中 它们 每个 各个 每一份 每一个 你给我的 你找到的 你列出的 previous above these those each");
     let numbered = text.split_once('[').is_some_and(|(_, tail)| {
         tail.split_once(']')
             .is_some_and(|(n, _)| source_number(n.trim()).is_some())
@@ -120,6 +120,84 @@ fn latest<'a>(
     })
 }
 
+fn replay_in_project(chat: &Conversation, turn: &ChatTurn, project: Option<&str>) -> bool {
+    if turn.action != kagent_core::chat::Action::Research || turn.mode != "replay" {
+        return false;
+    }
+    let Some(binding) = turn
+        .request_id
+        .as_deref()
+        .and_then(|id| chat.review_binding(id))
+    else {
+        return false;
+    };
+    // Local link extraction and model-filtered links use different bindings.
+    binding == json!(["source-links", project]).to_string()
+        || belongs_to_project(chat, turn, project)
+}
+
+/// A link reply anchors the visible subset, even when the original search
+/// is older than the dialogue window. Only the original supplies titles.
+async fn current(
+    agent: &DesktopAgent<'_>,
+    chat: &Conversation,
+    datasets_only: bool,
+    depth: usize,
+) -> Option<Window> {
+    let project = agent.console.project;
+    let archived;
+    let history = if latest(chat, project, datasets_only).is_none()
+        && chat
+            .history()
+            .iter()
+            .rev()
+            .take(depth)
+            .any(|t| replay_in_project(chat, t, project))
+    {
+        archived = agent.store.active_transcript(agent.session_id).await.ok()?;
+        &archived
+    } else {
+        chat
+    };
+    let turn = latest(history, project, datasets_only)?;
+    let anchor = history
+        .history()
+        .iter()
+        .rev()
+        .take(depth)
+        .find(|t| t.request_id == turn.request_id || replay_in_project(history, t, project))?;
+    let mut records = reference_sources(history, turn, project)?;
+    if anchor.mode == "replay" {
+        let urls = &anchor.source_urls;
+        if urls.is_empty() || urls.iter().any(|url| !turn.source_urls.contains(url)) {
+            return None;
+        }
+        records.retain_mut(|row| {
+            row.urls.retain(|url| urls.contains(url));
+            !row.urls.is_empty()
+        });
+    }
+    // Do not forward local library titles, custom connector output, or
+    // arbitrary text from the intervening replies.
+    let providers = &turn.research_tool.as_ref()?.source_providers;
+    for row in &records {
+        let origin = providers.iter().find(|p| p.id == row.id)?;
+        if row.urls.is_empty()
+            || origin.providers.is_empty()
+            || !origin
+                .providers
+                .iter()
+                .all(|id| id == "pubmed" || crate::research::sources::find(id).is_some())
+        {
+            return None;
+        }
+    }
+    (!records.is_empty()).then(|| Window {
+        records,
+        datasets: dataset_search(turn),
+    })
+}
+
 /// The model can refer to public titles by ID. Addresses stay local and only
 /// the actual window sent to this model may be used to resolve its selection.
 pub(super) struct Window {
@@ -128,9 +206,9 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn attach(
+    pub(super) async fn attach(
+        agent: &DesktopAgent<'_>,
         chat: &Conversation,
-        project: Option<&str>,
         question: &str,
         limit: Option<u32>,
         context: &mut Value,
@@ -141,38 +219,17 @@ impl Window {
             return None;
         }
         let datasets_only = text.contains("数据集") || text.contains("dataset");
-        let turn = latest(chat, project, datasets_only)?;
-        if !chat
-            .history()
-            .iter()
-            .rev()
-            .take(depth)
-            .any(|t| t.request_id == turn.request_id)
-        {
-            return None;
-        }
-        let providers = &turn.research_tool.as_ref()?.source_providers;
-        let mut records = reference_sources(chat, turn, project)?;
+        let Self {
+            mut records,
+            datasets,
+        } = current(agent, chat, datasets_only, depth).await?;
         let count = records.len();
-        let datasets = dataset_search(turn);
         let mut visible = Vec::new();
         let mut remaining = kagent_core::agent::memory::CONTEXT_BYTES
             .saturating_sub(context.to_string().len() + 128)
             .min(6144);
         records.truncate(limit.unwrap_or(u32::MAX) as usize);
         for row in &records {
-            // Do not send local library titles, custom connector output,
-            // original prompts, excerpts or execution logs to a chat model.
-            let origin = providers.iter().find(|p| p.id == row.id)?;
-            if row.urls.is_empty()
-                || origin.providers.is_empty()
-                || !origin
-                    .providers
-                    .iter()
-                    .all(|id| id == "pubmed" || crate::research::sources::find(id).is_some())
-            {
-                return None;
-            }
             let item = json!({"id":row.id,"title":row.title});
             let Some(left) = remaining.checked_sub(item.to_string().len() + 1) else {
                 break;

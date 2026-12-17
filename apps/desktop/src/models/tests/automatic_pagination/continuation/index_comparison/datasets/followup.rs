@@ -2,12 +2,88 @@ use super::*;
 
 const LINKS: &str = "上面你给我的数据集的链接地址";
 const PROJECT: Option<&str> = Some("omics");
+const AGAIN: &str = "00000000-0000-4000-8000-000000000206";
 
 async fn lookup(review: &Review) -> ChatTurn {
     SEARCH_PAGE_FIXTURE
         .scope(dataset, review.send(QUESTION, FIRST, PROJECT))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn current_sources_follow_a_replayed_selection_across_restart_and_archive() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    for _ in 0..20 {
+        chat.record_research("other", "unrelated".into());
+    }
+    store.save(revision, chat).await.unwrap();
+    let replay = review
+        .send("给我第 2 个数据集的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(replay.source_urls.len(), 1);
+    let model = review.model(vec![
+        r#"{"action":"discuss","message":"题名没有标注物种。"}"#,
+    ]);
+    review
+        .send("这个数据集的物种是什么？", LAST, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    let sources = &calls[0]["context"]["previous_sources"];
+    assert_eq!(sources["count"], 1);
+    assert_eq!(sources["records"][0]["id"], 2);
+    assert!(!calls[0].to_string().contains("10.1234/omics"));
+    assert_eq!(
+        store.active_transcript(None).await.unwrap().history().len(),
+        23
+    );
+}
+
+#[tokio::test]
+async fn current_sources_keep_a_model_filtered_subset_as_the_next_turns_context() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"source_links","ids":[2,3]}"#,
+        r#"{"action":"discuss","message":"两条都是空间组学数据。"}"#,
+    ]);
+    review
+        .send("这些数据集只要空间组学相关的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    review
+        .send("每个数据集涉及什么物种？", LAST, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    let sources = &calls[1]["context"]["previous_sources"];
+    assert_eq!(sources["count"], 2);
+    assert_eq!(sources["records"][0]["id"], 2);
+    assert_eq!(sources["records"][1]["id"], 3);
+}
+
+#[tokio::test]
+async fn current_sources_do_not_widen_an_empty_link_selection() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let turn = review
+        .send("给我第 99 个数据集的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    assert!(turn.source_urls.is_empty());
+    let model = review.model(vec![r#"{"action":"clarify","message":"请核对编号。"}"#]);
+    review
+        .send("这个数据集是什么物种？", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert!(model.join().unwrap()[0]["context"]
+        .get("previous_sources")
+        .is_none());
 }
 
 #[tokio::test]
