@@ -383,7 +383,7 @@ impl AgentServices for DesktopAgent<'_> {
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
             Some(models::ChatDecision::SavedSources { ids, discussion }) => {
                 let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
-                let (answer, urls) = previous
+                let reply = previous
                     .ok_or("本轮没有可供选择的上文来源。")?
                     .selected(&ids, discussion.as_deref())?;
                 let _running = self.store.start_review(id)?;
@@ -397,8 +397,7 @@ impl AgentServices for DesktopAgent<'_> {
                     id,
                     automatic::binding(self, &selected),
                     question,
-                    answer,
-                    urls,
+                    reply,
                     Some(run),
                 );
                 self.store.save(revision, chat).await?;

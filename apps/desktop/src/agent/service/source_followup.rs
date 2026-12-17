@@ -5,6 +5,7 @@ use crate::{
     projects::literature_summary::{belongs_to_project, reference_sources, SummarySource},
     research::{numbers::source_number, pubmed, sources::datasets},
 };
+use kagent_core::chat::SourceReply;
 use serde_json::{json, Value};
 
 mod introduction;
@@ -16,6 +17,7 @@ struct Links {
     datasets: bool,
     doi_only: bool,
     number: Option<usize>,
+    original: bool,
 }
 
 fn references_sources(text: &str) -> bool {
@@ -66,7 +68,8 @@ fn link_request(question: &str) -> Option<Links> {
         }
         let token = "链接 网址 地址 网页 url urls link links 数据集 dataset datasets doi dois
             文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references
-            上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批
+            上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批 它们 这个 那个
+            原始检索结果 原始清单 最初的检索结果 原来的检索结果
             这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
             请 帮我 麻烦 把 将 发我 发 再 一次 一遍 一下 提取 整理 汇总 罗列 展示 显示
             输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 是什么 在哪里 有哪些 吗
@@ -81,6 +84,9 @@ fn link_request(question: &str) -> Option<Links> {
             }
             "doi" | "dois" => doi = true,
             "数据集" | "dataset" | "datasets" => request.datasets = true,
+            "原始检索结果" | "原始清单" | "最初的检索结果" | "原来的检索结果" => {
+                request.original = true
+            }
             _ => {}
         }
         rest = &rest[token.len()..];
@@ -140,6 +146,26 @@ fn replay_in_project(chat: &Conversation, turn: &ChatTurn, project: Option<&str>
         || belongs_to_project(chat, turn, project)
 }
 
+fn selected_records(
+    history: &Conversation,
+    turn: &ChatTurn,
+    project: Option<&str>,
+    anchor: &ChatTurn,
+) -> Option<Vec<SummarySource>> {
+    let mut records = reference_sources(history, turn, project)?;
+    if anchor.mode == "replay" {
+        let urls = &anchor.source_urls;
+        if urls.is_empty() || urls.iter().any(|url| !turn.source_urls.contains(url)) {
+            return None;
+        }
+        records.retain_mut(|row| {
+            row.urls.retain(|url| urls.contains(url));
+            !row.urls.is_empty()
+        });
+    }
+    Some(records)
+}
+
 /// A link reply anchors the visible subset, even when the original search
 /// is older than the dialogue window. Only the original supplies titles.
 async fn current(
@@ -171,17 +197,7 @@ async fn current(
         .rev()
         .take(depth)
         .find(|t| t.request_id == turn.request_id || replay_in_project(history, t, project))?;
-    let mut records = reference_sources(history, turn, project)?;
-    if anchor.mode == "replay" {
-        let urls = &anchor.source_urls;
-        if urls.is_empty() || urls.iter().any(|url| !turn.source_urls.contains(url)) {
-            return None;
-        }
-        records.retain_mut(|row| {
-            row.urls.retain(|url| urls.contains(url));
-            !row.urls.is_empty()
-        });
-    }
+    let records = selected_records(history, turn, project, anchor)?;
     // Do not forward local library titles, custom connector output, or
     // arbitrary text from the intervening replies.
     let providers = &turn.research_tool.as_ref()?.source_providers;
@@ -258,9 +274,7 @@ impl Window {
             .last()
             .filter(|t| replay_in_project(chat, t, agent.console.project) && t.agent_run.is_some())
         {
-            // Keep the previous exchange together, excluding the host's URLs
-            // and bibliography. Never promote arbitrary prose to evidence.
-            if let Some((message, _)) = turn.answer.rsplit_once("\n\n来源\n\n") {
+            if let Some(message) = chat.source_discussion().filter(|_| records.len() == count) {
                 let discussion = json!({
                     "question":crate::research::byte_prefix(&turn.user, 480),
                     "reply":crate::research::byte_prefix(message, 1600)
@@ -277,7 +291,7 @@ impl Window {
         mut self,
         ids: &[usize],
         discussion: Option<&str>,
-    ) -> Result<(String, Vec<String>), String> {
+    ) -> Result<SourceReply, String> {
         self.records.retain(|row| ids.contains(&row.id));
         if ids.is_empty() || ids.len() != self.records.len() {
             return Err("模型选择的来源编号无效，请指定上文中的来源编号。".into());
@@ -303,11 +317,7 @@ fn address(url: &str) -> String {
     }
 }
 
-fn render(
-    request: Links,
-    records: Vec<SummarySource>,
-    discussion: Option<&str>,
-) -> (String, Vec<String>) {
+fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>) -> SourceReply {
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
     let mut answer = String::new();
@@ -347,7 +357,11 @@ fn render(
     } else {
         answer.insert_str(0, &format!("上次检索的{kind}{label}，沿用原编号。"));
     }
-    (answer, urls)
+    SourceReply {
+        answer,
+        urls,
+        discussion: discussion.map(|text| crate::research::byte_prefix(text, 1600).to_owned()),
+    }
 }
 
 pub(super) async fn try_links(
@@ -377,10 +391,19 @@ pub(super) async fn try_links(
         &chat
     };
     let records = latest(history, project, request.datasets)
-        .and_then(|turn| reference_sources(history, turn, project))
+        .and_then(|turn| {
+            // A number always addresses the original bibliography. Otherwise
+            // continue with the set the user is looking at, even when empty.
+            let anchor = history.history().last().filter(|last| {
+                request.number.is_none()
+                    && !request.original
+                    && replay_in_project(history, last, project)
+            });
+            selected_records(history, turn, project, anchor.unwrap_or(turn))
+        })
         .unwrap_or_default();
-    let (answer, urls) = render(request, records, None);
-    let turn = chat.replay_source_links(id, binding, question, answer, urls, None);
+    let reply = render(request, records, None);
+    let turn = chat.replay_source_links(id, binding, question, reply, None);
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }

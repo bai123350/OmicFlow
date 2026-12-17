@@ -9,7 +9,7 @@ use crate::{
 };
 use kagent_core::{
     agent::research_loop::{AgentRun, Phase, StopReason},
-    chat::ChatTurn,
+    chat::{ChatTurn, SourceReply},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -125,6 +125,7 @@ async fn describe(
                 && !text.contains(['\n', '\r', '[', ']', '<', '>'])
                 && !text.to_ascii_lowercase().contains("http")
                 && !text.contains("://")
+                && !models::contains_provider_key(text)
             {
                 descriptions.insert(record.id, text.to_owned());
             }
@@ -179,6 +180,7 @@ pub(in crate::agent::service) async fn introduce(
     };
     let mut answer = String::new();
     let mut urls = Vec::new();
+    let mut summary = String::new();
     if records.is_empty() {
         answer.push_str("当前项目和会话中没有可核对的匹配数据集，请检查所选的清单或编号。");
     } else {
@@ -206,6 +208,9 @@ pub(in crate::agent::service) async fn introduce(
                 .map(String::as_str)
                 .unwrap_or_else(|| title_hint::purpose(&row.title));
             answer.push_str(&format!("\n\n[{}] {}\n{}", row.id, row.title, purpose));
+            if !local && summary.len() < 1600 {
+                summary.push_str(&format!("[{}] {purpose}\n", row.id));
+            }
             for url in row.urls {
                 answer.push_str(&address(&url));
                 if !urls.contains(&url) {
@@ -214,7 +219,13 @@ pub(in crate::agent::service) async fn introduce(
             }
         }
     }
-    let turn = chat.replay_source_links(id, binding, question, answer, urls, Some(run));
+    let reply = SourceReply {
+        answer,
+        urls,
+        discussion: (!summary.is_empty())
+            .then(|| crate::research::byte_prefix(summary.trim_end(), 1600).to_owned()),
+    };
+    let turn = chat.replay_source_links(id, binding, question, reply, Some(run));
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }

@@ -7,6 +7,57 @@ const PROJECT: Option<&str> = Some("omics");
 const AGAIN: &str = "00000000-0000-4000-8000-000000000206";
 
 #[tokio::test]
+async fn selected_scope_carries_explanations_into_reformatting_without_the_urls() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let provider = review.model(vec![
+        r#"{"items":[{"id":2,"purpose":"可以寻找组织不同区域各自活跃的基因。"}]}"#,
+        r#"{"action":"discuss_sources","ids":[2],"message":"| 编号 | 用途 |\n|---|---|\n| 2 | 比较各区域的基因表达 |"}"#,
+    ]);
+    let question = "请介绍上面的第2个数据集";
+    let intro = review.send(question, NEXT_TURN, PROJECT).await.unwrap();
+    assert_eq!(intro.source_urls, first.source_urls[1..2]);
+    review
+        .send("保留这句说明，整理成表格", LAST, PROJECT)
+        .await
+        .unwrap();
+    let requests = provider.join().unwrap();
+    let sources = &requests[1]["context"]["previous_sources"];
+    assert_eq!(sources["discussion"]["question"], question);
+    assert!(sources["discussion"]["reply"]
+        .as_str()
+        .unwrap()
+        .contains("组织不同区域各自活跃"));
+    assert!(!sources.to_string().contains("doi.org"));
+}
+
+#[tokio::test]
+async fn selected_scope_applies_to_direct_links_until_the_original_list_is_requested() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let provider = review.model(vec![
+        r#"{"action":"discuss_sources","ids":[2,3],"message":"第二、三条与空间位置有关。"}"#,
+    ]);
+    review
+        .send("哪些与位置有关？", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    provider.join().unwrap();
+    let links = review
+        .send("把这些的链接给我", LAST, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(links.source_urls, first.source_urls[1..3]);
+    let all = review
+        .send("给我原始检索结果的全部链接", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(all.source_urls, first.source_urls);
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
 async fn active_result_supports_implicit_questions_reformatting_and_changing_subject() {
     let review = configured(4).await;
     let first = lookup(&review).await;

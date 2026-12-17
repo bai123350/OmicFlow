@@ -127,6 +127,14 @@ pub struct ArchivedTurn {
     review_binding: Option<String>,
 }
 
+/// The display text includes the bibliography. Only the separate, bounded
+/// discussion may be reused as dialogue on the next model request.
+pub struct SourceReply {
+    pub answer: String,
+    pub urls: Vec<String>,
+    pub discussion: Option<String>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conversation {
@@ -146,6 +154,8 @@ pub struct Conversation {
     project_plans: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     review_bindings: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_discussion: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paper_source: Option<PaperSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,6 +291,7 @@ impl Conversation {
     }
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
+        self.source_discussion = None;
         if let Some(read) = turn
             .research_tool
             .as_ref()
@@ -937,23 +948,28 @@ impl Conversation {
         id: &str,
         binding: String,
         question: &str,
-        answer: String,
-        source_urls: Vec<String>,
+        reply: SourceReply,
         agent_run: Option<crate::agent::research_loop::AgentRun>,
     ) -> ChatTurn {
         self.review_bindings.insert(id.to_owned(), binding);
-        self.append_turn(ChatTurn {
+        let turn = self.append_turn(ChatTurn {
             request_id: Some(id.to_owned()),
             action: Action::Research,
             mode: "replay".into(),
             user: question.to_owned(),
-            answer,
-            source_urls,
+            answer: reply.answer,
+            source_urls: reply.urls,
             evidence: Vec::new(),
             agent_run,
             execution_trace: None,
             research_tool: None,
-        })
+        });
+        self.source_discussion = reply.discussion;
+        turn
+    }
+
+    pub fn source_discussion(&self) -> Option<&str> {
+        self.source_discussion.as_deref()
     }
 
     /// Re-display the saved sources without reissuing the network request or
