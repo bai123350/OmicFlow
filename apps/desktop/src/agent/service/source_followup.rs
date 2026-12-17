@@ -164,6 +164,53 @@ pub(super) fn replay_in_project(
         || belongs_to_project(chat, turn, project)
 }
 
+pub(super) async fn summary_scope<'a>(
+    agent: &DesktopAgent<'_>,
+    chat: &'a Conversation,
+    question: &str,
+) -> Result<Option<(std::borrow::Cow<'a, Conversation>, ResearchFocus)>, String> {
+    let text = question.to_ascii_lowercase();
+    let kind = if ["论文", "文章", "书目", "文献", "paper", "article"]
+        .iter()
+        .any(|word| text.contains(word))
+    {
+        Kind::Papers
+    } else {
+        Kind::Any
+    };
+    let Some(resolved) = resolve(agent, chat, kind, usize::MAX).await? else {
+        if kind == Kind::Papers
+            && chat
+                .history()
+                .iter()
+                .rev()
+                .any(|t| dataset_search(t) && belongs_to_project(chat, t, agent.console.project))
+        {
+            return Err("当前项目没有可核对的论文，请指定需要总结的资料。".into());
+        }
+        return Ok(None);
+    };
+    let origin = resolved
+        .turn()
+        .request_id
+        .clone()
+        .ok_or("无法核对检索编号。")?;
+    let ids = requested_ids(&text);
+    let selection = if ids.is_empty() {
+        resolved.selection
+    } else {
+        Some(ids)
+    };
+    Ok(Some((
+        resolved.history,
+        ResearchFocus {
+            origin,
+            selection,
+            awaiting_clarification: false,
+        },
+    )))
+}
+
 async fn current(
     agent: &DesktopAgent<'_>,
     chat: &Conversation,

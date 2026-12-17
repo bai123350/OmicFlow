@@ -1,6 +1,8 @@
 use super::*;
-use crate::projects::literature_summary::{belongs_to_project, sources_for_turn, SummarySource};
-use kagent_core::chat::{Action, Conversation};
+use crate::projects::literature_summary::{
+    belongs_to_project, reference_sources, sources_for_turn, SummarySource,
+};
+use kagent_core::chat::{Action, Conversation, ResearchFocus, SourceReply};
 
 fn excerpt_address(row: &Evidence) -> Option<&str> {
     row.urls.first().map(String::as_str).or_else(|| {
@@ -38,11 +40,15 @@ pub(super) fn excerpts(rows: &[Evidence]) -> Value {
 fn original<'a>(
     chat: &'a Conversation,
     project: Option<&str>,
+    focus: Option<&ResearchFocus>,
 ) -> Option<(&'a str, Retrieved, Vec<usize>)> {
     for turn in chat.history().iter().rev().chain(chat.latest_task()) {
         let Some(id) = turn.request_id.as_deref() else {
             continue;
         };
+        if focus.is_some_and(|f| f.origin != id) {
+            continue;
+        }
         let binding: Option<Value> = chat
             .review_binding(id)
             .and_then(|s| serde_json::from_str(s).ok());
@@ -52,7 +58,12 @@ fn original<'a>(
         {
             continue;
         }
-        let Some(sources) = sources_for_turn(chat, turn, project) else {
+        let rows = if focus.is_some() && datasets::task(turn).is_some() {
+            reference_sources(chat, turn, project)
+        } else {
+            sources_for_turn(chat, turn, project)
+        };
+        let Some(sources) = rows else {
             // An explicitly empty or damaged latest search must not resolve
             // "these papers" against an earlier, unrelated topic.
             let literature_search = turn.action == Action::LiteratureSearch
@@ -223,8 +234,30 @@ pub(in crate::agent::service) async fn try_summarize(
         let source = original.get(2).and_then(Value::as_str).unwrap_or("");
         return chat.cached_review(id, &binding(source), question);
     }
-    let (source, mut fetched, truncated) = original(&chat, project)
+    let scope =
+        crate::agent::service::source_followup::summary_scope(agent, &chat, question).await?;
+    let (history, focus) = match &scope {
+        Some((history, focus)) => (history.as_ref(), Some(focus)),
+        None => (&chat, None),
+    };
+    let (source, mut fetched, truncated) = original(history, project, focus)
         .ok_or("当前项目和会话没有可核对的文献检索结果。请先检索文献，或粘贴要总结的材料。")?;
+    let selected = focus.and_then(|f| f.selection.as_deref());
+    if let Some(ids) = selected {
+        if ids.is_empty()
+            || ids
+                .iter()
+                .any(|id| !(1..=fetched.evidence.len()).contains(id))
+            || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
+        {
+            return Err("当前选择为空或原编号无法核对，请指定需要总结的记录。".into());
+        }
+    }
+    let retained = ResearchFocus {
+        origin: source.into(),
+        selection: selected.map(<[usize]>::to_vec),
+        awaiting_clarification: false,
+    };
     let binding = binding(source);
     if let Some(prior) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(prior));
@@ -240,7 +273,10 @@ pub(in crate::agent::service) async fn try_summarize(
         run.max_context_sources,
         question,
         None,
-        ObservationWindow::Synthesis(&[]),
+        selected.map_or(
+            ObservationWindow::Synthesis(&[]),
+            ObservationWindow::Selection,
+        ),
         fetched.relations(),
     );
     for row in &mut window {
@@ -268,7 +304,7 @@ pub(in crate::agent::service) async fn try_summarize(
         run.stop_reason = StopReason::LocalOnly;
         Ok(Delivery::SavedBibliography)
     } else {
-        let context = json!({"observations":window,"source_count":fetched.evidence.len(),
+        let context = json!({"observations":window,"source_count":selected.map_or(fetched.evidence.len(), <[usize]>::len),
             "require_readable_citation":checks.require_readable_citation});
         let result = crate::agent::research_stop::until_stopped(
             running.allow_stop(),
@@ -288,12 +324,38 @@ pub(in crate::agent::service) async fn try_summarize(
             "当前可见的资料只有题录，可核对研究主题和书目信息。研究发现仍需摘要或原文支持。",
         );
     }
-    let turn = chat.record_paper_reading(
-        id,
-        binding,
-        question,
-        outcome(run, result, fetched, Some("已保存的文献"), visible, checks),
-    );
+    let label = if fetched
+        .research_tool
+        .as_ref()
+        .is_some_and(|tool| tool.dataset_search.is_some())
+    {
+        "已保存的数据集"
+    } else {
+        "已保存的文献"
+    };
+    let result =
+        outcome_for_selection(run, result, fetched, Some(label), visible, checks, selected);
+    // A non-contiguous projection must never be indexed as a new bibliography.
+    let turn = if selected.is_some() {
+        let discussion = result
+            .answer
+            .split_once("\n\n来源\n\n")
+            .map(|(text, _)| crate::research::byte_prefix(text, 1600).to_owned());
+        chat.replay_source_links(
+            id,
+            binding,
+            question,
+            SourceReply {
+                answer: result.answer,
+                urls: result.source_urls,
+                discussion,
+            },
+            Some(result.run),
+        )
+    } else {
+        chat.record_paper_reading(id, binding, question, result)
+    };
+    chat.set_research_focus(retained);
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }
@@ -354,17 +416,17 @@ mod tests {
             ),
         );
         chat.remember_literature_excerpts(project, receipt, snippets.clone());
-        let (_, saved, _) = original(&chat, project).unwrap();
+        let (_, saved, _) = original(&chat, project, None).unwrap();
         assert_eq!(saved.evidence[0].level, "全文节选");
         assert!(saved.evidence[0]
             .text
             .as_deref()
             .unwrap()
             .contains("held-out"));
-        assert!(original(&chat, Some("other")).is_none());
+        assert!(original(&chat, Some("other"), None).is_none());
         snippets[0]["address"] = "WispStudy · graph-1 · 第 5 页".into();
         chat.remember_literature_excerpts(project, receipt, snippets);
-        let (_, saved, _) = original(&chat, project).unwrap();
+        let (_, saved, _) = original(&chat, project, None).unwrap();
         assert_eq!(saved.evidence[0].level, "题录");
         assert!(!saved.evidence[0]
             .text

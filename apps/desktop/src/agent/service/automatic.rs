@@ -573,6 +573,7 @@ fn source_excerpt<'a>(text: &'a str, level: &str, max: usize) -> std::borrow::Co
 enum ObservationWindow<'a> {
     Review(&'a [usize]),
     Synthesis(&'a [usize]),
+    Selection(&'a [usize]),
 }
 
 fn observations(
@@ -587,21 +588,22 @@ fn observations(
     let overhead = json!(json!([question, skill]).to_string())
         .to_string()
         .len();
-    let synthesis = matches!(purpose, ObservationWindow::Synthesis(_));
+    let synthesis = !matches!(purpose, ObservationWindow::Review(_));
     let (priority_ids, extra_bytes) = match purpose {
         ObservationWindow::Review(kept) => (&[][..], json!(kept).to_string().len()),
-        ObservationWindow::Synthesis(kept) => (kept, 0),
+        ObservationWindow::Synthesis(kept) | ObservationWindow::Selection(kept) => (kept, 0),
     };
     let mut remaining = models::MAX_REQUEST_BYTES.saturating_sub(4096 + overhead + extra_bytes);
     let mut window = Vec::new();
     let kept: std::collections::HashSet<_> = priority_ids.iter().copied().collect();
-    let remaining_ids = if kept.len() == evidence.len() {
-        Vec::new()
-    } else if synthesis {
-        relevance::ordered(evidence, question, None)
-    } else {
-        (1..=evidence.len()).rev().collect()
-    };
+    let remaining_ids =
+        if matches!(purpose, ObservationWindow::Selection(_)) || kept.len() == evidence.len() {
+            Vec::new()
+        } else if synthesis {
+            relevance::ordered(evidence, question, None)
+        } else {
+            (1..=evidence.len()).rev().collect()
+        };
     let ordered = priority_ids
         .iter()
         .copied()
@@ -806,12 +808,24 @@ enum Delivery {
 }
 
 fn outcome(
+    run: AgentRun,
+    answer: Result<Delivery, String>,
+    fetched: Retrieved,
+    skill: Option<&str>,
+    visible: Vec<SynthesisSource>,
+    checks: SynthesisChecks,
+) -> ResearchOutcome {
+    outcome_for_selection(run, answer, fetched, skill, visible, checks, None)
+}
+
+fn outcome_for_selection(
     mut run: AgentRun,
     answer: Result<Delivery, String>,
     fetched: Retrieved,
     skill: Option<&str>,
     visible: Vec<SynthesisSource>,
     checks: SynthesisChecks,
+    selected: Option<&[usize]>,
 ) -> ResearchOutcome {
     let Retrieved {
         evidence,
@@ -850,7 +864,7 @@ fn outcome(
         Ok(Delivery::SavedBibliography) => {
             text.push_str(&format!(
                 "已按原编号整理 {} 条已保存的文献来源。",
-                evidence.len()
+                selected.map_or(evidence.len(), <[usize]>::len)
             ));
             excerpt_slots = 3;
         }
@@ -891,6 +905,9 @@ fn outcome(
     if !evidence.is_empty() {
         text.push_str("\n\n来源");
         for (index, row) in evidence.into_iter().enumerate() {
+            if selected.is_some_and(|ids| !ids.contains(&(index + 1))) {
+                continue;
+            }
             text.push_str(&format!(
                 "\n\n[{}] {} · {}\n{}",
                 index + 1,
