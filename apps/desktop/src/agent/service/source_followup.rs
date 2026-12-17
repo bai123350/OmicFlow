@@ -5,8 +5,10 @@ use crate::{
     projects::literature_summary::{belongs_to_project, reference_sources, SummarySource},
     research::{numbers::source_number, pubmed, sources::datasets},
 };
-use kagent_core::chat::SourceReply;
+use kagent_core::chat::{Action, ResearchFocus, SourceReply};
+mod task;
 use serde_json::{json, Value};
+use task::{resolve, Kind};
 
 mod introduction;
 mod title_hint;
@@ -14,22 +16,48 @@ pub(super) use introduction::introduce;
 
 #[derive(Default)]
 struct Links {
-    datasets: bool,
+    kind: Kind,
     doi_only: bool,
-    number: Option<usize>,
+    ids: Vec<usize>,
     original: bool,
+}
+
+fn requested_ids(text: &str) -> Vec<usize> {
+    let mut ids = Vec::new();
+    for (i, marker) in text.match_indices(['第', '[']) {
+        let rest = &text[i + marker.len()..];
+        let number = if marker == "[" {
+            rest.split_once(']')
+        } else {
+            rest.split_once(['个', '条', '篇', '项', '份'])
+        };
+        if let Some(id) = number.and_then(|(n, _)| source_number(n.trim())) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn changes_topic(text: &str) -> bool {
+    [
+        "换个话题",
+        "换一个话题",
+        "换话题",
+        "另一个问题",
+        "另起话题",
+        "new topic",
+        "change the subject",
+    ]
+    .iter()
+    .any(|term| text.trim_start().starts_with(term))
 }
 
 fn references_sources(text: &str) -> bool {
     let mentions = |words: &str| words.split_whitespace().any(|word| text.contains(word));
     let reference = mentions("上面 上文 上述 以上 之前 前面 刚才 刚刚 上次 这些 那些 这个 那个 这批 那批 这几 那几 其中 它们 每个 各个 每一份 每一个 你给我的 你找到的 你列出的 previous above these those each");
-    let numbered = text.split_once('[').is_some_and(|(_, tail)| {
-        tail.split_once(']')
-            .is_some_and(|(n, _)| source_number(n.trim()).is_some())
-    }) || text.split_once('第').is_some_and(|(_, tail)| {
-        tail.split_once(['个', '条', '篇', '项'])
-            .is_some_and(|(n, _)| source_number(n.trim()).is_some())
-    });
+    let numbered = !requested_ids(text).is_empty();
     numbered || (reference && mentions("数据 论文 文献 文章 来源 题录 结果 链接 地址 网址 doi url link dataset paper source reference"))
         || mentions("这些里面 这些中 哪几篇 哪几条 它们中 其中哪些")
 }
@@ -56,18 +84,15 @@ fn link_request(question: &str) -> Option<Links> {
         }
         if let Some(tail) = rest.strip_prefix('第').or_else(|| rest.strip_prefix('[')) {
             let (number, tail) = tail.split_once(['个', '条', '篇', '项', ']'])?;
-            if request
-                .number
-                .replace(source_number(number.trim())?)
-                .is_some()
-            {
-                return None;
+            let id = source_number(number.trim())?;
+            if !request.ids.contains(&id) {
+                request.ids.push(id);
             }
             rest = tail;
             continue;
         }
         let token = "链接 网址 地址 网页 url urls link links 数据集 dataset datasets doi dois
-            文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references
+            文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references 和 以及 与 、
             上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批 它们 这个 那个
             原始检索结果 原始清单 最初的检索结果 原来的检索结果
             这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
@@ -83,7 +108,12 @@ fn link_request(question: &str) -> Option<Links> {
                 address = true
             }
             "doi" | "dois" => doi = true,
-            "数据集" | "dataset" | "datasets" => request.datasets = true,
+            "数据集" | "dataset" | "datasets" => request.kind = Kind::Datasets,
+            "文献" | "论文" | "文章" | "题录" | "papers" | "articles"
+                if request.kind != Kind::Datasets =>
+            {
+                request.kind = Kind::Papers
+            }
             "原始检索结果" | "原始清单" | "最初的检索结果" | "原来的检索结果" => {
                 request.original = true
             }
@@ -112,24 +142,6 @@ fn dataset_search(turn: &ChatTurn) -> bool {
     })
 }
 
-fn latest<'a>(
-    chat: &'a Conversation,
-    project: Option<&str>,
-    datasets_only: bool,
-) -> Option<&'a ChatTurn> {
-    // Select before parsing: an empty or damaged search is never permission
-    // to substitute an older set with different citation numbers.
-    chat.history().iter().rev().find(|turn| {
-        turn.mode != "replay"
-            && turn
-                .research_tool
-                .as_ref()
-                .is_some_and(|tool| tool.pubmed_read.is_none())
-            && (!datasets_only || dataset_search(turn))
-            && belongs_to_project(chat, turn, project)
-    })
-}
-
 pub(super) fn replay_in_project(
     chat: &Conversation,
     turn: &ChatTurn,
@@ -150,58 +162,21 @@ pub(super) fn replay_in_project(
         || belongs_to_project(chat, turn, project)
 }
 
-fn selected_records(
-    history: &Conversation,
-    turn: &ChatTurn,
-    project: Option<&str>,
-    anchor: &ChatTurn,
-) -> Option<Vec<SummarySource>> {
-    let mut records = reference_sources(history, turn, project)?;
-    if anchor.mode == "replay" {
-        let urls = &anchor.source_urls;
-        if urls.is_empty() || urls.iter().any(|url| !turn.source_urls.contains(url)) {
-            return None;
-        }
-        records.retain_mut(|row| {
-            row.urls.retain(|url| urls.contains(url));
-            !row.urls.is_empty()
-        });
-    }
-    Some(records)
-}
-
-/// A link reply anchors the visible subset, even when the original search
-/// is older than the dialogue window. Only the original supplies titles.
 async fn current(
     agent: &DesktopAgent<'_>,
     chat: &Conversation,
     datasets_only: bool,
     depth: usize,
+    original: bool,
 ) -> Option<Window> {
-    let project = agent.console.project;
-    let archived;
-    let history = if latest(chat, project, datasets_only).is_none()
-        && (depth == usize::MAX
-            || chat
-                .history()
-                .iter()
-                .rev()
-                .take(depth)
-                .any(|t| replay_in_project(chat, t, project)))
-    {
-        archived = agent.store.active_transcript(agent.session_id).await.ok()?;
-        &archived
+    let kind = if datasets_only {
+        Kind::Datasets
     } else {
-        chat
+        Kind::Any
     };
-    let turn = latest(history, project, datasets_only)?;
-    let anchor = history
-        .history()
-        .iter()
-        .rev()
-        .take(depth)
-        .find(|t| t.request_id == turn.request_id || replay_in_project(history, t, project))?;
-    let records = selected_records(history, turn, project, anchor)?;
+    let resolved = resolve(agent, chat, kind, depth).await.ok()??;
+    let turn = resolved.turn();
+    let records = resolved.records(agent.console.project, original)?;
     // Do not forward local library titles, custom connector output, or
     // arbitrary text from the intervening replies.
     let providers = &turn.research_tool.as_ref()?.source_providers;
@@ -217,7 +192,15 @@ async fn current(
             return None;
         }
     }
+    let origin = turn.request_id.clone()?;
     (!records.is_empty()).then(|| Window {
+        origin,
+        selection: if original {
+            None
+        } else {
+            resolved.selection.clone()
+        },
+        awaiting_clarification: resolved.awaiting_clarification,
         records,
         datasets: dataset_search(turn),
         task: super::automatic::datasets::task(turn),
@@ -227,6 +210,9 @@ async fn current(
 /// The model can refer to public titles by ID. Addresses stay local and only
 /// the actual window sent to this model may be used to resolve its selection.
 pub(super) struct Window {
+    origin: String,
+    selection: Option<Vec<usize>>,
+    awaiting_clarification: bool,
     records: Vec<SummarySource>,
     datasets: bool,
     task: Option<kagent_core::agent::research_loop::DatasetSearch>,
@@ -245,23 +231,34 @@ impl Window {
         if depth == 0 {
             return None;
         }
-        // A result or a discussion of it sets the subject of the next turn.
-        // An ordinary reply releases that focus. Only an explicit reference
-        // reaches further back into the configured history.
+        if changes_topic(&text) {
+            return None;
+        }
         let depth = if references_sources(&text) { depth } else { 1 };
         let datasets_only = text.contains("数据集") || text.contains("dataset");
+        let ids = requested_ids(&text);
+        let mut window = current(agent, chat, datasets_only, depth, !ids.is_empty()).await?;
+        if !ids.is_empty() {
+            window.records.retain(|r| ids.contains(&r.id));
+            if window.records.len() != ids.len() {
+                return None;
+            }
+            window.selection = Some(ids);
+        }
         let Self {
-            mut records,
+            records,
             datasets,
             task,
-        } = current(agent, chat, datasets_only, depth).await?;
+            awaiting_clarification,
+            ..
+        } = &mut window;
         let count = records.len();
         let mut visible = Vec::new();
         let mut remaining = kagent_core::agent::memory::CONTEXT_BYTES
             .saturating_sub(context.to_string().len() + 128)
             .min(6144);
         records.truncate(limit.unwrap_or(u32::MAX) as usize);
-        for row in &records {
+        for row in records.iter() {
             let item = json!({"id":row.id,"title":row.title});
             let Some(left) = remaining.checked_sub(item.to_string().len() + 1) else {
                 break;
@@ -274,9 +271,12 @@ impl Window {
         }
         records.truncate(visible.len());
         context["previous_sources"] = json!({
-            "count": count, "records":visible, "kind":if datasets {"datasets"} else {"references"}
+            "count": count, "records":visible, "kind":if *datasets {"datasets"} else {"references"}
         });
-        if let Some(task) = &task {
+        if *awaiting_clarification {
+            context["previous_sources"]["awaiting_clarification"] = json!(true);
+        }
+        if let Some(task) = task {
             let directions: Vec<_> = task
                 .groups
                 .iter()
@@ -311,11 +311,32 @@ impl Window {
                 }
             }
         }
-        Some(Self {
-            records,
-            datasets,
-            task,
-        })
+        Some(window)
+    }
+
+    pub(super) fn focus(&self, ids: Option<Vec<usize>>, pending: bool) -> ResearchFocus {
+        ResearchFocus {
+            origin: self.origin.clone(),
+            selection: ids.or_else(|| self.selection.clone()),
+            awaiting_clarification: pending,
+        }
+    }
+
+    pub(super) fn discussion_focus(&self, plan: &kagent_core::chat::Plan) -> Option<ResearchFocus> {
+        if !matches!(plan.action, Action::Discuss | Action::Clarify) {
+            return None;
+        }
+        let pending = plan.action == Action::Clarify;
+        let ids = requested_ids(plan.message.as_deref().unwrap_or_default());
+        // A plain answer may identify a subset even when it omits the ids field.
+        // Infer only unambiguous, explicit references to rows actually shown.
+        let subset = (!pending
+            && !ids.is_empty()
+            && ids
+                .iter()
+                .all(|id| self.records.iter().any(|r| r.id == *id)))
+        .then_some(ids);
+        Some(self.focus(subset, pending))
     }
 
     pub(super) fn selected(
@@ -327,9 +348,16 @@ impl Window {
         if ids.is_empty() || ids.len() != self.records.len() {
             return Err("模型选择的来源编号无效，请指定上文中的来源编号。".into());
         }
+        if discussion.is_some_and(|body| requested_ids(body).iter().any(|id| !ids.contains(id))) {
+            return Err("来源说明中的编号与已选记录不一致，请重新生成。".into());
+        }
         Ok(render(
             Links {
-                datasets: self.datasets,
+                kind: if self.datasets {
+                    Kind::Datasets
+                } else {
+                    Kind::Papers
+                },
                 ..Links::default()
             },
             self.records,
@@ -353,7 +381,7 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
     let mut urls = Vec::new();
     let mut answer = String::new();
     for row in records {
-        if request.number.is_some_and(|id| id != row.id) {
+        if !request.ids.is_empty() && !request.ids.contains(&row.id) {
             continue;
         }
         let mut lines = String::new();
@@ -371,15 +399,16 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
             answer.push_str(&format!("\n\n[{}] {}{lines}", row.id, row.title));
         }
     }
-    let kind = if request.datasets {
-        "数据集"
-    } else {
-        "来源"
+    let kind = match request.kind {
+        Kind::Datasets => "数据集",
+        Kind::Papers => "文献",
+        Kind::Any => "来源",
     };
     let label = if request.doi_only { " DOI" } else { "链接" };
     if urls.is_empty() {
         let which = request
-            .number
+            .ids
+            .first()
             .map(|id| format!("第 {id} 条"))
             .unwrap_or_default();
         answer = format!("当前项目和会话最近的{kind}检索中，{which}没有可核对的{label}。");
@@ -412,29 +441,32 @@ pub(super) async fn try_links(
     if let Some(turn) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(turn));
     }
-    // Only the bounded snapshot is writable. The same session's archived
-    // prefix is available on demand when the original has scrolled out.
-    let archived;
-    let history = if latest(&chat, project, request.datasets).is_none() {
-        archived = agent.store.active_transcript(agent.session_id).await?;
-        &archived
-    } else {
-        &chat
-    };
-    let records = latest(history, project, request.datasets)
-        .and_then(|turn| {
-            // A number always addresses the original bibliography. Otherwise
-            // continue with the set the user is looking at, even when empty.
-            let anchor = history.history().last().filter(|last| {
-                request.number.is_none()
-                    && !request.original
-                    && replay_in_project(history, last, project)
-            });
-            selected_records(history, turn, project, anchor.unwrap_or(turn))
-        })
+    let resolved = resolve(agent, &chat, request.kind, usize::MAX).await?;
+    let original = request.original || !request.ids.is_empty();
+    let mut records = resolved
+        .as_ref()
+        .and_then(|r| r.records(project, original))
         .unwrap_or_default();
+    if !request.ids.is_empty() {
+        records.retain(|r| request.ids.contains(&r.id));
+    }
+    let selected: Vec<_> = records
+        .iter()
+        .filter(|r| {
+            !request.doi_only || r.urls.iter().any(|url| url.starts_with("https://doi.org/"))
+        })
+        .map(|r| r.id)
+        .collect();
+    let origin = resolved.and_then(|r| r.turn().request_id.clone());
     let reply = render(request, records, None);
     let turn = chat.replay_source_links(id, binding, question, reply, None);
+    if let Some(origin) = origin {
+        chat.set_research_focus(ResearchFocus {
+            origin,
+            selection: Some(selected),
+            awaiting_clarification: false,
+        });
+    }
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }

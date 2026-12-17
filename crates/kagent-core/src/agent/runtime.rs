@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, future::Future};
 
 pub enum ChatProposal {
-    Plan(Plan, AgentRun),
+    Plan(Plan, AgentRun, Option<crate::chat::ResearchFocus>),
     Research(Box<ChatTurn>),
 }
 
@@ -138,7 +138,7 @@ pub async fn respond(
             .await?;
         return match decision {
             Some(ChatProposal::Research(turn)) => Ok(*turn),
-            Some(ChatProposal::Plan(plan, run))
+            Some(ChatProposal::Plan(plan, run, _))
                 if matches!(plan.action, Action::Discuss | Action::Clarify) =>
             {
                 let message = plan
@@ -246,12 +246,16 @@ pub async fn respond(
     } else {
         None
     };
-    let (proposal, mode, run) = match decision {
+    let (proposal, mode, run, focus) = match decision {
         Some(ChatProposal::Research(turn)) => return Ok(*turn),
-        Some(ChatProposal::Plan(plan, run)) => (Some(plan), "model", Some(run)),
-        None => (None, "local", None),
+        Some(ChatProposal::Plan(plan, run, focus)) => (Some(plan), "model", Some(run), focus),
+        None => (None, "local", None, None),
     };
     let turn = conversation.apply_with_run(local, proposal, question, &sources, mode, run)?;
+    if let Some(focus) = focus.filter(|_| matches!(turn.action, Action::Discuss | Action::Clarify))
+    {
+        conversation.set_research_focus(focus);
+    }
     services.save(revision, conversation).await?;
     Ok(turn)
 }

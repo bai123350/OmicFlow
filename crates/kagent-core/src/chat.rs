@@ -135,6 +135,16 @@ pub struct SourceReply {
     pub discussion: Option<String>,
 }
 
+/// Active task cursor, serialized atomically with this session. The original
+/// receipt owns project binding, titles, addresses, groups and pagination.
+/// None selects the entire receipt. Some([]) is an explicitly empty result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResearchFocus {
+    pub origin: String,
+    pub selection: Option<Vec<usize>>,
+    pub awaiting_clarification: bool,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conversation {
@@ -156,6 +166,8 @@ pub struct Conversation {
     review_bindings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_discussion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    research_focus: Option<ResearchFocus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paper_source: Option<PaperSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,6 +304,18 @@ impl Conversation {
 
     fn append_turn(&mut self, turn: ChatTurn) -> ChatTurn {
         self.source_discussion = None;
+        // Only a new receipt can start a task. Projections and model replies
+        // explicitly carry a verified cursor through the same save operation.
+        self.research_focus = turn.request_id.as_ref().and_then(|origin| {
+            turn.research_tool
+                .as_ref()
+                .filter(|tool| tool.pubmed_read.is_none())?;
+            Some(ResearchFocus {
+                origin: origin.clone(),
+                selection: None,
+                awaiting_clarification: false,
+            })
+        });
         if let Some(read) = turn
             .research_tool
             .as_ref()
@@ -971,6 +995,14 @@ impl Conversation {
 
     pub fn source_discussion(&self) -> Option<&str> {
         self.source_discussion.as_deref()
+    }
+
+    pub fn research_focus(&self) -> Option<&ResearchFocus> {
+        self.research_focus.as_ref()
+    }
+
+    pub fn set_research_focus(&mut self, focus: ResearchFocus) {
+        self.research_focus = Some(focus);
     }
 
     /// Re-display the saved sources without reissuing the network request or

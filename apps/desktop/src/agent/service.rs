@@ -385,12 +385,15 @@ impl AgentServices for DesktopAgent<'_> {
         };
         Ok(match decision {
             None => None,
-            Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
+            Some(models::ChatDecision::Reply(plan)) => {
+                let focus = previous.as_ref().and_then(|w| w.discussion_focus(&plan));
+                Some(ChatProposal::Plan(plan, run, focus))
+            }
             Some(models::ChatDecision::SavedSources { ids, discussion }) => {
                 let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
-                let reply = previous
-                    .ok_or("本轮没有可供选择的上文来源。")?
-                    .selected(&ids, discussion.as_deref())?;
+                let window = previous.ok_or("本轮没有可供选择的上文来源。")?;
+                let focus = window.focus(Some(ids.clone()), false);
+                let reply = window.selected(&ids, discussion.as_deref())?;
                 let _running = self.store.start_review(id)?;
                 self.store.verify_session(self.session_id).await?;
                 self.store.model_for_turn(Some(&selected)).await?;
@@ -405,6 +408,7 @@ impl AgentServices for DesktopAgent<'_> {
                     reply,
                     Some(run),
                 );
+                chat.set_research_focus(focus);
                 self.store.save(revision, chat).await?;
                 Some(ChatProposal::Research(Box::new(turn)))
             }

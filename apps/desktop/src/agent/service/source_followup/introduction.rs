@@ -155,12 +155,12 @@ pub(in crate::agent::service) async fn introduce(
         return Ok(Some(previous));
     }
     let depth = session_context::dialogue();
-    let recent = current(agent, &chat, request.explicit, depth).await;
+    let recent = current(agent, &chat, request.explicit, depth, request.number.is_some()).await;
     let local = recent.is_none()
         || request.offline
         || model.provider == models::catalog::ModelProvider::Local;
     let list = if recent.is_none() && request.explicit {
-        current(agent, &chat, true, usize::MAX).await
+        current(agent, &chat, true, usize::MAX, request.number.is_some()).await
     } else {
         recent
     };
