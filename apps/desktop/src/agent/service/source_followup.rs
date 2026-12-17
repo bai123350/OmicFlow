@@ -1,0 +1,223 @@
+//! Resolve references against stored, project-bound records. Never scrape a
+//! URL out of model prose or send the previous search to a repository again.
+use super::{ChatTurn, Conversation, DesktopAgent};
+use crate::{
+    projects::literature_summary::{belongs_to_project, reference_sources, SummarySource},
+    research::{numbers::source_number, pubmed, sources::datasets},
+};
+use serde_json::json;
+
+#[derive(Default)]
+struct Links {
+    datasets: bool,
+    doi_only: bool,
+    number: Option<usize>,
+}
+
+// Only consume requests consisting entirely of a reference and a request for
+// its addresses. Topic qualifiers, new searches and comparisons need routing.
+fn link_request(question: &str) -> Option<Links> {
+    let text = question.trim().to_ascii_lowercase();
+    if text.contains(['\n', '\r', ':', '：'])
+        || !["链接", "地址", "网址", "网页", "url", "link", "doi"]
+            .iter()
+            .any(|term| text.contains(term))
+    {
+        return None;
+    }
+    let mut request = Links::default();
+    let mut address = false;
+    let mut doi = false;
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches([' ', '，', ',', '。', '.', '？', '?', '！', '!']);
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(tail) = rest.strip_prefix('第').or_else(|| rest.strip_prefix('[')) {
+            let (number, tail) = tail.split_once(['个', '条', '篇', '项', ']'])?;
+            if request
+                .number
+                .replace(source_number(number.trim())?)
+                .is_some()
+            {
+                return None;
+            }
+            rest = tail;
+            continue;
+        }
+        let token = "链接 网址 地址 网页 url urls link links 数据集 dataset datasets doi dois
+            文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references
+            上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批
+            这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
+            请 帮我 麻烦 把 将 发我 发 再 一次 一遍 一下 提取 整理 汇总 罗列 展示 显示
+            输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 在哪里 有哪些 吗
+            please give show list extract send me all the for of to these those previous above you found"
+            .split_whitespace()
+            .filter(|token| rest.starts_with(token))
+            .max_by_key(|token| token.len())?;
+        match token {
+            "链接" | "网址" | "地址" | "网页" | "url" | "urls" | "link" | "links" => {
+                address = true
+            }
+            "doi" | "dois" => doi = true,
+            "数据集" | "dataset" | "datasets" => request.datasets = true,
+            _ => {}
+        }
+        rest = &rest[token.len()..];
+    }
+    request.doi_only = doi && !address;
+    (doi || address).then_some(request)
+}
+
+fn dataset_search(turn: &ChatTurn) -> bool {
+    turn.research_tool.as_ref().is_some_and(|tool| {
+        tool.label == "数据集检索"
+            || datasets::SOURCES.iter().any(|source| {
+                tool.label == source.title
+                    || tool
+                        .database_searches
+                        .iter()
+                        .any(|s| s.database == source.id)
+                    || tool
+                        .source_providers
+                        .iter()
+                        .any(|s| s.providers.iter().any(|p| p == source.id))
+            })
+    })
+}
+
+fn latest<'a>(
+    chat: &'a Conversation,
+    project: Option<&str>,
+    datasets_only: bool,
+) -> Option<&'a ChatTurn> {
+    // Select before parsing: an empty or damaged search is never permission
+    // to substitute an older set with different citation numbers.
+    chat.history().iter().rev().find(|turn| {
+        turn.mode != "replay"
+            && turn
+                .research_tool
+                .as_ref()
+                .is_some_and(|tool| tool.pubmed_read.is_none())
+            && (!datasets_only || dataset_search(turn))
+            && belongs_to_project(chat, turn, project)
+    })
+}
+
+fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut urls = Vec::new();
+    let mut answer = String::new();
+    for row in records {
+        if request.number.is_some_and(|id| id != row.id) {
+            continue;
+        }
+        let mut lines = String::new();
+        for url in row.urls {
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            if url.starts_with("https://doi.org/") {
+                lines.push_str("\nDOI：");
+            } else if request.doi_only {
+                continue;
+            } else if let Some(pmid) = pubmed::id_from_url(&url) {
+                lines.push_str(&format!("\nPMID {pmid} · "));
+            } else {
+                lines.push_str("\n来源链接：");
+            }
+            lines.push_str(&url);
+            urls.push(url);
+        }
+        if !lines.is_empty() {
+            answer.push_str(&format!("\n\n[{}] {}{lines}", row.id, row.title));
+        }
+    }
+    let kind = if request.datasets {
+        "数据集"
+    } else {
+        "来源"
+    };
+    let label = if request.doi_only { " DOI" } else { "链接" };
+    if urls.is_empty() {
+        let which = request
+            .number
+            .map(|id| format!("第 {id} 条"))
+            .unwrap_or_default();
+        answer = format!("当前项目和会话最近的{kind}检索中，{which}没有可核对的{label}。");
+    } else {
+        answer.insert_str(0, &format!("上次检索的{kind}{label}，沿用原编号。"));
+    }
+    (answer, urls)
+}
+
+pub(super) async fn try_links(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+) -> Result<Option<ChatTurn>, String> {
+    let Some(request) = link_request(question) else {
+        return Ok(None);
+    };
+    let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;
+    let _running = agent.store.start_review(id)?;
+    agent.store.verify_session(agent.session_id).await?;
+    let (revision, mut chat) = agent.store.load().await?;
+    let project = agent.console.project;
+    let binding = json!(["source-links", project]).to_string();
+    if let Some(turn) = chat.cached_review(id, &binding, question)? {
+        return Ok(Some(turn));
+    }
+    // Only the bounded snapshot is writable. The same session's archived
+    // prefix is available on demand when the original has scrolled out.
+    let archived;
+    let history = if latest(&chat, project, request.datasets).is_none() {
+        archived = agent.store.active_transcript(agent.session_id).await?;
+        &archived
+    } else {
+        &chat
+    };
+    let records = latest(history, project, request.datasets)
+        .and_then(|turn| reference_sources(history, turn, project))
+        .unwrap_or_default();
+    let (answer, urls) = render(request, records);
+    let turn = chat.replay_source_links(id, binding, question, answer, urls);
+    agent.store.save(revision, chat).await?;
+    Ok(Some(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dataset_links_resolve_only_extractions() {
+        for question in [
+            "把上面你给我的几个数据集的文献地址提取出来给我",
+            "请将这些数据集的链接单独发我",
+            "把这几个数据集的地址列出来",
+            "刚才的论文 DOI 呢？",
+            "来源 [3] 的链接",
+            "List the links for the datasets you found.",
+        ] {
+            assert!(link_request(question).is_some(), "{question}");
+        }
+        for question in [
+            "DOI 是什么？",
+            "什么是数据集链接？",
+            "链接是什么？",
+            "不要给我链接",
+            "链接为什么打不开？",
+            "数据集链接怎么提取？",
+            "重新检索这些数据集的链接",
+            "请搜索肺癌数据集网址",
+            "给出这些文献的 DOI 并比较",
+            "帮我下载数据集",
+            "这些数据集里哪些与肝癌有关？",
+            "给我一个链接示例",
+        ] {
+            assert!(link_request(question).is_none(), "{question}");
+        }
+    }
+}

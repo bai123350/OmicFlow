@@ -522,17 +522,20 @@
     return null;
   }
 
-  function sourceControl(line, verifiedUrls, pubmed, notice) {
+  function sourceControl(line, verifiedUrls, pubmed, notice, replayLinks) {
     const doi = (!verifiedUrls || verifiedUrls.has(line.slice("DOI：".length))) && sourceDoi(line);
     const pmidMatch = (pubmed || verifiedUrls) && /^PMID ([1-9]\d{0,8}) · (https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/\1\/)$/u.exec(line);
     const pmid = pmidMatch && (!verifiedUrls || verifiedUrls.has(pmidMatch[2])) && pmidMatch[1];
     const link = line.startsWith("来源链接：") && line.slice("来源链接：".length);
     const source = link && verifiedUrls?.has(link) ? link : null;
     if (!doi && !pmid && !source) return null;
-    const button = element("button", "doi-source", pmid || doi || "打开来源");
+    // Copy only addresses that passed the same checks as the visible buttons.
+    const address = source || (pmid ? pmidMatch[2] : line.slice("DOI：".length));
+    replayLinks?.add(address);
+    const button = element("button", "doi-source", replayLinks ? address : pmid || doi || "打开来源");
     button.type = "button";
     button.title = source ? "使用所选浏览器打开科研来源" : pmid ? "使用所选浏览器打开 PubMed" : "使用所选浏览器打开 DOI";
-    button.setAttribute("aria-label", button.title + " " + (pmid || doi || source));
+    button.setAttribute("aria-label", button.title + " " + (replayLinks ? address : pmid || doi || source));
     button.onclick = async () => {
       if (button.getAttribute("aria-busy") === "true") return;
       button.setAttribute("aria-busy", "true");
@@ -594,6 +597,7 @@
     const sourcedReport = turn.action === "job_report" && hasVerifiedSources;
     const pubmed = turn.action === "research" && turn.mode === "local" && /^PubMed 文献(?:检索|摘要)/u.test(turn.answer);
     const researchSources = turn.action === "research" && hasVerifiedSources;
+    const replayLinks = replay && researchSources ? new Set() : null;
     const hasBibliography = literature || sourcedReport || pubmed || researchSources || Boolean(researchTool);
     const readAbstract = researchTool && !replay && typeof turn.request_id === "string" && receiptId.test(turn.request_id)
       ? (number, title) => {
@@ -611,7 +615,7 @@
         return button;
       } : null;
     const body = window.KagentAnswerView.render(turn, hasBibliography
-      ? (line, notice) => sourceControl(line, verified, pubmed || researchSources, notice)
+      ? (line, notice) => sourceControl(line, verified, pubmed || researchSources, notice, replayLinks)
       : null, readAbstract, historyProject());
     row.append(element("span", "speaker agent", "OmicFlow"));
     const activity = runView.receipt(turn, finishLive);
@@ -665,6 +669,24 @@
       meta.append(sources);
     }
     if (meta.hasChildNodes()) row.append(meta);
+    if (replayLinks?.size) {
+      const copy = element("button", "copy-source-links", replayLinks.size === 1 ? "复制链接" : "复制全部链接");
+      copy.type = "button";
+      const status = element("span", "copy-source-status", "");
+      status.setAttribute("role", "status");
+      copy.onclick = async () => {
+        copy.disabled = true;
+        try {
+          await navigator.clipboard.writeText([...replayLinks].join("\n"));
+          status.textContent = `已复制 ${replayLinks.size} 条链接`;
+        } catch {
+          status.textContent = "复制失败，请手动复制上方链接。";
+        } finally {
+          copy.disabled = false;
+        }
+      };
+      researchActions(row).append(copy, status);
+    }
     if (!replay && hasVerifiedSources && (literature || researchSources || sourcedReport)) {
       const actions = researchActions(row);
       const notice = element("span", "preferred-source-notice", "");

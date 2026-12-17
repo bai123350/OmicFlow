@@ -931,6 +931,30 @@ impl Conversation {
         Ok(Some(existing.clone()))
     }
 
+    /// A projection of saved sources is not a new search or a new task.
+    pub fn replay_source_links(
+        &mut self,
+        id: &str,
+        binding: String,
+        question: &str,
+        answer: String,
+        source_urls: Vec<String>,
+    ) -> ChatTurn {
+        self.review_bindings.insert(id.to_owned(), binding);
+        self.append_turn(ChatTurn {
+            request_id: Some(id.to_owned()),
+            action: Action::Research,
+            mode: "replay".into(),
+            user: question.to_owned(),
+            answer,
+            source_urls,
+            evidence: Vec::new(),
+            agent_run: None,
+            execution_trace: None,
+            research_tool: None,
+        })
+    }
+
     /// Re-display the saved sources without reissuing the network request or
     /// replacing the original research task with a status question.
     pub fn replay_literature_search(&mut self, question: &str) -> Option<ChatTurn> {

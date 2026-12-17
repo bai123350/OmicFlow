@@ -87,7 +87,20 @@ fn wisp_locator(line: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-pub(super) fn parse(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
+/// Repository landing pages can be replayed as links without treating them
+/// as scholarly references in the literature summary or evidence package.
+pub(crate) fn reference_sources(
+    chat: &Conversation,
+    turn: &ChatTurn,
+    project: Option<&str>,
+) -> Option<Vec<SummarySource>> {
+    if !belongs(chat, turn, project) || crate::models::contains_provider_key(&turn.answer) {
+        return None;
+    }
+    parse_records(turn).map(|(_, rows)| rows)
+}
+
+fn parse_records(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
     let tool = turn.research_tool.as_ref()?;
     if !turn.action.is_local_research()
         || turn.mode == "replay"
@@ -199,6 +212,16 @@ pub(super) fn parse(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
             excerpt,
         });
     }
+    let complete = turn
+        .source_urls
+        .iter()
+        .all(|url| rows.iter().any(|row| row.urls.contains(url)));
+    (complete && !rows.is_empty()).then_some((intro, rows))
+}
+
+pub(super) fn parse(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
+    let (intro, rows) = parse_records(turn)?;
+    let tool = turn.research_tool.as_ref()?;
     // General dataset or workspace browsing can also produce numbered sources.
     // Only scholarly adapters or shared DOI / PubMed records qualify.
     let literature = tool.pubmed_bibliography.is_some()
@@ -223,9 +246,5 @@ pub(super) fn parse(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
                 .iter()
                 .any(|u| pubmed::id_from_url(u).is_some() || u.starts_with("https://doi.org/"))
         });
-    let complete = turn
-        .source_urls
-        .iter()
-        .all(|url| rows.iter().any(|row| row.urls.contains(url)));
-    (literature && complete && !rows.is_empty()).then_some((intro, rows))
+    literature.then_some((intro, rows))
 }

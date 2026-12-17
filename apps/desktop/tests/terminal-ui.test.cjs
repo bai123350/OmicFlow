@@ -4025,6 +4025,8 @@ test("research credentials store replacements without exposing saved values", ()
   runConsoleRegression("680,700", require("./credentials-browser.cjs")));
 test("browser settings control verified literature source opening", () =>
   runConsoleRegression("680,720", require("./browser-settings.cjs")));
+test("source link replay shows and copies only confirmed URLs in original order", () =>
+  runConsoleRegression("560,440", require("./source-links.cjs")));
 test("appearance theme cards persist selection, fonts and imported palettes", () =>
   runConsoleRegression("680,720", require("./appearance.cjs")));
 test("minimum appearance window keeps every theme card visible and usable", () =>

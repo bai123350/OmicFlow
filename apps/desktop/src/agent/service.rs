@@ -40,6 +40,7 @@ pub(crate) use automatic::ContinuationIntent;
 mod hypothesis;
 mod numbered;
 mod papers;
+mod source_followup;
 mod spoken;
 #[cfg(test)]
 mod tests;
@@ -122,6 +123,9 @@ impl AgentServices for DesktopAgent<'_> {
             return Ok(Some(turn));
         }
         if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
+            return Ok(Some(turn));
+        }
+        if let Some(turn) = source_followup::try_links(self, question, request_id).await? {
             return Ok(Some(turn));
         }
         if let Some(turn) = Box::pin(automatic::try_summarize(self, question, request_id)).await? {

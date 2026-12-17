@@ -4,7 +4,9 @@ mod assessment;
 mod render;
 mod sources;
 pub(crate) use assessment::{assess, ClaimAssessment};
-pub(crate) use sources::{belongs as belongs_to_project, sources_for_turn, SummarySource};
+pub(crate) use sources::{
+    belongs as belongs_to_project, reference_sources, sources_for_turn, SummarySource,
+};
 
 use super::{evidence_package::FrozenReport, ProjectStore};
 use crate::{

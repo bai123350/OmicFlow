@@ -171,6 +171,7 @@
 .turn-research-actions button::after { flex: none; font: 15px/1 "Segoe UI Symbol", sans-serif; }
 .turn-research-actions .research-continue::after { content: "→" / ""; }
 .turn-research-actions .preferred-source::after { content: "↗" / ""; }
+.turn-research-actions .copy-source-status { color: var(--dim); font-size: 12px; }
 .turn-research-actions .preferred-source-notice {
   flex-basis: 100%; min-width: 0; color: var(--dim); font-size: 12px; overflow-wrap: anywhere;
 }
