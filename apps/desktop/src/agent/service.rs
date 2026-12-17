@@ -128,6 +128,10 @@ impl AgentServices for DesktopAgent<'_> {
         if let Some(turn) = source_followup::try_links(self, question, request_id).await? {
             return Ok(Some(turn));
         }
+        if let Some(turn) = Box::pin(source_followup::introduce(self, question, request_id)).await?
+        {
+            return Ok(Some(turn));
+        }
         if let Some(turn) = Box::pin(automatic::try_summarize(self, question, request_id)).await? {
             return Ok(Some(turn));
         }

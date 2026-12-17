@@ -7,6 +7,10 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+mod introduction;
+mod title_hint;
+pub(super) use introduction::introduce;
+
 #[derive(Default)]
 struct Links {
     datasets: bool,
@@ -147,12 +151,13 @@ async fn current(
     let project = agent.console.project;
     let archived;
     let history = if latest(chat, project, datasets_only).is_none()
-        && chat
-            .history()
-            .iter()
-            .rev()
-            .take(depth)
-            .any(|t| replay_in_project(chat, t, project))
+        && (depth == usize::MAX
+            || chat
+                .history()
+                .iter()
+                .rev()
+                .take(depth)
+                .any(|t| replay_in_project(chat, t, project)))
     {
         archived = agent.store.active_transcript(agent.session_id).await.ok()?;
         &archived
@@ -262,6 +267,16 @@ impl Window {
     }
 }
 
+fn address(url: &str) -> String {
+    if url.starts_with("https://doi.org/") {
+        format!("\nDOI：{url}")
+    } else if let Some(pmid) = pubmed::id_from_url(url) {
+        format!("\nPMID {pmid} · {url}")
+    } else {
+        format!("\n来源链接：{url}")
+    }
+}
+
 fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) {
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
@@ -275,16 +290,10 @@ fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) 
             if !seen.insert(url.clone()) {
                 continue;
             }
-            if url.starts_with("https://doi.org/") {
-                lines.push_str("\nDOI：");
-            } else if request.doi_only {
+            if request.doi_only && !url.starts_with("https://doi.org/") {
                 continue;
-            } else if let Some(pmid) = pubmed::id_from_url(&url) {
-                lines.push_str(&format!("\nPMID {pmid} · "));
-            } else {
-                lines.push_str("\n来源链接：");
             }
-            lines.push_str(&url);
+            lines.push_str(&address(&url));
             urls.push(url);
         }
         if !lines.is_empty() {
