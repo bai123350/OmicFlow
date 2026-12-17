@@ -130,6 +130,8 @@ async fn conversation_budget_covers_the_final_provider_context() {
     .unwrap();
     let (_, packet) = witness.join().unwrap();
     assert!(packet.to_string().len() <= MAX_REQUEST_BYTES);
+    let prompt = packet["messages"][0]["content"].as_str().unwrap();
+    assert!(prompt.contains("recent_dialogue") && prompt.contains("new_topic"));
     let user: Value =
         serde_json::from_str(packet["messages"][1]["content"].as_str().unwrap()).unwrap();
     let context = &user["context"];
