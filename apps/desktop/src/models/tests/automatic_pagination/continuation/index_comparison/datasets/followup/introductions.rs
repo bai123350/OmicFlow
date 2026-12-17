@@ -80,6 +80,7 @@ async fn dataset_intro_uses_numbered_titles_in_batches_and_fills_missing_items_l
     assert!(turn.answer.contains("用来分辨不同类型的细胞") && turn.answer.contains("遗传"));
     assert_eq!(turn.agent_run.unwrap().iterations, 2);
     for (i, request) in model.join().unwrap().iter().enumerate() {
+        assert_eq!(request["question"], ASK);
         let context = &request["context"];
         assert_eq!(context["records"].as_array().unwrap().len(), 2);
         assert_eq!(context["records"][0]["id"], 2 * i + 1);
@@ -93,6 +94,89 @@ async fn dataset_intro_uses_numbered_titles_in_batches_and_fills_missing_items_l
         }
         assert!(!request.to_string().contains("doi.org"));
     }
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn dataset_intro_preserves_grouping_and_language_across_batches() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    ChatStore::new(review.directory.path().into())
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_context_sources: Some(2),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let model = review.model(vec![
+        r#"{"items":[{"id":1,"group":"Other","purpose":"Compare cells."},{"id":2,"group":"Spatial","purpose":"Map RNA."}]}"#,
+        r#"{"items":[{"id":3,"group":"Spatial","purpose":"Map proteins."},{"id":4,"group":"Other","purpose":"Study associations."}]}"#,
+    ]);
+    let q = "每个数据集用英语介绍，按是否有空间信息分组";
+    let turn = review.send(q, NEXT_TURN, PROJECT).await.unwrap();
+    assert_eq!(turn.agent_run.as_ref().unwrap().iterations, 2);
+    for request in model.join().unwrap() {
+        assert_eq!(request["question"], q);
+        assert!(!request.to_string().contains("doi.org"));
+    }
+    let (other, spatial) = turn.answer.split_once("Spatial").unwrap();
+    assert!(other.contains("Other") && other.contains("Compare cells."));
+    assert!(other.contains("Study associations.") && !other.contains("Map RNA."));
+    assert!(spatial.contains("Map RNA.") && spatial.contains("Map proteins."));
+    assert_eq!(turn.answer.matches("Spatial").count(), 1);
+    for url in first.source_urls {
+        assert_eq!(turn.answer.matches(&url).count(), 1);
+    }
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn dataset_intro_resolves_multiple_original_ids_after_a_selection_and_keeps_the_new_scope() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    review
+        .send("给我第2个数据集的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let model = review.model(vec![
+        r#"{"items":[{"id":1,"group":"https://invalid.example","purpose":"按表达区分细胞。"},{"id":3,"purpose":"比较不同区域的蛋白质水平。"}]}"#,
+    ]);
+    let q = "请用表格分别介绍第1个和第3个数据集，重点说明物种";
+    let turn = review.send(q, LAST, PROJECT).await.unwrap();
+    assert_eq!(turn.agent_run.as_ref().unwrap().iterations, 1);
+    let call = &model.join().unwrap()[0];
+    assert_eq!(call["question"], q);
+    let records = call["context"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["id"], 1);
+    assert_eq!(records[1]["id"], 3);
+    assert!(turn.answer.contains("| [1] |") && turn.answer.contains("| [3] |"));
+    assert!(!turn.answer.contains("invalid.example"));
+    let links = review
+        .send("把这些的链接给我", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(
+        links.source_urls,
+        [first.source_urls[0].clone(), first.source_urls[2].clone()]
+    );
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn dataset_intro_offline_reports_missing_ids_without_widening_the_selection() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let turn = review
+        .send("不联网，分别介绍[3]和[99]的数据集", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    assert!(turn.answer.contains("未找到的编号有 99"));
+    assert_eq!(turn.source_urls, first.source_urls[2..3]);
+    assert_no_calls(&review.provider);
     assert_no_calls(&review.connector);
 }
 
