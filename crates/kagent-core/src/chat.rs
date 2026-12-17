@@ -939,6 +939,7 @@ impl Conversation {
         question: &str,
         answer: String,
         source_urls: Vec<String>,
+        agent_run: Option<crate::agent::research_loop::AgentRun>,
     ) -> ChatTurn {
         self.review_bindings.insert(id.to_owned(), binding);
         self.append_turn(ChatTurn {
@@ -949,7 +950,7 @@ impl Conversation {
             answer,
             source_urls,
             evidence: Vec::new(),
-            agent_run: None,
+            agent_run,
             execution_trace: None,
             research_tool: None,
         })

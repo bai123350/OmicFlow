@@ -346,6 +346,7 @@ impl AgentServices for DesktopAgent<'_> {
             iterations: 0,
             ..AgentRun::single_decision(settings)
         };
+        let mut previous = None;
         let decision = if let Some(topic) = dataset_topic {
             Some(automatic::datasets::request(&catalog, question, topic)?)
         } else if let Some(decision) = catalog.known_pubmed_request(question) {
@@ -357,6 +358,15 @@ impl AgentServices for DesktopAgent<'_> {
             // gets the source after its settings and binding are rechecked.
             let prompt =
                 research::pasted_paper_request(question).map_or(question, |(head, _)| head);
+            if !scoped && material.is_none() && prompt == question {
+                previous = source_followup::Window::attach(
+                    conversation,
+                    self.console.project,
+                    question,
+                    settings.max_context_sources,
+                    &mut context,
+                );
+            }
             models::propose(prompt, context, &selected, || {
                 run.iterations += 1;
                 self.report_progress(&run, Phase::Thinking, None)
@@ -366,6 +376,29 @@ impl AgentServices for DesktopAgent<'_> {
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
+            Some(models::ChatDecision::SourceLinks(ids)) => {
+                let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;
+                let (answer, urls) = previous
+                    .ok_or("本轮没有可供选择的上文来源。")?
+                    .selected(&ids)?;
+                let _running = self.store.start_review(id)?;
+                self.store.verify_session(self.session_id).await?;
+                self.store.model_for_turn(Some(&selected)).await?;
+                let (current, mut chat) = self.store.load().await?;
+                if current != revision {
+                    return Err("对话已更新，请重新发送链接请求。".into());
+                }
+                let turn = chat.replay_source_links(
+                    id,
+                    automatic::binding(self, &selected),
+                    question,
+                    answer,
+                    urls,
+                    Some(run),
+                );
+                self.store.save(revision, chat).await?;
+                Some(ChatProposal::Research(Box::new(turn)))
+            }
             Some(models::ChatDecision::Research {
                 tool,
                 skill,

@@ -5,13 +5,27 @@ use crate::{
     projects::literature_summary::{belongs_to_project, reference_sources, SummarySource},
     research::{numbers::source_number, pubmed, sources::datasets},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[derive(Default)]
 struct Links {
     datasets: bool,
     doi_only: bool,
     number: Option<usize>,
+}
+
+fn references_sources(text: &str) -> bool {
+    let mentions = |words: &str| words.split_whitespace().any(|word| text.contains(word));
+    let reference = mentions("上面 上文 上述 以上 之前 前面 刚才 刚刚 上次 这些 那些 这批 那批 这几 那几 其中 它们 你给我的 你找到的 你列出的 previous above these those");
+    let numbered = text.split_once('[').is_some_and(|(_, tail)| {
+        tail.split_once(']')
+            .is_some_and(|(n, _)| source_number(n.trim()).is_some())
+    }) || text.split_once('第').is_some_and(|(_, tail)| {
+        tail.split_once(['个', '条', '篇', '项'])
+            .is_some_and(|(n, _)| source_number(n.trim()).is_some())
+    });
+    numbered || (reference && mentions("数据 论文 文献 文章 来源 题录 结果 链接 地址 网址 doi url link dataset paper source reference"))
+        || mentions("这些里面 这些中 哪几篇 哪几条 它们中 其中哪些")
 }
 
 // Only consume requests consisting entirely of a reference and a request for
@@ -51,12 +65,13 @@ fn link_request(question: &str) -> Option<Links> {
             上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批
             这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
             请 帮我 麻烦 把 将 发我 发 再 一次 一遍 一下 提取 整理 汇总 罗列 展示 显示
-            输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 在哪里 有哪些 吗
+            输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 是什么 在哪里 有哪些 吗
             please give show list extract send me all the for of to these those previous above you found"
             .split_whitespace()
             .filter(|token| rest.starts_with(token))
             .max_by_key(|token| token.len())?;
         match token {
+            "是什么" if !references_sources(&text) => return None,
             "链接" | "网址" | "地址" | "网页" | "url" | "urls" | "link" | "links" => {
                 address = true
             }
@@ -103,6 +118,91 @@ fn latest<'a>(
             && (!datasets_only || dataset_search(turn))
             && belongs_to_project(chat, turn, project)
     })
+}
+
+/// The model can refer to public titles by ID. Addresses stay local and only
+/// the actual window sent to this model may be used to resolve its selection.
+pub(super) struct Window {
+    records: Vec<SummarySource>,
+    datasets: bool,
+}
+
+impl Window {
+    pub(super) fn attach(
+        chat: &Conversation,
+        project: Option<&str>,
+        question: &str,
+        limit: Option<u32>,
+        context: &mut Value,
+    ) -> Option<Self> {
+        let depth = crate::session_context::dialogue();
+        let text = question.to_ascii_lowercase();
+        if depth == 0 || !references_sources(&text) {
+            return None;
+        }
+        let datasets_only = text.contains("数据集") || text.contains("dataset");
+        let turn = latest(chat, project, datasets_only)?;
+        if !chat
+            .history()
+            .iter()
+            .rev()
+            .take(depth)
+            .any(|t| t.request_id == turn.request_id)
+        {
+            return None;
+        }
+        let providers = &turn.research_tool.as_ref()?.source_providers;
+        let mut records = reference_sources(chat, turn, project)?;
+        let count = records.len();
+        let datasets = dataset_search(turn);
+        let mut visible = Vec::new();
+        let mut remaining = kagent_core::agent::memory::CONTEXT_BYTES
+            .saturating_sub(context.to_string().len() + 128)
+            .min(6144);
+        records.truncate(limit.unwrap_or(u32::MAX) as usize);
+        for row in &records {
+            // Do not send local library titles, custom connector output,
+            // original prompts, excerpts or execution logs to a chat model.
+            let origin = providers.iter().find(|p| p.id == row.id)?;
+            if row.urls.is_empty()
+                || origin.providers.is_empty()
+                || !origin
+                    .providers
+                    .iter()
+                    .all(|id| id == "pubmed" || crate::research::sources::find(id).is_some())
+            {
+                return None;
+            }
+            let item = json!({"id":row.id,"title":row.title});
+            let Some(left) = remaining.checked_sub(item.to_string().len() + 1) else {
+                break;
+            };
+            remaining = left;
+            visible.push(item);
+        }
+        if visible.is_empty() {
+            return None;
+        }
+        records.truncate(visible.len());
+        context["previous_sources"] = json!({
+            "count": count, "records":visible, "kind":if datasets {"datasets"} else {"references"}
+        });
+        Some(Self { records, datasets })
+    }
+
+    pub(super) fn selected(mut self, ids: &[usize]) -> Result<(String, Vec<String>), String> {
+        self.records.retain(|row| ids.contains(&row.id));
+        if ids.is_empty() || ids.len() != self.records.len() {
+            return Err("模型选择的来源编号无效，请指定上文中的来源编号。".into());
+        }
+        Ok(render(
+            Links {
+                datasets: self.datasets,
+                ..Links::default()
+            },
+            self.records,
+        ))
+    }
 }
 
 fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) {
@@ -182,7 +282,7 @@ pub(super) async fn try_links(
         .and_then(|turn| reference_sources(history, turn, project))
         .unwrap_or_default();
     let (answer, urls) = render(request, records);
-    let turn = chat.replay_source_links(id, binding, question, answer, urls);
+    let turn = chat.replay_source_links(id, binding, question, answer, urls, None);
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }
@@ -195,6 +295,7 @@ mod tests {
     fn dataset_links_resolve_only_extractions() {
         for question in [
             "把上面你给我的几个数据集的文献地址提取出来给我",
+            "上面那些数据集的链接是什么？",
             "请将这些数据集的链接单独发我",
             "把这几个数据集的地址列出来",
             "刚才的论文 DOI 呢？",

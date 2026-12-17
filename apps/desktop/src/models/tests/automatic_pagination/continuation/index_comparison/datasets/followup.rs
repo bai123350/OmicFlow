@@ -11,6 +11,107 @@ async fn lookup(review: &Review) -> ChatTurn {
 }
 
 #[tokio::test]
+async fn source_context_resolves_a_filtered_link_by_visible_id_and_reuses_the_receipt() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let question = "这些里面只给我空间转录组的链接";
+    let model = review.model(vec![r#"{"action":"source_links","ids":[2]}"#]);
+    let turn = review.send(question, NEXT_TURN, PROJECT).await.unwrap();
+    let calls = model.join().unwrap();
+    let previous = &calls[0]["context"]["previous_sources"];
+    assert_eq!(previous["count"], 4);
+    assert_eq!(
+        previous["records"][1],
+        json!({"id":2,"title":"spatial transcriptomics reference dataset"})
+    );
+    assert!(!previous.to_string().contains("doi.org"));
+    assert!(!calls[0].to_string().contains("titles.title:"));
+    assert_eq!(turn.source_urls, first.source_urls[1..2]);
+    assert_eq!(turn.mode, "replay");
+    assert!(turn.answer.contains("[2] spatial transcriptomics"));
+    let retry = review.send(question, NEXT_TURN, PROJECT).await.unwrap();
+    assert_eq!(turn.answer, retry.answer);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn source_context_omits_other_projects_unrelated_dialogue_and_disabled_history() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let query = "这些数据集里哪些是单细胞数据？";
+    let store = ChatStore::new(review.directory.path().into());
+    let reply = r#"{"action":"discuss","message":"请提供相关记录。"}"#;
+    let model = review.model(vec![reply, reply, reply]);
+    review
+        .send(query, NEXT_TURN, Some("another"))
+        .await
+        .unwrap();
+    review
+        .send("热力学第一定律是什么？", LAST, PROJECT)
+        .await
+        .unwrap();
+    store
+        .write_research_setting(
+            "session_context_preferences",
+            json!({"dialogue":0,"compact":true}),
+        )
+        .await
+        .unwrap();
+    crate::session_context::scope(
+        &store,
+        review.send(query, "00000000-0000-4000-8000-000000000204", PROJECT),
+    )
+    .await
+    .unwrap();
+    for call in model.join().unwrap() {
+        assert!(call["context"].get("previous_sources").is_none());
+        assert!(!call.to_string().contains("reference dataset"));
+    }
+    let links = crate::session_context::scope(
+        &store,
+        review.send(LINKS, "00000000-0000-4000-8000-000000000205", PROJECT),
+    )
+    .await
+    .unwrap();
+    assert_eq!(links.source_urls.len(), 4);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn source_context_rejects_a_model_selection_outside_its_window() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let store = ChatStore::new(review.directory.path().into());
+    store
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_context_sources: Some(2),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let model = review.model(vec![r#"{"action":"source_links","ids":[3]}"#]);
+    let err = review
+        .send("上面数据集中，给我蛋白组的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap_err();
+    assert!(err.contains("编号"), "{err}");
+    let calls = model.join().unwrap();
+    assert_eq!(
+        calls[0]["context"]["previous_sources"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(store.load().await.unwrap().1.history().len(), 1);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn dataset_links_reopen_the_original_search_without_a_model_or_another_lookup() {
     let review = configured(4).await;
     let first = lookup(&review).await;
