@@ -6,6 +6,68 @@ const LINKS: &str = "上面你给我的数据集的链接地址";
 const PROJECT: Option<&str> = Some("omics");
 const AGAIN: &str = "00000000-0000-4000-8000-000000000206";
 
+#[tokio::test]
+async fn active_result_supports_implicit_questions_reformatting_and_changing_subject() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    review.send(LINKS, NEXT_TURN, PROJECT).await.unwrap();
+    let provider = review.model(vec![
+        r#"{"action":"discuss_sources","ids":[2,3],"message":"从标题能确定空间测量的是第二条和第三条。"}"#,
+        r#"{"action":"discuss_sources","ids":[2,3],"message":"| 编号 | 类型 |\n|---|---|\n| 2 | 转录组 |\n| 3 | 蛋白组 |"}"#,
+        r#"{"action":"discuss","message":"换个话题讨论热力学。"}"#,
+        r#"{"action":"discuss","message":"能量守恒。"}"#,
+    ]);
+    let question = "能看到组织位置的有哪几份？";
+    let a = review.send(question, LAST, PROJECT).await.unwrap();
+    assert_eq!(a.source_urls, first.source_urls[1..3]);
+    let b = review.send("换成表格", AGAIN, PROJECT).await.unwrap();
+    assert!(b.answer.contains("| 2 | 转录组 |"));
+    review
+        .send(
+            "换个话题，解释热力学",
+            "00000000-0000-4000-8000-000000000207",
+            PROJECT,
+        )
+        .await
+        .unwrap();
+    review
+        .send(
+            "第一定律呢？",
+            "00000000-0000-4000-8000-000000000208",
+            PROJECT,
+        )
+        .await
+        .unwrap();
+    let requests = provider.join().unwrap();
+    assert_eq!(requests[0]["context"]["previous_sources"]["count"], 4);
+    let focus = &requests[1]["context"]["previous_sources"];
+    assert_eq!(focus["count"], 2);
+    assert_eq!(focus["records"][0]["id"], 2);
+    assert_eq!(focus["discussion"]["question"], question);
+    assert!(focus["discussion"]["reply"]
+        .as_str()
+        .unwrap()
+        .contains("第二条和第三条"));
+    assert!(!focus.to_string().contains("doi.org"));
+    assert!(requests[3]["context"].get("previous_sources").is_none());
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn active_result_is_immediately_available_without_a_pronoun_or_a_tool_keyword() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let provider = review.model(vec![
+        r#"{"action":"discuss","message":"标题没有注明物种。"}"#,
+    ]);
+    review
+        .send("哪个来自人体？", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let requests = provider.join().unwrap();
+    assert_eq!(requests[0]["context"]["previous_sources"]["count"], 4);
+}
+
 async fn lookup(review: &Review) -> ChatTurn {
     SEARCH_PAGE_FIXTURE
         .scope(dataset, review.send(QUESTION, FIRST, PROJECT))

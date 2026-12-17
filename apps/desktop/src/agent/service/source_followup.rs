@@ -220,9 +220,13 @@ impl Window {
     ) -> Option<Self> {
         let depth = crate::session_context::dialogue();
         let text = question.to_ascii_lowercase();
-        if depth == 0 || !references_sources(&text) {
+        if depth == 0 {
             return None;
         }
+        // A result or a discussion of it sets the subject of the next turn.
+        // An ordinary reply releases that focus. Only an explicit reference
+        // reaches further back into the configured history.
+        let depth = if references_sources(&text) { depth } else { 1 };
         let datasets_only = text.contains("数据集") || text.contains("dataset");
         let Self {
             mut records,
@@ -249,10 +253,31 @@ impl Window {
         context["previous_sources"] = json!({
             "count": count, "records":visible, "kind":if datasets {"datasets"} else {"references"}
         });
+        if let Some(turn) = chat
+            .history()
+            .last()
+            .filter(|t| replay_in_project(chat, t, agent.console.project) && t.agent_run.is_some())
+        {
+            // Keep the previous exchange together, excluding the host's URLs
+            // and bibliography. Never promote arbitrary prose to evidence.
+            if let Some((message, _)) = turn.answer.rsplit_once("\n\n来源\n\n") {
+                let discussion = json!({
+                    "question":crate::research::byte_prefix(&turn.user, 480),
+                    "reply":crate::research::byte_prefix(message, 1600)
+                });
+                if discussion.to_string().len() + 16 <= remaining {
+                    context["previous_sources"]["discussion"] = discussion;
+                }
+            }
+        }
         Some(Self { records, datasets })
     }
 
-    pub(super) fn selected(mut self, ids: &[usize]) -> Result<(String, Vec<String>), String> {
+    pub(super) fn selected(
+        mut self,
+        ids: &[usize],
+        discussion: Option<&str>,
+    ) -> Result<(String, Vec<String>), String> {
         self.records.retain(|row| ids.contains(&row.id));
         if ids.is_empty() || ids.len() != self.records.len() {
             return Err("模型选择的来源编号无效，请指定上文中的来源编号。".into());
@@ -263,6 +288,7 @@ impl Window {
                 ..Links::default()
             },
             self.records,
+            discussion,
         ))
     }
 }
@@ -277,7 +303,11 @@ fn address(url: &str) -> String {
     }
 }
 
-fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) {
+fn render(
+    request: Links,
+    records: Vec<SummarySource>,
+    discussion: Option<&str>,
+) -> (String, Vec<String>) {
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
     let mut answer = String::new();
@@ -312,6 +342,8 @@ fn render(request: Links, records: Vec<SummarySource>) -> (String, Vec<String>) 
             .map(|id| format!("第 {id} 条"))
             .unwrap_or_default();
         answer = format!("当前项目和会话最近的{kind}检索中，{which}没有可核对的{label}。");
+    } else if let Some(message) = discussion {
+        answer.insert_str(0, &format!("{message}\n\n来源"));
     } else {
         answer.insert_str(0, &format!("上次检索的{kind}{label}，沿用原编号。"));
     }
@@ -347,7 +379,7 @@ pub(super) async fn try_links(
     let records = latest(history, project, request.datasets)
         .and_then(|turn| reference_sources(history, turn, project))
         .unwrap_or_default();
-    let (answer, urls) = render(request, records);
+    let (answer, urls) = render(request, records, None);
     let turn = chat.replay_source_links(id, binding, question, answer, urls, None);
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))

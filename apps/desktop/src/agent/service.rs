@@ -381,17 +381,17 @@ impl AgentServices for DesktopAgent<'_> {
         Ok(match decision {
             None => None,
             Some(models::ChatDecision::Reply(plan)) => Some(ChatProposal::Plan(plan, run)),
-            Some(models::ChatDecision::SourceLinks(ids)) => {
-                let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;
+            Some(models::ChatDecision::SavedSources { ids, discussion }) => {
+                let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
                 let (answer, urls) = previous
                     .ok_or("本轮没有可供选择的上文来源。")?
-                    .selected(&ids)?;
+                    .selected(&ids, discussion.as_deref())?;
                 let _running = self.store.start_review(id)?;
                 self.store.verify_session(self.session_id).await?;
                 self.store.model_for_turn(Some(&selected)).await?;
                 let (current, mut chat) = self.store.load().await?;
                 if current != revision {
-                    return Err("对话已更新，请重新发送链接请求。".into());
+                    return Err("对话已更新，请重新发送追问。".into());
                 }
                 let turn = chat.replay_source_links(
                     id,
