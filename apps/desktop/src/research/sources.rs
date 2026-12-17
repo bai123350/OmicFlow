@@ -118,7 +118,7 @@ pub(crate) fn supports_paging(source: &Source) -> bool {
     literature::SOURCES
         .iter()
         .any(|entry| entry.id == source.id)
-        || matches!(source.id, "doaj" | "nasa-ntrs")
+        || matches!(source.id, "doaj" | "nasa-ntrs" | "datacite")
 }
 
 fn validate_public_query(query: &str) -> Result<(), String> {
@@ -212,12 +212,7 @@ async fn lookup(
     {
         literature::search(source.id, query, page_index, papers_only, years).await?
     } else if datasets::SOURCES.iter().any(|entry| entry.id == source.id) {
-        SearchPage {
-            records: datasets::search(source.id, query).await?,
-            has_more: false,
-            total: None,
-            excluded_retracted: 0,
-        }
+        datasets::search(source.id, query, page_index).await?
     } else {
         specialized::search(source.id, query, page_index).await?
     };

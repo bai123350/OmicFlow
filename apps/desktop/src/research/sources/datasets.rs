@@ -1,4 +1,4 @@
-use super::{client, doi_url, json, record, Record, Source, LIMIT};
+use super::{client, doi_url, json, record, Record, SearchPage, Source, LIMIT};
 use reqwest::Url;
 use serde_json::Value;
 
@@ -25,11 +25,30 @@ pub(crate) const SOURCES: &[Source] = &[
     },
 ];
 
-pub(super) async fn search(source: &str, query: &str) -> Result<Vec<Record>, String> {
-    parse(source, &fetch(source, query).await?)
+// The numbered DataCite API can address the first 10,000 raw records.
+const DATACITE_PAGES: u32 = (10_000 / LIMIT) as u32;
+
+pub(super) async fn search(
+    source: &str,
+    query: &str,
+    page_index: u32,
+) -> Result<SearchPage, String> {
+    page(source, &fetch(source, query, page_index).await?, page_index)
 }
 
-async fn fetch(source: &str, query: &str) -> Result<Value, String> {
+fn page(source: &str, value: &Value, page_index: u32) -> Result<SearchPage, String> {
+    let records = parse(source, value)?;
+    let raw_count = rows(source, value)?.0.len();
+    let total = value["meta"]["total"].as_u64();
+    let mut result = SearchPage::from_batch(records, page_index, raw_count, total);
+    result.has_more &= source == "datacite" && raw_count > 0 && page_index < DATACITE_PAGES - 1;
+    Ok(result)
+}
+
+async fn fetch(source: &str, query: &str, page_index: u32) -> Result<Value, String> {
+    if source == "datacite" && page_index >= DATACITE_PAGES {
+        return Err("已达到 DataCite 编号分页的上限。".into());
+    }
     let client = client()?;
     let limit = LIMIT.to_string();
     let request = match source {
@@ -37,6 +56,7 @@ async fn fetch(source: &str, query: &str) -> Result<Value, String> {
             ("query", query),
             ("resource-type-id", "Dataset"),
             ("page[size]", limit.as_str()),
+            ("page[number]", &(page_index + 1).to_string()),
         ]),
         "zenodo" => client.get("https://zenodo.org/api/records").query(&[
             ("q", query),
@@ -109,7 +129,7 @@ pub(crate) async fn discover(source: &str, query: &str) -> Result<DatasetPage, S
     if let Ok(value) = DATASET_FIXTURE.try_with(|f| f(source, query)) {
         return details(source, &value);
     }
-    details(source, &fetch(source, query).await?)
+    details(source, &fetch(source, query, 0).await?)
 }
 
 fn details(source: &str, value: &Value) -> Result<DatasetPage, String> {
@@ -275,6 +295,32 @@ fn dryad_record(row: &Value) -> Option<Record> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn datacite_paging_tracks_unfiltered_rows_and_caps_the_last_page() {
+        assert!(super::super::supports_paging(&SOURCES[0]));
+        let data = json!({"meta":{"total":6},"data":[{"id":"invalid"}]});
+        let first = page("datacite", &data, 0).unwrap();
+        assert!(first.records.is_empty() && first.has_more);
+        assert_eq!(first.total, Some(6));
+        assert!(!page("datacite", &data, 1).unwrap().has_more);
+        let many = json!({"meta":{"total":10001},"data":[{"id":"invalid"}]});
+        assert!(
+            !page("datacite", &many, DATACITE_PAGES - 1)
+                .unwrap()
+                .has_more
+        );
+        assert!(
+            !page("datacite", &json!({"data":[], "meta":{"total":99}}), 0)
+                .unwrap()
+                .has_more
+        );
+        assert!(
+            !page("zenodo", &json!({"hits":{"hits":[]}}), 0)
+                .unwrap()
+                .has_more
+        );
+    }
 
     #[test]
     fn discovery_limits_relationships_to_present_valid_dois_and_preserves_access_gaps() {
