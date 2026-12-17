@@ -1,6 +1,84 @@
 use super::*;
 
 #[tokio::test]
+async fn long_dialogue_yields_space_to_the_active_receipt_and_directions() {
+    let review = configured(4).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    for index in 0..10 {
+        let plan = kagent_core::chat::Plan {
+            action: kagent_core::chat::Action::Discuss,
+            message: Some("旧的冗长一般讨论".repeat(75)),
+            host: None,
+            metric: None,
+            order: None,
+        };
+        chat.apply(
+            plan,
+            &format!("{}问题{index}", "过去的讨论".repeat(40)),
+            &Default::default(),
+            "model",
+        )
+        .unwrap();
+    }
+    store.save(revision, chat).await.unwrap();
+    lookup(&review).await;
+    store
+        .write_research_setting(
+            "session_context_preferences",
+            json!({"dialogue":10,"compact":true}),
+        )
+        .await
+        .unwrap();
+    let model = review.model(vec![
+        r#"{"action":"discuss","message":"标题没有注明物种。"}"#,
+    ]);
+    crate::session_context::scope(
+        &store,
+        review.send("这些里面有哪些来自人体？", NEXT_TURN, PROJECT),
+    )
+    .await
+    .unwrap();
+    let calls = model.join().unwrap();
+    let ctx = &calls[0]["context"];
+    assert_eq!(
+        ctx["previous_sources"]["records"].as_array().unwrap().len(),
+        4
+    );
+    assert_eq!(
+        ctx["previous_sources"]["dataset_task"]["directions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(ctx.to_string().len() <= kagent_core::agent::memory::CONTEXT_BYTES);
+    assert!(ctx["recent_dialogue"].as_array().unwrap().len() < 10);
+    assert!(ctx["recent_dialogue"].to_string().contains("问题9"));
+}
+
+#[tokio::test]
+async fn the_model_can_mark_an_unrelated_topic_without_a_magic_phrase() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"new_topic","message":"热力学第一定律描述能量守恒。"}"#,
+        r#"{"action":"discuss","message":"可以用绝热过程举例。"}"#,
+    ]);
+    let reply = review
+        .send("热力学第一定律是什么？", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    assert!(reply.answer.contains("能量守恒"));
+    review.send("举个例子", LAST, PROJECT).await.unwrap();
+    let calls = model.join().unwrap();
+    assert!(calls[1]["context"].get("previous_sources").is_none());
+    assert!(calls[1]["context"]["recent_dialogue"]
+        .to_string()
+        .contains("能量守恒"));
+}
+
+#[tokio::test]
 async fn plain_answer_then_reformat_retains_only_verified_ids() {
     let review = configured(4).await;
     let first = lookup(&review).await;

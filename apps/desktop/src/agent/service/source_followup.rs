@@ -6,6 +6,7 @@ use crate::{
     research::{numbers::source_number, pubmed, sources::datasets},
 };
 use kagent_core::chat::{Action, ResearchFocus, SourceReply};
+mod context;
 mod task;
 use serde_json::{json, Value};
 pub(super) use task::active_origin;
@@ -246,72 +247,7 @@ impl Window {
             }
             window.selection = Some(ids);
         }
-        let Self {
-            records,
-            datasets,
-            task,
-            awaiting_clarification,
-            ..
-        } = &mut window;
-        let count = records.len();
-        let mut visible = Vec::new();
-        let mut remaining = kagent_core::agent::memory::CONTEXT_BYTES
-            .saturating_sub(context.to_string().len() + 128)
-            .min(6144);
-        records.truncate(limit.unwrap_or(u32::MAX) as usize);
-        for row in records.iter() {
-            let item = json!({"id":row.id,"title":row.title});
-            let Some(left) = remaining.checked_sub(item.to_string().len() + 1) else {
-                break;
-            };
-            remaining = left;
-            visible.push(item);
-        }
-        if visible.is_empty() {
-            return None;
-        }
-        records.truncate(visible.len());
-        context["previous_sources"] = json!({
-            "count": count, "records":visible, "kind":if *datasets {"datasets"} else {"references"}
-        });
-        if *awaiting_clarification {
-            context["previous_sources"]["awaiting_clarification"] = json!(true);
-        }
-        if let Some(task) = task {
-            let directions: Vec<_> = task
-                .groups
-                .iter()
-                .map(|g| {
-                    let ids: Vec<_> = records
-                        .iter()
-                        .filter(|r| g.ids.contains(&r.id))
-                        .map(|r| r.id)
-                        .collect();
-                    json!({"topic":g.label,"count":g.ids.len(),"visible_ids":ids})
-                })
-                .collect();
-            let state =
-                json!({"directions":directions,"minimum":task.minimum,"per_topic":task.per_topic});
-            if let Some(left) = remaining.checked_sub(state.to_string().len() + 18) {
-                remaining = left;
-                context["previous_sources"]["dataset_task"] = state;
-            }
-        }
-        if let Some(turn) = chat
-            .history()
-            .last()
-            .filter(|t| replay_in_project(chat, t, agent.console.project) && t.agent_run.is_some())
-        {
-            if let Some(message) = chat.source_discussion().filter(|_| records.len() == count) {
-                let discussion = json!({
-                    "question":crate::research::byte_prefix(&turn.user, 480),
-                    "reply":crate::research::byte_prefix(message, 1600)
-                });
-                if discussion.to_string().len() + 16 <= remaining {
-                    context["previous_sources"]["discussion"] = discussion;
-                }
-            }
-        }
+        context["previous_sources"] = window.project(chat, agent.console.project, limit)?;
         Some(window)
     }
 

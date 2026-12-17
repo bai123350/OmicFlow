@@ -389,6 +389,7 @@ impl AgentServices for DesktopAgent<'_> {
                 let focus = previous.as_ref().and_then(|w| w.discussion_focus(&plan));
                 Some(ChatProposal::Plan(plan, run, focus))
             }
+            Some(models::ChatDecision::NewTopic(plan)) => Some(ChatProposal::Plan(plan, run, None)),
             Some(models::ChatDecision::SavedSources { ids, discussion }) => {
                 let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
                 let window = previous.ok_or("本轮没有可供选择的上文来源。")?;
