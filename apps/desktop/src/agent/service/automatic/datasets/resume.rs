@@ -2,9 +2,8 @@
 //! (one link or a table) the user happened to request after the search.
 use super::*;
 use crate::{
-    agent::service::source_followup::replay_in_project,
-    projects::literature_summary::{belongs_to_project, reference_sources},
-    session_context,
+    agent::service::source_followup::active_origin,
+    projects::literature_summary::reference_sources, session_context,
 };
 use kagent_core::{
     agent::research_loop::BatchResult,
@@ -32,6 +31,7 @@ fn legacy(turn: &ChatTurn) -> Option<DatasetSearch> {
             label: label.into(),
             ids,
             next_datacite_page: 0,
+            minimum: None,
         });
     }
     Some(DatasetSearch {
@@ -71,7 +71,7 @@ fn restore(
     project: Option<&str>,
     catalog: &Catalog,
     goal: quota::Quota,
-    inherit: bool,
+    prior_scope: quota::Scope,
 ) -> Option<Plan> {
     let tool = turn.research_tool.as_ref()?;
     let saved = task(turn)?;
@@ -104,6 +104,7 @@ fn restore(
             });
         }
     }
+    let target = Target::resolve(goal, prior_scope, Some(&saved), previous.len())?;
     let mut topics = Vec::new();
     let mut assigned = std::collections::HashSet::new();
     let legacy = tool.dataset_search.is_none();
@@ -158,8 +159,7 @@ fn restore(
         topics,
         repositories,
         maximum: usize::MAX,
-        minimum: Some(goal.count),
-        per_topic: goal.per_topic || saved.per_topic || inherit,
+        target,
         repository: saved.repository,
         omics: saved.omics,
         previous,
@@ -182,55 +182,32 @@ pub(in crate::agent::service) async fn try_extend(
     agent.store.verify_session(agent.session_id).await?;
     let (revision, chat) = agent.store.load().await?;
     let project = agent.console.project;
+    let Some((history, index)) = active_origin(agent, &chat, depth).await? else {
+        return Ok(None);
+    };
+    let turn = &history.history()[index];
+    if task(turn).is_none() {
+        return Ok(None);
+    }
     let model = agent.store.model_for_turn(agent.model_selection).await?;
     if let Some(id) = request_id {
         if let Some(turn) = chat.cached_review(id, &binding(agent, &model), question)? {
             return Ok(Some(turn));
         }
     }
-    // Permit corrections of an earlier clarification, but never carry a
-    // dataset request across a new research task or an unrelated conversation.
-    let mut inherit = false;
-    let mut recent = chat.history().iter().rev().take(depth);
-    let anchor = recent.find(|turn| {
-        if matches!(turn.action, Action::Discuss | Action::Clarify) {
-            if let Some(q) = quota::parse(&turn.user) {
-                inherit |= q.per_topic;
-                return false;
-            }
-        }
-        true
-    });
-    let Some(anchor) = anchor else {
-        return Ok(None);
-    };
-    if !(replay_in_project(&chat, anchor, project)
-        || (belongs_to_project(&chat, anchor, project) && task(anchor).is_some()))
-    {
-        return Ok(None);
-    }
-    let is_origin = |t: &&ChatTurn| t.mode != "replay" && t.research_tool.is_some();
-    let archive;
-    let history = if chat.history().iter().rev().find(is_origin).is_none() {
-        archive = agent.store.active_transcript(agent.session_id).await?;
-        &archive
-    } else {
-        &chat
-    };
-    let Some(turn) = history.history().iter().rev().find(is_origin) else {
-        return Ok(None);
-    };
-    if !belongs_to_project(history, turn, project)
-        || anchor
-            .source_urls
-            .iter()
-            .any(|url| !turn.source_urls.contains(url))
-    {
-        return Ok(None);
-    }
+    // A short correction may clarify an older request whose scope did not
+    // yet become part of a search. The shared resolver validates the origin.
+    let prior_scope = history.history()[index + 1..]
+        .iter()
+        .rev()
+        .take(depth)
+        .take_while(|t| matches!(t.action, Action::Discuss | Action::Clarify))
+        .map_while(|t| quota::parse(&t.user))
+        .find(|q| q.search.is_none() && q.scope != quota::Scope::Inherit)
+        .map_or(quota::Scope::Inherit, |q| q.scope);
     let preferences = ExtensionPreferences::load(agent.store).await?;
     let catalog = Catalog::load(project, &preferences, agent.store).await;
-    let Some(plan) = restore(history, turn, project, &catalog, goal, inherit) else {
+    let Some(plan) = restore(&history, turn, project, &catalog, goal, prior_scope) else {
         return Ok(None);
     };
     let settings = agent.run_settings().await?;

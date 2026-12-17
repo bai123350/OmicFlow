@@ -1,6 +1,7 @@
 //! One resolver for discussion, replay, explanation, summary and continuation.
 //! A cursor never grants ownership: re-check the bound receipt on every read.
 use super::*;
+use kagent_core::chat::Action;
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -144,4 +145,28 @@ pub(super) async fn resolve<'a>(
         selection,
         awaiting_clarification: false,
     }))
+}
+
+pub(in crate::agent::service) async fn active_origin(
+    agent: &DesktopAgent<'_>,
+    chat: &Conversation,
+    depth: usize,
+) -> Result<Option<(Conversation, usize)>, String> {
+    if depth == 0 {
+        return Ok(None);
+    }
+    // Older snapshots may have a quota clarification without a cursor.
+    let corrections = chat
+        .history()
+        .iter()
+        .rev()
+        .take(depth)
+        .take_while(|t| {
+            matches!(t.action, Action::Discuss | Action::Clarify)
+                && super::super::automatic::datasets::is_quota_refinement(&t.user)
+        })
+        .count();
+    Ok(resolve(agent, chat, Kind::Any, depth.min(corrections + 1))
+        .await?
+        .map(|r| (r.history.into_owned(), r.index)))
 }

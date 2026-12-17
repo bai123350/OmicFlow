@@ -1,14 +1,26 @@
-//! A quantity can refine an existing dataset search without naming any
-//! topics. Never use the refinement itself as a public repository query.
+//! A quantity refinement changes an existing task, never its public queries.
 use super::topics;
 use crate::research::numbers::counts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::agent::service) struct Quota<'a> {
-    pub(in crate::agent::service) count: usize,
-    /// False leaves the scope unspecified, so a correction can inherit it.
-    pub(in crate::agent::service) per_topic: bool,
-    pub(in crate::agent::service) search: Option<&'a str>,
+pub(super) enum Quantity {
+    AtLeast(usize),
+    Additional(usize),
+    Continue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    Inherit,
+    Total,
+    PerTopic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Quota<'a> {
+    pub quantity: Quantity,
+    pub scope: Scope,
+    pub search: Option<&'a str>,
 }
 
 fn consume<'a>(text: &'a str, words: &str) -> Option<&'a str> {
@@ -19,7 +31,7 @@ fn consume<'a>(text: &'a str, words: &str) -> Option<&'a str> {
         .map(str::trim_start)
 }
 
-fn constraint(clause: &str) -> Option<(usize, bool)> {
+fn constraint(clause: &str) -> Option<Quota<'_>> {
     // Take the last numeral so 每一个 and 每一类 can precede the count.
     // All other characters must also match, including both sides of it.
     let (start, end, count) = counts(clause).last().copied()?;
@@ -27,26 +39,35 @@ fn constraint(clause: &str) -> Option<(usize, bool)> {
         return None;
     }
     let mut prefix = clause[..start].trim();
-    let mut per_topic = false;
+    let mut scope = Scope::Inherit;
     let mut minimum = false;
+    let mut additional = false;
+    let mut action = false;
     while !prefix.is_empty() {
-        if let Some(rest) = consume(prefix, "每一个 每个 每种 每一 每 各个 各自 各")
-        {
-            per_topic = true;
+        if let Some(rest) = consume(prefix, "每一个 每个 每种 每一 每 各个 各自 各 分别 都") {
+            if scope == Scope::Total {
+                return None;
+            }
+            scope = Scope::PerTopic;
             prefix = consume(rest, "研究方向 组学方向 方向 主题 领域 类别 类型 类 种 组")
                 .unwrap_or(rest);
-        } else if let Some(rest) = consume(prefix, "分别 都") {
-            per_topic = true;
+        } else if let Some(rest) = consume(prefix, "合计 总共 一共 总计 总数") {
+            if scope == Scope::PerTopic {
+                return None;
+            }
+            scope = Scope::Total;
             prefix = rest;
-        } else if let Some(rest) = consume(prefix, "至少 最少 不少于 不低于 ≥ >=") {
+        } else if let Some(rest) = consume(prefix, "至少 最少 不少于 不低于 ≥ >= 补齐 补足 补到 补全 达到 再确认 继续补齐 继续补到 继续补足 继续补全") {
             minimum = true;
             prefix = rest;
+        } else if let Some(rest) = consume(prefix, "再 多 另外 新增 增加 追加 补充 继续") {
+            additional = true;
+            prefix = rest;
+        } else if let Some(rest) = consume(prefix, "查找 查询 查 搜索 搜 找到 找 检索") {
+            action = true;
+            prefix = rest;
         } else {
-            prefix = consume(
-                prefix,
-                "请 帮我 给我 麻烦 再确认 继续 再 按 要 需要 保证 确保 达到
-                 查找 查询 查 搜索 搜 找到 找 检索 补齐 补足 补到 补充 补全 ， ,",
-            )?;
+            prefix = consume(prefix, "请 帮我 给我 麻烦 按 要 需要 保证 确保 ， ,")?;
         }
     }
     let tail = clause[end..].trim_start();
@@ -59,10 +80,26 @@ fn constraint(clause: &str) -> Option<(usize, bool)> {
         }
         minimum = true;
     }
-    (per_topic || minimum || dataset.is_some()).then_some((count, per_topic))
+    if !additional
+        && !minimum
+        && !action
+        && scope != Scope::PerTopic
+        && (scope == Scope::Total || dataset.is_none())
+    {
+        return None;
+    }
+    Some(Quota {
+        quantity: if additional {
+            Quantity::Additional(count)
+        } else {
+            Quantity::AtLeast(count)
+        },
+        scope,
+        search: None,
+    })
 }
 
-pub(in crate::agent::service) fn parse(question: &str) -> Option<Quota<'_>> {
+pub(super) fn parse(question: &str) -> Option<Quota<'_>> {
     let lower = question.to_ascii_lowercase();
     if question.chars().any(char::is_control)
         || [
@@ -80,27 +117,47 @@ pub(in crate::agent::service) fn parse(question: &str) -> Option<Quota<'_>> {
     }
     let text = question
         .trim()
-        .trim_end_matches(['。', '！', '!'])
+        .trim_end_matches(['。', '！', '!', '？', '?'])
         .trim_end();
-    let (count, per_topic, search) = if let Some((count, per_topic)) = constraint(text) {
-        (count, per_topic, None)
-    } else {
-        // Keep the original search intact, including source restrictions
-        // and punctuation between topics. Validate it as a fresh request.
-        let (_, tail) = text.split_once("数据集")?;
-        let search = &text[..text.len() - tail.len()];
-        topics::explicit_topic(search)?;
-        let suffix = tail
-            .trim_start()
-            .trim_start_matches(['，', ',', '；', ';', '。'])
-            .trim_start();
-        let (count, per_topic) = constraint(suffix)?;
-        (count, per_topic, Some(search))
-    };
+    let text = ["可以吗", "行吗", "好吗", "吧", "呗"]
+        .iter()
+        .find_map(|suffix| text.strip_suffix(suffix))
+        .map(|s| s.trim_end().trim_end_matches(['，', ',']).trim_end())
+        .unwrap_or(text);
+    let short = text.strip_prefix('请').unwrap_or(text).trim_start();
+    let short = short.strip_prefix("帮我").unwrap_or(short).trim_start();
+    if matches!(
+        short,
+        "继续"
+            | "继续检索"
+            | "继续搜索"
+            | "继续找"
+            | "继续查"
+            | "继续找数据集"
+            | "继续检索数据集"
+            | "再找一些数据集"
+    ) {
+        return Some(Quota {
+            quantity: Quantity::Continue,
+            scope: Scope::Inherit,
+            search: None,
+        });
+    }
+    if let Some(q) = constraint(text) {
+        return Some(q);
+    }
+    // Keep the original search intact, including source restrictions
+    // and punctuation between topics. Validate it as a fresh request.
+    let (_, tail) = text.split_once("数据集")?;
+    let search = &text[..text.len() - tail.len()];
+    topics::explicit_topic(search)?;
+    let suffix = tail
+        .trim_start()
+        .trim_start_matches(['，', ',', '；', ';', '。'])
+        .trim_start();
     Some(Quota {
-        count,
-        per_topic,
-        search,
+        search: Some(search),
+        ..constraint(suffix)?
     })
 }
 
@@ -112,6 +169,8 @@ mod tests {
     fn distinguishes_per_topic_targets_from_short_corrections() {
         for text in [
             "每个方向至少找3个",
+            "每个方向至少找三个吧",
+            "每个方向至少找三个，可以吗？",
             "每个方向至少找三个数据集",
             "每类不少于３个",
             "各找三份",
@@ -123,8 +182,8 @@ mod tests {
             assert_eq!(
                 parse(text),
                 Some(Quota {
-                    count: 3,
-                    per_topic: true,
+                    quantity: Quantity::AtLeast(3),
+                    scope: Scope::PerTopic,
                     search: None
                 }),
                 "{text}"
@@ -134,8 +193,30 @@ mod tests {
             assert_eq!(
                 parse(text),
                 Some(Quota {
-                    count: 3,
-                    per_topic: false,
+                    quantity: Quantity::AtLeast(3),
+                    scope: Scope::Inherit,
+                    search: None
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn binds_relative_counts_total_overrides_and_resumes_without_a_topic_query() {
+        for (text, scope, quantity) in [
+            ("再找3个数据集", Scope::Inherit, Quantity::Additional(3)),
+            ("再帮我找三个吧", Scope::Inherit, Quantity::Additional(3)),
+            ("每个方向再找2个", Scope::PerTopic, Quantity::Additional(2)),
+            ("每个方向补到2个", Scope::PerTopic, Quantity::AtLeast(2)),
+            ("合计至少3个", Scope::Total, Quantity::AtLeast(3)),
+            ("请继续检索吧", Scope::Inherit, Quantity::Continue),
+        ] {
+            assert_eq!(
+                parse(text),
+                Some(Quota {
+                    scope,
+                    quantity,
                     search: None
                 }),
                 "{text}"
@@ -150,8 +231,8 @@ mod tests {
         assert_eq!(
             parse(&question),
             Some(Quota {
-                count: 12,
-                per_topic: true,
+                quantity: Quantity::AtLeast(12),
+                scope: Scope::PerTopic,
                 search: Some(search)
             })
         );
@@ -167,6 +248,11 @@ mod tests {
     fn rejects_ambiguous_numbers_and_unrelated_or_private_requests() {
         for text in [
             "3",
+            "再找3个，别联网",
+            "继续检索，不要联网",
+            "继续检索论文",
+            "合计每个方向3个",
+            "再找3篇论文",
             "第3个数据集",
             "每个方向最多3个",
             "每个方向3到5个",

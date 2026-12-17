@@ -310,6 +310,10 @@ pub struct DatasetGroup {
     pub label: String,
     pub ids: Vec<usize>,
     pub next_datacite_page: u32,
+    /// Absolute target when the user asked for more in each direction
+    /// and the starting counts may differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

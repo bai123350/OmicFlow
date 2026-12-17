@@ -114,6 +114,168 @@ async fn dataset_quota_exposes_directions_separately_from_visible_result_ids() {
         json!({"topic":"gwas","count":1,"visible_ids":[]})
     );
     assert!(!focus.to_string().contains("doi.org"));
+
+    let followup = SEARCH_PAGE_FIXTURE
+        .scope(three, review.send("每个方向至少找三个吧", AGAIN, PROJECT))
+        .await
+        .unwrap();
+    assert_eq!(followup.source_urls.len(), 12, "{}", followup.answer);
+    assert_eq!(followup.agent_run.unwrap().tool_calls, 4);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn dataset_quota_additions_are_deduplicated_and_counted_from_the_previous_total() {
+    let review = local(4).await;
+    let first = SEARCH_PAGE_FIXTURE
+        .scope(dataset, review.send(QUESTION, FIRST, PROJECT))
+        .await
+        .unwrap();
+    assert_eq!(first.source_urls.len(), 4);
+    let turn = SEARCH_PAGE_FIXTURE
+        .scope(three, review.send("再找3个数据集", NEXT_TURN, PROJECT))
+        .await
+        .unwrap();
+    assert!(turn.source_urls.starts_with(&first.source_urls));
+    assert_eq!(turn.source_urls.len(), 7, "{}", turn.answer);
+    assert!(turn.answer.contains("本次新增 3 条"));
+    let check = SEARCH_PAGE_FIXTURE
+        .scope(
+            |_, _| panic!("already met"),
+            review.send("合计至少七个，可以吗？", LAST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(check.source_urls, turn.source_urls);
+    assert!(check.answer.contains("合计至少 7 个"));
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn dataset_quota_resumes_only_outstanding_group_increments_then_accepts_total_override() {
+    let review = local(4).await;
+    let question = format!("只查 DataCite，{QUESTION}");
+    // First group has two records, all others have one.
+    let first = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                if args["query"].as_str().unwrap().contains("single-cell") {
+                    let mut page = three(source, args);
+                    page["records"].as_array_mut().unwrap().pop();
+                    page["total"] = json!(2);
+                    return page;
+                }
+                dataset(source, args)
+            },
+            review.send(&question, FIRST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.source_urls.len(), 5);
+    let partial = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                if args["query"].as_str().unwrap().contains("GWAS") {
+                    return dataset(source, args);
+                }
+                three(source, args)
+            },
+            review.send("每个方向再找一个", NEXT_TURN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(partial.source_urls.len(), 8, "{}", partial.answer);
+    assert!(partial.answer.contains("还差 1 个"));
+    let filled = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                assert_eq!(args["query"], expected_query(source, "GWAS"));
+                three(source, args)
+            },
+            review.send("继续检索", LAST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(filled.source_urls.len(), 9, "{}", filled.answer);
+    assert_eq!(filled.agent_run.unwrap().tool_calls, 1);
+    assert!(filled.answer.contains("4/4 个方向已达标"));
+    let total = SEARCH_PAGE_FIXTURE
+        .scope(
+            |_, _| panic!("explicit total overrides a prior per-topic request"),
+            review.send("合计至少找9个数据集", AGAIN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert!(total.answer.contains("合计至少 9 个"), "{}", total.answer);
+    assert_eq!(total.source_urls, filled.source_urls);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn dataset_quota_continue_search_keeps_repository_and_pages_through_selected_links() {
+    let review = local(4).await;
+    let question = format!("只查 DataCite，{QUESTION}");
+    SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                let mut page = dataset(source, args);
+                page["total"] = json!(9);
+                page["has_more"] = json!(true);
+                page
+            },
+            review.send(&question, FIRST, PROJECT),
+        )
+        .await
+        .unwrap();
+    review
+        .send("只给我第2个数据集的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let more = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                assert_eq!(args["page_index"], 1);
+                three(source, args)
+            },
+            review.send("继续检索", LAST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(more.source_urls.len(), 8, "{}", more.answer);
+    assert_eq!(more.agent_run.unwrap().tool_calls, 4);
+    // The previous increment consumed only part of page two. Stay on that
+    // page and keep its unconsumed records without assigning duplicate IDs.
+    let again = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                assert_eq!(args["page_index"], 1);
+                three(source, args)
+            },
+            review.send("继续检索", AGAIN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.source_urls.len(), 12, "{}", again.answer);
+    assert!(again.source_urls.starts_with(&more.source_urls));
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn dataset_quota_does_not_submit_a_count_as_a_public_topic_without_a_bound_task() {
+    let review = local(4).await;
+    let turn = SEARCH_PAGE_FIXTURE
+        .scope(
+            |_, _| panic!("a quantity is not a topic"),
+            review.send("找3个数据集", FIRST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert!(turn.source_urls.is_empty());
+    assert_no_calls(&review.provider);
 }
 
 async fn local(pages: u32) -> Review {

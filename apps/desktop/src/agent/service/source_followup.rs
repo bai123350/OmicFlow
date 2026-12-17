@@ -8,6 +8,7 @@ use crate::{
 use kagent_core::chat::{Action, ResearchFocus, SourceReply};
 mod task;
 use serde_json::{json, Value};
+pub(super) use task::active_origin;
 use task::{resolve, Kind};
 
 mod introduction;

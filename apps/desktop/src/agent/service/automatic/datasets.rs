@@ -2,12 +2,19 @@
 //! Search the missing directions in rounds before fetching additional pages.
 mod quota;
 mod resume;
+mod target;
 mod topics;
 
 use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use kagent_core::agent::research_loop::{DatasetGroup, DatasetSearch};
 pub(in crate::agent::service) use resume::{task, try_extend};
 use sources::datasets::SOURCES;
+use target::Target;
+
+pub(in crate::agent::service) fn is_quota_refinement(question: &str) -> bool {
+    quota::parse(question)
+        .is_some_and(|q| q.search.is_none() && q.quantity != quota::Quantity::Continue)
+}
 
 pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option<&str>, String> {
     let lower = question.to_ascii_lowercase();
@@ -28,10 +35,12 @@ pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option
     {
         return Err("本次未联网。公开数据集检索需要访问数据仓储，本地数据请在项目中查看。".into());
     }
-    let command = quota::parse(question)
-        .and_then(|q| q.search)
-        .unwrap_or(question);
-    Ok(topics::explicit_topic(command))
+    // A quantity-only request cannot become a public keyword if no active
+    // dataset task exists or the user has disabled history.
+    if let Some(q) = quota::parse(question) {
+        return Ok(q.search.and_then(topics::explicit_topic));
+    }
+    Ok(topics::explicit_topic(question))
 }
 
 fn is_repository(id: &str) -> bool {
@@ -186,8 +195,7 @@ pub(in crate::agent::service) struct Plan {
     topics: Vec<Topic>,
     repositories: Vec<&'static sources::Source>,
     maximum: usize,
-    minimum: Option<usize>,
-    per_topic: bool,
+    target: Target,
     repository: Option<String>,
     omics: bool,
     previous: Vec<Evidence>,
@@ -238,8 +246,9 @@ impl Plan {
             } else {
                 requested.max_sources.unwrap_or(usize::MAX)
             },
-            minimum: quota.map(|q| q.count),
-            per_topic: quota.is_some_and(|q| q.per_topic),
+            target: quota
+                .and_then(|q| Target::resolve(q, quota::Scope::Inherit, None, 0))
+                .unwrap_or(Target::Discover),
             repository: named.then(|| primary.id.to_owned()),
             omics: question.contains("组学"),
             previous: Vec::new(),
@@ -259,8 +268,7 @@ impl Plan {
             repositories,
             mut topics,
             maximum,
-            minimum,
-            per_topic,
+            target,
             repository,
             omics,
             previous,
@@ -272,14 +280,7 @@ impl Plan {
                 return Err("原检索的记录编号冲突，已停止补查。".into());
             }
         }
-        let target = minimum.unwrap_or(1);
-        let satisfied = |part: &Topic, total: usize| {
-            if minimum.is_some() && !per_topic {
-                total >= target
-            } else {
-                part.ids.len() >= target
-            }
-        };
+        let quantified = !matches!(target, Target::Discover);
         fetched.research_tool = Some(ResearchToolActivity {
             label: "数据集检索".into(),
             status: ResearchToolStatus::Succeeded,
@@ -298,12 +299,12 @@ impl Plan {
             let mut pending: std::collections::VecDeque<_> = topics
                 .iter()
                 .enumerate()
-                .filter(|(_, part)| !satisfied(part, fetched.evidence.len()))
+                .filter(|(index, part)| !target.satisfied(*index, part, fetched.evidence.len()))
                 .map(|(index, _)| (index, 0))
                 .collect();
             while let Some((index, stale_pages)) = pending.pop_front() {
                 let part = &mut topics[index];
-                if satisfied(part, fetched.evidence.len()) {
+                if target.satisfied(index, part, fetched.evidence.len()) {
                     continue;
                 }
                 let capacity = maximum.saturating_sub(fetched.evidence.len());
@@ -311,6 +312,7 @@ impl Plan {
                     break 'repositories;
                 }
                 let limit = fetched.evidence.len() + capacity.div_ceil(pending.len() + 1);
+                let limit = target.limit(index, part, fetched.evidence.len(), limit);
                 if run
                     .max_search_pages
                     .is_some_and(|limit| run.tool_calls >= limit)
@@ -361,8 +363,10 @@ impl Plan {
                         if let Some(&first) = part.ids.get(prior_ids) {
                             fetched.kept_sources.push(first);
                         }
-                        if source.id == "datacite" {
-                            if cursor.has_more && cursor.pending.is_empty() {
+                        // If a count stops partway through this page, keep
+                        // the current offset and deduplicate it next turn.
+                        if source.id == "datacite" && cursor.pending.is_empty() {
+                            if cursor.has_more {
                                 part.next_datacite_page = cursor.next_page;
                                 // Give all topics a turn. Stop after two pages
                                 // without a match and try another enabled source.
@@ -371,9 +375,9 @@ impl Plan {
                                 } else {
                                     0
                                 };
-                                if minimum.is_some()
+                                if quantified
                                     && stale < 2
-                                    && !satisfied(part, fetched.evidence.len())
+                                    && !target.satisfied(index, part, fetched.evidence.len())
                                 {
                                     pending.push_back((index, stale));
                                 }
@@ -405,39 +409,29 @@ impl Plan {
         }
         let matched = topics.iter().filter(|p| !p.ids.is_empty()).count();
         let count = fetched.evidence.len();
-        let met = topics.iter().filter(|p| satisfied(p, count)).count();
-        let failed = topics.iter().any(|p| !satisfied(p, count) && p.failed > 0)
+        let met = topics
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| target.satisfied(*i, p, count))
+            .count();
+        let failed = topics
+            .iter()
+            .enumerate()
+            .any(|(i, p)| !target.satisfied(i, p, count) && p.failed > 0)
             || (met < topics.len() && run.tool_calls == 0 && maximum > 0);
-        let mut summary = format!(
-            "{} 个方向中有 {matched} 个找到候选数据集，共 {} 条。",
-            topics.len(),
-            fetched.evidence.len()
-        );
-        if let Some(target) = minimum {
-            let added = count - old_count;
-            summary = if per_topic {
-                format!("按每个方向至少 {target} 个数据集核对，{met}/{} 个方向已达标。本次新增 {added} 条，去重后共 {count} 条。",topics.len())
-            } else {
-                let status = if count >= target {
-                    "已达标".to_owned()
-                } else {
-                    format!("还差 {} 个", target - count)
-                };
-                format!("按合计至少 {target} 个数据集核对，本次新增 {added} 条，去重后共 {count} 条，{status}。")
-            };
-        }
+        let mut summary = target.summary(met, topics.len(), matched, count, count - old_count);
         if run.stop_reason == StopReason::SearchPageLimit {
             summary.push_str("已达到本次检索页数上限。");
         } else if failed {
             run.stop_reason = StopReason::ToolError;
-            if minimum.is_some() {
+            if quantified {
                 summary.push_str("部分来源查询失败，已保留核实过的记录。");
             }
         } else if fetched.evidence.len() >= maximum {
             summary.push_str("已达到本次收录数量上限。");
         } else if met < topics.len() {
             run.stop_reason = StopReason::EvidenceExhausted;
-            if minimum.is_some() {
+            if quantified {
                 summary.push_str("已查页面的匹配记录不足。");
             }
         }
@@ -448,7 +442,12 @@ impl Plan {
             tool.dataset_search = Some(DatasetSearch {
                 groups: topics
                     .iter()
-                    .map(|t| DatasetGroup {
+                    .enumerate()
+                    .map(|(i, t)| DatasetGroup {
+                        minimum: match &target {
+                            Target::Groups(values) => Some(values[i]),
+                            _ => None,
+                        },
                         label: t.label.clone(),
                         ids: t.ids.clone(),
                         next_datacite_page: t.next_datacite_page,
@@ -456,8 +455,11 @@ impl Plan {
                     .collect(),
                 repository,
                 omics,
-                per_topic,
-                minimum,
+                per_topic: matches!(target, Target::Each(_) | Target::Groups(_)),
+                minimum: match target {
+                    Target::Each(n) | Target::Total(n) => Some(n),
+                    _ => None,
+                },
             });
             if failed {
                 tool.status = ResearchToolStatus::Failed;
@@ -466,9 +468,9 @@ impl Plan {
             }
         }
         summary.push('\n');
-        for part in topics {
+        for (i, part) in topics.into_iter().enumerate() {
             summary.push('\n');
-            summary.push_str(&part.summary(minimum.filter(|_| per_topic)));
+            summary.push_str(&part.summary(target.topic_minimum(i)));
         }
         Ok(summary)
     }
