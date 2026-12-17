@@ -1,6 +1,87 @@
 use super::*;
 
 #[tokio::test]
+async fn explanation_survives_links_and_clarification_only_for_the_same_selection() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let provider = review.model(vec![
+        r#"{"items":[{"id":2,"purpose":"可以寻找组织不同区域各自活跃的基因。"}]}"#,
+        r#"{"action":"clarify","message":"请问翻译成哪种语言？"}"#,
+        r#"{"action":"discuss","message":"Compare active genes across tissue regions."}"#,
+        r#"{"action":"discuss","message":"新的记录不带有前面的解释。"}"#,
+    ]);
+    let question = "请介绍上面的第2个数据集";
+    review.send(question, NEXT_TURN, PROJECT).await.unwrap();
+    let urls = review.send("给我这些的链接", LAST, PROJECT).await.unwrap();
+    assert_eq!(urls.source_urls, first.source_urls[1..2]);
+    review
+        .send("把刚才那句说明翻译一下", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    review
+        .send("英语", "00000000-0000-4000-8000-000000000213", PROJECT)
+        .await
+        .unwrap();
+    review
+        .send(
+            "第3条的链接",
+            "00000000-0000-4000-8000-000000000214",
+            PROJECT,
+        )
+        .await
+        .unwrap();
+    review
+        .send("这个呢", "00000000-0000-4000-8000-000000000215", PROJECT)
+        .await
+        .unwrap();
+    let calls = provider.join().unwrap();
+    for call in &calls[1..=2] {
+        let sources = &call["context"]["previous_sources"];
+        assert_eq!(sources["discussion"]["question"], question);
+        assert!(sources["discussion"]["reply"]
+            .as_str()
+            .unwrap()
+            .contains("各自活跃的基因"));
+        assert_eq!(sources["records"][0]["id"], 2);
+        assert!(!call.to_string().contains("doi.org"));
+    }
+    let changed = &calls[3]["context"]["previous_sources"];
+    assert_eq!(changed["records"][0]["id"], 3);
+    assert!(changed.get("discussion").is_none());
+}
+
+#[tokio::test]
+async fn a_one_turn_history_does_not_send_an_older_explanation_after_a_link() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let provider = review.model(vec![
+        r#"{"items":[{"id":2,"purpose":"仅在介绍时出现的说明。"}]}"#,
+        r#"{"action":"discuss","message":"根据题名回答。"}"#,
+    ]);
+    review
+        .send("请介绍上面的第2个数据集", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    review.send("给我这些的链接", LAST, PROJECT).await.unwrap();
+    store
+        .write_research_setting(
+            "session_context_preferences",
+            json!({"dialogue":1,"compact":true}),
+        )
+        .await
+        .unwrap();
+    crate::session_context::scope(&store, review.send("这是什么类型", AGAIN, PROJECT))
+        .await
+        .unwrap();
+    let calls = provider.join().unwrap();
+    let sources = &calls[1]["context"]["previous_sources"];
+    assert_eq!(sources["records"][0]["id"], 2);
+    assert!(sources.get("discussion").is_none());
+    assert!(!calls[1].to_string().contains("仅在介绍时"));
+}
+
+#[tokio::test]
 async fn dialogue_follows_its_project_across_reopened_sessions() {
     let review = configured(4).await;
     let provider = review.model(vec![

@@ -161,6 +161,13 @@ struct DialogueBinding {
     project: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct DiscussionAnchor {
+    replay_id: String,
+    origin: String,
+    selection: Option<Vec<usize>>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conversation {
@@ -184,6 +191,8 @@ pub struct Conversation {
     review_bindings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_discussion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discussion_anchor: Option<DiscussionAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     research_focus: Option<ResearchFocus>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,7 +340,14 @@ impl Conversation {
                 project: None,
             });
         }
-        self.source_discussion = None;
+        // A link-only projection or clarification can preserve the last
+        // explanation, but only if the same verified focus is restored.
+        if self.research_focus.is_none()
+            || self.discussion_anchor.is_none()
+            || (turn.mode != "replay" && !matches!(turn.action, Action::Discuss | Action::Clarify))
+        {
+            self.clear_source_discussion();
+        }
         // Only a new receipt can start a task. Projections and model replies
         // explicitly carry a verified cursor through the same save operation.
         self.research_focus = turn.request_id.as_ref().and_then(|origin| {
@@ -1017,12 +1033,34 @@ impl Conversation {
             execution_trace: None,
             research_tool: None,
         });
-        self.source_discussion = reply.discussion;
+        if reply.discussion.is_some() {
+            self.source_discussion = reply.discussion;
+            self.discussion_anchor = None;
+        }
         turn
     }
 
-    pub fn source_discussion(&self) -> Option<&str> {
-        self.source_discussion.as_deref()
+    fn clear_source_discussion(&mut self) {
+        self.source_discussion = None;
+        self.discussion_anchor = None;
+    }
+
+    /// Return the actual turn that produced the excerpt, never an intervening
+    /// request for links. Older snapshots only stored a last-turn excerpt.
+    pub fn source_discussion(&self, depth: usize) -> Option<(&ChatTurn, &str)> {
+        let message = self.source_discussion.as_deref()?;
+        let mut recent = self.turns.iter().rev().take(depth.min(HISTORY));
+        let turn = match &self.discussion_anchor {
+            Some(anchor) => {
+                let focus = self.research_focus()?;
+                if focus.origin != anchor.origin || focus.selection != anchor.selection {
+                    return None;
+                }
+                recent.find(|t| t.request_id.as_ref() == Some(&anchor.replay_id))?
+            }
+            None => recent.next()?,
+        };
+        Some((turn, message))
     }
 
     pub fn research_focus(&self) -> Option<&ResearchFocus> {
@@ -1030,6 +1068,19 @@ impl Conversation {
     }
 
     pub fn set_research_focus(&mut self, focus: ResearchFocus) {
+        if let Some(anchor) = &self.discussion_anchor {
+            if anchor.origin != focus.origin || anchor.selection != focus.selection {
+                self.clear_source_discussion();
+            }
+        } else if self.source_discussion.is_some() {
+            self.discussion_anchor = self.turns.last().and_then(|turn| {
+                Some(DiscussionAnchor {
+                    replay_id: turn.request_id.clone()?,
+                    origin: focus.origin.clone(),
+                    selection: focus.selection.clone(),
+                })
+            });
+        }
         self.research_focus = Some(focus);
     }
 

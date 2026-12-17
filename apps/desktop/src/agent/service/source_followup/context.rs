@@ -74,10 +74,8 @@ impl Window {
             .is_none_or(|f| f.origin == self.origin && f.selection == self.selection);
         if same_selection && self.records.len() == count {
             if let Some((turn, message)) = chat
-                .history()
-                .last()
-                .filter(|t| replay_in_project(chat, t, project) && t.agent_run.is_some())
-                .zip(chat.source_discussion())
+                .source_discussion(crate::session_context::dialogue())
+                .filter(|(t, _)| replay_in_project(chat, t, project) && t.agent_run.is_some())
             {
                 let discussion = json!({
                     "question":byte_prefix(&turn.user,480),
