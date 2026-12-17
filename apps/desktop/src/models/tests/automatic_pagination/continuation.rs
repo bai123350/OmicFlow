@@ -228,7 +228,7 @@ impl Review {
         )
         .run(async {
             match receipt {
-                None => Box::pin(respond(&agent, question, Some(id))).await,
+                None => respond(&agent, question, Some(id)).await,
                 Some(Receipt::Continue(source)) => {
                     Box::pin(agent.continue_from_receipt(question, Some(id), source)).await
                 }

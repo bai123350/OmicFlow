@@ -439,7 +439,7 @@ async fn chat_send(
                 Box::pin(agent.read_from_bibliography(&question, request_id.as_deref(), source))
                     .await
             }
-            (None, None) => Box::pin(respond(&agent, &question, request_id.as_deref())).await,
+            (None, None) => respond(&agent, &question, request_id.as_deref()).await,
         }
     }));
     let work = project_context::scope(&store, project_path.as_deref(), session_id, work);

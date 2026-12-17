@@ -102,7 +102,17 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Shared entry point for a user turn. The revision is acquired before requesting
 /// model context so a concurrent clear or memory change invalidates the response.
-pub async fn respond(
+pub fn respond<'a>(
+    services: &'a impl AgentServices,
+    question: &'a str,
+    request_id: Option<&'a str>,
+) -> impl Future<Output = Result<ChatTurn, String>> + Send + 'a {
+    // The turn includes large, mutually exclusive research and dispatch
+    // futures. Keep that state off the stack of every tracing/timeout layer.
+    Box::pin(respond_inner(services, question, request_id))
+}
+
+async fn respond_inner(
     services: &impl AgentServices,
     question: &str,
     request_id: Option<&str>,

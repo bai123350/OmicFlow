@@ -125,7 +125,7 @@ async fn normal_chat_persists_the_shared_plan_and_retry_reuses_it() {
             project: Some(&project),
         },
     };
-    let turn = Box::pin(respond(&agent, QUESTION, Some(ID))).await.unwrap();
+    let turn = respond(&agent, QUESTION, Some(ID)).await.unwrap();
     let (_, packet) = worker.join().unwrap();
     assert!(packet.to_string().contains(OBSERVATION));
     assert!(!packet
@@ -145,9 +145,7 @@ async fn normal_chat_persists_the_shared_plan_and_retry_reuses_it() {
         store: &reopened,
         ..agent
     };
-    let retry = Box::pin(respond(&reopened_agent, QUESTION, Some(ID)))
-        .await
-        .unwrap();
+    let retry = respond(&reopened_agent, QUESTION, Some(ID)).await.unwrap();
     assert_eq!(retry.answer, turn.answer);
     let (_, chat) = reopened.load().await.unwrap();
     assert_eq!(
@@ -157,9 +155,7 @@ async fn normal_chat_persists_the_shared_plan_and_retry_reuses_it() {
             .count(),
         1
     );
-    assert!(
-        Box::pin(respond(&reopened_agent, "提出竞争假设：其他现象", Some(ID)))
-            .await
-            .is_err()
-    );
+    assert!(respond(&reopened_agent, "提出竞争假设：其他现象", Some(ID))
+        .await
+        .is_err());
 }
