@@ -1,7 +1,7 @@
 //! Per-record explanations use the saved selection, independent of tool
 //! selection and the space left after publishing the research catalog.
 use super::{
-    address, changes_topic, current, references_sources, requested_ids, title_hint, DesktopAgent,
+    address, changes_topic, current, references_sources, title_hint, DesktopAgent, Selection,
     SummarySource,
 };
 use crate::{
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 struct Request {
     explicit: bool,
-    ids: Vec<usize>,
+    selection: Selection,
     table: bool,
     english: bool,
 }
@@ -51,18 +51,18 @@ fn request(question: &str) -> Option<Request> {
         )
     });
     let explain = has("介绍 解释 说明 干嘛 干吗 干什么 做什么 用途 什么用 用来做 分别是什么 describe explain purpose");
-    let reference =
-        references_sources(&text) || has("分别 逐个 逐条 逐一 每个 每条 每一 各自 它们 这几个");
+    let selection = Selection::parse(&text)?;
+    let reference = references_sources(&text, &selection)
+        || has("分别 逐个 逐条 逐一 每个 每条 每一 各自 它们 这几个");
     if !correction && !(explain && reference) {
         return None;
     }
-    let ids = requested_ids(&text);
-    if ids.is_empty() && text.contains(['第', '[']) {
+    if !selection.explicit() && text.contains(['第', '[', '【']) {
         return None;
     }
     Some(Request {
         explicit,
-        ids,
+        selection,
         table: has("表格 table"),
         english: has("英语 英文 english") || text.is_ascii(),
     })
@@ -176,12 +176,7 @@ fn render(
                 "模型未返回完整说明，缺少的条目已用本地提示补充。"
             });
         }
-        let missing = request
-            .ids
-            .iter()
-            .filter(|id| !records.iter().any(|r| r.id == **id))
-            .map(usize::to_string)
-            .collect::<Vec<_>>();
+        let missing = request.selection.missing(&records);
         if !missing.is_empty() {
             if request.english {
                 answer.push_str(&format!(
@@ -290,7 +285,7 @@ pub(in crate::agent::service) async fn introduce(
     } else {
         session_context::dialogue().min(1)
     };
-    let original = !request.ids.is_empty();
+    let original = request.selection.original();
     let kind = if request.explicit {
         super::Kind::Datasets
     } else {
@@ -307,9 +302,7 @@ pub(in crate::agent::service) async fn introduce(
     };
     let (focus, records) = match list.filter(|w| w.datasets) {
         Some(mut list) => {
-            if original {
-                list.records.retain(|r| request.ids.contains(&r.id));
-            }
+            request.selection.retain(&mut list.records);
             let ids = list.records.iter().map(|r| r.id).collect();
             (Some(list.focus(Some(ids), false)), list.records)
         }

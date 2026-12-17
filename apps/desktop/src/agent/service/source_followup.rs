@@ -7,7 +7,9 @@ use crate::{
 };
 use kagent_core::chat::{Action, ResearchFocus, SourceReply};
 mod context;
+mod selection;
 mod task;
+use selection::Selection;
 use serde_json::{json, Value};
 pub(super) use task::active_origin;
 use task::{resolve, Kind};
@@ -20,44 +22,8 @@ pub(super) use introduction::introduce;
 struct Links {
     kind: Kind,
     doi_only: bool,
-    ids: Vec<usize>,
+    selection: Selection,
     original: bool,
-}
-
-fn requested_ids(text: &str) -> Vec<usize> {
-    let mut ids = Vec::new();
-    for (i, marker) in text.match_indices(['第', '[']) {
-        let rest = &text[i + marker.len()..];
-        let number = if marker == "[" {
-            rest.split_once(']')
-        } else {
-            rest.split_once(['个', '条', '篇', '项', '份'])
-        };
-        let Some((n, tail)) = number else { continue };
-        if marker == "第"
-            && [
-                "方向",
-                "研究方向",
-                "主题",
-                "问题",
-                "步骤",
-                "任务",
-                "组",
-                "类别",
-                "领域",
-            ]
-            .iter()
-            .any(|noun| tail.trim_start().starts_with(noun))
-        {
-            continue;
-        }
-        if let Some(id) = source_number(n.trim()) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-    }
-    ids
 }
 
 pub(super) fn changes_topic(text: &str) -> bool {
@@ -74,10 +40,10 @@ pub(super) fn changes_topic(text: &str) -> bool {
     .any(|term| text.trim_start().starts_with(term))
 }
 
-fn references_sources(text: &str) -> bool {
+fn references_sources(text: &str, selection: &Selection) -> bool {
     let mentions = |words: &str| words.split_whitespace().any(|word| text.contains(word));
     let reference = mentions("上面 上文 上述 以上 之前 前面 刚才 刚刚 上次 这些 那些 这个 那个 这批 那批 这几 那几 其中 它们 每个 各个 每一份 每一个 你给我的 你找到的 你列出的 previous above these those each");
-    let numbered = !requested_ids(text).is_empty();
+    let numbered = selection.explicit();
     numbered || (reference && mentions("数据 论文 文献 文章 来源 题录 结果 链接 地址 网址 doi url link dataset paper source reference"))
         || mentions("这些里面 这些中 哪几篇 哪几条 它们中 其中哪些")
 }
@@ -93,7 +59,10 @@ fn link_request(question: &str) -> Option<Links> {
     {
         return None;
     }
-    let mut request = Links::default();
+    let mut request = Links {
+        selection: Selection::parse(&text)?,
+        ..Links::default()
+    };
     let mut address = false;
     let mut doi = false;
     let mut rest = text.as_str();
@@ -102,19 +71,19 @@ fn link_request(question: &str) -> Option<Links> {
         if rest.is_empty() {
             break;
         }
-        if let Some(tail) = rest.strip_prefix('第').or_else(|| rest.strip_prefix('[')) {
-            let (number, tail) = tail.split_once(['个', '条', '篇', '项', ']'])?;
-            let id = source_number(number.trim())?;
-            if !request.ids.contains(&id) {
-                request.ids.push(id);
-            }
+        if let Some((_, tail)) = selection::group(rest) {
             rest = tail;
+            if let Some(next) = rest.trim_start().strip_prefix(selection::RANGE) {
+                selection::group(next.trim_start())?;
+                rest = next.trim_start();
+            }
             continue;
         }
         let token = "链接 网址 地址 网页 url urls link links 数据集 dataset datasets doi dois
             文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references 和 以及 与 、
             上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批 它们 这个 那个
             原始检索结果 原始清单 最初的检索结果 原来的检索结果
+            除 除了 除去 去掉 排除 剔除 除外 以外 之外 其余 其他 剩下
             这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
             请 帮我 麻烦 把 将 发我 发 再 一次 一遍 一下 提取 整理 汇总 罗列 展示 显示
             输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 是什么 在哪里 有哪些 吗
@@ -123,7 +92,13 @@ fn link_request(question: &str) -> Option<Links> {
             .filter(|token| rest.starts_with(token))
             .max_by_key(|token| token.len())?;
         match token {
-            "是什么" if !references_sources(&text) => return None,
+            "是什么" if !references_sources(&text, &request.selection) => return None,
+            "除" | "除了" | "除去" | "去掉" | "排除" | "剔除" | "除外" | "以外" | "之外"
+            | "其余" | "其他" | "剩下"
+                if request.selection.exclude.is_empty() =>
+            {
+                return None
+            }
             "链接" | "网址" | "地址" | "网页" | "url" | "urls" | "link" | "links" => {
                 address = true
             }
@@ -206,11 +181,18 @@ pub(super) async fn summary_scope<'a>(
         .request_id
         .clone()
         .ok_or("无法核对检索编号。")?;
-    let ids = requested_ids(&text);
-    let selection = if ids.is_empty() {
-        resolved.selection
+    let requested = Selection::parse(&text).ok_or("请核对来源编号或范围。")?;
+    let selection = if requested.explicit() {
+        let mut rows = resolved
+            .records(agent.console.project, requested.original())
+            .ok_or("无法核对检索编号。")?;
+        requested.retain(&mut rows);
+        if !requested.missing(&rows).is_empty() {
+            return Err("所选编号不在该检索结果中，请核对编号。".into());
+        }
+        Some(rows.iter().map(|r| r.id).collect())
     } else {
-        Some(ids)
+        resolved.selection
     };
     Ok(Some((
         resolved.history,
@@ -293,22 +275,26 @@ impl Window {
         if changes_topic(&text) {
             return None;
         }
-        let depth = if references_sources(&text) { depth } else { 1 };
-        let ids = requested_ids(&text);
+        let requested = Selection::parse(&text)?;
+        let depth = if references_sources(&text, &requested) {
+            depth
+        } else {
+            1
+        };
         let mut window = current(
             agent,
             chat,
             Kind::from_question(&text),
             depth,
-            !ids.is_empty(),
+            requested.original(),
         )
         .await?;
-        if !ids.is_empty() {
-            window.records.retain(|r| ids.contains(&r.id));
-            if window.records.len() != ids.len() {
+        if requested.explicit() {
+            requested.retain(&mut window.records);
+            if !requested.missing(&window.records).is_empty() {
                 return None;
             }
-            window.selection = Some(ids);
+            window.selection = Some(window.records.iter().map(|r| r.id).collect());
         }
         context["previous_sources"] = window.project(chat, agent.console.project, limit)?;
         Some(window)
@@ -327,15 +313,19 @@ impl Window {
             return None;
         }
         let pending = plan.action == Action::Clarify;
-        let ids = requested_ids(plan.message.as_deref().unwrap_or_default());
         // A plain answer may identify a subset even when it omits the ids field.
         // Infer only unambiguous, explicit references to rows actually shown.
-        let subset = (!pending
-            && !ids.is_empty()
-            && ids
-                .iter()
-                .all(|id| self.records.iter().any(|r| r.id == *id)))
-        .then_some(ids);
+        let subset = plan
+            .message
+            .as_deref()
+            .and_then(Selection::parse)
+            .filter(|s| {
+                !pending
+                    && s.original()
+                    && s.exclude.is_empty()
+                    && s.missing(&self.records).is_empty()
+            })
+            .map(|s| s.include);
         Some(self.focus(subset, pending))
     }
 
@@ -348,7 +338,14 @@ impl Window {
         if ids.is_empty() || ids.len() != self.records.len() {
             return Err("模型选择的来源编号无效，请指定上文中的来源编号。".into());
         }
-        if discussion.is_some_and(|body| requested_ids(body).iter().any(|id| !ids.contains(id))) {
+        if discussion.is_some_and(|body| {
+            Selection::parse(body).is_none_or(|s| {
+                s.include
+                    .iter()
+                    .chain(&s.exclude)
+                    .any(|id| !ids.contains(id))
+            })
+        }) {
             return Err("来源说明中的编号与已选记录不一致，请重新生成。".into());
         }
         Ok(render(
@@ -380,10 +377,8 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
     let mut answer = String::new();
+    let missing = request.selection.missing(&records);
     for row in records {
-        if !request.ids.is_empty() && !request.ids.contains(&row.id) {
-            continue;
-        }
         let mut lines = String::new();
         for url in row.urls {
             if !seen.insert(url.clone()) {
@@ -407,7 +402,8 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
     let label = if request.doi_only { " DOI" } else { "链接" };
     if urls.is_empty() {
         let which = request
-            .ids
+            .selection
+            .include
             .first()
             .map(|id| format!("第 {id} 条"))
             .unwrap_or_default();
@@ -416,6 +412,9 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
         answer.insert_str(0, &format!("{message}\n\n来源"));
     } else {
         answer.insert_str(0, &format!("上次检索的{kind}{label}，沿用原编号。"));
+        if !missing.is_empty() {
+            answer.push_str(&format!("\n\n未找到的编号有 {}。", missing.join("、")));
+        }
     }
     SourceReply {
         answer,
@@ -443,14 +442,12 @@ pub(super) async fn try_links(
         return Ok(Some(turn));
     }
     let resolved = resolve(agent, &chat, request.kind, usize::MAX).await?;
-    let original = request.original || !request.ids.is_empty();
+    let original = request.original || request.selection.original();
     let mut records = resolved
         .as_ref()
         .and_then(|r| r.records(project, original))
         .unwrap_or_default();
-    if !request.ids.is_empty() {
-        records.retain(|r| request.ids.contains(&r.id));
-    }
+    request.selection.retain(&mut records);
     let selected: Vec<_> = records
         .iter()
         .filter(|r| {
@@ -485,6 +482,9 @@ mod tests {
             "把这几个数据集的地址列出来",
             "刚才的论文 DOI 呢？",
             "来源 [3] 的链接",
+            "来源 [1]–[3] 的链接",
+            "第 1、3 份数据集的链接",
+            "第 2 条除外，其余链接给我",
             "List the links for the datasets you found.",
         ] {
             assert!(link_request(question).is_some(), "{question}");
@@ -502,6 +502,10 @@ mod tests {
             "帮我下载数据集",
             "这些数据集里哪些与肝癌有关？",
             "给我一个链接示例",
+            "第1个和第3个方向的链接",
+            "第3到第1个数据集的链接",
+            "再找3个数据集的链接",
+            "给我 2023–2025 年的数据集链接",
         ] {
             assert!(link_request(question).is_none(), "{question}");
         }
