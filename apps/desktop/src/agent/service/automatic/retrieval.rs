@@ -492,6 +492,7 @@ impl Retrieved {
                 source_providers: Vec::new(),
                 pubmed_bibliography: None,
                 pubmed_read: None,
+                dataset_search: None,
                 label: label.into(),
                 status: ResearchToolStatus::Succeeded,
                 source_relations: Vec::new(),

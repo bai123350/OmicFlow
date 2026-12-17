@@ -1,8 +1,12 @@
-//! Dataset repositories return a single page per query. Search the requested
-//! topics before spending further pages on repositories for missing topics.
+//! Keep the user's research directions separate from the numbered results.
+//! Search the missing directions in rounds before fetching additional pages.
+mod quota;
+mod resume;
 mod topics;
 
 use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
+use kagent_core::agent::research_loop::{DatasetGroup, DatasetSearch};
+pub(in crate::agent::service) use resume::{task, try_extend};
 use sources::datasets::SOURCES;
 
 pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option<&str>, String> {
@@ -24,7 +28,10 @@ pub(in crate::agent::service) fn explicit_topic(question: &str) -> Result<Option
     {
         return Err("本次未联网。公开数据集检索需要访问数据仓储，本地数据请在项目中查看。".into());
     }
-    Ok(topics::explicit_topic(question))
+    let command = quota::parse(question)
+        .and_then(|q| q.search)
+        .unwrap_or(question);
+    Ok(topics::explicit_topic(command))
 }
 
 fn is_repository(id: &str) -> bool {
@@ -55,27 +62,28 @@ pub(in crate::agent::service) fn request(
 }
 
 #[derive(Default)]
-struct Topic<'a> {
-    label: &'a str,
+struct Topic {
+    label: String,
     terms: String,
     single_cell_omics: bool,
     ids: Vec<usize>,
     attempts: usize,
     failed: usize,
+    next_datacite_page: u32,
 }
 
-impl Topic<'_> {
+impl Topic {
     async fn resolve(
         &mut self,
         agent: &DesktopAgent<'_>,
         model: &ModelSelection,
         run: &mut AgentRun,
     ) -> Result<(), String> {
-        if let Some(english) = topics::english(self.label) {
+        if let Some(english) = topics::english(&self.label) {
             self.terms = english.into();
             return Ok(());
         }
-        let q = pubmed::Query::new(self.label)?;
+        let q = pubmed::Query::new(&self.label)?;
         self.terms = q.terms().into();
         if q.needs_translation()
             && run.iterations < run.max_iterations
@@ -83,7 +91,7 @@ impl Topic<'_> {
         {
             agent.store.model_for_turn(Some(model)).await?;
             if let Ok(Some(terms)) =
-                models::reformulate_search("datasets", self.label, None, model, || {
+                models::reformulate_search("datasets", &self.label, None, model, || {
                     run.iterations += 1;
                     agent.report_progress(run, Phase::Thinking, None);
                 })
@@ -100,17 +108,26 @@ impl Topic<'_> {
         // Only interpolate controlled terms into field search syntax.
         if source.id == "datacite" && self.single_cell_omics {
             r#"titles.title:("single-cell" AND (transcriptomics OR proteomics OR genomics OR "RNA-seq" OR "RNA sequencing" OR "multi-omics"))"#.into()
-        } else if source.id == "datacite" && topics::english(self.label).is_some() {
+        } else if source.id == "datacite" && topics::english(&self.label).is_some() {
             format!("titles.title:\"{}\"", self.terms)
         } else {
             self.terms.clone()
         }
     }
 
-    fn summary(&self) -> String {
+    fn summary(&self, minimum: Option<usize>) -> String {
         let mut line = format!("- {}", self.label);
         if !self.terms.is_empty() && !self.label.eq_ignore_ascii_case(&self.terms) {
             line.push_str(&format!("（{}）", self.terms));
+        }
+        if let Some(target) = minimum {
+            let have = self.ids.len();
+            line.push_str(&format!(" · {have} 个"));
+            if have < target {
+                line.push_str(&format!("，还差 {} 个", target - have));
+            } else {
+                line.push_str("，已达标");
+            }
         }
         if !self.ids.is_empty() {
             for id in &self.ids {
@@ -138,9 +155,13 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-fn select(records: &mut Vec<Evidence>, topic: &Topic<'_>) {
-    let phrase = topics::english(topic.label).map(|term| format!(" {} ", normalized(term)));
-    let mut titles = std::collections::HashSet::new();
+fn select(records: &mut Vec<Evidence>, topic: &Topic, prior: &[Evidence]) {
+    let phrase = topics::english(&topic.label).map(|term| format!(" {} ", normalized(term)));
+    let mut titles: std::collections::HashSet<_> = topic
+        .ids
+        .iter()
+        .map(|&id| format!(" {} ", normalized(&prior[id - 1].title)))
+        .collect();
     records.retain(|row| {
         let title = format!(" {} ", normalized(&row.title));
         // A repository may also match descriptions, authors or a single
@@ -161,17 +182,23 @@ fn select(records: &mut Vec<Evidence>, topic: &Topic<'_>) {
     });
 }
 
-pub(super) struct Plan<'a> {
-    topics: Vec<Topic<'a>>,
+pub(in crate::agent::service) struct Plan {
+    topics: Vec<Topic>,
     repositories: Vec<&'static sources::Source>,
     maximum: usize,
+    minimum: Option<usize>,
+    per_topic: bool,
+    repository: Option<String>,
+    omics: bool,
+    previous: Vec<Evidence>,
+    searches: Vec<DatabaseSearch>,
 }
 
-impl<'a> Plan<'a> {
+impl Plan {
     pub(super) fn new(
         catalog: &Catalog,
         question: &str,
-        call: Option<&Call<'a>>,
+        call: Option<&Call<'_>>,
         requested: coverage::Coverage,
     ) -> Result<Option<Self>, String> {
         let Some(Call::Source(primary, topic, _)) = call else {
@@ -183,7 +210,7 @@ impl<'a> Plan<'a> {
         let topics: Vec<_> = topics::split(topic)
             .into_iter()
             .map(|label| Topic {
-                label,
+                label: label.into(),
                 single_cell_omics: question.contains("组学")
                     && topics::english(label) == Some("single-cell"),
                 ..Default::default()
@@ -193,6 +220,7 @@ impl<'a> Plan<'a> {
             return Err("请提供公开的数据集主题，不要包含私人编号、文件或其他指令。".into());
         }
         let named = coverage::named_sources(question).next().is_some();
+        let quota = quota::parse(question).filter(|q| q.search.is_some());
         let repositories = std::iter::once(*primary)
             .chain(
                 catalog
@@ -205,7 +233,17 @@ impl<'a> Plan<'a> {
         Ok(Some(Self {
             repositories,
             topics,
-            maximum: requested.max_sources.unwrap_or(usize::MAX),
+            maximum: if quota.is_some() {
+                usize::MAX
+            } else {
+                requested.max_sources.unwrap_or(usize::MAX)
+            },
+            minimum: quota.map(|q| q.count),
+            per_topic: quota.is_some_and(|q| q.per_topic),
+            repository: named.then(|| primary.id.to_owned()),
+            omics: question.contains("组学"),
+            previous: Vec::new(),
+            searches: Vec::new(),
         }))
     }
 
@@ -221,14 +259,35 @@ impl<'a> Plan<'a> {
             repositories,
             mut topics,
             maximum,
+            minimum,
+            per_topic,
+            repository,
+            omics,
+            previous,
+            searches,
         } = self;
+        let old_count = previous.len();
+        for (index, row) in previous.into_iter().enumerate() {
+            if search.add(&mut fetched.evidence, row, [], usize::MAX) != Some(index + 1) {
+                return Err("原检索的记录编号冲突，已停止补查。".into());
+            }
+        }
+        let target = minimum.unwrap_or(1);
+        let satisfied = |part: &Topic, total: usize| {
+            if minimum.is_some() && !per_topic {
+                total >= target
+            } else {
+                part.ids.len() >= target
+            }
+        };
         fetched.research_tool = Some(ResearchToolActivity {
             label: "数据集检索".into(),
             status: ResearchToolStatus::Succeeded,
-            database_searches: Vec::new(),
+            database_searches: searches,
             source_providers: Vec::new(),
             pubmed_bibliography: None,
             pubmed_read: None,
+            dataset_search: None,
             source_relations: Vec::new(),
             synthesis_sources: None,
             source_evidence: None,
@@ -236,14 +295,22 @@ impl<'a> Plan<'a> {
             continuation_project: None,
         });
         'repositories: for source in repositories {
-            let mut remaining = topics.iter().filter(|p| p.ids.is_empty()).count();
-            for part in topics.iter_mut().filter(|p| p.ids.is_empty()) {
+            let mut pending: std::collections::VecDeque<_> = topics
+                .iter()
+                .enumerate()
+                .filter(|(_, part)| !satisfied(part, fetched.evidence.len()))
+                .map(|(index, _)| (index, 0))
+                .collect();
+            while let Some((index, stale_pages)) = pending.pop_front() {
+                let part = &mut topics[index];
+                if satisfied(part, fetched.evidence.len()) {
+                    continue;
+                }
                 let capacity = maximum.saturating_sub(fetched.evidence.len());
                 if capacity == 0 {
                     break 'repositories;
                 }
-                let limit = fetched.evidence.len() + capacity.div_ceil(remaining);
-                remaining -= 1;
+                let limit = fetched.evidence.len() + capacity.div_ceil(pending.len() + 1);
                 if run
                     .max_search_pages
                     .is_some_and(|limit| run.tool_calls >= limit)
@@ -267,28 +334,59 @@ impl<'a> Plan<'a> {
                 let op = agent.console.start(Source::Research, &command)?;
                 op.append(&call.input());
                 let mut cursor = IndexCursor::default();
+                if source.id == "datacite" {
+                    cursor.next_page = part.next_datacite_page;
+                }
                 fetched.begin_topic(&call, &cursor);
                 part.attempts += 1;
                 run.tool_calls += 1;
                 agent.report_progress(run, Phase::Searching, Some(&command));
-                match call.fetch(0, pubmed::PAGE_SIZE, |_| {}).await {
+                match call
+                    .fetch(cursor.next_page, pubmed::PAGE_SIZE, |_| {})
+                    .await
+                {
                     Ok(mut page) => {
                         if let Some(row) = fetched.topic_search(call.topic_database()) {
                             row.page(page.records.len());
                         }
-                        select(&mut page.records, part);
+                        select(&mut page.records, part, &fetched.evidence);
                         let before = fetched.evidence.len();
+                        let prior_ids = part.ids.len();
                         cursor.accept(page, &call);
-                        part.ids = cursor.take_records(&mut fetched.evidence, search, limit);
-                        if let Some(&first) = part.ids.first() {
+                        for id in cursor.take_records(&mut fetched.evidence, search, limit) {
+                            if !part.ids.contains(&id) {
+                                part.ids.push(id);
+                            }
+                        }
+                        if let Some(&first) = part.ids.get(prior_ids) {
                             fetched.kept_sources.push(first);
+                        }
+                        if source.id == "datacite" {
+                            if cursor.has_more && cursor.pending.is_empty() {
+                                part.next_datacite_page = cursor.next_page;
+                                // Give all topics a turn. Stop after two pages
+                                // without a match and try another enabled source.
+                                let stale = if part.ids.len() == prior_ids {
+                                    stale_pages + 1
+                                } else {
+                                    0
+                                };
+                                if minimum.is_some()
+                                    && stale < 2
+                                    && !satisfied(part, fetched.evidence.len())
+                                {
+                                    pending.push_back((index, stale));
+                                }
+                            } else {
+                                part.next_datacite_page = 0;
+                            }
                         }
                         let added = fetched.evidence.len() - before;
                         fetched.admit_topic(&call, &cursor, false, added);
-                        if part.ids.is_empty() {
+                        if part.ids.len() == prior_ids {
                             op.no_results("本页未取得匹配的数据集。");
                         } else {
-                            for &id in &part.ids {
+                            for &id in &part.ids[prior_ids..] {
                                 op.append(&fetched.evidence[id - 1].console_output(id));
                             }
                             op.finish(Ok(&format!("新增 {added} 条数据集记录。")));
@@ -306,26 +404,61 @@ impl<'a> Plan<'a> {
             }
         }
         let matched = topics.iter().filter(|p| !p.ids.is_empty()).count();
-        let failed = topics.iter().any(|p| p.ids.is_empty() && p.failed > 0)
-            || (run.tool_calls == 0 && maximum > 0);
+        let count = fetched.evidence.len();
+        let met = topics.iter().filter(|p| satisfied(p, count)).count();
+        let failed = topics.iter().any(|p| !satisfied(p, count) && p.failed > 0)
+            || (met < topics.len() && run.tool_calls == 0 && maximum > 0);
         let mut summary = format!(
             "{} 个方向中有 {matched} 个找到候选数据集，共 {} 条。",
             topics.len(),
             fetched.evidence.len()
         );
+        if let Some(target) = minimum {
+            let added = count - old_count;
+            summary = if per_topic {
+                format!("按每个方向至少 {target} 个数据集核对，{met}/{} 个方向已达标。本次新增 {added} 条，去重后共 {count} 条。",topics.len())
+            } else {
+                let status = if count >= target {
+                    "已达标".to_owned()
+                } else {
+                    format!("还差 {} 个", target - count)
+                };
+                format!("按合计至少 {target} 个数据集核对，本次新增 {added} 条，去重后共 {count} 条，{status}。")
+            };
+        }
         if run.stop_reason == StopReason::SearchPageLimit {
             summary.push_str("已达到本次检索页数上限。");
         } else if failed {
             run.stop_reason = StopReason::ToolError;
+            if minimum.is_some() {
+                summary.push_str("部分来源查询失败，已保留核实过的记录。");
+            }
         } else if fetched.evidence.len() >= maximum {
             summary.push_str("已达到本次收录数量上限。");
-        } else if matched < topics.len() {
+        } else if met < topics.len() {
             run.stop_reason = StopReason::EvidenceExhausted;
+            if minimum.is_some() {
+                summary.push_str("已查页面的匹配记录不足。");
+            }
         }
         if matched > 0 {
             summary.push_str("仅核对了目录记录，文件内容和访问权限尚未核实。");
         }
         if let Some(tool) = &mut fetched.research_tool {
+            tool.dataset_search = Some(DatasetSearch {
+                groups: topics
+                    .iter()
+                    .map(|t| DatasetGroup {
+                        label: t.label.clone(),
+                        ids: t.ids.clone(),
+                        next_datacite_page: t.next_datacite_page,
+                    })
+                    .collect(),
+                repository,
+                omics,
+                per_topic,
+                minimum,
+            });
             if failed {
                 tool.status = ResearchToolStatus::Failed;
             } else if matched == 0 {
@@ -335,7 +468,7 @@ impl<'a> Plan<'a> {
         summary.push('\n');
         for part in topics {
             summary.push('\n');
-            summary.push_str(&part.summary());
+            summary.push_str(&part.summary(minimum.filter(|_| per_topic)));
         }
         Ok(summary)
     }

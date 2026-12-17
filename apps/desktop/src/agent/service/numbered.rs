@@ -149,6 +149,7 @@ pub(super) async fn try_read(
             label: label.into(),
             status,
             pubmed_read: Some(read),
+            dataset_search: None,
             pubmed_bibliography: None,
             can_continue,
             continuation_project: project.filter(|_| can_continue).map(str::to_owned),

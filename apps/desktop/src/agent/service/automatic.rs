@@ -960,6 +960,7 @@ pub(super) struct Request<'a> {
     pub secondary_index: Option<String>,
     pub subquestions: Vec<String>,
     pub resume: Option<Checkpoint>,
+    pub dataset_plan: Option<datasets::Plan>,
     pub continue_from: Option<&'a str>,
     pub requested_on: NaiveDate,
 }
@@ -1007,6 +1008,7 @@ pub(super) async fn execute(
         secondary_index,
         subquestions,
         resume,
+        dataset_plan,
         continue_from,
         requested_on,
     } = request;
@@ -1078,7 +1080,10 @@ pub(super) async fn execute(
     if !resuming && coverage::first_page_only(question) {
         run.max_search_pages = Some(1);
     }
-    let dataset_request = datasets::Plan::new(catalog, question, call.as_ref(), requested)?;
+    let dataset_request = match dataset_plan {
+        Some(plan) => Some(plan),
+        None => datasets::Plan::new(catalog, question, call.as_ref(), requested)?,
+    };
     let secondary_index = if resuming || required.is_some() || dataset_request.is_some() {
         None
     } else {
@@ -1558,6 +1563,7 @@ pub(super) async fn execute(
                     source_providers: Vec::new(),
                     pubmed_bibliography: None,
                     pubmed_read: None,
+                    dataset_search: None,
                     label: call.label().into(),
                     status: ResearchToolStatus::Stopped,
                     source_relations: Vec::new(),
@@ -1732,6 +1738,7 @@ mod tests {
             source_providers: Vec::new(),
             pubmed_bibliography: None,
             pubmed_read: None,
+            dataset_search: None,
             label: "PubMed MCP".into(),
             status: ResearchToolStatus::Succeeded,
             source_relations: Vec::new(),

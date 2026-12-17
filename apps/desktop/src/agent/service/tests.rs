@@ -480,6 +480,7 @@ async fn completed_review_retries_reuse_the_scoped_receipt_and_history_queries_d
                 source_providers: Vec::new(),
                 pubmed_bibliography: None,
                 pubmed_read: None,
+                dataset_search: None,
                 label: "Crossref".into(),
                 status: ResearchToolStatus::Succeeded,
                 source_relations: Vec::new(),

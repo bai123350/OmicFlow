@@ -402,6 +402,7 @@ async fn fetch_pubmed(
             },
             pubmed_bibliography: bibliography,
             pubmed_read: None,
+            dataset_search: None,
             can_continue: false,
             continuation_project: None,
             source_relations: Vec::new(),

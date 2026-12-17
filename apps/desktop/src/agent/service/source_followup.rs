@@ -130,7 +130,11 @@ fn latest<'a>(
     })
 }
 
-fn replay_in_project(chat: &Conversation, turn: &ChatTurn, project: Option<&str>) -> bool {
+pub(super) fn replay_in_project(
+    chat: &Conversation,
+    turn: &ChatTurn,
+    project: Option<&str>,
+) -> bool {
     if turn.action != kagent_core::chat::Action::Research || turn.mode != "replay" {
         return false;
     }
@@ -216,6 +220,7 @@ async fn current(
     (!records.is_empty()).then(|| Window {
         records,
         datasets: dataset_search(turn),
+        task: super::automatic::datasets::task(turn),
     })
 }
 
@@ -224,6 +229,7 @@ async fn current(
 pub(super) struct Window {
     records: Vec<SummarySource>,
     datasets: bool,
+    task: Option<kagent_core::agent::research_loop::DatasetSearch>,
 }
 
 impl Window {
@@ -247,6 +253,7 @@ impl Window {
         let Self {
             mut records,
             datasets,
+            task,
         } = current(agent, chat, datasets_only, depth).await?;
         let count = records.len();
         let mut visible = Vec::new();
@@ -269,6 +276,26 @@ impl Window {
         context["previous_sources"] = json!({
             "count": count, "records":visible, "kind":if datasets {"datasets"} else {"references"}
         });
+        if let Some(task) = &task {
+            let directions: Vec<_> = task
+                .groups
+                .iter()
+                .map(|g| {
+                    let ids: Vec<_> = records
+                        .iter()
+                        .filter(|r| g.ids.contains(&r.id))
+                        .map(|r| r.id)
+                        .collect();
+                    json!({"topic":g.label,"count":g.ids.len(),"visible_ids":ids})
+                })
+                .collect();
+            let state =
+                json!({"directions":directions,"minimum":task.minimum,"per_topic":task.per_topic});
+            if let Some(left) = remaining.checked_sub(state.to_string().len() + 18) {
+                remaining = left;
+                context["previous_sources"]["dataset_task"] = state;
+            }
+        }
         if let Some(turn) = chat
             .history()
             .last()
@@ -284,7 +311,11 @@ impl Window {
                 }
             }
         }
-        Some(Self { records, datasets })
+        Some(Self {
+            records,
+            datasets,
+            task,
+        })
     }
 
     pub(super) fn selected(

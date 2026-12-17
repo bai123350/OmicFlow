@@ -574,6 +574,7 @@ pub(in crate::agent::service) async fn try_continue(
                     secondary_index: None,
                     subquestions: Vec::new(),
                     resume: Some(checkpoint),
+                    dataset_plan: None,
                     continue_from: expected_source,
                     requested_on: local_today(),
                 },

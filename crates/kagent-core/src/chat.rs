@@ -847,6 +847,7 @@ impl Conversation {
                 .collect(),
             pubmed_bibliography: None,
             pubmed_read: None,
+            dataset_search: None,
             can_continue: false,
             continuation_project: None,
             source_relations: Vec::new(),

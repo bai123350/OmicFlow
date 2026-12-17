@@ -122,6 +122,11 @@ impl AgentServices for DesktopAgent<'_> {
         if let Some(turn) = numbered::try_read(self, question, request_id, None).await? {
             return Ok(Some(turn));
         }
+        if let Some(turn) =
+            Box::pin(automatic::datasets::try_extend(self, question, request_id)).await?
+        {
+            return Ok(Some(turn));
+        }
         if let Some(turn) = automatic::try_continue(self, question, request_id, None).await? {
             return Ok(Some(turn));
         }
@@ -429,6 +434,7 @@ impl AgentServices for DesktopAgent<'_> {
                         secondary_index,
                         subquestions,
                         resume: None,
+                        dataset_plan: None,
                         continue_from: None,
                         requested_on,
                     },

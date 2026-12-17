@@ -303,6 +303,24 @@ pub enum ClaimRelation {
     Contradicts,
 }
 
+/// A dataset search groups potentially many stable source IDs under each
+/// public topic. Selecting a few URLs for display does not change the task.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatasetGroup {
+    pub label: String,
+    pub ids: Vec<usize>,
+    pub next_datacite_page: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatasetSearch {
+    pub groups: Vec<DatasetGroup>,
+    pub repository: Option<String>,
+    pub omics: bool,
+    pub per_topic: bool,
+    pub minimum: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchToolActivity {
     pub label: String,
@@ -315,6 +333,8 @@ pub struct ResearchToolActivity {
     pub pubmed_bibliography: Option<PubmedBibliography>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubmed_read: Option<PubmedRead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_search: Option<DatasetSearch>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_continue: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,6 +706,7 @@ pub async fn run_research(
             source_providers,
             pubmed_bibliography: None,
             pubmed_read: None,
+            dataset_search: None,
             label: tools.tool_label().into(),
             status,
             source_relations: Vec::new(),

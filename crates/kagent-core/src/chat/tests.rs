@@ -68,6 +68,7 @@ fn numbered_abstract_reads_retain_their_bibliography_until_the_topic_changes() {
         status: ResearchToolStatus::Succeeded,
         pubmed_bibliography: Some(mapping.clone()),
         pubmed_read: None,
+        dataset_search: None,
         can_continue: false,
         continuation_project: None,
         source_relations: vec![],
