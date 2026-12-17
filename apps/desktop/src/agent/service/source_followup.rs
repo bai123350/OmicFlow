@@ -296,7 +296,7 @@ impl Window {
             }
             window.selection = Some(window.records.iter().map(|r| r.id).collect());
         }
-        context["previous_sources"] = window.project(chat, agent.console.project, limit)?;
+        context["previous_sources"] = window.project(chat, agent.console.project, limit, &text)?;
         Some(window)
     }
 

@@ -6,11 +6,55 @@ use crate::research::byte_prefix;
 const SOURCE_BYTES: usize = 6144;
 
 impl Window {
+    /// Rank only records already authorized for this selection. A direction
+    /// ordinal is a hint for the title window, never a source ID or a filter.
+    fn prioritize_directions(&mut self, text: &str) {
+        let Some(task) = &self.task else { return };
+        let ordinals = crate::research::numbers::counts(text)
+            .into_iter()
+            .filter(|(start, end, _)| {
+                let tail = text[*end..]
+                    .trim_start()
+                    .trim_start_matches('个')
+                    .trim_start();
+                text[..*start].trim_end().ends_with('第')
+                    && ["方向", "研究方向", "主题"]
+                        .iter()
+                        .any(|label| tail.starts_with(label))
+            })
+            .collect::<Vec<_>>();
+        let mut ranks = std::collections::HashMap::new();
+        for (i, group) in task.groups.iter().enumerate() {
+            let label = group.label.trim().to_ascii_lowercase();
+            let named = text.find(&label).filter(|_| !label.is_empty());
+            let ordinal = ordinals.iter().find(|(_, _, n)| *n == i + 1).map(|v| v.0);
+            let Some(position) = named.into_iter().chain(ordinal).min() else {
+                continue;
+            };
+            // When comparing directions, expose one title from each before
+            // admitting another from the same direction.
+            for (rank, id) in group.ids.iter().enumerate() {
+                let key = (rank, position);
+                let entry = ranks.entry(*id).or_insert(key);
+                *entry = (*entry).min(key);
+            }
+        }
+        if !ranks.is_empty() {
+            self.records.sort_by_key(|r| {
+                ranks
+                    .get(&r.id)
+                    .copied()
+                    .unwrap_or((usize::MAX, usize::MAX))
+            });
+        }
+    }
+
     pub(super) fn project(
         &mut self,
         chat: &Conversation,
         project: Option<&str>,
         limit: Option<u32>,
+        text: &str,
     ) -> Option<Value> {
         let count = self.records.len();
         let mut fields = json!({
@@ -38,6 +82,7 @@ impl Window {
             });
         }
         let mut remaining = SOURCE_BYTES.saturating_sub(fields.to_string().len());
+        self.prioritize_directions(text);
         let mut visible = Vec::new();
         for row in self.records.iter().take(limit.unwrap_or(u32::MAX) as usize) {
             let title = byte_prefix(&row.title, 1024);
@@ -68,6 +113,9 @@ impl Window {
             return None;
         }
         self.records.truncate(visible.len());
+        // Present the admitted subset in receipt order, keeping IDs stable.
+        self.records.sort_by_key(|row| row.id);
+        visible.sort_by_key(|row| row["id"].as_u64());
         fields["records"] = visible.into();
         let same_selection = chat
             .research_focus()

@@ -1,6 +1,50 @@
 use super::*;
 
 #[tokio::test]
+async fn a_small_context_prioritizes_named_directions_without_changing_the_selection() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let store = ChatStore::new(review.directory.path().into());
+    store
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_context_sources: Some(1),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let provider = review.model(vec![
+        r#"{"action":"discuss","message":"该方向有一条记录。"}"#,
+        r#"{"action":"discuss","message":"该方向同样有一条记录。"}"#,
+        r#"{"action":"source_links","ids":[4]}"#,
+    ]);
+    review
+        .send("GWAS 这个方向有哪一份？", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    review.send("第３个方向呢", LAST, PROJECT).await.unwrap();
+    let links = review
+        .send("上面这些里，给我 GWAS 的链接", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    let calls = provider.join().unwrap();
+    for (call, id) in calls.iter().zip([4usize, 3, 4]) {
+        let sources = &call["context"]["previous_sources"];
+        assert_eq!(sources["count"], 4);
+        assert_eq!(sources["records"].as_array().unwrap().len(), 1);
+        assert_eq!(sources["records"][0]["id"], id);
+        assert_eq!(
+            sources["dataset_task"]["directions"][id - 1]["visible_ids"],
+            json!([id])
+        );
+    }
+    assert_eq!(links.source_urls, first.source_urls[3..4]);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn a_direction_ordinal_does_not_select_one_row() {
     let review = configured(4).await;
     let first = lookup(&review).await;
