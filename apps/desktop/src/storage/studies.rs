@@ -694,6 +694,9 @@ struct Version {
     created: String,
     digest: String,
     data: Value,
+    // Human opinions are never part of the evidence payload or its digest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer: Option<validation::PeerReviews>,
 }
 #[derive(Serialize)]
 pub(crate) struct Archive {
@@ -873,8 +876,10 @@ fn read(
             |r| r.get(0),
         )
         .map_err(db)?;
+    // Reviews advance the optimistic revision, but do not displace evidence,
+    // become the latest spoken result, or take up an archive page slot.
     let mut stmt=conn.prepare("SELECT id,session,kind,origin,created,digest,body FROM desktop_study_versions v
-        WHERE project=?1 AND study=?2 AND (?3 IS NULL OR id<?3)
+        WHERE project=?1 AND study=?2 AND kind!='peer_review' AND (?3 IS NULL OR id<?3)
         AND (?4 OR NOT EXISTS (SELECT 1 FROM desktop_study_versions n WHERE n.project=v.project AND n.session=v.session AND n.kind=v.kind AND n.origin=v.origin AND n.id>v.id AND n.study=v.study))
         ORDER BY id DESC LIMIT 13").map_err(db)?;
     let mut rows = stmt
@@ -898,6 +903,7 @@ fn read(
             created: row.get(4).map_err(db)?,
             digest: row.get(5).map_err(db)?,
             data: Value::Null,
+            peer: None,
         };
         let obs = Observation {
             project,

@@ -5,11 +5,21 @@ use std::collections::HashMap;
 
 mod identity;
 mod observations;
+mod peer_review;
 mod plans;
+pub(super) use peer_review::PeerReviews;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
+    Review {
+        target: i64,
+        digest: String,
+        claim: Option<usize>,
+        reviewer: String,
+        decision: String,
+        reason: String,
+    },
     Import {
         plan: i64,
         file: String,
@@ -93,7 +103,7 @@ impl<'a> Scope<'a> {
 
     fn load(&self, id: i64) -> Result<Version, String> {
         let (mut v,body)=self.conn.query_row("SELECT session,kind,origin,created,digest,body FROM desktop_study_versions WHERE project=?1 AND study=?2 AND id=?3",
-            params![self.project,self.study,id],|r|Ok((Version{id,session:r.get(0)?,kind:r.get(1)?,origin:r.get(2)?,created:r.get(3)?,digest:r.get(4)?,data:Value::Null},r.get::<_,String>(5)?)))
+            params![self.project,self.study,id],|r|Ok((Version{id,session:r.get(0)?,kind:r.get(1)?,origin:r.get(2)?,created:r.get(3)?,digest:r.get(4)?,data:Value::Null,peer:None},r.get::<_,String>(5)?)))
             .optional().map_err(db)?.ok_or("此课题没有对应版本。")?;
         let obs = Observation {
             project: self.project,
@@ -295,6 +305,7 @@ pub(super) fn annotate(
                 // original body, and the template is never treated as evidence.
                 v.data["template"] = observations::template(v);
             }
+            v.peer = peer_review::for_version(&scope, v)?;
         }
     }
     Ok(())
@@ -312,6 +323,7 @@ pub(super) fn apply(
     }
     let scope = Scope::new(conn, project, study)?;
     match op {
+        op @ Action::Review { .. } => peer_review::record(&scope, session, op),
         Action::Import { plan, file } => observations::import(&scope, session, plan, &file),
         op @ Action::Notice { .. } => scope.notice(session, op),
     }
@@ -401,5 +413,7 @@ pub(super) fn reconcile(conn: &Connection, project: &str, study: i64) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
+mod peer_review_tests;
 #[cfg(test)]
 mod tests;

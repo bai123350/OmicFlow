@@ -139,3 +139,13 @@
 .study-axis { position:relative; height: 18px; background: linear-gradient(90deg,transparent 49.7%,var(--dim) 49.7% 50.3%,transparent 50.3%); }
 .study-bar { position:absolute; top:4px; height:10px; min-width:2px; background:var(--accent); border-radius: 2px; }
 #study-archive .study-plot pre { margin-bottom: 0; padding: 8px; font-size: 12px; color: var(--dim); }
+#study-archive .peer-review { margin-block: 8px 12px; }
+#study-archive .peer-review[open] { border-inline-start-color: var(--accent); }
+#study-archive .peer-form textarea {
+  display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px;
+  background: var(--panel); color: var(--text); padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 6px; font: inherit; resize: vertical;
+}
+#study-archive .peer-form input { flex: 2 1 12rem; }
+#study-archive .peer-form select { flex: 1 1 9rem; }
+#study-archive .peer-entry { border-top: 1px solid var(--line); padding-block: 8px; }

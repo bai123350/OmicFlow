@@ -26,13 +26,13 @@ window.KagentStudyActions = ({el,button,tr}) => {
   function intake(root,a,load) {
     const m=a.monitor;
     if(!m)return;
-    const base={id:a.active,revision:a.revision};
+    const base=()=>({id:a.active,revision:a.revision});
     const form=el("form","","desk-row");
     const input=label(tr("公开检索主题","Public topic"),tr("公开主题，例如城市绿地与气温","Public topic, e.g. urban trees and heat"));
     input.id="study-topic";
     form.append(input);
     const send=submit(form,tr("联合检索","Search across sources"),()=>{
-      if(input.value.trim()) void load({action:"discover",...base,request:crypto.randomUUID(),question:input.value.trim()});
+      if(input.value.trim()) void load({action:"discover",...base(),request:crypto.randomUUID(),question:input.value.trim()});
     });
     send.disabled=!!(m.paused||m.search);
     const state=row();
@@ -42,7 +42,7 @@ window.KagentStudyActions = ({el,button,tr}) => {
     if(m.paused)state.append(note(tr("已暂停新检索和自动复核。已发出的请求仍会归档。","Paused. Outstanding requests can still finish.")));
     const seen=m.service_seen;
     if(seen)state.append(note(tr("常驻进程上次在线 · ","Background service last seen · ")+new Date(seen*1000).toLocaleString()));
-    if(a.active)state.append(button(m.paused?tr("恢复自动复核","Resume"):tr("暂停自动复核","Pause"),()=>load({action:"monitor",...base,paused:!m.paused})));
+    if(a.active)state.append(button(m.paused?tr("恢复自动复核","Resume"):tr("暂停自动复核","Pause"),()=>load({action:"monitor",...base(),paused:!m.paused})));
     root.append(form,note(tr("向已启用的文献和数据服务发送公开检索词，同时查找反例。项目数据文件仅在本机检查。","Public terms go to enabled literature and dataset services, including counterevidence queries. Project files are checked locally.")),state);
     const recent=row();
     for(const [kind,title] of [["discovery",tr("检索与数据","Discovery")],["analysis",tr("分析与图表","Analysis")],["validation",tr("验证计划","Validation plan")],["observation",tr("观测对照","Observations")],["briefing",tr("本次变化","Changes")]]){

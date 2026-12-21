@@ -23,7 +23,7 @@ fn numeric(receipt: &Value, key: &str) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
-fn analysis_ready(d: &Value) -> bool {
+pub(super) fn analysis_ready(d: &Value) -> bool {
     let r = &d["receipt"];
     let lock = &d["recipe"]["environment_lock"];
     r["status"] == "succeeded"

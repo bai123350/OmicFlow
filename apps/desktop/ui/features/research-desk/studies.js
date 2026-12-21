@@ -18,6 +18,7 @@
     return b;
   };
   const tools=window.KagentStudyActions({el,button,tr});
+  const peerReview=window.KagentPeerReview({el,tr,save:saveReview});
   let scope, archive, epoch=0, history=false,timer;
   const fetch = (scope,options={}) => window.KagentNavigation.invoke("study_archive",{...scope,...options});
   function reset() {
@@ -38,7 +39,9 @@
     item.append(line,stamp,el("p",view.brief(v)));
     if(v.data.validation_warning)item.classList.add("study-withheld");
     tools.decorate(item,v,{a:archive,load,scope});
-    for (const claim of view.claims(v)) {
+    if (v.peer?.incomplete) item.append(el("p",tr("部分意见不可用或超出最近 64 条。","Some reviews are unavailable or beyond the latest 64."),"desk-warning"));
+    if (v.peer && v.kind==="analysis") item.append(peerReview(v,null));
+    for (const [index,claim] of view.claims(v).entries()) {
       const box=el("div","","study-claim");
       box.append(el("strong",claim.text));
       if (claim.conditions) box.append(el("p",tr("适用条件 · ","Conditions · ")+claim.conditions));
@@ -48,6 +51,7 @@
         box.append(el("blockquote","["+q.source_id+"] "+q.quote));
         if (q.condition) box.append(el("p",q.condition,"desk-small"));
       }
+      if(v.peer && v.kind==="literature") box.append(peerReview(v,index,claim));
       item.append(box);
     }
     if(v.kind==="literature")for (const s of view.sources(v)) {
@@ -132,6 +136,33 @@
       if(root.querySelector("form:focus-within, form[data-edited]"))return poll(token);
       void load();
     },3000);
+  }
+  // The target can be on an older page. Fetch just below its upper cursor
+  // and update the opinion in place, preserving open evidence and other drafts.
+  async function saveReview(v,op){
+    if(!scope || !archive?.versions.includes(v) || root.inert)return false;
+    const token=++epoch;
+    const action={action:"validate",id:archive.active,revision:archive.revision,op};
+    root.inert=true;
+    try {
+      const next=await fetch(scope,{action,before:v.id+1,history});
+      if(token!==epoch)return false;
+      if(next.revision===archive.revision)
+        throw Error(tr("相同意见已存在，未重复保存。","This review is already on file. No duplicate was added."));
+      const updated=next.versions.find(x=>x.id===v.id && x.digest===v.digest);
+      const saved=updated?.peer?.entries[0];
+      if(next.active!==archive.active || !saved || saved.session!==scope.sessionId ||
+        ["claim","reviewer","decision","reason"].some(field=>saved[field]!==op[field]))
+        throw Error(tr("无法核对保存结果，请刷新课题。","Could not confirm the save. Refresh the study."));
+      archive.revision=next.revision;
+      v.peer=updated.peer;
+      return true;
+    } finally {
+      if(token===epoch) {
+        root.inert=false;
+        poll(token);
+      }
+    }
   }
   async function load(action=null,more=false){
     if(!scope)return;

@@ -18,3 +18,5 @@ CREATE TABLE IF NOT EXISTS desktop_study_heartbeat (
     host TEXT PRIMARY KEY, last_seen INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS study_type_history ON desktop_study_versions(study,kind,id DESC);
+CREATE INDEX IF NOT EXISTS study_peer_history ON desktop_study_versions(study,origin,id DESC)
+    WHERE kind='peer_review';

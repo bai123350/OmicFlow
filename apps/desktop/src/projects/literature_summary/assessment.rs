@@ -19,7 +19,7 @@ pub(crate) struct ClaimAssessment {
     pub unreviewed_ids: Vec<usize>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, serde::Deserialize)]
 pub(crate) struct ClaimStatus {
     pub missing_source_ids: Vec<usize>,
     pub contrary_source_ids: Vec<usize>,
