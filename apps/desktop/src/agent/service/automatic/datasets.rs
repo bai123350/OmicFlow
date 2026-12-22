@@ -7,7 +7,7 @@ mod topics;
 
 use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use kagent_core::agent::research_loop::{
-    DatasetCursor, DatasetGroup, DatasetOutcome, DatasetSearch,
+    DatasetCursor, DatasetGroup, DatasetOutcome, DatasetRecord, DatasetSearch,
 };
 pub(in crate::agent::service) use resume::{proposed_extension, task, try_extend};
 use sources::datasets::SOURCES;
@@ -435,8 +435,21 @@ impl Plan {
             summary.push_str("仅核对了目录记录，文件内容和访问权限尚未核实。");
         }
         if let Some(tool) = &mut fetched.research_tool {
+            let mut records = Vec::with_capacity(fetched.evidence.len());
+            for (index, row) in fetched.evidence.iter().enumerate() {
+                let [url] = row.urls.as_slice() else {
+                    return Err("无法核对数据集编号对应的唯一来源地址。".into());
+                };
+                records.push(DatasetRecord {
+                    id: index + 1,
+                    title: row.title.clone(),
+                    locator: row.locator.clone(),
+                    url: url.clone(),
+                });
+            }
             tool.dataset_search = Some(DatasetSearch {
                 cursor,
+                records: Some(records),
                 groups: topics
                     .iter()
                     .enumerate()

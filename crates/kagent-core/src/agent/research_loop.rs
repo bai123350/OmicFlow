@@ -333,9 +333,33 @@ pub struct DatasetCursor {
     pub outcomes: Vec<DatasetOutcome>,
 }
 
+/// Host-owned record for the original, one-based result number. The model
+/// receives a separate, bounded projection without locators or addresses.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DatasetRecord {
+    pub id: usize,
+    pub title: String,
+    pub locator: String,
+    pub url: String,
+}
+
+// Only a missing field denotes a legacy receipt. An explicit null must not
+// silently enable recovery from the rendered answer.
+fn read_dataset_records<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Vec<DatasetRecord>>, D::Error> {
+    Vec::deserialize(de).map(Some)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DatasetSearch {
     pub groups: Vec<DatasetGroup>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_dataset_records"
+    )]
+    pub records: Option<Vec<DatasetRecord>>,
     pub repository: Option<String>,
     pub omics: bool,
     pub per_topic: bool,

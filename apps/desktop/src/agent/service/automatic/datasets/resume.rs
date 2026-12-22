@@ -36,6 +36,7 @@ fn legacy(turn: &ChatTurn) -> Option<DatasetSearch> {
     }
     Some(DatasetSearch {
         groups,
+        records: None,
         cursor: None,
         repository: topics::named_repository(&turn.user).map(str::to_owned),
         omics: turn.user.contains("组学"),

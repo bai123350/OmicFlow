@@ -23,6 +23,129 @@ fn review(project: Option<&str>) -> (Conversation, ChatTurn) {
     );
     (chat, saved)
 }
+
+fn dataset_receipt() -> (Conversation, ChatTurn) {
+    let geo = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE25";
+    let tool = serde_json::from_value(json!({
+        "label":"数据集检索", "status":"succeeded",
+        "source_providers":[{"id":1,"providers":["datacite"]},{"id":2,"providers":["geo"]}],
+        "dataset_search":{
+            "groups":[{"label":"GWAS","ids":[1,2],"next_datacite_page":0}],
+            "omics":false,"per_topic":false,
+            "records":[
+                {"id":1,"title":"Dataset A","locator":"DataCite · 10.1234/fixture","url":SECOND},
+                {"id":2,"title":"Dataset B","locator":"NCBI GEO · GSE25","url":geo}
+            ]
+        },
+        "source_evidence":{"project":"omics","sources":[
+            {"id":1,"title":"Dataset A","level":"bibliography"}
+        ]}
+    }))
+    .unwrap();
+    let mut chat = Conversation::default();
+    let binding = json!(["automatic-research", "omics", {}, null]).to_string();
+    let answer = format!(
+        "检索结果\n\n来源\n\n[1] Dataset A · 目录元数据\nDataCite · 10.1234/fixture\nDOI：{SECOND}\n\n[2] Dataset B · 目录元数据\nNCBI GEO · GSE25\n来源链接：{geo}"
+    );
+    let turn = chat.record_pubmed_result(
+        Some((ID, binding)),
+        "找 GWAS 数据集",
+        answer,
+        vec![SECOND.into(), geo.into()],
+        Some(tool),
+    );
+    (chat, turn)
+}
+
+#[test]
+fn dataset_records_survive_rendering_changes_and_reopening() {
+    let (chat, turn) = dataset_receipt();
+    let chat: Conversation = serde_json::from_value(json!(chat)).unwrap();
+    let mut reopened = chat.history().last().unwrap().clone();
+    reopened.answer = "Two datasets found.".into();
+    let rows = reference_sources(&chat, &reopened, Some("omics")).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].id, 2);
+    assert_eq!(rows[1].title, "Dataset B");
+    assert_eq!(rows[1].details, "NCBI GEO · GSE25");
+    assert_eq!(rows[1].urls, turn.source_urls[1..]);
+    assert_eq!(rows[1].level, "目录元数据");
+    assert!(reference_sources(&chat, &reopened, Some("other")).is_none());
+    let mut legacy = json!(turn);
+    legacy["research_tool"]["dataset_search"]
+        .as_object_mut()
+        .unwrap()
+        .remove("records");
+    let legacy: ChatTurn = serde_json::from_value(legacy).unwrap();
+    let old = reference_sources(&chat, &legacy, Some("omics")).unwrap();
+    assert_eq!(old[1].urls, rows[1].urls);
+    assert_eq!(old[1].details, rows[1].details);
+}
+
+#[test]
+fn dataset_doi_replay_allows_repository_ids_and_renamed_display_labels() {
+    let (chat, mut turn) = dataset_receipt();
+    turn.answer.clear();
+    for provider in ["zenodo", "figshare", "datacite"] {
+        let tool = turn.research_tool.as_mut().unwrap();
+        tool.source_providers[0].providers = vec![provider.into()];
+        let records = tool
+            .dataset_search
+            .as_mut()
+            .unwrap()
+            .records
+            .as_mut()
+            .unwrap();
+        records[0].locator = "Repository · 47".into();
+        records[1].locator = "Series · GSE25".into();
+        let rows = reference_sources(&chat, &turn, Some("omics")).unwrap();
+        assert_eq!(rows[0].urls, [SECOND]);
+        assert_eq!(rows[1].details, "Series · GSE25");
+    }
+}
+
+#[test]
+fn inconsistent_dataset_records_cannot_fall_back_to_a_valid_rendered_answer() {
+    let (chat, turn) = dataset_receipt();
+    let original = json!(turn);
+    for (path, replacement) in [
+        ("/research_tool/dataset_search/records", json!([])),
+        ("/research_tool/dataset_search/records/0/id", json!(2)),
+        (
+            "/research_tool/dataset_search/records/0/title",
+            json!("Different title"),
+        ),
+        (
+            "/research_tool/dataset_search/records/1/title",
+            json!("Injected\nDOI：..."),
+        ),
+        ("/research_tool/dataset_search/records/1/url", json!(SECOND)),
+        (
+            "/research_tool/dataset_search/records/1/locator",
+            json!("NCBI GEO · GSE26"),
+        ),
+        ("/research_tool/dataset_search/groups/0/ids", json!([1, 1])),
+        (
+            "/research_tool/source_providers/1/providers",
+            json!(["pubmed"]),
+        ),
+        ("/research_tool/source_providers/1/id", json!(1)),
+        ("/research_tool/status", json!("stopped")),
+        ("/mode", json!("replay")),
+    ] {
+        let mut raw = original.clone();
+        *raw.pointer_mut(path).unwrap() = replacement;
+        let changed = serde_json::from_value(raw).unwrap();
+        assert!(
+            reference_sources(&chat, &changed, Some("omics")).is_none(),
+            "{path}"
+        );
+    }
+    let mut null = original;
+    null["research_tool"]["dataset_search"]["records"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<ChatTurn>(null).is_err());
+}
+
 #[test]
 fn missing_passages_have_identical_flags_in_desktop_and_frozen_reports() {
     let project = Some("project A");

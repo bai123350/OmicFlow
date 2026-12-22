@@ -1,9 +1,15 @@
-use crate::research::{pubmed, sources::citation_url};
+use crate::research::{
+    citation_evidence, doi, pubmed,
+    sources::{citation_seed_supported, citation_url, datasets},
+};
 use kagent_core::{
-    agent::research_loop::ResearchToolStatus,
+    agent::research_loop::{
+        DatasetRecord, EvidenceLevel, ResearchToolActivity, ResearchToolStatus,
+    },
     chat::{Action, ChatTurn, Conversation},
 };
 use serde_json::Value;
+use std::collections::HashSet;
 
 pub(crate) struct SummarySource {
     pub id: usize,
@@ -94,13 +100,140 @@ pub(crate) fn reference_sources(
     turn: &ChatTurn,
     project: Option<&str>,
 ) -> Option<Vec<SummarySource>> {
-    if !belongs(chat, turn, project) || crate::models::contains_provider_key(&turn.answer) {
+    let keys = crate::models::CredentialSnapshot::read();
+    if !belongs(chat, turn, project) || keys.contains_key(&turn.answer) {
         return None;
     }
-    parse_records(turn).map(|(_, rows)| rows)
+    let tool = reference_tool(turn)?;
+    // Old conversations have no record array. A damaged or empty new array
+    // must never be repaired by interpreting prose as a second bibliography.
+    let Some((task, records)) = tool
+        .dataset_search
+        .as_ref()
+        .and_then(|task| task.records.as_ref().map(|records| (task, records)))
+    else {
+        return parse_records(turn).map(|(_, rows)| rows);
+    };
+    if turn.action != Action::Research
+        || tool.pubmed_bibliography.is_some()
+        || records.is_empty()
+        || records.len() != turn.source_urls.len()
+        || records.len() != tool.source_providers.len()
+    {
+        return None;
+    }
+    let mut assigned = HashSet::new();
+    for group in &task.groups {
+        let mut unique = HashSet::new();
+        for &id in &group.ids {
+            if !(1..=records.len()).contains(&id) || !unique.insert(id) {
+                return None;
+            }
+            assigned.insert(id);
+        }
+    }
+    if assigned.len() != records.len() {
+        return None;
+    }
+    // The evidence budget can retain only a prefix. Check every available
+    // title against the same bounded projection used when saving the search.
+    if let Some(evidence) = &tool.source_evidence {
+        if evidence.project.as_deref() != project || evidence.sources.len() > records.len() {
+            return None;
+        }
+        for (source, row) in evidence.sources.iter().zip(records) {
+            if *source
+                != citation_evidence::observed(
+                    row.id,
+                    &row.title,
+                    EvidenceLevel::Bibliography,
+                    None,
+                )
+            {
+                return None;
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut result = Vec::with_capacity(records.len());
+    for (index, row) in records.iter().enumerate() {
+        let origin = &tool.source_providers[index];
+        if row.id != index + 1
+            || origin.id != row.id
+            || turn.source_urls[index] != row.url
+            || !seen.insert(&row.url)
+            || row.title.trim().is_empty()
+            || row.title.chars().count() > 500
+            || row.title.chars().any(char::is_control)
+            || row.locator.len() > 2200
+            || row.locator.chars().any(char::is_control)
+            || [&row.title, &row.locator, &row.url]
+                .iter()
+                .any(|s| keys.contains_key(s))
+            || !origin.providers.iter().all(|id| {
+                datasets::SOURCES.iter().any(|s| s.id == id)
+                    && task.repository.as_ref().is_none_or(|p| p == id)
+            })
+            || !dataset_address(row, origin.providers.first()?)
+        {
+            return None;
+        }
+        result.push(SummarySource {
+            id: row.id,
+            title: row.title.clone(),
+            urls: vec![row.url.clone()],
+            level: "目录元数据".into(),
+            excerpt: None,
+            details: row.locator.clone(),
+        });
+    }
+    Some(result)
 }
 
-fn parse_records(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
+fn dataset_address(row: &DatasetRecord, provider: &str) -> bool {
+    // Use the stored provider ID, not a localized repository display name.
+    let Some(id) = row.locator.split_whitespace().next_back() else {
+        return false;
+    };
+    let Some(url) = citation_url(&row.url) else {
+        return false;
+    };
+    if row.url.contains(['<', '>'])
+        || row.url.chars().any(char::is_whitespace)
+        || url.as_str() != row.url
+    {
+        return false;
+    }
+    if provider == "geo" {
+        return datasets::geo::accession(&row.url) == Some(id);
+    }
+    if url.host_str() == Some("doi.org") {
+        // A repository may identify its own record by number while the
+        // public link is a DOI. Compare IDs only when both identify DOIs.
+        return if id.starts_with("10.") {
+            doi::resolver_url(id).is_some_and(|doi| doi == url)
+        } else {
+            citation_seed_supported(&row.url)
+        };
+    }
+    if !id
+        .parse::<u64>()
+        .is_ok_and(|n| n > 0 && n.to_string() == id)
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    match (provider, url.host_str()) {
+        ("zenodo", Some("zenodo.org")) => url.path() == format!("/records/{id}"),
+        ("figshare", Some("figshare.com")) => {
+            url.path().starts_with("/articles/") && url.path().rsplit('/').next() == Some(id)
+        }
+        _ => false,
+    }
+}
+
+fn reference_tool(turn: &ChatTurn) -> Option<&ResearchToolActivity> {
     let tool = turn.research_tool.as_ref()?;
     if !turn.action.is_local_research()
         || turn.mode == "replay"
@@ -113,6 +246,11 @@ fn parse_records(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
     {
         return None;
     }
+    Some(tool)
+}
+
+fn parse_records(turn: &ChatTurn) -> Option<(&str, Vec<SummarySource>)> {
+    let tool = reference_tool(turn)?;
     let numbered = if let Some((intro, records)) = turn.answer.rsplit_once("\n\n来源\n\n") {
         (intro, records, true)
     } else if let Some((intro, records)) = turn.answer.rsplit_once("\n\nCrossref 书目来源\n\n")
