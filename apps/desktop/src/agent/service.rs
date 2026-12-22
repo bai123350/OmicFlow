@@ -151,6 +151,13 @@ impl AgentServices for DesktopAgent<'_> {
         if let Some(turn) = source_followup::try_links(self, &input, request_id).await? {
             return Ok(Some(turn));
         }
+        if !input.offline() {
+            if let Some(turn) =
+                Box::pin(automatic::datasets::try_related(self, question, request_id)).await?
+            {
+                return Ok(Some(turn));
+            }
+        }
         if let Some(turn) = Box::pin(source_followup::introduce(self, &input, request_id)).await? {
             return Ok(Some(turn));
         }
@@ -318,7 +325,14 @@ impl AgentServices for DesktopAgent<'_> {
         require_online(question)?;
         let selected = self.store.model_for_turn(self.model_selection).await?;
         let dataset_topic = automatic::datasets::explicit_topic(question);
+        // try_related has already resolved any unambiguous public search.
+        // Ordinary discussion can help ask a precise question, but cannot
+        // authorize publishing earlier chat text to a repository.
+        let needs_topic = automatic::datasets::needs_topic(question);
         if selected.provider == models::catalog::ModelProvider::Local && dataset_topic.is_none() {
+            if needs_topic {
+                return Err(models::MISSING_DATASET_TOPIC.into());
+            }
             return Ok(None);
         }
         let mut context = memory::augment_context(question, context, self.store).await?;
@@ -365,7 +379,7 @@ impl AgentServices for DesktopAgent<'_> {
                 return Err("原科研请求的参数、项目或模型已变化，请重新发起。".into());
             }
         }
-        let catalog = if scoped || material.is_some() {
+        let catalog = if needs_topic || scoped || material.is_some() {
             automatic::Catalog::default()
         } else {
             automatic::Catalog::load(self.console.project, &preferences, self.store).await
@@ -381,7 +395,11 @@ impl AgentServices for DesktopAgent<'_> {
         if years.is_restricted() {
             context["publication_years"] = serde_json::json!(years);
         }
-        context["research_extensions"] = extensions.into();
+        if needs_topic {
+            context["dataset_topic_required"] = true.into();
+        } else {
+            context["research_extensions"] = extensions.into();
+        }
         let settings = self.run_settings().await?;
         let mut run = AgentRun {
             iterations: 0,
@@ -399,7 +417,7 @@ impl AgentServices for DesktopAgent<'_> {
             // gets the source after its settings and binding are rechecked.
             let prompt =
                 research::pasted_paper_request(question).map_or(question, |(head, _)| head);
-            if !scoped && material.is_none() && prompt == question {
+            if !needs_topic && !scoped && material.is_none() && prompt == question {
                 previous = source_followup::Window::attach(
                     self,
                     conversation,

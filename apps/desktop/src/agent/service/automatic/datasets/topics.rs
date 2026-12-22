@@ -30,12 +30,71 @@ fn public_topic(topic: &str) -> bool {
         找 检索 搜索 下载 上传 删除 执行 运行 总结 解释
         什么 怎么 如何 是否 区别 数据集 文献 论文 链接 网址 地址";
     let lower = topic.to_ascii_lowercase();
-    discovery::validate(&topic.replace('、', "，")).is_ok()
+    !refers_to_context(topic)
+        && discovery::validate(&topic.replace('、', "，")).is_ok()
         && sources::public_query(topic)
         && topic != "我"
         && !topic.contains(['?', '？'])
         && !lower.contains("local ")
         && !EXCLUDED.split_whitespace().any(|word| lower.contains(word))
+}
+
+pub(super) fn direction(text: &str) -> Option<usize> {
+    let stem = text.trim().strip_prefix('第')?;
+    let number = stem
+        .strip_suffix("研究方向")
+        .or_else(|| stem.strip_suffix("方向"))
+        .or_else(|| stem.strip_suffix("主题"))?
+        .trim_end();
+    crate::research::numbers::source_number(number.trim_end_matches('个').trim())
+}
+
+fn refers_to_context(topic: &str) -> bool {
+    let stem = without(topic.trim(), &["和", "与", "跟"]);
+    if direction(stem).is_some()
+        || matches!(stem, "" | "相关" | "它" | "它们" | "相同" | "类似" | "对应")
+    {
+        return true;
+    }
+    let rest = without(
+        stem,
+        &[
+            "刚才说的",
+            "刚才提到的",
+            "刚刚",
+            "刚才",
+            "上面",
+            "上文",
+            "上述",
+            "前面",
+            "之前",
+            "这几个",
+            "这几",
+            "这个",
+            "那个",
+            "这些",
+            "那些",
+            "该",
+            "这",
+            "那",
+        ],
+    );
+    rest != stem
+        && matches!(
+            rest.trim_start_matches('的'),
+            "" | "方向"
+                | "研究方向"
+                | "主题"
+                | "研究主题"
+                | "课题"
+                | "领域"
+                | "方面"
+                | "类"
+                | "种"
+                | "疾病"
+                | "病"
+                | "研究"
+        )
 }
 
 // NCBI also hosts PubMed. Interpret this shorthand only in a dataset request.
@@ -72,8 +131,8 @@ fn asks_for_record_page(tail: &str) -> bool {
     matches!(text, "链接" | "网址" | "官方链接" | "记录页")
 }
 
-/// Only a direct search with an explicit dataset object bypasses model routing.
-pub(super) fn explicit_topic(question: &str) -> Option<&str> {
+/// A syntactically complete request may still have an unresolved subject.
+fn search_subject(question: &str) -> Option<&str> {
     if question.chars().any(char::is_control) {
         return None;
     }
@@ -116,8 +175,19 @@ pub(super) fn explicit_topic(question: &str) -> Option<&str> {
     if !tail.is_empty() && !asks_for_record_page(tail) {
         return None;
     }
-    let topic = subject(topic.trim_end());
-    (public_topic(topic) && named_repository(topic).is_none()).then_some(topic)
+    Some(subject(topic.trim_end()))
+}
+
+pub(super) fn explicit_topic(question: &str) -> Option<&str> {
+    search_subject(question)
+        .filter(|topic| public_topic(topic) && named_repository(topic).is_none())
+}
+
+pub(super) fn related_subject(question: &str) -> Option<&str> {
+    // Bare "找数据集" does not by itself refer back. Link-only projections
+    // have already been handled locally before considering a new search.
+    let topic = search_subject(question)?;
+    (refers_to_context(topic) && (!topic.is_empty() || question.contains("相关"))).then_some(topic)
 }
 
 /// Keep qualifiers on each phrase. A combined search or a parenthesized
@@ -183,6 +253,23 @@ pub(super) fn english(topic: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reference_is_not_a_public_dataset_keyword() {
+        for question in [
+            "帮我找这个方向的数据集",
+            "查找这方面相关的数据集",
+            "在 NCBI GEO 上找一些上述主题的数据集",
+            "找第二个方向的数据集",
+            "找和它相关的数据集",
+            "找这些数据集的链接",
+        ] {
+            assert_eq!(explicit_topic(question), None, "{question}");
+        }
+        for label in ["这方面", "上述主题", "第二个方向", "这些", "相关"] {
+            assert!(split(label).is_empty(), "{label}");
+        }
+    }
 
     #[test]
     fn geo_scope_is_not_a_public_search_term() {

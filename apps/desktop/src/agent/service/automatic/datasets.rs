@@ -1,6 +1,7 @@
 //! Keep the user's research directions separate from the numbered results.
 //! Search the missing directions in rounds before fetching additional pages.
 mod quota;
+mod related;
 mod resume;
 mod target;
 mod topics;
@@ -9,6 +10,7 @@ use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use kagent_core::agent::research_loop::{
     DatasetCursor, DatasetGroup, DatasetOutcome, DatasetRecord, DatasetSearch,
 };
+pub(in crate::agent::service) use related::try_related;
 pub(super) use resume::repository_change;
 pub(in crate::agent::service) use resume::{proposed_extension, task, try_extend};
 use sources::datasets::SOURCES;
@@ -28,6 +30,10 @@ pub(in crate::agent::service) fn explicit_topic(question: &str) -> Option<&str> 
         return q.search.and_then(topics::explicit_topic);
     }
     topics::explicit_topic(question)
+}
+
+pub(in crate::agent::service) fn needs_topic(question: &str) -> bool {
+    topics::related_subject(question).is_some()
 }
 
 fn is_repository(id: &str) -> bool {

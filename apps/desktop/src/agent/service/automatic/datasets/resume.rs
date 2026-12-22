@@ -387,21 +387,42 @@ async fn extend(
             requery(saved, source)
         }
     };
+    run_plan(
+        agent,
+        question,
+        request_id,
+        revision,
+        (&catalog, &model),
+        plan,
+        expected.is_some(),
+    )
+    .await
+}
+
+pub(super) async fn run_plan(
+    agent: &DesktopAgent<'_>,
+    question: &str,
+    request_id: Option<&str>,
+    revision: i64,
+    (catalog, model): (&Catalog, &ModelSelection),
+    plan: Plan,
+    inferred: bool,
+) -> Result<Option<ChatTurn>, String> {
     let settings = agent.run_settings().await?;
     let run = AgentRun {
-        iterations: u32::from(expected.is_some()),
+        iterations: u32::from(inferred),
         max_search_pages: settings.max_search_pages,
         max_context_sources: settings.max_context_sources,
         ..AgentRun::single_decision(settings)
     };
     Box::pin(execute(
         agent,
-        &catalog,
+        catalog,
         Request {
             question,
             id: request_id,
             revision,
-            model: &model,
+            model,
             run,
             tool: None,
             skill: None,

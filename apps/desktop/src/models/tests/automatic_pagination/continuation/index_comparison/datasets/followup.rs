@@ -3,6 +3,7 @@ use super::*;
 mod dialogue_scope;
 mod introductions;
 mod offline;
+mod related;
 mod requery;
 mod selection;
 mod summary;
