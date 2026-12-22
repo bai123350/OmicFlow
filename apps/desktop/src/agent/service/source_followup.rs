@@ -49,6 +49,22 @@ fn references_sources(text: &str, selection: &Selection) -> bool {
         || mentions("这些里面 这些中 哪几篇 哪几条 它们中 其中哪些")
 }
 
+// Ordinals and requests for links can also refer to the current discussion.
+// Reopen an older search only if the question identifies a research list.
+fn names_search(text: &str, kind: Kind) -> bool {
+    kind != Kind::Any
+        || [
+            "题录",
+            "检索结果",
+            "搜索结果",
+            "原始清单",
+            "references",
+            "search results",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
+}
+
 // Only consume requests consisting entirely of a reference and a request for
 // its addresses. Topic qualifiers, new searches and comparisons need routing.
 fn link_request(question: &str) -> Option<Links> {
@@ -71,6 +87,7 @@ fn link_request(question: &str) -> Option<Links> {
         return None;
     }
     let mut request = Links {
+        kind: Kind::from_question(&text),
         selection: Selection::parse(&text)?,
         ..Links::default()
     };
@@ -132,12 +149,7 @@ fn link_request(question: &str) -> Option<Links> {
             }
             "和" | "以及" | "与" | "and" => conjunction = true,
             "doi" | "dois" => doi = true,
-            "数据集" | "dataset" | "datasets" => request.kind = Kind::Datasets,
-            "文献" | "论文" | "文章" | "题录" | "papers" | "articles"
-                if request.kind != Kind::Datasets =>
-            {
-                request.kind = Kind::Papers
-            }
+            "题录" if request.kind == Kind::Any => request.kind = Kind::Papers,
             "原始检索结果" | "原始清单" | "最初的检索结果" | "原来的检索结果" => {
                 request.original = true
             }
@@ -338,19 +350,13 @@ impl Window {
         let Some(requested) = Selection::parse(&text) else {
             return Ok(None);
         };
-        let depth = if references_sources(&text, &requested) {
+        let kind = Kind::from_question(&text);
+        let depth = if names_search(&text, kind) && references_sources(&text, &requested) {
             depth
         } else {
             1
         };
-        let Some(mut window) = current(
-            agent,
-            chat,
-            Kind::from_question(&text),
-            depth,
-            requested.original(),
-        )
-        .await?
+        let Some(mut window) = current(agent, chat, kind, depth, requested.original()).await?
         else {
             return Ok(None);
         };
@@ -557,7 +563,13 @@ pub(super) async fn try_links(
     if let Some(turn) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(turn));
     }
-    let resolved = resolve(agent, &chat, request.kind, usize::MAX).await?;
+    let depth =
+        if request.original || names_search(&input.intent().to_ascii_lowercase(), request.kind) {
+            usize::MAX
+        } else {
+            1
+        };
+    let resolved = resolve(agent, &chat, request.kind, depth).await?;
     if resolved.as_ref().is_some_and(|r| dataset_search(r.turn())) {
         request.kind = Kind::Datasets;
         if request.target == LinkKind::Ncbi {

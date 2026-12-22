@@ -19,6 +19,11 @@ impl Kind {
         } else if ["论文", "文章", "书目", "文献", "paper", "article"]
             .iter()
             .any(|word| text.contains(word))
+            || text.match_indices('第').any(|(start, _)| {
+                // 第 2 篇 identifies a paper even when the active list is datasets.
+                selection::group(&text[start..])
+                    .is_some_and(|(_, tail)| text[start..text.len() - tail.len()].contains('篇'))
+            })
         {
             Self::Papers
         } else {
@@ -125,6 +130,11 @@ pub(super) async fn resolve<'a>(
             return Ok(None);
         }
     }
+    // A failed request for links has no addresses to tie it to any receipt.
+    // An active, explicitly empty selection was already handled above.
+    let anchored_replay = |history: &Conversation, turn: &ChatTurn| {
+        !turn.source_urls.is_empty() && replay_in_project(history, turn, project)
+    };
     // Inspect the full transcript only when we must discover an older
     // receipt without a matching cursor (legacy sessions or another kind).
     let need_archive = !chat.history().iter().any(candidate)
@@ -134,7 +144,7 @@ pub(super) async fn resolve<'a>(
                 .iter()
                 .rev()
                 .take(depth)
-                .any(|t| replay_in_project(chat, t, project)));
+                .any(|t| anchored_replay(chat, t)));
     let history = if need_archive {
         Cow::Owned(agent.store.active_transcript(agent.session_id).await?)
     } else {
@@ -159,7 +169,7 @@ pub(super) async fn resolve<'a>(
         .unwrap_or_default()
         .iter()
         .rev()
-        .find(|t| t.request_id == turn.request_id || replay_in_project(&history, t, project));
+        .find(|t| t.request_id == turn.request_id || anchored_replay(&history, t));
     let Some(anchor) = anchor else {
         return Ok(None);
     };

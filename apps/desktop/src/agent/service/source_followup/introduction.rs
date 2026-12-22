@@ -36,8 +36,9 @@ fn request(question: &str) -> Option<Request> {
     {
         return None;
     }
-    let explicit = has("数据集 dataset");
-    if !explicit && has("文献 论文 文章 服务器 文件 模型 算法 项目 paper") {
+    let kind = super::Kind::from_question(&text);
+    let explicit = kind == super::Kind::Datasets;
+    if kind == super::Kind::Papers || (!explicit && has("服务器 文件 模型 算法 项目")) {
         return None;
     }
     let correction = text.strip_suffix("数据集").is_some_and(|prefix| {

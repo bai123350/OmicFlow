@@ -1,6 +1,86 @@
 use super::*;
 
 #[tokio::test]
+async fn paper_ordinal_switches_back_to_the_bibliography_from_a_dataset_list() {
+    let review = configured(4).await;
+    let page = review.page(0, 5, 10);
+    review.send("PubMed检索：肝癌", FIRST, None).await.unwrap();
+    page.join().unwrap();
+    let datasets = SEARCH_PAGE_FIXTURE
+        .scope(dataset, review.send(QUESTION, NEXT_TURN, None))
+        .await
+        .unwrap();
+    assert_eq!(datasets.source_urls.len(), 4);
+    let links = review.send("给我第２篇的链接", LAST, None).await.unwrap();
+    assert_eq!(links.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/102/"]);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn paper_ordinal_never_sends_a_dataset_to_the_introduction_model() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"clarify","message":"请提供论文或书目。"}"#,
+    ]);
+    let turn = review
+        .send("介绍一下第二篇", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    assert!(turn.source_urls.is_empty());
+    assert!(calls[0]["context"].get("previous_sources").is_none());
+    assert!(calls[0]["context"].get("records").is_none());
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn topic_boundary_blocks_implicit_links_but_allows_reopening_the_dataset_list() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"new_topic","message":"热力学第一定律描述能量守恒。"}"#,
+    ]);
+    review
+        .send("热力学第一定律是什么？", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    model.join().unwrap();
+    let links = review.send("给我链接", LAST, PROJECT).await.unwrap();
+    assert!(links.source_urls.is_empty(), "{}", links.answer);
+    let explicit = review.send(LINKS, AGAIN, PROJECT).await.unwrap();
+    assert_eq!(explicit.source_urls, first.source_urls);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn topic_boundary_keeps_ordinary_ordinals_in_the_current_discussion() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"discuss","message":"第一条，说明目的。第二条，删去重复内容。"}"#,
+        r#"{"action":"discuss","message":"删去重复内容。"}"#,
+    ]);
+    review
+        .send("换个话题，列出两条写作建议", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    review
+        .send("把第二条改成一句话", LAST, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    let context = &calls[1]["context"];
+    assert!(context.get("previous_sources").is_none());
+    assert!(context["recent_dialogue"]
+        .to_string()
+        .contains("删去重复内容"));
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn archived_focus_reads_only_its_receipt_and_rejects_ambiguous_history_before_inference() {
     let review = configured(4).await;
     lookup(&review).await;
