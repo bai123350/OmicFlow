@@ -322,6 +322,9 @@ async fn dataset_quota_does_not_submit_a_count_as_a_public_topic_without_a_bound
         )
         .await
         .unwrap();
+    assert_eq!(turn.action, kagent_core::chat::Action::Clarify);
+    assert_eq!(turn.mode, "local");
+    assert!(turn.answer.contains("方向"));
     assert!(turn.source_urls.is_empty());
     assert_no_calls(&review.provider);
 }

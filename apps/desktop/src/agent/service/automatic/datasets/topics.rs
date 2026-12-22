@@ -30,7 +30,7 @@ fn public_topic(topic: &str) -> bool {
         找 检索 搜索 下载 上传 删除 执行 运行 总结 解释
         什么 怎么 如何 是否 区别 数据集 文献 论文 链接 网址 地址";
     let lower = topic.to_ascii_lowercase();
-    !refers_to_context(topic)
+    !contains_reference(topic)
         && discovery::validate(&topic.replace('、', "，")).is_ok()
         && sources::public_query(topic)
         && topic != "我"
@@ -40,7 +40,7 @@ fn public_topic(topic: &str) -> bool {
 }
 
 pub(super) fn direction(text: &str) -> Option<usize> {
-    let stem = text.trim().strip_prefix('第')?;
+    let stem = reference_stem(text).strip_prefix('第')?;
     let number = stem
         .strip_suffix("研究方向")
         .or_else(|| stem.strip_suffix("方向"))
@@ -49,9 +49,28 @@ pub(super) fn direction(text: &str) -> Option<usize> {
     crate::research::numbers::source_number(number.trim_end_matches('个').trim())
 }
 
+// Normalize only while resolving a reference. A real scientific phrase
+// containing digits must reach the public topic validator unchanged.
+fn reference_stem(text: &str) -> &str {
+    let mut stem = without(text.trim(), &["和", "与", "跟"]);
+    if let Some((start, end, _)) = crate::research::numbers::counts(stem).last().copied() {
+        if matches!(stem[end..].trim(), "个" | "份" | "条" | "套") {
+            stem = subject(stem[..start].trim_end());
+        }
+    }
+    let rest = without(stem, &["上文", "上面", "刚才", "之前", "前面"]);
+    if rest != stem {
+        let tail = without(rest, &["所讨论", "讨论", "提到", "说", "提及"]);
+        if tail != rest {
+            return tail.trim_start_matches('的').trim();
+        }
+    }
+    stem
+}
+
 fn refers_to_context(topic: &str) -> bool {
-    let stem = without(topic.trim(), &["和", "与", "跟"]);
-    if direction(stem).is_some()
+    let stem = reference_stem(topic);
+    if direction(topic).is_some()
         || matches!(stem, "" | "相关" | "它" | "它们" | "相同" | "类似" | "对应")
     {
         return true;
@@ -95,6 +114,11 @@ fn refers_to_context(topic: &str) -> bool {
                 | "病"
                 | "研究"
         )
+}
+
+fn contains_reference(text: &str) -> bool {
+    text.split(['、', '，', ','])
+        .any(|part| refers_to_context(subject(part.trim())))
 }
 
 // NCBI also hosts PubMed. Interpret this shorthand only in a dataset request.
@@ -190,6 +214,10 @@ pub(super) fn related_subject(question: &str) -> Option<&str> {
     (refers_to_context(topic) && (!topic.is_empty() || question.contains("相关"))).then_some(topic)
 }
 
+pub(in crate::agent::service) fn needs_topic(question: &str) -> bool {
+    search_subject(question).is_some_and(contains_reference)
+}
+
 /// Keep qualifiers on each phrase. A combined search or a parenthesized
 /// expression cannot safely be interpreted as independent topics.
 pub(super) fn split(topic: &str) -> Vec<&str> {
@@ -268,6 +296,28 @@ mod tests {
         }
         for label in ["这方面", "上述主题", "第二个方向", "这些", "相关"] {
             assert!(split(label).is_empty(), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_topic_cannot_send_a_reference_or_ignore_a_direction() {
+        let request = "找和第二个方向相关的数据集";
+        assert_eq!(related_subject(request).and_then(direction), Some(2));
+        for mixed in ["这个方向、GWAS", "单细胞，第二个方向", "空转,这方面"] {
+            assert!(split(mixed).is_empty(), "{mixed}");
+            assert!(explicit_topic(&format!("找{mixed}数据集")).is_none());
+        }
+    }
+
+    #[test]
+    fn quantity_and_discussion_modifiers_are_not_topics() {
+        for request in [
+            "在 GEO 上找这个方向的3个数据集",
+            "找3个相关数据集",
+            "找刚才讨论的数据集",
+            "帮我找和上文提到的这个方向相关的数据集",
+        ] {
+            assert!(explicit_topic(request).is_none(), "{request}");
         }
     }
 

@@ -331,7 +331,9 @@ impl AgentServices for DesktopAgent<'_> {
         let needs_topic = automatic::datasets::needs_topic(question);
         if selected.provider == models::catalog::ModelProvider::Local && dataset_topic.is_none() {
             if needs_topic {
-                return Err(models::MISSING_DATASET_TOPIC.into());
+                return Ok(Some(ChatProposal::LocalClarification(
+                    models::MISSING_DATASET_TOPIC.into(),
+                )));
             }
             return Ok(None);
         }

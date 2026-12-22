@@ -32,9 +32,7 @@ pub(in crate::agent::service) fn explicit_topic(question: &str) -> Option<&str> 
     topics::explicit_topic(question)
 }
 
-pub(in crate::agent::service) fn needs_topic(question: &str) -> bool {
-    topics::related_subject(question).is_some()
-}
+pub(in crate::agent::service) use topics::needs_topic;
 
 fn is_repository(id: &str) -> bool {
     SOURCES.iter().any(|source| source.id == id)

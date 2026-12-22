@@ -14,6 +14,7 @@ use std::{collections::BTreeMap, future::Future};
 
 pub enum ChatProposal {
     Plan(Plan, AgentRun, Option<crate::chat::ResearchFocus>),
+    LocalClarification(String),
     NewTopic(Plan, AgentRun),
     Research(Box<ChatTurn>),
 }
@@ -267,6 +268,18 @@ async fn respond_inner(
     };
     let (proposal, mode, run, focus) = match decision {
         Some(ChatProposal::Research(turn)) => return Ok(*turn),
+        Some(ChatProposal::LocalClarification(message)) => (
+            Some(Plan {
+                action: Action::Clarify,
+                message: Some(message),
+                host: None,
+                metric: None,
+                order: None,
+            }),
+            "local",
+            None,
+            None,
+        ),
         Some(ChatProposal::NewTopic(plan, run)) => {
             scope.new_topic = true;
             (Some(plan), "model", Some(run), None)
