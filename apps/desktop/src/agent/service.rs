@@ -434,11 +434,15 @@ impl AgentServices for DesktopAgent<'_> {
                 .await?;
                 Some(ChatProposal::Research(Box::new(turn)))
             }
-            Some(models::ChatDecision::SavedSources { ids, discussion }) => {
+            Some(models::ChatDecision::SavedSources {
+                ids,
+                discussion,
+                link_kind,
+            }) => {
                 let id = request_id.ok_or("引用上文来源需要有效的请求编号，请重新发送。")?;
                 let window = previous.ok_or("本轮没有可供选择的上文来源。")?;
                 let focus = window.focus(Some(ids.clone()), false);
-                let reply = window.selected(&ids, discussion.as_deref())?;
+                let reply = window.selected(&ids, discussion.as_deref(), link_kind)?;
                 let _running = self.store.start_review(id)?;
                 self.store.verify_session(self.session_id).await?;
                 self.store.model_for_turn(Some(&selected)).await?;

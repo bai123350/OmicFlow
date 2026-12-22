@@ -294,6 +294,18 @@ pub(crate) struct DatasetGoal {
     pub additional: bool,
 }
 
+/// A request for a projection of saved addresses. The model cannot supply URLs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkKind {
+    #[default]
+    All,
+    Doi,
+    Geo,
+    Ncbi,
+    Repository,
+}
+
 pub(crate) enum ChatDecision {
     RefineDatasets(DatasetGoal),
     Reply(Plan),
@@ -302,6 +314,7 @@ pub(crate) enum ChatDecision {
     SavedSources {
         ids: Vec<usize>,
         discussion: Option<String>,
+        link_kind: LinkKind,
     },
     Research {
         tool: Option<ResearchTool>,
@@ -400,6 +413,8 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
         },
         SourceLinks {
             ids: Vec<usize>,
+            #[serde(default)]
+            link_kind: LinkKind,
         },
         UsePaperSkill {
             skill: String,
@@ -429,9 +444,10 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
                 order: None,
             }))
         }
-        Ok(ResearchAction::SourceLinks { ids }) => Ok(ChatDecision::SavedSources {
+        Ok(ResearchAction::SourceLinks { ids, link_kind }) => Ok(ChatDecision::SavedSources {
             ids,
             discussion: None,
+            link_kind,
         }),
         Ok(ResearchAction::DiscussSources { ids, message }) => {
             let message = message.trim();
@@ -446,6 +462,7 @@ fn decode_chat(provider: Provider, body: &[u8]) -> Result<ChatDecision, String> 
             Ok(ChatDecision::SavedSources {
                 ids,
                 discussion: Some(message.into()),
+                link_kind: LinkKind::All,
             })
         }
         Ok(ResearchAction::UsePaperSkill { skill }) => Ok(ChatDecision::ReadPaper(skill)),
@@ -594,6 +611,7 @@ awaiting_clarification 为 true 时，将本轮短答与上一轮澄清问题和
     }
     if context.pointer("/previous_sources/dataset_task").is_some() {
         prompt.push_str(r#"
+数据集记录中的 link_kind 标明已有地址类型。用户想看官方记录页、举例说「类似 NCBI 的链接」时，用 {"action":"source_links","ids":[2,3],"link_kind":"repository"}。只要 GEO 或 NCBI 数据集链接用 geo，只要 DOI 用 doi。即使缺失该类地址也返回用户所指的编号，由程序提示缺项。不要把论文页当作数据集页，不要根据标题猜测 GSE 编号。
 用户明确要沿用这些方向继续查找或补足指定数量时，返回 {"action":"refine_datasets","goal":{"count":3,"per_topic":true,"additional":false}}。count 必须是本轮用户明确指定的条数。per_topic 表示逐方向，additional 表示在现有数量上再增加，补到某数量用 false。不要重写上回的检索词。查询已有数量、筛选、解释、排版或禁止联网时不得补查。"#);
     }
     model_call(

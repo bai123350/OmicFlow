@@ -12,6 +12,82 @@ const PROJECT: Option<&str> = Some("omics");
 const AGAIN: &str = "00000000-0000-4000-8000-000000000206";
 
 #[tokio::test]
+async fn ncbi_example_replays_real_links_while_an_exclusive_request_reports_the_gap() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    let similar = review
+        .send("给我类似于 NCBI 的链接", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(similar.source_urls, first.source_urls);
+    assert!(similar.answer.contains("DOI") && similar.answer.contains("未核实"));
+    assert!(!similar.answer.contains("ncbi.nlm.nih.gov"));
+    let strict = review
+        .send(
+            "只给我第二条数据集对应的 NCBI GEO 链接，不要联网",
+            LAST,
+            PROJECT,
+        )
+        .await
+        .unwrap();
+    assert!(strict.source_urls.is_empty());
+    assert!(strict.answer.contains("[2]") && strict.answer.contains("GEO"));
+    assert!(!strict.answer.contains("https://"));
+    let doi = review.send("那就给我 DOI", AGAIN, PROJECT).await.unwrap();
+    assert_eq!(doi.source_urls, first.source_urls[1..2]);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn geo_link_replay_keeps_original_ids_and_rejects_cross_project_records() {
+    let review = configured(4).await;
+    let first = SEARCH_PAGE_FIXTURE.scope(|source, args| {
+        assert_eq!(source, "geo");
+        let term = args["query"].as_str().unwrap();
+        let n = TERMS.iter().position(|t| *t == term).unwrap() + 1;
+        json!({"records":[{"id":format!("GSE{n}"), "title":format!("GSE{n} · {term} transcriptomics"),
+            "url":format!("https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE{n}")}],
+            "has_more":false})
+    }, review.send(&format!("只查 GEO，{QUESTION}"), FIRST, PROJECT)).await.unwrap();
+    let question = "请把上面第 2、4 条的 NCBI 官方链接发给我";
+    let projected = review.send(question, NEXT_TURN, PROJECT).await.unwrap();
+    assert_eq!(
+        projected.source_urls,
+        [first.source_urls[1].clone(), first.source_urls[3].clone()]
+    );
+    assert!(projected.answer.contains("[4] GSE4"));
+    let next = review
+        .send("类似于NCBI的链接", LAST, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(next.source_urls, projected.source_urls);
+    let other = review.send(question, AGAIN, Some("other")).await.unwrap();
+    assert!(other.source_urls.is_empty() && !other.answer.contains("GSE4"));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn model_filtered_geo_request_cannot_substitute_a_doi_or_forge_an_address() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    let model = review.model(vec![
+        r#"{"action":"source_links","ids":[2],"link_kind":"geo"}"#,
+    ]);
+    let reply = review
+        .send("空间转录组那条如果有 GEO 入口，贴给我", NEXT_TURN, PROJECT)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    let previous = &calls[0]["context"]["previous_sources"];
+    assert_eq!(previous["records"][1]["link_kind"], "doi");
+    assert!(!previous.to_string().contains("doi.org"));
+    assert!(reply.source_urls.is_empty() && reply.answer.contains("[2]"));
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn selected_scope_carries_explanations_into_reformatting_without_the_urls() {
     let review = configured(4).await;
     let first = lookup(&review).await;
@@ -218,7 +294,7 @@ async fn source_context_resolves_a_filtered_link_by_visible_id_and_reuses_the_re
     assert_eq!(previous["count"], 4);
     assert_eq!(
         previous["records"][1],
-        json!({"id":2,"title":"spatial transcriptomics reference dataset"})
+        json!({"id":2,"title":"spatial transcriptomics reference dataset","link_kind":"doi"})
     );
     assert!(!previous.to_string().contains("doi.org"));
     assert!(!calls[0].to_string().contains("titles.title:"));

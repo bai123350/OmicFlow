@@ -87,6 +87,20 @@ impl Window {
         for row in self.records.iter().take(limit.unwrap_or(u32::MAX) as usize) {
             let title = byte_prefix(&row.title, 1024);
             let mut item = json!({"id":row.id,"title":title});
+            if self.datasets {
+                item["link_kind"] = if row
+                    .urls
+                    .iter()
+                    .any(|u| datasets::geo::accession(u).is_some())
+                {
+                    "geo"
+                } else if row.urls.iter().all(|u| u.starts_with("https://doi.org/")) {
+                    "doi"
+                } else {
+                    "repository"
+                }
+                .into();
+            }
             if title.len() < row.title.len() {
                 item["title_truncated"] = true.into();
             }

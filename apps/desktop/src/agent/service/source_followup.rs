@@ -2,6 +2,7 @@
 //! URL out of model prose or send the previous search to a repository again.
 use super::{ChatTurn, Conversation, DesktopAgent};
 use crate::{
+    models::LinkKind,
     projects::literature_summary::{belongs_to_project, reference_sources, SummarySource},
     research::{numbers::source_number, pubmed, sources::datasets},
 };
@@ -21,7 +22,7 @@ pub(super) use introduction::introduce;
 #[derive(Default)]
 struct Links {
     kind: Kind,
-    doi_only: bool,
+    target: LinkKind,
     selection: Selection,
     original: bool,
 }
@@ -53,9 +54,19 @@ fn references_sources(text: &str, selection: &Selection) -> bool {
 fn link_request(question: &str) -> Option<Links> {
     let text = question.trim().to_ascii_lowercase();
     if text.contains(['\n', '\r', ':', '：'])
-        || !["链接", "地址", "网址", "网页", "url", "link", "doi"]
-            .iter()
-            .any(|term| text.contains(term))
+        || ![
+            "链接",
+            "地址",
+            "网址",
+            "网页",
+            "记录页",
+            "入口",
+            "url",
+            "link",
+            "doi",
+        ]
+        .iter()
+        .any(|term| text.contains(term))
     {
         return None;
     }
@@ -65,6 +76,11 @@ fn link_request(question: &str) -> Option<Links> {
     };
     let mut address = false;
     let mut doi = false;
+    let mut ncbi = false;
+    let mut geo = false;
+    let mut example = false;
+    let mut lookup = false;
+    let mut conjunction = false;
     let mut rest = text.as_str();
     while !rest.is_empty() {
         rest = rest.trim_start_matches([' ', '，', ',', '。', '.', '？', '?', '！', '!']);
@@ -80,6 +96,10 @@ fn link_request(question: &str) -> Option<Links> {
             continue;
         }
         let token = "链接 网址 地址 网页 url urls link links 数据集 dataset datasets doi dois
+            ncbi geo 官方 官网 原始数据库 数据库 原库 记录页 入口 对应 相关 每个 各自 分别
+            查找 查 找 搜 查询 搜索 检索
+            类似于 类似 比如 例如 像 这种 这样的 那样的 这类 那种 那就 我要 我想要 我需要 能不能 能否 可以
+            only like similar official repository page pages and
             文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references 和 以及 与 、
             上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批 它们 这个 那个
             原始检索结果 原始清单 最初的检索结果 原来的检索结果
@@ -99,9 +119,18 @@ fn link_request(question: &str) -> Option<Links> {
             {
                 return None
             }
-            "链接" | "网址" | "地址" | "网页" | "url" | "urls" | "link" | "links" => {
-                address = true
+            "链接" | "网址" | "地址" | "网页" | "记录页" | "入口" | "url" | "urls" | "link"
+            | "links" | "page" | "pages" => address = true,
+            "ncbi" => ncbi = true,
+            "geo" => geo = true,
+            "查找" | "查" | "找" | "搜" | "查询" | "搜索" | "检索" => lookup = true,
+            "类似于" | "类似" | "比如" | "例如" | "像" | "like" | "similar" => {
+                example = true
             }
+            "这种" | "这样的" | "那样的" | "这类" | "那种" if ncbi || geo => {
+                example = true
+            }
+            "和" | "以及" | "与" | "and" => conjunction = true,
             "doi" | "dois" => doi = true,
             "数据集" | "dataset" | "datasets" => request.kind = Kind::Datasets,
             "文献" | "论文" | "文章" | "题录" | "papers" | "articles"
@@ -116,7 +145,32 @@ fn link_request(question: &str) -> Option<Links> {
         }
         rest = &rest[token.len()..];
     }
-    request.doi_only = doi && !address;
+    if (example && !(ncbi || geo))
+        || (doi && (ncbi || geo))
+        || (lookup
+            && (!references_sources(&text, &request.selection)
+                || text.contains("再找")
+                || text.contains("再查")))
+    {
+        return None;
+    }
+    if geo {
+        if request.kind == Kind::Papers {
+            return None;
+        }
+        request.kind = Kind::Datasets;
+    }
+    request.target = if example {
+        LinkKind::Repository
+    } else if geo {
+        LinkKind::Geo
+    } else if ncbi {
+        LinkKind::Ncbi
+    } else if doi && !(address && conjunction) {
+        LinkKind::Doi
+    } else {
+        LinkKind::All
+    };
     (doi || address).then_some(request)
 }
 
@@ -347,6 +401,7 @@ impl Window {
         mut self,
         ids: &[usize],
         discussion: Option<&str>,
+        target: LinkKind,
     ) -> Result<SourceReply, String> {
         self.records.retain(|row| ids.contains(&row.id));
         if ids.is_empty() || ids.len() != self.records.len() {
@@ -364,6 +419,7 @@ impl Window {
         }
         Ok(render(
             Links {
+                target,
                 kind: if self.datasets {
                     Kind::Datasets
                 } else {
@@ -392,17 +448,44 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
     let mut urls = Vec::new();
     let mut answer = String::new();
     let missing = request.selection.missing(&records);
+    let label = match request.target {
+        LinkKind::Doi => " DOI",
+        LinkKind::Geo => " NCBI GEO 链接",
+        LinkKind::Ncbi => " NCBI 链接",
+        LinkKind::Repository | LinkKind::All => "链接",
+    };
+    let mut unavailable = Vec::new();
+    let mut alternatives = Vec::new();
     for row in records {
         let mut lines = String::new();
+        let mut matched = false;
+        let mut has_geo = false;
         for url in row.urls {
-            if !seen.insert(url.clone()) {
+            let geo = datasets::geo::accession(&url).is_some();
+            let include = match request.target {
+                LinkKind::Doi => url.starts_with("https://doi.org/"),
+                LinkKind::Geo => geo,
+                LinkKind::Ncbi => geo || pubmed::id_from_url(&url).is_some(),
+                LinkKind::Repository | LinkKind::All => true,
+            };
+            if !include {
                 continue;
             }
-            if request.doi_only && !url.starts_with("https://doi.org/") {
+            matched = true;
+            has_geo |= geo;
+            if !seen.insert(url.clone()) {
                 continue;
             }
             lines.push_str(&address(&url));
             urls.push(url);
+        }
+        if !matched {
+            unavailable.push(format!("[{}]", row.id));
+        } else if request.target == LinkKind::Repository
+            && request.kind == Kind::Datasets
+            && !has_geo
+        {
+            alternatives.push(format!("[{}]", row.id));
         }
         if !lines.is_empty() {
             answer.push_str(&format!("\n\n[{}] {}{lines}", row.id, row.title));
@@ -413,8 +496,7 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
         Kind::Papers => "文献",
         Kind::Any => "来源",
     };
-    let label = if request.doi_only { " DOI" } else { "链接" };
-    if urls.is_empty() {
+    if urls.is_empty() && unavailable.is_empty() {
         let which = request
             .selection
             .include
@@ -424,11 +506,23 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
         answer = format!("当前项目和会话最近的{kind}检索中，{which}没有可核对的{label}。");
     } else if let Some(message) = discussion {
         answer.insert_str(0, &format!("{message}\n\n来源"));
-    } else {
+    } else if !urls.is_empty() {
         answer.insert_str(0, &format!("上次检索的{kind}{label}，沿用原编号。"));
-        if !missing.is_empty() {
-            answer.push_str(&format!("\n\n未找到的编号有 {}。", missing.join("、")));
+    }
+    if !unavailable.is_empty() {
+        if !answer.is_empty() {
+            answer.push_str("\n\n");
         }
+        answer.push_str(&format!("{} 没有可核对的{label}。", unavailable.join("、")));
+    }
+    if !alternatives.is_empty() {
+        answer.push_str(&format!(
+            "\n\n{} 列出的是原仓储记录或 DOI，未核实对应的 NCBI GEO 编号。",
+            alternatives.join("、")
+        ));
+    }
+    if !missing.is_empty() {
+        answer.push_str(&format!("\n\n未找到的编号有 {}。", missing.join("、")));
     }
     SourceReply {
         answer,
@@ -443,7 +537,7 @@ pub(super) async fn try_links(
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
     let question = input.question;
-    let Some(request) = link_request(input.intent()) else {
+    let Some(mut request) = link_request(input.intent()) else {
         return Ok(None);
     };
     let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;
@@ -456,19 +550,20 @@ pub(super) async fn try_links(
         return Ok(Some(turn));
     }
     let resolved = resolve(agent, &chat, request.kind, usize::MAX).await?;
+    if resolved.as_ref().is_some_and(|r| dataset_search(r.turn())) {
+        request.kind = Kind::Datasets;
+        if request.target == LinkKind::Ncbi {
+            request.target = LinkKind::Geo;
+        }
+    }
     let original = request.original || request.selection.original();
     let mut records = resolved
         .as_ref()
         .and_then(|r| r.records(project, original))
         .unwrap_or_default();
     request.selection.retain(&mut records);
-    let selected: Vec<_> = records
-        .iter()
-        .filter(|r| {
-            !request.doi_only || r.urls.iter().any(|url| url.starts_with("https://doi.org/"))
-        })
-        .map(|r| r.id)
-        .collect();
+    // Missing addresses do not erase the referent of "那就给我 DOI".
+    let selected: Vec<_> = records.iter().map(|r| r.id).collect();
     let origin = resolved.and_then(|r| r.turn().request_id.clone());
     let reply = render(request, records, None);
     let turn = chat.replay_source_links(id, binding, question, reply, None);
@@ -488,6 +583,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn address_types_and_search_verbs_do_not_discard_prior_constraints() {
+        for text in [
+            "只给我第 2 条数据集的 DOI 地址",
+            "给我这些数据集的 DOI 的链接",
+            "only DOI links for these datasets",
+        ] {
+            assert_eq!(link_request(text).unwrap().target, LinkKind::Doi);
+        }
+        for text in [
+            "查一下这些数据集的 NCBI 链接",
+            "只给我这类数据集的 NCBI 链接",
+        ] {
+            assert_eq!(link_request(text).unwrap().target, LinkKind::Ncbi);
+        }
+        assert_eq!(
+            link_request("帮我找上面几个数据集的 GEO 链接")
+                .unwrap()
+                .target,
+            LinkKind::Geo
+        );
+        assert!(link_request("帮我找 GEO 数据集链接").is_none());
+    }
+
+    #[test]
     fn dataset_links_resolve_only_extractions() {
         for question in [
             "把上面你给我的几个数据集的文献地址提取出来给我",
@@ -500,6 +619,10 @@ mod tests {
             "第 1、3 份数据集的链接",
             "第 2 条除外，其余链接给我",
             "List the links for the datasets you found.",
+            "给我类似于 NCBI 的链接",
+            "只给我这些数据集的 NCBI GEO 链接",
+            "请发给我像 NCBI 那样的数据库链接",
+            "给我这几个数据集的官方记录页",
         ] {
             assert!(link_request(question).is_some(), "{question}");
         }
@@ -519,6 +642,12 @@ mod tests {
             "第1个和第3个方向的链接",
             "第3到第1个数据集的链接",
             "再找3个数据集的链接",
+            "不要 NCBI 链接",
+            "给我找一些类似于 NCBI 的数据库链接",
+            "请换到 GEO 重新查找这些数据集的链接",
+            "上面哪些数据集有 GEO 链接？",
+            "NCBI 的链接是什么？",
+            "给我 GEO 的下载链接",
             "给我 2023–2025 年的数据集链接",
         ] {
             assert!(link_request(question).is_none(), "{question}");
