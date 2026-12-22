@@ -1,6 +1,130 @@
 use super::*;
 
 #[tokio::test]
+async fn summary_followup_compares_the_two_selected_papers_without_requesting_a_paste() {
+    let review = Review::first_page(10).await;
+    let pair = review
+        .send("给我第 1、4 篇论文的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    assert_eq!(pair.source_urls.len(), 2);
+    let question = "比较这两篇论文的方法";
+    assert!(review.send(question, LAST, Some("other")).await.is_err());
+    assert_no_calls(&review.provider);
+    let provider = review.model(vec![
+        r#"{"answer":"所给记录不足以比较全部研究方法 [1] [4]。"}"#,
+    ]);
+    let result = review.send(question, LAST, None).await.unwrap();
+    assert_eq!(result.source_urls, pair.source_urls);
+    assert_eq!(
+        result.answer,
+        review.send(question, LAST, None).await.unwrap().answer
+    );
+    let packets = provider.join().unwrap();
+    let observations = packets[0]["context"]["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0]["id"], 1);
+    assert_eq!(observations[1]["id"], 4);
+    assert!(!packets[0].to_string().contains("pubmed.ncbi.nlm.nih.gov"));
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn summary_followup_compares_both_results_when_the_whole_search_is_a_pair() {
+    let review = Review::configured().await;
+    let page = review.page_for_query(0, 2, 2, "graph learning");
+    let provider = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"graph learning","count":2}}"#,
+        r#"{"answer":"首篇有可核对的摘要 [1]。"}"#,
+        r#"{"answer":"第一篇有摘要 [1]，第二篇仅有题录 [2]，无法直接核对方法差异。"}"#,
+    ]);
+    let search = review
+        .send("请查两篇 graph learning 论文并总结主要发现", FIRST, None)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    let comparison = review
+        .send("比较这两篇论文的方法", NEXT_TURN, None)
+        .await
+        .unwrap();
+    assert_eq!(comparison.source_urls, search.source_urls);
+    let packets = provider.join().unwrap();
+    let rows = packets[2]["context"]["observations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["level"], "摘要");
+    assert_eq!(rows[1]["level"], "题录");
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn summary_followup_compares_only_an_unambiguous_pair() {
+    let review = Review::first_page(10).await;
+    let error = review
+        .send("比较这两篇论文的方法", NEXT_TURN, None)
+        .await
+        .unwrap_err();
+    assert!(error.contains("编号"), "{error}");
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn summary_followup_never_compares_a_single_visible_paper_or_bypasses_disabled_reading() {
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    review
+        .send("给我第 1、4 篇论文的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    store
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_context_sources: Some(1),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let question = "比较这两篇论文的方法";
+    let error = review.send(question, LAST, None).await.unwrap_err();
+    assert!(error.contains("同时"), "{error}");
+    ExtensionPreferences::set(&store, "paper-comparison", false)
+        .await
+        .unwrap();
+    let error = review.send(question, LAST, None).await.unwrap_err();
+    assert!(error.contains("已关闭"), "{error}");
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn summary_followup_keeps_the_pasted_pair_and_its_cached_reading() {
+    let review = Review::configured().await;
+    let provider = review.model(vec![
+        r#"{"answer":"两份材料已对读。"}"#,
+        r#"{"answer":"两篇采用了不同抽样方法。"}"#,
+    ]);
+    let supplied = "甲采用随机抽样。\n---\n乙采用便利抽样。";
+    review
+        .send(&format!("论文对读：{supplied}"), FIRST, None)
+        .await
+        .unwrap();
+    let question = "比较这两篇论文的方法";
+    let result = review.send(question, NEXT_TURN, None).await.unwrap();
+    assert_eq!(
+        result.answer,
+        review.send(question, NEXT_TURN, None).await.unwrap().answer
+    );
+    assert!(result.source_urls.is_empty());
+    let packets = provider.join().unwrap();
+    assert_eq!(packets[1]["context"]["material"], supplied);
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
 async fn local_negated_and_qualified_requests_keep_their_full_scope() {
     for question in [
         "请只查本项目里的黑色素瘤文献",

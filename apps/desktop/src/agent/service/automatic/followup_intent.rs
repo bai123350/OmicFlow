@@ -1,8 +1,19 @@
-/// A reference to an existing bibliography must be explicit. Pasted paper
-/// material and requests to search additional sources keep their own routes.
-pub(super) fn requested(question: &str) -> bool {
-    let text = question.trim().to_ascii_lowercase();
-    if text.contains(['\n', '\r', '：', ':', '“', '”', '"', '「', '」'])
+use kagent_core::agent::research::{natural_paper_command, PaperCommand};
+
+/// Only an unfilled natural-language comparison can refer to a saved pair.
+/// Explicit skill invocations and supplied material belong to the paper reader.
+pub(super) fn compare_pair(question: &str) -> bool {
+    matches!(
+        natural_paper_command(question),
+        Some(PaperCommand::Read {
+            command: "论文对读",
+            material: "",
+        })
+    ) && !new_material_or_search(question)
+}
+
+fn new_material_or_search(text: &str) -> bool {
+    text.contains(['\n', '\r', '：', ':', '“', '”', '"', '「', '」'])
         || [
             "不要总结",
             "不用总结",
@@ -29,7 +40,13 @@ pub(super) fn requested(question: &str) -> bool {
         ]
         .iter()
         .any(|term| text.contains(term))
-    {
+}
+
+/// A reference to an existing bibliography must be explicit. Pasted paper
+/// material and requests to search additional sources keep their own routes.
+pub(super) fn requested(question: &str) -> bool {
+    let text = question.trim().to_ascii_lowercase();
+    if new_material_or_search(&text) {
         return false;
     }
     let chinese_reference = [
@@ -203,6 +220,27 @@ mod tests {
             "Do these papers report improvements?",
         ] {
             assert!(!requested(question), "{question}");
+        }
+    }
+
+    #[test]
+    fn pair_comparison_never_intercepts_pasted_papers_or_explicit_skill_calls() {
+        for request in [
+            "比较这两篇论文的方法",
+            "帮我对比这两篇文章的设计",
+            "比较刚才检索到的这两篇论文",
+        ] {
+            assert!(compare_pair(request), "{request}");
+        }
+        for request in [
+            "论文对读：材料甲\n---\n材料乙",
+            "比较这两篇论文的方法：材料甲\n---\n材料乙",
+            "请比较下面两篇论文\n材料甲\n---\n材料乙",
+            "怎么比较这两篇论文的方法？",
+            "只解释这两篇论文",
+            "比较这两篇论文并重新检索最新文献",
+        ] {
+            assert!(!compare_pair(request), "{request}");
         }
     }
 }

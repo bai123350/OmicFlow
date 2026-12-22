@@ -201,13 +201,26 @@ fn original<'a>(
     None
 }
 
+// A reference to “these two papers” does not authorize forwarding local
+// library excerpts, custom connector output or a pair of dataset records.
+fn public_paper(row: &Evidence) -> bool {
+    !row.urls.is_empty()
+        && !row.providers.is_empty()
+        && row.providers.iter().all(|id| {
+            id == "pubmed"
+                || (sources::find(id).is_some()
+                    && !sources::datasets::SOURCES.iter().any(|s| s.id == id))
+        })
+}
+
 pub(in crate::agent::service) async fn try_summarize(
     agent: &DesktopAgent<'_>,
     input: &super::super::TurnInput<'_>,
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
     let question = input.question;
-    if !super::followup_intent::requested(input.intent()) {
+    let compare_pair = super::followup_intent::compare_pair(input.intent());
+    if !compare_pair && !super::followup_intent::requested(input.intent()) {
         return Ok(None);
     }
     if models::contains_provider_key(question) {
@@ -232,8 +245,21 @@ pub(in crate::agent::service) async fn try_summarize(
     if let Some(previous) = chat.review_binding(id) {
         let original: Value =
             serde_json::from_str(previous).map_err(|_| "无法核对已保存的文献请求。")?;
+        if compare_pair && original[0] != "literature-summary" {
+            // A cached reading of pasted material belongs to the paper reader.
+            return Ok(None);
+        }
         let source = original.get(2).and_then(Value::as_str).unwrap_or("");
         return chat.cached_review(id, &binding(source), question);
+    }
+    if compare_pair
+        && (chat.paper_source(project).is_some()
+            || chat.research_focus().is_none()
+            || !ExtensionPreferences::load(agent.store)
+                .await?
+                .enabled("paper-comparison"))
+    {
+        return Ok(None);
     }
     let scope =
         crate::agent::service::source_followup::summary_scope(agent, &chat, question).await?;
@@ -241,6 +267,14 @@ pub(in crate::agent::service) async fn try_summarize(
         Some((history, focus)) => (history.as_ref(), Some(focus)),
         None => (&chat, None),
     };
+    if compare_pair
+        && !focus
+            .zip(chat.research_focus())
+            .is_some_and(|(f, active)| f.origin == active.origin)
+    {
+        // An implicit comparison cannot revive a different or older task.
+        return Ok(None);
+    }
     let (source, mut fetched, truncated) = original(history, project, focus)
         .ok_or("当前项目和会话没有可核对的文献检索结果。请先检索文献，或粘贴要总结的材料。")?;
     let selected = focus.and_then(|f| f.selection.as_deref());
@@ -252,6 +286,18 @@ pub(in crate::agent::service) async fn try_summarize(
             || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
         {
             return Err("当前选择为空或原编号无法核对，请指定需要总结的记录。".into());
+        }
+    }
+    if compare_pair {
+        if selected.map_or(fetched.evidence.len(), <[usize]>::len) != 2 {
+            return Err("请指定要比较的两篇论文的原编号。".into());
+        }
+        if !selected
+            .unwrap_or(&[1, 2])
+            .iter()
+            .all(|id| public_paper(&fetched.evidence[id - 1]))
+        {
+            return Ok(None);
         }
     }
     let selected = selected.filter(|ids| ids.len() < fetched.evidence.len());
@@ -281,6 +327,9 @@ pub(in crate::agent::service) async fn try_summarize(
         ),
         fetched.relations(),
     );
+    if compare_pair && window.len() != 2 {
+        return Err("当前模型上下文无法同时容纳两篇论文，请调整每轮可见来源数或缩短问题。".into());
+    }
     for row in &mut window {
         if row["id"]
             .as_u64()
@@ -425,6 +474,7 @@ mod tests {
         );
         chat.remember_literature_excerpts(project, receipt, snippets.clone());
         let (_, saved, _) = original(&chat, project, None).unwrap();
+        assert!(!public_paper(&saved.evidence[0]));
         assert_eq!(saved.evidence[0].level, "全文节选");
         assert!(saved.evidence[0]
             .text
