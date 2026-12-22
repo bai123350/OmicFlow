@@ -1,5 +1,7 @@
 # 科研 Agent 专题设计
 
+[数据集对话架构审查](dataset-dialogue.md)沿着「找数据集 → 追问 NCBI 链接」检查普通聊天、联合检索、来源校验和会话恢复，并对照五个开源项目。
+
 [科研伙伴架构审查与改造方案](../reviews/d6f4450/README.md) 按研究者从提问到验证的过程区分现有能力与拟议改动，附[语音接入](../reviews/d6f4450/voice.md)和[回归验证记录](../reviews/d6f4450/audit.md)。
 
 从任务循环开始，可以沿着一次科研需求找到规划、执行、取证和交付各阶段的设计。当前对话从桌面的 `chat_send` 进入共享核心 `respond`，再由桌面适配器提供存储、研究工具、模型和服务器连接。[共享驱动](../../crates/kagent-core/src/agent/runtime.rs) · [桌面适配器](../../apps/desktop/src/agent/service.rs)
