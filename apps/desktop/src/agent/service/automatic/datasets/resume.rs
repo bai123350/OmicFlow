@@ -37,9 +37,7 @@ fn legacy(turn: &ChatTurn) -> Option<DatasetSearch> {
     Some(DatasetSearch {
         groups,
         cursor: None,
-        repository: coverage::named_sources(&turn.user)
-            .next()
-            .map(str::to_owned),
+        repository: topics::named_repository(&turn.user).map(str::to_owned),
         omics: turn.user.contains("组学"),
         minimum: None,
         per_topic: false,
@@ -61,7 +59,7 @@ pub(in crate::agent::service) fn task(turn: &ChatTurn) -> Option<DatasetSearch> 
         .iter()
         .all(|group| {
             topics::split(&group.label) == [group.label.as_str()]
-                && coverage::named_sources(&group.label).next().is_none()
+                && topics::named_repository(&group.label).is_none()
         })
         .then_some(task)
 }

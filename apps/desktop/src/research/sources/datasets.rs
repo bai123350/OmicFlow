@@ -2,6 +2,8 @@ use super::{client, doi_url, json, record, Record, SearchPage, Source, LIMIT};
 use reqwest::Url;
 use serde_json::Value;
 
+pub(crate) mod geo;
+
 pub(crate) const SOURCES: &[Source] = &[
     Source {
         id: "datacite",
@@ -22,6 +24,11 @@ pub(crate) const SOURCES: &[Source] = &[
         id: "dryad",
         title: "Dryad",
         description: "查找 Dryad 已发表的数据集及其可引用的 DOI。",
+    },
+    Source {
+        id: "geo",
+        title: "NCBI GEO",
+        description: "按公开主题查找基因表达和表观组学数据集，返回 GSE 系列编号和 NCBI GEO 记录页。仅查目录，不下载文件。",
     },
 ];
 
@@ -46,6 +53,9 @@ fn page(source: &str, value: &Value, page_index: u32) -> Result<SearchPage, Stri
 }
 
 async fn fetch(source: &str, query: &str, page_index: u32) -> Result<Value, String> {
+    if source == "geo" {
+        return geo::fetch(query).await;
+    }
     if source == "datacite" && page_index >= DATACITE_PAGES {
         return Err("已达到 DataCite 编号分页的上限。".into());
     }
@@ -83,6 +93,7 @@ fn rows<'a>(source: &str, value: &'a Value) -> Result<(&'a [Value], Parser), Str
         "zenodo" => (&value["hits"]["hits"], zenodo_record),
         "figshare" => (value, figshare_record),
         "dryad" => (&value["_embedded"]["stash:datasets"], dryad_record),
+        "geo" => (value, geo::record),
         _ => return Err("未知的数据集来源。".into()),
     };
     if let Some(rows) = rows.as_array() {

@@ -18,7 +18,7 @@ use std::{path::Path, time::Duration};
 use tokio::time::{timeout, Instant};
 
 const DEADLINE: u64 = 65;
-const SOURCES: [(&str, &str); 10] = [
+const SOURCES: [(&str, &str); 11] = [
     ("primary", "pubmed"),
     ("counter", "crossref"),
     ("dataset", "datacite"),
@@ -29,6 +29,7 @@ const SOURCES: [(&str, &str); 10] = [
     ("counter", "openalex"),
     ("dataset", "figshare"),
     ("dataset", "dryad"),
+    ("dataset", "geo"),
 ];
 
 pub(crate) fn validate(question: &str) -> Result<(), String> {

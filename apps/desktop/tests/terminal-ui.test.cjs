@@ -48,7 +48,7 @@ function mockTransport(deferExtensionPreferences) {
   ];
   const builtinSources = [
     ["crossref","Crossref"], ["open-library","Open Library"], ["arxiv","arXiv"], ["openalex","OpenAlex"],
-    ["datacite","DataCite"], ["zenodo","Zenodo"], ["figshare","Figshare"], ["dryad","Dryad"],
+    ["datacite","DataCite"], ["zenodo","Zenodo"], ["figshare","Figshare"], ["dryad","Dryad"], ["geo","NCBI GEO"],
     ["doaj","DOAJ"], ["nasa-ntrs","NASA NTRS"], ["loc-archives","Library of Congress"],
   ].map(([id,title]) => ({id,title,description:title + " 科研目录"}));
   const extensionPreferences = {
@@ -2231,17 +2231,17 @@ async function checkSidebar() {
   setFilter(mcpQuery, "医学", "input");
   check(pubmed.getClientRects().length && !zenodo.getClientRects().length &&
     select("#extensions-mcp-matches").textContent === "匹配 1 项" &&
-    select("#sidebar-mcp-count").textContent === "13", "search descriptions without changing mounted services");
+    select("#sidebar-mcp-count").textContent === "14", "search descriptions without changing mounted services");
   setFilter(mcpQuery, "unknown-fixture", "input");
   check(select("#extensions-mcp-matches").textContent === "没有匹配项", "report an empty service filter");
   mcpQuery.focus();
   mcpQuery.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
   check(!mcpQuery.value && document.activeElement === mcpQuery && select("#workspace-settings").open,
     "Escape clears the inventory query and keeps keyboard focus in settings");
-  check(datacite.checked && zenodo.checked && select("#sidebar-mcp-count").textContent === "13",
+  check(datacite.checked && zenodo.checked && select("#extension-geo").checked && select("#sidebar-mcp-count").textContent === "14",
     "each mounted scientific MCP has its own default-enabled toggle");
   datacite.click(); await settle();
-  check(!datacite.checked && zenodo.checked && select("#sidebar-mcp-count").textContent === "12",
+  check(!datacite.checked && zenodo.checked && select("#sidebar-mcp-count").textContent === "13",
     "disabling one scientific source keeps other sources active");
   setFilter(mcpScope, "disabled", "change");
   check(datacite.getClientRects().length && !zenodo.getClientRects().length &&
@@ -2262,7 +2262,7 @@ async function checkSidebar() {
   window.extensionWrite = () => Promise.reject("磁盘写入失败");
   pubmed.click(); await settle();
   check(pubmed.checked && select("#extensions-mcp-preference-error").textContent.includes("磁盘写入失败") &&
-    select("#extensions-skills-preference-error").hidden && select("#sidebar-mcp-count").textContent === "13",
+    select("#extensions-skills-preference-error").hidden && select("#sidebar-mcp-count").textContent === "14",
     "a failed global write restores the saved checkbox and sidebar and reports the error on its own page");
   let finishWrite;
   window.extensionWrite = () => new Promise(resolve => {finishWrite = resolve;});
@@ -2273,7 +2273,7 @@ async function checkSidebar() {
   window.extensionWrite = null;
   await open("mcp");
   check(!body.querySelector("[data-command]") && body.textContent.includes("lab-index") &&
-    select("#sidebar-mcp-count").textContent === "12" && body.textContent.includes("DataCite"),
+    select("#sidebar-mcp-count").textContent === "13" && body.textContent.includes("DataCite"),
     "a write finishing after switching tabs and closing settings updates only the matching built-in");
   close();
   await open("skills");
@@ -2294,11 +2294,11 @@ async function checkSidebar() {
   setFilter(mcpQuery, "HOT-ADDED", "input");
   window.extensions = {...oldInventory, mcp:["lab-index", "hot-added"]};
   const autoDeadline = Date.now() + 7500;
-  while (select("#sidebar-mcp-count").textContent !== "14" && Date.now() < autoDeadline) {
+  while (select("#sidebar-mcp-count").textContent !== "15" && Date.now() < autoDeadline) {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   check(select("#extensions-mcp-list").textContent.includes("hot-added") &&
-    select("#sidebar-mcp-count").textContent === "14" &&
+    select("#sidebar-mcp-count").textContent === "15" &&
     select("#extensions-checked").textContent.includes("最近检查"), "periodic scan updates both views without reopening");
   check(select("#extensions-mcp-matches").textContent === "匹配 1 项" &&
     select('#extensions-mcp-list [data-extension-name="hot-added"]').getClientRects().length &&
@@ -2320,7 +2320,7 @@ async function checkSidebar() {
   select("#settings-back").click();
   select("#projects-back").click();
   window.KagentNavigation.openWorkspace({name:"另一个项目", path:"C:\\Research\\Another"});
-  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "12",
+  check(window.extensionQueries.length === beforeSwitch && select("#sidebar-mcp-count").textContent === "13",
     "changing projects clears the prior project inventory and retains global services while the read is pending");
   await open("skills");
   check(!body.textContent.includes(skillDescription) && !body.textContent.includes(relativeSkillPath),
@@ -2333,7 +2333,7 @@ async function checkSidebar() {
   finishOld(oldInventory); await settle();
   await open("mcp");
   check(window.extensionQueries.length === beforeSwitch + 1 &&
-    select("#sidebar-mcp-count").textContent === "13" && body.textContent.includes("other-project") &&
+    select("#sidebar-mcp-count").textContent === "14" && body.textContent.includes("other-project") &&
     !body.textContent.includes("lab-index"), "discard stale reads before scanning the new project once");
   close();
   await open("skills");
@@ -3673,12 +3673,12 @@ async function checkCatalogActions() {
     check(!get("extension-paper-close-reading").checked && get("extension-search-strategy").checked &&
       get("extensions-skills-totals").textContent.includes("2/6"), "bulk changes apply to matching built-in skills only");
     document.querySelector('[data-settings-tab="mcp"]').click(); await tick();
-    check(get("extensions-mcp-totals").textContent.includes("12/12") &&
+    check(get("extensions-mcp-totals").textContent.includes("13/13") &&
       get("extensions-mcp-list").textContent.includes("项目清单声明") && get("extensions-project").textContent === project.path,
       "show the selected project manifest and its independent connector catalog");
     window.extensionWrite = () => Promise.reject("磁盘不可用");
     document.querySelector('[data-disable-visible="mcp"]').click(); await tick();
-    check(get("extensions-mcp-totals").textContent.includes("12/12") && get("extension-pubmed").checked &&
+    check(get("extensions-mcp-totals").textContent.includes("13/13") && get("extension-pubmed").checked &&
       get("extensions-mcp-preference-error").textContent.includes("磁盘不可用"), "restore confirmed catalog state on a failed batch");
     await fetch("/report", {method:"POST", body:"ok"});
   } catch (error) {
@@ -3778,8 +3778,8 @@ async function checkExtensionStartup() {
     check(mcpMatches.textContent === "匹配 1 项", "a successful retry fulfills a pending search");
     mcpQuery.value = "";
     mcpQuery.dispatchEvent(new Event("input", {bubbles:true}));
-    check(counts("12", "6") && window.extensionQueries.length === 1,
-      "retry restores twelve scientific MCPs and six skills without refreshing the project");
+    check(counts("13", "6") && window.extensionQueries.length === 1,
+      "retry restores thirteen scientific MCPs and six skills without refreshing the project");
 
     document.querySelector('[data-library="settings"]').click();
     document.querySelector('[data-settings-tab="mcp"]').click();
@@ -3788,7 +3788,7 @@ async function checkExtensionStartup() {
     await settle();
     document.getElementById("settings-back").click();
     document.querySelector('[data-library="mcp"]').click();
-    check(counts("12", "6"), "a failed refresh keeps the last confirmed counts");
+    check(counts("13", "6"), "a failed refresh keeps the last confirmed counts");
     document.getElementById("library-retry-extensions").click();
     check(reads.length === 4 && window.extensionQueries.length === 1,
       "sidebar retry reads global preferences independently of project inventory");

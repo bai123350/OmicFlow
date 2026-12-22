@@ -28,7 +28,7 @@ fn public_topic(topic: &str) -> bool {
         我的 我自己 我们 本人 患者编号 样本号 患者id 样本id private
         然后 顺便 同时 并且 帮我 不要 排除 再查
         找 检索 搜索 下载 上传 删除 执行 运行 总结 解释
-        什么 怎么 如何 是否 区别 数据集 文献 论文";
+        什么 怎么 如何 是否 区别 数据集 文献 论文 链接 网址 地址";
     let lower = topic.to_ascii_lowercase();
     discovery::validate(&topic.replace('、', "，")).is_ok()
         && sources::public_query(topic)
@@ -36,6 +36,40 @@ fn public_topic(topic: &str) -> bool {
         && !topic.contains(['?', '？'])
         && !lower.contains("local ")
         && !EXCLUDED.split_whitespace().any(|word| lower.contains(word))
+}
+
+// NCBI also hosts PubMed. Interpret this shorthand only in a dataset request.
+pub(super) fn named_repository(question: &str) -> Option<&'static str> {
+    coverage::named_sources(question).next().or_else(|| {
+        question
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word.eq_ignore_ascii_case("ncbi"))
+            .then_some("geo")
+    })
+}
+
+fn repository_prefix(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    let name = ["ncbi geo", "ncbi"]
+        .into_iter()
+        .chain(sources::datasets::SOURCES.iter().map(|s| s.id))
+        .find(|name| {
+            lower.starts_with(name)
+                && !lower[name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        })?;
+    Some(text[name.len()..].trim_start())
+}
+
+fn asks_for_record_page(tail: &str) -> bool {
+    let text = tail.trim_start_matches(['，', ',', ' ']);
+    let text = without(
+        without(text, &["并", "请"]),
+        &["给我", "给出", "提供", "附上", "列出"],
+    );
+    let text = without(text, &["类似于", "类似", "像", "的"]);
+    let text = repository_prefix(text).unwrap_or(text);
+    let text = without(text, &["这样的", "那样的", "的"]);
+    matches!(text, "链接" | "网址" | "官方链接" | "记录页")
 }
 
 /// Only a direct search with an explicit dataset object bypasses model routing.
@@ -48,15 +82,16 @@ pub(super) fn explicit_topic(question: &str) -> Option<&str> {
         .trim_end_matches(['。', '！', '!', '？', '?'])
         .trim_end();
     let mut request = without(without(request, &["请"]), &["帮我", "给我"]);
-    if let Some((scope, rest)) = request.split_once(['，', ',']) {
-        let name = without(scope, &["只查", "仅查", "只用", "仅用", "只在", "仅在"]);
-        if name != scope
-            && sources::datasets::SOURCES
-                .iter()
-                .any(|s| s.id.eq_ignore_ascii_case(name.trim()))
-        {
-            request = without(without(rest.trim_start(), &["请"]), &["帮我", "给我"]);
-        }
+    let scope = without(
+        request,
+        &[
+            "只查", "仅查", "只用", "仅用", "只在", "仅在", "在", "从", "用",
+        ],
+    );
+    if scope != request {
+        let rest = without(repository_prefix(scope)?, &["上", "里", "中"]);
+        let rest = rest.trim_start_matches(['，', ',', ' ']);
+        request = without(without(rest, &["请"]), &["帮我", "给我"]);
     }
     let verbs = ["查找", "查询", "搜索", "检索", "找一找", "找", "搜", "查"];
     let text = verbs
@@ -64,10 +99,17 @@ pub(super) fn explicit_topic(question: &str) -> Option<&str> {
         .find_map(|verb| request.strip_prefix(verb))?
         .trim_start();
     let mut text = without(text, &["一下", "：", ":"]);
+    if let Some(rest) = repository_prefix(text) {
+        text = without(rest, &["上的", "里的", "中的", "的"]);
+    }
     text = without(without(text, &["一些"]), &["关于"]);
     text = without(text, &["公开的", "公开"]);
-    let topic = subject(text.strip_suffix("数据集")?.trim_end());
-    (public_topic(topic) && coverage::named_sources(topic).next().is_none()).then_some(topic)
+    let (topic, tail) = text.split_once("数据集")?;
+    if !tail.is_empty() && !asks_for_record_page(tail) {
+        return None;
+    }
+    let topic = subject(topic.trim_end());
+    (public_topic(topic) && named_repository(topic).is_none()).then_some(topic)
 }
 
 /// Keep qualifiers on each phrase. A combined search or a parenthesized
@@ -133,6 +175,29 @@ pub(super) fn english(topic: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geo_scope_is_not_a_public_search_term() {
+        for question in [
+            "只查 NCBI GEO，找单细胞数据集",
+            "在 NCBI 上找单细胞数据集",
+            "请帮我从 GEO 里搜索单细胞数据集",
+            "找 NCBI 的单细胞数据集",
+            "找单细胞数据集，给我类似于 NCBI 的链接",
+            "帮我查一下单细胞数据集的 GEO 链接",
+        ] {
+            assert_eq!(explicit_topic(question), Some("单细胞"), "{question}");
+        }
+        for question in [
+            "从 GEO 下载单细胞数据集",
+            "找本地的单细胞数据集，给我 NCBI 链接",
+            "不要查 NCBI，找单细胞数据集",
+            "找单细胞数据集，给我 NCBI 链接并下载",
+            "给我上面的数据集的 GEO 链接",
+        ] {
+            assert_eq!(explicit_topic(question), None, "{question}");
+        }
+    }
 
     #[test]
     fn direct_search_keeps_original_terms_until_they_are_split() {

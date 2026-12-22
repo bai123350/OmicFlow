@@ -133,7 +133,8 @@ mod tests {
             builtin_ids().count()
         );
         assert!(builtin_ids().all(|id| wire["enabled"][id] == true));
-        assert_eq!(wire["builtin_sources"].as_array().unwrap().len(), 11);
+        assert_eq!(wire["builtin_sources"].as_array().unwrap().len(), 12);
+        assert!(prefs.enabled("geo"));
         assert_eq!(
             wire["builtin_skills"],
             serde_json::to_value(paper_skills::all().collect::<Vec<_>>()).unwrap()

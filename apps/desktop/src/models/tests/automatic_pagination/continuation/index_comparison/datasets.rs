@@ -2,6 +2,7 @@ use super::*;
 use kagent_core::agent::research_loop::{BatchResult, ResearchToolStatus};
 
 mod followup;
+mod geo;
 mod quota;
 
 const QUESTION: &str = "找单细胞、空转、空间蛋白、gwas等组学相关数据集";

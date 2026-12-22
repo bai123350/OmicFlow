@@ -38,7 +38,7 @@ pub(in crate::agent::service) fn request(
     question: &str,
     topic: &str,
 ) -> Result<models::ChatDecision, String> {
-    let named = coverage::named_sources(question).next();
+    let named = topics::named_repository(question);
     let source = catalog
         .sources
         .iter()
@@ -213,7 +213,7 @@ impl Plan {
         if topics.is_empty() {
             return Err("请提供公开的数据集主题，不要包含私人编号、文件或其他指令。".into());
         }
-        let named = coverage::named_sources(question).next().is_some();
+        let named = topics::named_repository(question).is_some();
         let quota = quota::parse(question).filter(|q| q.search.is_some());
         let repositories = std::iter::once(*primary)
             .chain(

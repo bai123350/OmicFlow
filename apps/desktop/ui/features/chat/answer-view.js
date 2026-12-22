@@ -74,7 +74,7 @@
     if (!Array.isArray(entries)) return;
     const names = {pubmed:"PubMed", openalex:"OpenAlex", crossref:"Crossref", "wisp-study":"WispStudy",
       arxiv:"arXiv", "open-library":"Open Library", datacite:"DataCite", zenodo:"Zenodo", figshare:"Figshare",
-      dryad:"Dryad", doaj:"DOAJ", "nasa-ntrs":"NASA NTRS", "loc-archives":"Library of Congress"};
+      dryad:"Dryad", geo:"NCBI GEO", doaj:"DOAJ", "nasa-ntrs":"NASA NTRS", "loc-archives":"Library of Congress"};
     const byId = new Map();
     for (const entry of entries) {
       const {id, providers} = entry || {};

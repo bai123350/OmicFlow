@@ -279,6 +279,9 @@ pub(crate) fn citation_url(value: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(value).ok()?;
+    if datasets::geo::accession(value).is_some() {
+        return Some(url);
+    }
     (url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
@@ -339,7 +342,7 @@ mod tests {
     fn builtin_catalog_has_distinct_mounts_and_rejects_unsafe_provenance() {
         let ids: std::collections::HashSet<_> = all().map(|source| source.id).collect();
         assert_eq!(ids.len(), all().count());
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         assert!(all().all(|source| !source.title.is_empty() && !source.description.is_empty()));
         assert!(public_query("graph classification"));
         assert!(!public_query("C:\\private\\experiment"));
@@ -349,6 +352,9 @@ mod tests {
             "https://doi.org@localhost/a",
             "http://doi.org/10.1/a",
             "https://user@doi.org/10.1/a",
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE123&redirect=example.org",
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM123",
+            "https://www.ncbi.nlm.nih.gov.other.test/geo/query/acc.cgi?acc=GSE123",
             "file:///C:/private",
         ] {
             assert!(record("1", "Title", url, None).is_none(), "{url}");

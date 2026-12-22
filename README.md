@@ -34,7 +34,7 @@ Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中�
 
 在侧栏 Skills 选择「论文筛选」，用独占一行的 `---` 分隔筛选标准和一篇论文的摘要或原文。工作台给出纳入、排除或待核实的建议，并核对引文出现在所给论文材料中。[筛选示例](apps/desktop/WINDOWS.md#通过-pubmed-找论文并审读)
 
-选好模型后，可在普通对话中直接请求查论文、预印本、数据集或技术报告。默认启用 12 项只读科研 MCP，可在「设置 → 连接」单独开关。项目挂载的 WispStudy 和已启用的科研 Skill 也可由模型选用。回执列出实际取得的来源。[科研 MCP 目录](apps/desktop/WINDOWS.md#默认科研-mcp) · [挂载 WispStudy](apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
+选好模型后，可在普通对话中直接请求查论文、预印本、数据集或技术报告。默认启用 13 项只读科研 MCP，可在「设置 → 连接」单独开关。项目挂载的 WispStudy 和已启用的科研 Skill 也可由模型选用。回执列出实际取得的来源。[科研 MCP 目录](apps/desktop/WINDOWS.md#默认科研-mcp) · [挂载 WispStudy](apps/desktop/WINDOWS.md#挂载-wispstudy-文献库)
 
 0.11.1 的自动文献调研会接着已确认的游标翻页。例如「只用 PubMed 调研 12 篇肝癌相关文献」会按 5、5、2 条取题录。展开对话中的执行记录可以核对各批结果，发送「继续检索」可沿原检索式接着查。点名两库时，书目还会标出每条文献来自哪些数据库。[桌面调研示例](apps/desktop/WINDOWS.md#通过-pubmed-找论文并审读)
 

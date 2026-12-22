@@ -1842,8 +1842,9 @@ mod tests {
                 .iter()
                 .filter(|entry| entry["type"] == "mcp_source")
                 .count(),
-            11
+            sources::all().count()
         );
+        assert!(entries.iter().any(|entry| entry["name"] == "geo"));
         let query = "graph classification";
         let proposal = ResearchTool::SourceSearch {
             source: "datacite".into(),

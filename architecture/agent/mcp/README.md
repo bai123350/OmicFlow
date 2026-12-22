@@ -20,7 +20,7 @@ Wisp Science 的文献综述 Skill 建议从关键词结果中选出有关论文
 
 ## 内置科研 MCP 目录
 
-wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 11 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。桌面在进程内调用已启用来源的只读实现，外部客户端可逐个启动对应的 stdio 服务。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
+wisp-science 将可用来源登记成连接器，并让宿主决定何时启动、暴露哪些工具。OmicFlow 采用同类目录。PubMed 使用上游提供的 Streamable HTTP，另外 12 个服务由 OmicFlow 自身托管，通过标准输入输出提供真正的 MCP `initialize`、`tools/list` 和 `tools/call`。每个服务提供只读的 `search`，OpenAlex 还提供 `expand_citations`。各工具连接所选来源的公开 API。桌面在进程内调用已启用来源的只读实现，外部客户端可逐个启动对应的 stdio 服务。WispStudy 仍从项目挂载。[wisp-science 的 MCP 目录](https://github.com/xuzhougeng/wisp-science/blob/69c4b006f010d856cab021dbd9dee2a739267c3c/docs/mcp.html) · [MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio) · [本机 MCP 宿主](../../../apps/desktop/src/research/sources/stdio.rs)
 
 | 服务 ID | 用途与上游 |
 |---|---|
@@ -34,6 +34,7 @@ wisp-science 将可用来源登记成连接器，并让宿主决定何时启动�
 | `zenodo` | 开放研究仓储中的数据、软件和提交记录。[Zenodo Records](https://developers.zenodo.org/#records) |
 | `figshare` | 已公开的科研数据与图表记录。[Figshare API](https://docs.figshare.com/v2/) |
 | `dryad` | 专门的数据集仓储。[Dryad 搜索](https://github.com/datadryad/dryad-app/blob/main/documentation/apis/search.md) |
+| `geo` | NCBI GEO 的 GSE 系列。先用 [ESearch 和 ESummary](https://www.ncbi.nlm.nih.gov/geo/info/geo_paccess.html) 核对目录记录，再按[引用规范](https://www.ncbi.nlm.nih.gov/geo/info/linking.html)生成系列页链接。 |
 | `nasa-ntrs` | NASA 公开技术报告和科研会议文献。[NASA NTRS OpenAPI](https://ntrs.nasa.gov/api/openapi/) |
 | `loc-archives` | 美国国会图书馆的历史地图、照片和手稿目录。[Library of Congress API](https://www.loc.gov/apis/json-and-yaml/requests/parameters/) |
 

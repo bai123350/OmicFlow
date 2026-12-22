@@ -74,6 +74,7 @@ fn repositories(source: &str, query: &str) -> Value {
             "title":"A second entry point", "resource_type":{"type":"dataset"},"access_right":"restricted"
         }}]}}),
         "dryad" => json!({"total":0}),
+        "geo" => json!([{"accession":"GSE100","title":"Test series","entrytype":"GSE"}]),
         "figshare" => json!({"error":"an invalid response"}),
         _ => panic!("unexpected repository"),
     }
@@ -95,7 +96,7 @@ async fn different_lanes_keep_actual_queries_failures_aliases_and_partial_result
         .await
         .unwrap();
     assert_eq!(report["status"], "partial");
-    assert_eq!(report["budget"]["used_pages"], 8);
+    assert_eq!(report["budget"]["used_pages"], 9);
     assert_eq!(report["duplicates"], 3);
     assert_eq!(report["terms"], "sleep AND memory");
     let searches = &report["searches"];
@@ -114,7 +115,11 @@ async fn different_lanes_keep_actual_queries_failures_aliases_and_partial_result
     assert_eq!(paper["lanes"], json!(["counter", "primary"]));
     assert_eq!(paper["level"], "bibliography");
     assert_eq!(paper["related_datasets"], json!([1]));
-    assert_eq!(report["datasets"].as_array().unwrap().len(), 1);
+    assert_eq!(report["datasets"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        report["datasets"][1]["url"],
+        "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE100"
+    );
     let d = &report["datasets"][0];
     assert_eq!(d["related_papers"], json!([1]));
     assert_eq!(d["version"], "v2");
@@ -168,7 +173,7 @@ async fn fixed_corpus_recovers_the_counter_query_only_paper_once() {
         };
         assert_eq!(actual["related_datasets"], expected);
     }
-    assert_eq!(report["budget"]["used_pages"], 8);
+    assert_eq!(report["budget"]["used_pages"], 9);
 }
 
 #[tokio::test]
