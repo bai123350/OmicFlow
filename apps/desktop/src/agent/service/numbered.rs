@@ -5,7 +5,7 @@ use crate::{
 };
 use kagent_core::{
     agent::research_loop::{PubmedRead, ResearchToolActivity, ResearchToolStatus},
-    chat::ChatTurn,
+    chat::{ChatTurn, ResearchFocus},
 };
 use serde_json::json;
 
@@ -82,8 +82,10 @@ pub(super) async fn try_read(
         .map(|read| read.bibliography_request_id.as_str());
     let origin = expected_origin
         .or(prior_origin)
+        .or_else(|| chat.research_focus().map(|focus| focus.origin.as_str()))
         .or_else(|| chat.current_pubmed_bibliography_id())
-        .ok_or("当前对话没有可按编号阅读的文献书目，请先检索文献。")?;
+        .ok_or("当前对话没有可按编号阅读的文献书目，请先检索文献。")?
+        .to_owned();
     if origin == id {
         return Err("读取摘要需要新的请求编号。".into());
     }
@@ -97,19 +99,38 @@ pub(super) async fn try_read(
     {
         return Err("PubMed MCP 已关闭，可在设置的 MCP 页面启用。".into());
     }
+    // A link replay retains the original receipt ID, including when the
+    // bibliography itself has left the bounded conversation snapshot.
+    if expected_origin.is_none()
+        && chat.pubmed_bibliography(&origin).is_none()
+        && !chat
+            .history()
+            .iter()
+            .any(|t| t.request_id.as_ref() == Some(&origin))
+    {
+        let (current, restored) = agent
+            .store
+            .load_for_bibliography(agent.session_id, &origin)
+            .await?;
+        if current != revision {
+            return Err("对话已更新，请重新选择文献。".into());
+        }
+        chat = restored;
+    }
     let bibliography = chat
-        .pubmed_bibliography(origin)
+        .pubmed_bibliography(&origin)
         .filter(|bib| bib.project.as_deref() == project)
         .ok_or("当前项目和会话没有这项文献书目，请重新检索或切回原项目。")?;
     let pmid = bibliography
         .pmid(number)
         .ok_or("该书目编号没有可核验的 PMID，请选择带有「读摘要」的文献。")?;
     let checkpoint = chat.literature_cursor(project).filter(|cursor| {
-        chat.current_pubmed_bibliography_id() == Some(origin) && cursor["status"] == "ready"
+        chat.current_pubmed_bibliography_id() == Some(origin.as_str())
+            && cursor["status"] == "ready"
     });
     let can_continue = checkpoint.is_some();
     let read = PubmedRead {
-        bibliography_request_id: origin.to_owned(),
+        bibliography_request_id: origin.clone(),
         source_id: number,
         pmid: pmid.to_owned(),
     };
@@ -163,6 +184,11 @@ pub(super) async fn try_read(
             ),
         }),
     );
+    chat.set_research_focus(ResearchFocus {
+        origin,
+        selection: Some(vec![number]),
+        awaiting_clarification: false,
+    });
     if let Some(material) = article.followup_material(Some(number)) {
         chat.remember_pubmed_paper_source(project, material);
     }

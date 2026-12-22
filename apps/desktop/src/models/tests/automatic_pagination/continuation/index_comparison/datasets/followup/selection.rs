@@ -1,5 +1,70 @@
 use super::*;
 
+async fn read_second_paper(review: &Review, id: &str) {
+    let connector = review.connector.try_clone().unwrap();
+    let paper = json!({"structuredContent":{"articles":[{
+        "identifiers":{"pmid":"102"},"title":"Article 102","abstract":"Second paper abstract."
+    }]}});
+    let peer = thread::spawn(move || serve_pages(connector, vec![], Some((&["102"], paper)), 0));
+    let turn = review.send("读第2篇摘要", id, None).await.unwrap();
+    peer.join().unwrap();
+    assert!(turn.answer.contains("Second paper abstract."));
+    let read = turn.research_tool.unwrap().pubmed_read.unwrap();
+    assert_eq!(read.bibliography_request_id, FIRST);
+    assert_eq!(read.source_id, 2);
+}
+
+#[tokio::test]
+async fn pubmed_focus_reuses_only_the_read_paper_for_implicit_links() {
+    let review = Review::first_page(10).await;
+    read_second_paper(&review, NEXT_TURN).await;
+    let links = review.send("给我链接", LAST, None).await.unwrap();
+    assert_eq!(links.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/102/"]);
+    let other = review.send("给我第4篇的链接", AGAIN, None).await.unwrap();
+    assert_eq!(other.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/104/"]);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn pubmed_focus_preserves_numbered_reads_after_a_link_replay() {
+    let review = Review::first_page(10).await;
+    let links = review
+        .send("给我第2篇的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    assert_eq!(links.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/102/"]);
+    assert!(review
+        .send("读第2篇摘要", LAST, Some("other"))
+        .await
+        .is_err());
+    assert_no_calls(&review.connector);
+    read_second_paper(&review, AGAIN).await;
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn pubmed_focus_restores_an_archived_bibliography_only_after_explicit_replay() {
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    for _ in 0..16 {
+        chat.record_job_report("作业状态", "完成".into());
+    }
+    store.save(revision, chat).await.unwrap();
+    assert!(review.send("读第2篇摘要", NEXT_TURN, None).await.is_err());
+    assert_no_calls(&review.connector);
+    let links = review
+        .send("给我前面第2篇论文的链接", LAST, None)
+        .await
+        .unwrap();
+    assert_eq!(links.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/102/"]);
+    read_second_paper(&review, AGAIN).await;
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
 #[tokio::test]
 async fn summary_keeps_original_numbers_across_exclusions_and_link_replay() {
     let review = configured(4).await;
