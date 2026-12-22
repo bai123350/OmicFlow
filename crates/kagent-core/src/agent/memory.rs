@@ -305,16 +305,88 @@ pub fn model_context_fields(
     Ok(base)
 }
 
+/// Shorten the oldest exchanges first. Callers measure either the context
+/// itself or its escaped representation in the provider's request body.
+/// Only call this after the original, unabridged request exceeds its budget.
+pub fn compact_recent_dialogue(
+    fields: &mut Value,
+    fits: impl Fn(&Value) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let Some(turns) = fields.get("recent_dialogue").and_then(Value::as_array) else {
+        return Ok(false);
+    };
+    let count = turns.len();
+    for index in 0..count.saturating_sub(1) {
+        if shorten_exchange(fields, index, (160, 400), &fits)? {
+            return Ok(true);
+        }
+    }
+    // Drop whole older excerpts before shortening the last exchange. Three
+    // characters leave one on either side of the ellipsis for each field.
+    for left in (1..=count).rev() {
+        if left == 1 && shorten_exchange(fields, 0, (3, 3), &fits)? {
+            return Ok(true);
+        }
+        fields["recent_dialogue"].as_array_mut().unwrap().remove(0);
+        if fits(fields)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn shorten_exchange(
+    fields: &mut Value,
+    index: usize,
+    (min_question, min_reply): (usize, usize),
+    fits: &impl Fn(&Value) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let original = fields["recent_dialogue"][index].clone();
+    let (Some(question), Some(reply)) = (original["question"].as_str(), original["reply"].as_str())
+    else {
+        return Ok(false);
+    };
+    let mut high = question
+        .chars()
+        .count()
+        .saturating_sub(min_question)
+        .max(reply.chars().count().saturating_sub(min_reply));
+    if high == 0 {
+        return Ok(false);
+    }
+    // Measure against the original text at every step so clipping never
+    // nests ellipses or splits a UTF-8 code point.
+    let mut try_extra = |extra| {
+        let turn = &mut fields["recent_dialogue"][index];
+        turn["question"] = crate::chat::dialogue_excerpt(question, min_question + extra).into();
+        turn["reply"] = crate::chat::dialogue_excerpt(reply, min_reply + extra).into();
+        fits(fields)
+    };
+    if !try_extra(0)? {
+        return Ok(false);
+    }
+    let mut low = 0;
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if try_extra(mid)? {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    try_extra(low)
+}
+
 /// Fit the serialized conversation fields while preserving required task inputs.
 pub fn fit_context_budget(base: &mut Value, compact_dialogue: bool) -> Result<(), String> {
+    if compact_dialogue
+        && base.to_string().len() > CONTEXT_BYTES
+        && compact_recent_dialogue(base, |v| Ok(v.to_string().len() <= CONTEXT_BYTES))?
+    {
+        return Ok(());
+    }
     while base.to_string().len() > CONTEXT_BYTES {
-        if let Some(dialogue) = base
-            .get_mut("recent_dialogue")
-            .and_then(Value::as_array_mut)
-            .filter(|v| compact_dialogue && !v.is_empty())
-        {
-            dialogue.remove(0);
-        } else if let Some(hosts) = base
+        if let Some(hosts) = base
             .get_mut("hosts")
             .and_then(Value::as_array_mut)
             .filter(|v| !v.is_empty())
@@ -505,6 +577,42 @@ mod tests {
                 .action,
             Action::Discuss
         );
+    }
+
+    #[test]
+    fn adaptive_dialogue_shortens_earlier_turns_before_losing_the_latest() {
+        let old = json!({"question":"旧问题","reply":format!("开始{}结束", "甲".repeat(1200))});
+        let new = json!({"question":"新问题","reply":"乙".repeat(1300)});
+        let mut fields =
+            json!({"recent_dialogue":[old,new],"required":"x".repeat(CONTEXT_BYTES-6100)});
+        assert!(fields.to_string().len() > CONTEXT_BYTES);
+        fit_context_budget(&mut fields, true).unwrap();
+        assert!(fields.to_string().len() <= CONTEXT_BYTES);
+        let retained = fields["recent_dialogue"].as_array().unwrap();
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[1], new);
+        let excerpt = retained[0]["reply"].as_str().unwrap();
+        assert!(excerpt.starts_with("开始") && excerpt.ends_with("结束") && excerpt.contains('…'));
+    }
+
+    #[test]
+    fn adaptive_dialogue_keeps_both_ends_of_the_last_exchange_at_sixteen_kib() {
+        let required = "x".repeat(CONTEXT_BYTES - 900);
+        let mut fields = json!({"required":required,"recent_dialogue":[{
+            "question":format!("问题{}Q47", "🧪".repeat(520)),
+            "reply":format!("结论{}R83", "乙".repeat(1200))
+        }]});
+        let unchanged = fields.clone();
+        assert!(fit_context_budget(&mut fields, false).is_err());
+        assert_eq!(fields, unchanged);
+        fit_context_budget(&mut fields, true).unwrap();
+        assert!(fields.to_string().len() <= CONTEXT_BYTES);
+        assert_eq!(fields["required"], required);
+        let last = &fields["recent_dialogue"][0];
+        for (field, start, end) in [("question", "问题", "Q47"), ("reply", "结论", "R83")] {
+            let excerpt = last[field].as_str().unwrap();
+            assert!(excerpt.starts_with(start) && excerpt.ends_with(end) && excerpt.contains('…'));
+        }
     }
 
     #[test]

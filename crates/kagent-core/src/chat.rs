@@ -17,8 +17,10 @@ use std::collections::BTreeMap;
 type Fleet = BTreeMap<String, HostStatus>;
 const HISTORY: usize = 16;
 const DISPLAY_HOSTS: usize = 8;
+const DISCUSSION_PREFIX: &str = "一般说明（本轮未读取主机数据）\n";
+const REPLY_CHARS: usize = 1400;
 
-fn dialogue_excerpt(text: &str, limit: usize) -> String {
+pub(crate) fn dialogue_excerpt(text: &str, limit: usize) -> String {
     if text.chars().nth(limit).is_none() {
         return text.to_owned();
     }
@@ -1188,7 +1190,7 @@ impl Conversation {
         }
     }
 
-    fn scoped_dialogue(&self, scope: DialogueScope<'_>, expand_latest: bool) -> Vec<Value> {
+    fn scoped_dialogue(&self, scope: DialogueScope<'_>, planning: bool) -> Vec<Value> {
         if scope.new_topic {
             return Vec::new();
         }
@@ -1213,19 +1215,28 @@ impl Conversation {
                     && crate::agent::research::natural_paper_command(&t.user).is_none()
                     && crate::agent::research::pasted_paper_request(&t.user).is_none()
             })
-            .take(count)
-            .enumerate()
-            .map(|(index, t)| {
-                // Keep the middle of the last exchange for direct follow-ups.
-                // Older exchanges still use compact excerpts.
-                let (question, reply) = if expand_latest && index == 0 {
-                    (512, 1200)
+            .filter_map(|t| {
+                // For planning, defer any further shortening until the host
+                // knows the actual cost of this turn's evidence and tools.
+                let (question, reply) = if planning {
+                    let prefix = if t.answer.starts_with(DISCUSSION_PREFIX) {
+                        DISCUSSION_PREFIX.chars().count()
+                    } else {
+                        0
+                    };
+                    (
+                        validate_question(&t.user).ok()?.to_owned(),
+                        dialogue_excerpt(&t.answer, REPLY_CHARS + prefix),
+                    )
                 } else {
-                    (160, 400)
+                    (
+                        dialogue_excerpt(&t.user, 160),
+                        dialogue_excerpt(&t.answer, 400),
+                    )
                 };
-                json!({"question":dialogue_excerpt(&t.user, question),
-                "reply":dialogue_excerpt(&t.answer, reply)})
+                Some(json!({"question":question,"reply":reply}))
             })
+            .take(count)
             .collect();
         dialogue.into_iter().rev().collect()
     }
@@ -1269,8 +1280,8 @@ impl Conversation {
             Action::Unsupported | Action::Dispatch | Action::JobReport | Action::Memory | Action::Research | Action::LiteratureSearch => "当前支持检索 Crossref 书目、整理本机文献目录、查询资源、在远端盘点实验文件、检查磁盘用量或汇总 metrics.csv 的数值列。".into(),
             Action::Discuss => match plan.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(message) => {
-                    let text: String = message.chars().take(1400).collect();
-                    format!("一般说明（本轮未读取主机数据）\n{text}")
+                    let text: String = message.chars().take(REPLY_CHARS).collect();
+                    format!("{DISCUSSION_PREFIX}{text}")
                 }
                 None => "本地模式支持检索 Crossref 书目、整理本机文献目录和派发已支持的远端科研任务。可从任务示例选择一个需求，或选择云端模型讨论实验设计和分析方法。".into(),
             },
@@ -1278,7 +1289,7 @@ impl Conversation {
                 .map(str::trim)
                 .filter(|message| !message.is_empty())
                 .unwrap_or("请说明希望继续哪项工作。")
-                .chars().take(1400).collect(),
+                .chars().take(REPLY_CHARS).collect(),
             Action::Clarify if q.contains(crate::agent::node::LOCAL_WINDOWS) && !sources.contains_key(crate::agent::node::LOCAL_WINDOWS) => "本机监测随 Windows 桌面端启动；当前还没有本机样本，请查看本机采样状态后重试。".into(),
             Action::Clarify => "请说明要查看的已添加主机或比较指标，例如「有哪些服务器」「哪台 CPU 使用率最低」。".into(),
             _ if sources.is_empty() => "当前没有已添加的监测主机。添加服务器并取得样本后，就可以查询状态和资源。".into(),

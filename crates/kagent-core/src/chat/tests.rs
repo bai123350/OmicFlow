@@ -323,6 +323,47 @@ fn model_context_is_bounded_and_leaves_tool_contents_on_the_device() {
 }
 
 #[test]
+fn adaptive_dialogue_keeps_earlier_and_latest_details_in_scoped_planning() {
+    let mut chat = Conversation::default();
+    let scope = DialogueScope {
+        project: Some("orchid"),
+        depth: 3,
+        new_topic: false,
+    };
+    for (i, width) in [270, 605].into_iter().enumerate() {
+        let question = format!("{}用户代号{i}{}", "甲".repeat(width), "乙".repeat(width));
+        let reply = format!("{}答复代号{i}{}", "前".repeat(width), "后".repeat(width));
+        chat.local_turn(Action::Discuss, &question, reply);
+        chat.bind_latest_dialogue(scope);
+    }
+    let restored: Conversation = serde_json::from_value(json!(chat)).unwrap();
+    let ctx = restored.planning_context(&Fleet::new(), scope);
+    let dialogue = ctx["recent_dialogue"].as_array().unwrap();
+    assert_eq!(dialogue.len(), 2);
+    assert!(ctx.to_string().len() < crate::agent::memory::CONTEXT_BYTES);
+    for (row, turn) in dialogue.iter().zip(restored.history()) {
+        assert_eq!(row["question"], turn.user);
+        assert_eq!(row["reply"], turn.answer);
+    }
+    for restricted in [
+        DialogueScope {
+            project: Some("other"),
+            ..scope
+        },
+        DialogueScope { depth: 0, ..scope },
+        DialogueScope {
+            new_topic: true,
+            ..scope
+        },
+    ] {
+        assert_eq!(
+            restored.planning_context(&Fleet::new(), restricted)["recent_dialogue"],
+            json!([])
+        );
+    }
+}
+
+#[test]
 fn dialogue_excerpts_keep_followup_references_at_the_end() {
     let mut chat = Conversation::default();
     let question = format!("请解释{}，关注编号 Q-172。", "测".repeat(155));

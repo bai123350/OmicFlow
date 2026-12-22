@@ -85,22 +85,12 @@ impl ModelContext {
         if full.to_string().len() <= MAX_REQUEST_BYTES {
             return Ok(full);
         }
-        if crate::session_context::compact() {
-            while let Some(dialogue) = self
-                .fields
-                .get_mut("recent_dialogue")
-                .and_then(Value::as_array_mut)
-            {
-                if dialogue.is_empty() {
-                    break;
-                }
-                // Discard oldest excerpts first. The current request and source evidence stay intact.
-                dialogue.remove(0);
-                let fit = build(&self.fields)?;
-                if fit.to_string().len() <= MAX_REQUEST_BYTES {
-                    return Ok(fit);
-                }
-            }
+        if crate::session_context::compact()
+            && kagent_core::agent::memory::compact_recent_dialogue(&mut self.fields, |fields| {
+                Ok(build(fields)?.to_string().len() <= MAX_REQUEST_BYTES)
+            })?
+        {
+            return build(&self.fields);
         }
         let start = self.abstract_start.ok_or(TOO_LARGE)?;
         let Value::String(material) = self.fields["material"].take() else {

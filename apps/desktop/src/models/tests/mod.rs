@@ -144,6 +144,45 @@ async fn conversation_budget_covers_the_final_provider_context() {
 }
 
 #[tokio::test]
+async fn adaptive_dialogue_preserves_last_exchange_in_the_escaped_provider_body() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::storage::chat::ChatStore::new(directory.path().into());
+    let keys = catalog::Keys::new(TEST_KEY, SECOND_KEY);
+    let settings = Settings {
+        provider: Provider::Custom,
+        model: "test",
+        key: "",
+        base_url: None,
+    };
+    let question = "这两个编号分别是什么？";
+    let fields = json!({"recent_dialogue":[{
+        "question":"保留这个问题", "reply":format!("首段{}末段", "\"".repeat(1200))
+    }]});
+    let system = "s".repeat(MAX_REQUEST_BYTES - 1500);
+    let make = || {
+        body_with_prompt(
+            question,
+            ModelContext::conversation(fields.clone()),
+            &settings,
+            &keys,
+            &system,
+        )
+    };
+    assert!(make().unwrap_err().contains("32 KiB"));
+    let body = crate::session_context::scope(&store, async { make() })
+        .await
+        .unwrap();
+    assert!(body.to_string().len() <= MAX_REQUEST_BYTES);
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["question"], question);
+    let recent = &input["context"]["recent_dialogue"][0];
+    assert_eq!(recent["question"], "保留这个问题");
+    let reply = recent["reply"].as_str().unwrap();
+    assert!(reply.starts_with("首段") && reply.ends_with("末段") && reply.contains('…'));
+}
+
+#[tokio::test]
 async fn conversation_budget_respects_disabled_history_compaction() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::chat::ChatStore::new(directory.path().into());
