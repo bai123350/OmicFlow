@@ -571,6 +571,135 @@ async fn continue_after_reopen_uses_the_original_pubmed_cursor_and_keeps_prior_c
 }
 
 #[tokio::test]
+async fn link_replay_keeps_the_search_page_but_never_owns_the_continue_button() {
+    let review = Review::first_page(10).await;
+    let links = review
+        .send("给我第 1、4 篇论文的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    assert_eq!(links.mode, "replay");
+    assert_eq!(links.source_urls.len(), 2);
+    let store = ChatStore::new(review.directory.path().into());
+    let (_, chat) = store.load().await.unwrap();
+    assert_eq!(chat.research_focus().unwrap().origin, FIRST);
+    assert_eq!(
+        chat.latest_task().unwrap().request_id.as_deref(),
+        Some(FIRST)
+    );
+    assert!(chat.literature_cursor_for_receipt(None, FIRST).is_some());
+    assert!(chat
+        .literature_cursor_for_receipt(None, NEXT_TURN)
+        .is_none());
+    assert!(chat.literature_cursor(Some("another")).is_none());
+    let wrong_project = review
+        .send("继续", LAST, Some("another"))
+        .await
+        .unwrap_err();
+    assert!(wrong_project.contains("项目"));
+    assert!(!wrong_project.contains("肝癌") && !wrong_project.contains("Article"));
+    assert!(review
+        .send_from("继续检索", LAST, None, Some(NEXT_TURN))
+        .await
+        .is_err());
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+
+    let model = review.model(vec![r#"{"answer":"后续取得的文献见 [10]。"}"#]);
+    let page = review.page(5, 5, 10);
+    let next = review.send("继续检索", LAST, None).await.unwrap();
+    assert_eq!(next.source_urls.len(), 10, "{}", next.answer);
+    assert_eq!(next.source_urls[3], links.source_urls[1]);
+    page.join().unwrap();
+    assert_eq!(model.join().unwrap()[0]["context"]["source_count"], 10);
+}
+
+#[tokio::test]
+async fn link_replay_cannot_resume_an_unrelated_selection_or_bibliography() {
+    let review = Review::first_page(10).await;
+    review
+        .send("给我第 2 篇论文的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    let original = chat.research_focus().unwrap().clone();
+    let mut changed = original.clone();
+    changed.selection = Some(vec![3]);
+    chat.set_research_focus(changed);
+    store.save(revision, chat).await.unwrap();
+    assert!(review.send("继续检索", LAST, None).await.is_err());
+    assert!(review.send("读第 2 篇摘要", LAST, None).await.is_err());
+    let (revision, mut chat) = store.load().await.unwrap();
+    chat.set_research_focus(original.clone());
+    let mut cursor = chat.literature_cursor(None).unwrap().clone();
+    cursor["state"]["collected"]["evidence"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    chat.remember_literature_cursor(None, FIRST, cursor);
+    store.save(revision, chat).await.unwrap();
+    assert!(review.send("继续检索", LAST, None).await.is_err());
+    let (_, mut chat) = store.load().await.unwrap();
+    assert_eq!(chat.history().len(), 2);
+    let mut other = original.clone();
+    other.origin = LAST.to_owned();
+    chat.set_research_focus(other);
+    chat.set_research_focus(original);
+    assert!(chat.literature_cursor(None).is_none());
+    assert_no_calls(&review.connector);
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
+async fn link_replay_and_numbered_read_keep_enriched_evidence_after_archiving() {
+    let review = Review::first_page(10).await;
+    let question = "给我第 2 篇论文的链接";
+    let links = review.send(question, NEXT_TURN, None).await.unwrap();
+    assert_eq!(links.source_urls.len(), 1);
+    let connector = review.connector.try_clone().unwrap();
+    let text = "New abstract fetched by PMID after link replay.";
+    let metadata = thread::spawn(move || {
+        let result = json!({"structuredContent":{"articles":[{
+            "identifiers":{"pmid":"102"}, "title":"Article 102", "abstract":text
+        }]}});
+        serve_pages(connector, vec![], Some((&["102"], result)), 0)
+    });
+    let read = review.send("读第 2 篇的摘要", LAST, None).await.unwrap();
+    metadata.join().unwrap();
+    assert!(read.answer.contains(text));
+    assert!(read.research_tool.unwrap().can_continue);
+    for _ in 0..17 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let replay = review.send(question, &id, None).await.unwrap();
+        assert_eq!(replay.source_urls, links.source_urls);
+    }
+    let store = ChatStore::new(review.directory.path().into());
+    let (_, chat) = store.load().await.unwrap();
+    assert!(!chat
+        .history()
+        .iter()
+        .any(|t| t.request_id.as_deref() == Some(FIRST)));
+    assert_eq!(
+        chat.latest_task().unwrap().request_id.as_deref(),
+        Some(LAST)
+    );
+    assert!(chat.literature_cursor_for_receipt(None, FIRST).is_some());
+    let model = review.model(vec![r#"{"answer":"新文献见 [10]。"}"#]);
+    let page = review.page(5, 5, 10);
+    let next = review
+        .send("继续检索", &uuid::Uuid::new_v4().to_string(), None)
+        .await
+        .unwrap();
+    assert_eq!(next.source_urls.len(), 10, "{}", next.answer);
+    page.join().unwrap();
+    let packets = model.join().unwrap();
+    let observations = packets[0]["context"]["observations"].as_array().unwrap();
+    let second = observations.iter().find(|row| row["id"] == 2).unwrap();
+    assert_eq!(second["level"], "摘要");
+    assert_eq!(second["text"], text);
+}
+
+#[tokio::test]
 async fn continue_rechecks_the_pubmed_switch_before_sending_any_request() {
     let review = Review::first_page(10).await;
     let store = ChatStore::new(review.directory.path().into());

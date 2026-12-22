@@ -124,10 +124,7 @@ pub(super) async fn try_read(
     let pmid = bibliography
         .pmid(number)
         .ok_or("该书目编号没有可核验的 PMID，请选择带有「读摘要」的文献。")?;
-    let checkpoint = chat.literature_cursor(project).filter(|cursor| {
-        chat.current_pubmed_bibliography_id() == Some(origin.as_str())
-            && cursor["status"] == "ready"
-    });
+    let checkpoint = agent.numbered_checkpoint(&chat, id, &origin).await?;
     let can_continue = checkpoint.is_some();
     let read = PubmedRead {
         bibliography_request_id: origin.clone(),
@@ -145,9 +142,9 @@ pub(super) async fn try_read(
         }
     };
     let answer = article.display_abstract(Some(number));
-    if let Some(payload) = checkpoint {
+    if let Some(checkpoint) = checkpoint {
         let updated =
-            super::automatic::include_numbered_abstract(payload, project, number, &article)?;
+            super::automatic::include_numbered_abstract(checkpoint, project, number, &article)?;
         chat.remember_literature_cursor(project, &read.bibliography_request_id, updated);
     }
     let status = if article.text.is_some() {

@@ -1,5 +1,7 @@
+use super::super::source_followup;
 use super::{citations::LiteratureSearch, coverage::Coverage, retrieval::SearchProgress, *};
-use kagent_core::chat::Action;
+use crate::projects::literature_summary::reference_sources;
+use kagent_core::chat::{Action, Conversation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -65,13 +67,11 @@ pub(in crate::agent::service) struct Checkpoint {
 /// Enrich the same source in the resumable search before the read is saved.
 /// Recheck the checkpoint's own IDs so malformed state cannot misattribute an abstract.
 pub(in crate::agent::service) fn include_numbered_abstract(
-    payload: &Value,
+    mut checkpoint: Checkpoint,
     project: Option<&str>,
     number: usize,
     article: &pubmed::Evidence,
 ) -> Result<Value, String> {
-    let mut checkpoint = Checkpoint::deserialize(payload)
-        .map_err(|_| "无法读取保存的文献检索位置，请重新发送原检索主题。")?;
     let state = &mut checkpoint.state;
     let mapping = state
         .search
@@ -431,6 +431,109 @@ pub(super) fn coverage(
     }
 }
 
+impl DesktopAgent<'_> {
+    pub(in crate::agent::service) async fn numbered_checkpoint(
+        &self,
+        chat: &Conversation,
+        request: &str,
+        origin: &str,
+    ) -> Result<Option<Checkpoint>, String> {
+        let Some(payload) = chat
+            .literature_cursor_for_receipt(self.console.project, origin)
+            .filter(|cursor| cursor["status"] == "ready")
+        else {
+            return Ok(None);
+        };
+        let checkpoint = Checkpoint::deserialize(payload)
+            .map_err(|_| "无法读取保存的文献检索位置，请重新发送原检索主题。")?;
+        self.verify_literature_replay(chat, request, Some(&checkpoint))
+            .await?;
+        Ok(Some(checkpoint))
+    }
+
+    /// A projection has its own request ID but no authority to issue a search.
+    /// Resolve its original receipt even when a numbered read has replaced
+    /// latest_task and the receipt itself is now in the session archive.
+    async fn verify_literature_replay(
+        &self,
+        chat: &Conversation,
+        request: &str,
+        checkpoint: Option<&Checkpoint>,
+    ) -> Result<(), String> {
+        let Some(origin) = chat.replayed_literature_origin() else {
+            return Ok(());
+        };
+        let project = self.console.project;
+        let invalid = "无法核对当前会话中的原文献回执，请重新检索。";
+        self.store.verify_session(self.session_id).await?;
+        if chat
+            .literature_cursor_for_receipt(project, origin)
+            .is_none()
+        {
+            return Err("当前项目没有这项调研的续检位置。切回原项目即可继续。".into());
+        }
+        let replay = chat.history().last().ok_or(invalid)?;
+        if origin == request || !source_followup::replay_in_project(chat, replay, project) {
+            return Err(invalid.into());
+        }
+        let (history, index) = source_followup::active_origin(self, chat, 1)
+            .await?
+            .ok_or(invalid)?;
+        let receipt = &history.history()[index];
+        let tool = receipt.research_tool.as_ref().ok_or(invalid)?;
+        if receipt.request_id.as_deref() != Some(origin)
+            || history.review_binding(origin).is_none()
+            || tool.dataset_search.is_some()
+            || tool.can_continue != checkpoint.is_some()
+            || (tool.can_continue && tool.continuation_project.as_deref() != project)
+        {
+            return Err(invalid.into());
+        }
+        if receipt
+            .agent_run
+            .is_some_and(|run| run.stop_reason == StopReason::Checkpoint)
+            && self.store.review_is_active(origin)
+        {
+            return Err("这次文献检索仍在运行，请等待本轮答复。".into());
+        }
+        let rows = reference_sources(&history, receipt, project).ok_or(invalid)?;
+        let selected = chat
+            .research_focus()
+            .and_then(|focus| focus.selection.as_ref());
+        if selected.is_some_and(|ids| ids.iter().any(|id| !(1..=rows.len()).contains(id)))
+            || !replay.source_urls.iter().all(|url| {
+                rows.iter().any(|row| {
+                    selected.is_none_or(|ids| ids.contains(&row.id)) && row.urls.contains(url)
+                })
+            })
+        {
+            return Err(invalid.into());
+        }
+        // Abstract reads can add a DOI, but cannot replace or renumber the
+        // original addresses in the saved search.
+        if let Some(checkpoint) = checkpoint {
+            let evidence = &checkpoint.state.collected.evidence;
+            if evidence.len() != rows.len()
+                || checkpoint
+                    .state
+                    .search
+                    .pubmed_bibliography(project, evidence)
+                    != tool.pubmed_bibliography
+                || chat
+                    .pubmed_bibliography(origin)
+                    .is_some_and(|active| tool.pubmed_bibliography.as_ref() != Some(active))
+                || !rows
+                    .iter()
+                    .zip(evidence)
+                    .all(|(row, item)| row.urls.iter().all(|url| item.urls.contains(url)))
+            {
+                return Err(invalid.into());
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::agent::service) async fn try_continue(
     agent: &DesktopAgent<'_>,
     question: &str,
@@ -489,7 +592,8 @@ pub(in crate::agent::service) async fn try_continue(
             return Ok(None);
         }
     }
-    let missing_context = payload.is_none() && !last_is_bibliography;
+    let missing_context =
+        payload.is_none() && !last_is_bibliography && chat.replayed_literature_origin().is_none();
     let asks_for_literature = matches!(followup, Followup::Continue)
         && !matches!(request_text(question), "继续")
         && !request_text(question).eq_ignore_ascii_case("continue")
@@ -518,6 +622,7 @@ pub(in crate::agent::service) async fn try_continue(
         if chat
             .history()
             .last()
+            .filter(|turn| turn.mode != "replay")
             .and_then(|turn| turn.request_id.as_deref())
             != Some(source_id)
             || payload.is_none()
@@ -540,6 +645,13 @@ pub(in crate::agent::service) async fn try_continue(
         .map(Saved::deserialize)
         .transpose()
         .map_err(|_| "无法读取保存的续检位置，请重新发送原文献主题。")?;
+    let checkpoint = match &saved {
+        Some(Saved::Ready(checkpoint)) => Some(checkpoint),
+        _ => None,
+    };
+    agent
+        .verify_literature_replay(&chat, id, checkpoint)
+        .await?;
     let message = match saved {
         Some(Saved::Ready(mut checkpoint)) => {
             if checkpoint.state.progress.can_continue()

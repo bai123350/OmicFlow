@@ -350,6 +350,11 @@ impl Conversation {
         {
             self.clear_source_discussion();
         }
+        // A link projection can carry an active cursor through this append.
+        // It stays inaccessible until the caller restores the same focus.
+        let projecting = self
+            .literature_projection(&turn)
+            .is_some_and(|cursor| self.literature_cursor(cursor.project.as_deref()).is_some());
         // Only a new receipt can start a task. Projections and model replies
         // explicitly carry a verified cursor through the same save operation.
         self.research_focus = turn.request_id.as_ref().and_then(|origin| {
@@ -381,19 +386,20 @@ impl Conversation {
                         bibliography: bib.clone(),
                     });
             }
-        } else {
+        } else if !projecting {
             self.reading_bibliography = None;
         }
         // A numbered read still belongs to its bibliography. Reading an older
         // receipt must never attach the newer search's cursor to that receipt.
-        if !self
-            .reading_bibliography
-            .as_ref()
-            .zip(self.literature_cursor.as_ref())
-            .is_some_and(|(origin, cursor)| {
-                origin.request_id == cursor.request_id
-                    && origin.bibliography.project == cursor.project
-            })
+        if !projecting
+            && !self
+                .reading_bibliography
+                .as_ref()
+                .zip(self.literature_cursor.as_ref())
+                .is_some_and(|(origin, cursor)| {
+                    origin.request_id == cursor.request_id
+                        && origin.bibliography.project == cursor.project
+                })
         {
             self.literature_cursor = None;
         }
@@ -420,11 +426,13 @@ impl Conversation {
                 .chain(self.latest_task.iter())
                 .any(|turn| turn.request_id.as_ref() == Some(id))
         });
-        if self
-            .literature_excerpts
-            .as_ref()
-            .is_some_and(|saved| !self.review_bindings.contains_key(&saved.request_id))
-        {
+        if self.literature_excerpts.as_ref().is_some_and(|saved| {
+            !self.review_bindings.contains_key(&saved.request_id)
+                && !self.reading_bibliography.as_ref().is_some_and(|reading| {
+                    reading.request_id == saved.request_id
+                        && reading.bibliography.project == saved.project
+                })
+        }) {
             self.literature_excerpts = None;
         }
         turn
@@ -610,8 +618,8 @@ impl Conversation {
             .as_deref()
     }
 
-    /// The source adapter owns the cursor format. Only the immediately preceding
-    /// numbered research receipt may bind it to this conversation and project.
+    /// A fresh receipt can create a cursor. A later read can only enrich
+    /// the cursor already held by the same receipt in the same project.
     pub fn remember_literature_cursor(
         &mut self,
         project: Option<&str>,
@@ -619,8 +627,9 @@ impl Conversation {
         payload: Value,
     ) {
         if self.last_literature_request() == Some(request_id)
-            || (self.current_pubmed_bibliography_id() == Some(request_id)
-                && self.literature_cursor(project).is_some())
+            || self
+                .literature_cursor_for_receipt(project, request_id)
+                .is_some()
         {
             self.literature_cursor = Some(LiteratureCursor {
                 project: project.map(str::to_owned),
@@ -630,11 +639,33 @@ impl Conversation {
         }
     }
 
+    fn literature_projection(&self, turn: &ChatTurn) -> Option<&LiteratureCursor> {
+        let cursor = self.literature_cursor.as_ref()?;
+        let focus = self.research_focus()?;
+        let id = turn.request_id.as_deref()?;
+        (turn.mode == "replay"
+            && turn.action == Action::Research
+            && id != focus.origin
+            && !turn.source_urls.is_empty()
+            && self.review_binding(id).is_some()
+            && !focus.awaiting_clarification
+            && !focus.selection.as_ref().is_some_and(Vec::is_empty)
+            && cursor.request_id == focus.origin)
+            .then_some(cursor)
+    }
+
+    /// A replay never owns the cursor. Callers using it must also validate
+    /// both the projection and the original receipt in the active project.
+    pub fn replayed_literature_origin(&self) -> Option<&str> {
+        Some(&self.literature_projection(self.turns.last()?)?.request_id)
+    }
+
     pub fn literature_cursor(&self, project: Option<&str>) -> Option<&Value> {
         let cursor = self.literature_cursor.as_ref()?;
         (cursor.project.as_deref() == project
             && (self.last_literature_request() == Some(cursor.request_id.as_str())
-                || self.current_pubmed_bibliography_id() == Some(cursor.request_id.as_str())))
+                || self.current_pubmed_bibliography_id() == Some(cursor.request_id.as_str())
+                || self.replayed_literature_origin() == Some(cursor.request_id.as_str())))
         .then_some(&cursor.payload)
     }
 
@@ -1092,6 +1123,12 @@ impl Conversation {
             });
         }
         self.research_focus = Some(focus);
+        if self.turns.last().is_some_and(|turn| turn.mode == "replay")
+            && self.replayed_literature_origin().is_none()
+        {
+            self.literature_cursor = None;
+            self.reading_bibliography = None;
+        }
     }
 
     /// Re-display the saved sources without reissuing the network request or
