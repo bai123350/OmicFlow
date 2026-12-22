@@ -521,6 +521,14 @@ fn render(request: Links, records: Vec<SummarySource>, discussion: Option<&str>)
             alternatives.join("、")
         ));
     }
+    if request.kind == Kind::Datasets
+        && (!alternatives.is_empty()
+            || (!unavailable.is_empty()
+                && matches!(request.target, LinkKind::Geo | LinkKind::Ncbi)))
+        && crate::session_context::dialogue() > 0
+    {
+        answer.push_str("\n\n想按原来的全部研究方向另找候选，可以发送「换到 GEO 重新查」。");
+    }
     if !missing.is_empty() {
         answer.push_str(&format!("\n\n未找到的编号有 {}。", missing.join("、")));
     }

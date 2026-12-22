@@ -1,5 +1,5 @@
-//! A quantity refinement applies to the saved search, not to a projection
-//! (one link or a table) the user happened to request after the search.
+//! Reuse the saved public directions. Quantity refinements keep the search
+//! state, whereas an explicit repository change starts a new bibliography.
 use super::*;
 use crate::{
     agent::service::source_followup::active_origin,
@@ -9,6 +9,81 @@ use kagent_core::{
     agent::research_loop::BatchResult,
     chat::{Action, Conversation},
 };
+
+enum Change<'a> {
+    Quota(quota::Quota<'a>),
+    Repository(&'static sources::Source),
+}
+
+// Only consume an explicit instruction to search again, with no topic,
+// conditions or links. The source name alone cannot authorize a search.
+pub(in crate::agent::service::automatic) fn repository_change(
+    question: &str,
+) -> Option<&'static sources::Source> {
+    if question.chars().any(char::is_control) {
+        return None;
+    }
+    let compact = question.to_ascii_lowercase().replace(' ', "");
+    let text = compact.trim_end_matches(['。', '！', '!']);
+    let text = text.strip_prefix("请").unwrap_or(text);
+    let text = text.strip_prefix("帮我").unwrap_or(text);
+    let rest = ["换到", "换用", "改用", "换成", "用", "在", "去"]
+        .into_iter()
+        .find_map(|prefix| text.strip_prefix(prefix))?;
+    let name = [
+        "重新检索",
+        "重新查找",
+        "重新搜索",
+        "重新查",
+        "重新找",
+        "再查一次",
+        "再找一次",
+        "重查",
+        "再查",
+        "再找",
+    ]
+    .into_iter()
+    .find_map(|suffix| rest.strip_suffix(suffix))?;
+    let id = match name.strip_suffix('上').unwrap_or(name) {
+        "ncbi" | "ncbigeo" => "geo",
+        name => name,
+    };
+    SOURCES.iter().find(|s| s.id == id)
+}
+
+fn requery(saved: DatasetSearch, source: &'static sources::Source) -> Plan {
+    let target = match (saved.per_topic, saved.minimum) {
+        (true, Some(n)) => Target::Each(n),
+        (false, Some(n)) => Target::Total(n),
+        (true, None) => saved
+            .groups
+            .iter()
+            .map(|g| g.minimum)
+            .collect::<Option<Vec<_>>>()
+            .map(Target::Groups)
+            .unwrap_or(Target::Discover),
+        _ => Target::Discover,
+    };
+    Plan {
+        topics: saved
+            .groups
+            .into_iter()
+            .map(|g| Topic {
+                single_cell_omics: saved.omics && topics::english(&g.label) == Some("single-cell"),
+                label: g.label,
+                ..Default::default()
+            })
+            .collect(),
+        repositories: vec![source],
+        cursor: None,
+        maximum: usize::MAX,
+        target,
+        repository: Some(source.id.into()),
+        omics: saved.omics,
+        previous: Vec::new(),
+        searches: Vec::new(),
+    }
+}
 
 /// Before typed groups were saved, the host wrote the directions immediately
 /// before the numbered bibliography. Recover IDs only for topics independently
@@ -68,13 +143,13 @@ pub(in crate::agent::service) fn task(turn: &ChatTurn) -> Option<DatasetSearch> 
 fn restore(
     chat: &Conversation,
     turn: &ChatTurn,
+    saved: DatasetSearch,
     project: Option<&str>,
     catalog: &Catalog,
     goal: quota::Quota,
     prior_scope: quota::Scope,
 ) -> Option<Plan> {
     let tool = turn.research_tool.as_ref()?;
-    let saved = task(turn)?;
     let mut previous = Vec::new();
     if !turn.source_urls.is_empty() {
         for row in reference_sources(chat, turn, project)? {
@@ -211,10 +286,19 @@ pub(in crate::agent::service) async fn try_extend(
     question: &str,
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
-    let Some(goal) = quota::parse(question).filter(|q| q.search.is_none()) else {
+    let change = if let Some(source) = repository_change(question) {
+        Change::Repository(source)
+    } else if let Some(goal) = quota::parse(question).filter(|q| q.search.is_none()) {
+        Change::Quota(goal)
+    } else {
         return Ok(None);
     };
-    extend(agent, question, request_id, goal, None).await
+    let switching = matches!(change, Change::Repository(_));
+    let result = extend(agent, question, request_id, change, None).await?;
+    if result.is_none() && switching {
+        return Err("当前没有可沿用的数据集检索方向。请写明公开主题和数据集来源。".into());
+    }
+    Ok(result)
 }
 
 pub(in crate::agent::service) async fn proposed_extension(
@@ -227,16 +311,22 @@ pub(in crate::agent::service) async fn proposed_extension(
 ) -> Result<ChatTurn, String> {
     let goal = quota::validated(question, proposal)
         .ok_or("无法从本轮请求核对补查的数量和范围，本次未联网检索。")?;
-    extend(agent, question, request_id, goal, Some((origin, revision)))
-        .await?
-        .ok_or_else(|| "原检索范围已变化，请重新选择要补查的清单。".into())
+    extend(
+        agent,
+        question,
+        request_id,
+        Change::Quota(goal),
+        Some((origin, revision)),
+    )
+    .await?
+    .ok_or_else(|| "原检索范围已变化，请重新选择要补查的清单。".into())
 }
 
 async fn extend(
     agent: &DesktopAgent<'_>,
     question: &str,
     request_id: Option<&str>,
-    goal: quota::Quota<'_>,
+    change: Change<'_>,
     expected: Option<(&str, i64)>,
 ) -> Result<Option<ChatTurn>, String> {
     let depth = session_context::dialogue();
@@ -250,11 +340,12 @@ async fn extend(
         return Ok(None);
     };
     let turn = &history.history()[index];
-    if task(turn).is_none()
-        || expected.is_some_and(|(origin, version)| {
-            version != revision || turn.request_id.as_deref() != Some(origin)
-        })
-    {
+    let Some(saved) = task(turn) else {
+        return Ok(None);
+    };
+    if expected.is_some_and(|(origin, version)| {
+        version != revision || turn.request_id.as_deref() != Some(origin)
+    }) {
         return Ok(None);
     }
     let model = agent.store.model_for_turn(agent.model_selection).await?;
@@ -275,8 +366,26 @@ async fn extend(
         .map_or(quota::Scope::Inherit, |q| q.scope);
     let preferences = ExtensionPreferences::load(agent.store).await?;
     let catalog = Catalog::load(project, &preferences, agent.store).await;
-    let Some(plan) = restore(&history, turn, project, &catalog, goal, prior_scope) else {
-        return Ok(None);
+    let plan = match change {
+        Change::Quota(goal) => {
+            let Some(plan) = restore(&history, turn, saved, project, &catalog, goal, prior_scope)
+            else {
+                return Ok(None);
+            };
+            plan
+        }
+        Change::Repository(source) => {
+            if !preferences.enabled(source.id) {
+                return Err(format!("{} 已关闭，请先在设置的连接中启用。", source.title));
+            }
+            if saved.groups.is_empty()
+                || (!turn.source_urls.is_empty()
+                    && reference_sources(&history, turn, project).is_none())
+            {
+                return Err("无法核对上一次检索的来源，本次未联网。".into());
+            }
+            requery(saved, source)
+        }
     };
     let settings = agent.run_settings().await?;
     let run = AgentRun {

@@ -9,6 +9,7 @@ use super::{citations::LiteratureSearch, retrieval::IndexCursor, *};
 use kagent_core::agent::research_loop::{
     DatasetCursor, DatasetGroup, DatasetOutcome, DatasetRecord, DatasetSearch,
 };
+pub(super) use resume::repository_change;
 pub(in crate::agent::service) use resume::{proposed_extension, task, try_extend};
 use sources::datasets::SOURCES;
 use target::Target;

@@ -1309,9 +1309,14 @@ pub(super) async fn execute(
             let lookup_only = refining_datasets
                 || run.iterations == 0
                 || evidence_depth == synthesis_evidence::Depth::Bibliography;
-            let summary = plan
+            let mut summary = plan
                 .collect(agent, model, &mut run, fetched, &mut state.search)
                 .await?;
+            if refining_datasets {
+                if let Some(source) = datasets::repository_change(question) {
+                    summary.insert_str(0, &format!("按原检索方向在 {} 重新检索。本轮独立编号，检索结果是新候选，尚未核实与原数据集的对应关系。\n\n", source.title));
+                }
+            }
             if lookup_only || fetched.evidence.is_empty() {
                 return Ok(Delivery::Datasets(summary));
             }
