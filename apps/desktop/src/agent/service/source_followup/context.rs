@@ -99,10 +99,21 @@ impl Window {
                 })
                 .collect();
             fields["dataset_task"] = json!({
-                "directions":directions,"minimum":task.minimum,"per_topic":task.per_topic
+                "directions":directions,"minimum":task.minimum,"per_topic":task.per_topic,
+                "status":self.status
             });
+            if let Some(id) = task
+                .repository
+                .as_deref()
+                .filter(|id| datasets::SOURCES.iter().any(|s| s.id == *id))
+            {
+                fields["dataset_task"]["repository"] = id.into();
+            }
         }
-        let mut remaining = SOURCE_BYTES.saturating_sub(fields.to_string().len());
+        let mut remaining = SOURCE_BYTES.checked_sub(fields.to_string().len())?;
+        if count == 0 {
+            return self.task.as_ref().map(|_| fields);
+        }
         self.prioritize_directions(text);
         let mut visible = Vec::new();
         for row in self.records.iter().take(limit.unwrap_or(u32::MAX) as usize) {

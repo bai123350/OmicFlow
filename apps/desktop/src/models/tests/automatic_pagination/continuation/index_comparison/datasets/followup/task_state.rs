@@ -1,6 +1,43 @@
 use super::*;
 
 #[tokio::test]
+async fn an_empty_dataset_search_keeps_its_own_topic_for_discussion_and_retry() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    SEARCH_PAGE_FIXTURE
+        .scope(
+            |_, _| json!({"records":[],"has_more":false,"total":0}),
+            review.send("只查 DataCite，找代谢组数据集", NEXT_TURN, PROJECT),
+        )
+        .await
+        .unwrap();
+    let provider = review.model(vec![
+        r#"{"action":"discuss","message":"本次查询的页面没有匹配记录。"}"#,
+    ]);
+    review.send("为什么没找到？", LAST, PROJECT).await.unwrap();
+    let calls = provider.join().unwrap();
+    let prior = &calls[0]["context"]["previous_sources"];
+    assert_eq!(prior["records"], json!([]));
+    assert_eq!(prior["count"], 0);
+    assert_eq!(prior["dataset_task"]["status"], "no_results");
+    assert_eq!(prior["dataset_task"]["repository"], "datacite");
+    assert_eq!(prior["dataset_task"]["directions"][0]["topic"], "代谢组");
+    assert!(!prior.to_string().contains("GWAS"));
+    SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "geo");
+                assert_eq!(args["query"], "metabolomics");
+                json!({"records":[],"has_more":false})
+            },
+            review.send("换到 GEO 重新查", AGAIN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn paper_ordinal_switches_back_to_the_bibliography_from_a_dataset_list() {
     let review = configured(4).await;
     let page = review.page(0, 5, 10);

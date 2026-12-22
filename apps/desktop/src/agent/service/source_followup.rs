@@ -287,11 +287,33 @@ fn verified_window(
     project: Option<&str>,
     original: bool,
 ) -> Option<Window> {
+    use kagent_core::agent::research_loop::ResearchToolStatus;
     let turn = resolved.turn();
-    let records = resolved.records(project, original)?;
+    let tool = turn.research_tool.as_ref()?;
+    let task = super::automatic::datasets::task(turn);
+    // An empty *search* is still an observation. Distinguish it from an
+    // invalid receipt or an empty selection within a nonempty search.
+    let empty_search = turn.action == Action::Research
+        && turn.source_urls.is_empty()
+        && tool.source_providers.is_empty()
+        && matches!(
+            tool.status,
+            ResearchToolStatus::NoResults | ResearchToolStatus::Failed
+        )
+        && task.as_ref().is_some_and(|t| {
+            t.records.as_ref().is_some_and(Vec::is_empty)
+                && !t.groups.is_empty()
+                && t.groups.iter().all(|group| group.ids.is_empty())
+        })
+        && resolved.selection.as_ref().is_none_or(Vec::is_empty);
+    let records = if empty_search {
+        Vec::new()
+    } else {
+        resolved.records(project, original)?
+    };
     // Do not forward local library titles, custom connector output, or
     // arbitrary text from the intervening replies.
-    let providers = &turn.research_tool.as_ref()?.source_providers;
+    let providers = &tool.source_providers;
     for row in &records {
         let origin = providers.iter().find(|p| p.id == row.id)?;
         if row.urls.is_empty()
@@ -305,7 +327,7 @@ fn verified_window(
         }
     }
     let origin = turn.request_id.clone()?;
-    (!records.is_empty()).then(|| Window {
+    (empty_search || !records.is_empty()).then(|| Window {
         origin,
         selection: if original {
             None
@@ -315,7 +337,8 @@ fn verified_window(
         awaiting_clarification: resolved.awaiting_clarification,
         records,
         datasets: dataset_search(turn),
-        task: super::automatic::datasets::task(turn),
+        status: tool.status,
+        task,
     })
 }
 
@@ -327,6 +350,7 @@ pub(super) struct Window {
     awaiting_clarification: bool,
     records: Vec<SummarySource>,
     datasets: bool,
+    status: kagent_core::agent::research_loop::ResearchToolStatus,
     task: Option<kagent_core::agent::research_loop::DatasetSearch>,
 }
 

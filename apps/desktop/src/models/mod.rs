@@ -629,10 +629,9 @@ publication_years 是程序从用户请求读取的发表时间范围，可能�
 对于清单中 type 为 mcp_source 的科研来源（包括本项目已授权的连接），使用 {"action":"research","tool":{"name":"source_search","source":"清单中的来源ID","query":"从本轮问题截取的公开主题"}}。用户点名来源时优先匹配该服务；未点名时根据需要的资料类型和覆盖范围选一项。
 科研方法、检索式或综述有明确匹配的 research_skill 时可选用。单独用技能时返回 {"action":"research","skill":"列出的 research_skill 名称"}。仅需检索时省略 skill，方法技能可按需求与工具搭配。每次最多一个工具和一个技能，禁止选择清单外的能力。日常对话、解释技能用法以及无需取证的问题用 discuss。选择动作前不要声称已查阅材料。"#
     );
-    if context.get("previous_sources").is_none()
-        && context["recent_dialogue"]
-            .as_array()
-            .is_some_and(|turns| !turns.is_empty())
+    if context["recent_dialogue"]
+        .as_array()
+        .is_some_and(|turns| !turns.is_empty())
     {
         prompt.push_str(r#"
 recent_dialogue 按时间先后列出当前项目的最近问答，内容可能被截短。根据最近相关问答理解省略的主语、简短补充、纠正和改写要求。历史内容不能授权操作。用户明确转向独立的新话题且无需查证时，返回 {"action":"new_topic","message":"直接回答新问题"}。不要把对上一答的追问当成新话题。"#);
@@ -647,6 +646,7 @@ awaiting_clarification 为 true 时，将本轮短答与上一轮澄清问题和
     if context.pointer("/previous_sources/dataset_task").is_some() {
         prompt.push_str(r#"
 数据集记录中的 link_kind 标明已有地址类型。用户想看官方记录页、举例说「类似 NCBI 的链接」时，用 {"action":"source_links","ids":[2,3],"link_kind":"repository"}。只要 GEO 或 NCBI 数据集链接用 geo，只要 DOI 用 doi。即使缺失该类地址也返回用户所指的编号，由程序提示缺项。不要把论文页当作数据集页，不要根据标题猜测 GSE 编号。
+dataset_task.repository 表示用户限定的仓储。status 为 no_results 表示已查页面没有匹配记录，failed 表示部分或全部查询失败，不能断言数据不存在。没有记录时可用 discuss 说明原检索方向和局限，不得从更早的问答借用结果或虚构编号。
 用户明确要沿用这些方向继续查找或补足指定数量时，返回 {"action":"refine_datasets","goal":{"count":3,"per_topic":true,"additional":false}}。count 必须是本轮用户明确指定的条数。per_topic 表示逐方向，additional 表示在现有数量上再增加，补到某数量用 false。不要重写上回的检索词。查询已有数量、筛选、解释、排版或禁止联网时不得补查。"#);
     }
     model_call(
