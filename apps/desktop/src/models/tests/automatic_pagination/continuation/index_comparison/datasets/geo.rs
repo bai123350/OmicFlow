@@ -61,13 +61,37 @@ async fn no_geo_results_or_disabled_source_never_substitutes_another_repository(
 }
 
 #[tokio::test]
+async fn series_number_routes_to_geo_without_a_database_prefix_or_fallback() {
+    for question in ["找 GSE100 数据集", "给我 gse100 的链接"] {
+        let review = configured(4).await;
+        let turn = search(&review, question, |source, args| {
+            assert_eq!(source, "geo");
+            assert!(args["query"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case("GSE100"));
+            json!({"records":[], "has_more":false})
+        })
+        .await;
+        assert!(turn.source_urls.is_empty());
+        assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
+    }
+}
+
+#[tokio::test]
 #[ignore = "queries NCBI GEO public metadata"]
 async fn live_geo_series_page() {
     let review = configured(1).await;
     let turn = review
-        .run_turn("只查 NCBI GEO，找 GSE100 数据集", FIRST, None, None)
+        .run_turn("给我 GSE100 的链接", FIRST, None, None)
         .await
         .unwrap();
-    assert!(turn.source_urls.iter().any(|url| url == URL), "{turn:#?}");
+    assert_eq!(turn.source_urls, [URL], "{turn:#?}");
+    let links = review
+        .send("给我类似于 NCBI 的链接", NEXT_TURN, None)
+        .await
+        .unwrap();
+    assert_eq!(links.source_urls, [URL]);
+    assert_eq!(links.mode, "replay");
     assert_no_calls(&review.provider);
 }

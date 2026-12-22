@@ -33,12 +33,17 @@ fn is_repository(id: &str) -> bool {
     SOURCES.iter().any(|source| source.id == id)
 }
 
+fn requested_repository(question: &str, topic: &str) -> Option<&'static str> {
+    topics::named_repository(question)
+        .or_else(|| sources::datasets::geo::requested_series(topic).map(|_| "geo"))
+}
+
 pub(in crate::agent::service) fn request(
     catalog: &Catalog,
     question: &str,
     topic: &str,
 ) -> Result<models::ChatDecision, String> {
-    let named = topics::named_repository(question);
+    let named = requested_repository(question, topic);
     let source = catalog
         .sources
         .iter()
@@ -213,7 +218,7 @@ impl Plan {
         if topics.is_empty() {
             return Err("请提供公开的数据集主题，不要包含私人编号、文件或其他指令。".into());
         }
-        let named = topics::named_repository(question).is_some();
+        let named = requested_repository(question, topic).is_some();
         let quota = quota::parse(question).filter(|q| q.search.is_some());
         let repositories = std::iter::once(*primary)
             .chain(

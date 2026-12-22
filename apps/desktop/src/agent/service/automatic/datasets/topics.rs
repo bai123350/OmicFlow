@@ -82,6 +82,14 @@ pub(super) fn explicit_topic(question: &str) -> Option<&str> {
         .trim_end_matches(['。', '！', '!', '？', '?'])
         .trim_end();
     let mut request = without(without(request, &["请"]), &["帮我", "给我"]);
+    for suffix in ["链接", "网址", "记录页"] {
+        if let Some(stem) = request.strip_suffix(suffix) {
+            let id = stem.trim_end().trim_end_matches('的').trim_end();
+            if sources::datasets::geo::requested_series(id).is_some() && public_topic(id) {
+                return Some(id);
+            }
+        }
+    }
     let scope = without(
         request,
         &[
