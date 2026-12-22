@@ -1047,6 +1047,14 @@ impl Conversation {
         self.discussion_anchor = None;
     }
 
+    /// Bind the latest summary to the original records, keeping its rendered
+    /// bibliography and evidence out of subsequent dialogue.
+    pub fn set_summary_discussion(&mut self, focus: ResearchFocus, discussion: Option<String>) {
+        self.source_discussion = discussion;
+        self.discussion_anchor = None;
+        self.set_research_focus(focus);
+    }
+
     /// Return the actual turn that produced the excerpt, never an intervening
     /// request for links. Older snapshots only stored a last-turn excerpt.
     pub fn source_discussion(&self, depth: usize) -> Option<(&ChatTurn, &str)> {

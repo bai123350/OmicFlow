@@ -1,6 +1,45 @@
 use super::*;
 
 #[tokio::test]
+async fn summary_followup_reformats_the_full_synthesis_without_forwarding_abstracts_or_urls() {
+    let review = Review::configured().await;
+    let page = review.page_for_query(0, 2, 2, "graph learning");
+    let provider = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"graph learning","count":2}}"#,
+        r#"{"answer":"首篇有可核对的摘要 [1]。"}"#,
+        r#"{"answer":"用分层验证来检验假设 [1]，并记录验证边界 [2]。"}"#,
+        r#"{"action":"discuss_sources","ids":[1,2],"message":"要点是分层验证 [1] 和记录边界 [2]。"}"#,
+    ]);
+    let project = Some("graphs");
+    review
+        .send("请查两篇 graph learning 论文并总结主要发现", FIRST, project)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    let question = "请总结这些论文";
+    let summary = review.send(question, NEXT_TURN, project).await.unwrap();
+    assert_ne!(summary.mode, "replay");
+    assert_eq!(summary.source_urls.len(), 2);
+    review
+        .send("把刚才的总结压缩成两点", LAST, project)
+        .await
+        .unwrap();
+    let packets = provider.join().unwrap();
+    assert!(packets[2].to_string().contains("Verified abstract"));
+    let followup = &packets[3]["context"];
+    let sources = &followup["previous_sources"];
+    assert_eq!(sources["count"], 2);
+    assert_eq!(sources["discussion"]["question"], question);
+    assert!(sources["discussion"]["reply"]
+        .as_str()
+        .unwrap()
+        .contains("分层验证来检验假设"));
+    assert!(!followup.to_string().contains("Verified abstract"));
+    assert!(!followup.to_string().contains("pubmed.ncbi.nlm.nih.gov"));
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn summary_followup_reopens_exhausted_search_and_sends_only_its_sources_with_history_off() {
     let mut review = Review::configured().await;
     let store = ChatStore::new(review.directory.path().into());

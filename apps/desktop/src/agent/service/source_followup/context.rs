@@ -6,6 +6,27 @@ use crate::research::byte_prefix;
 const SOURCE_BYTES: usize = 6144;
 
 impl Window {
+    fn summary_in_scope(
+        &self,
+        chat: &Conversation,
+        turn: &ChatTurn,
+        project: Option<&str>,
+    ) -> bool {
+        if turn.action != Action::Research || turn.mode != "model" {
+            return false;
+        }
+        let binding = turn
+            .request_id
+            .as_deref()
+            .and_then(|id| chat.review_binding(id))
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        matches!(
+            binding.as_ref().and_then(Value::as_array).map(Vec::as_slice),
+            Some([tag, p, origin, _, _])
+                if tag == "literature-summary" && *p == json!(project) && *origin == self.origin
+        )
+    }
+
     /// Rank only records already authorized for this selection. A direction
     /// ordinal is a hint for the title window, never a source ID or a filter.
     fn prioritize_directions(&mut self, text: &str) {
@@ -137,7 +158,11 @@ impl Window {
         if same_selection && self.records.len() == count {
             if let Some((turn, message)) = chat
                 .source_discussion(crate::session_context::dialogue())
-                .filter(|(t, _)| replay_in_project(chat, t, project) && t.agent_run.is_some())
+                .filter(|(t, _)| {
+                    t.agent_run.is_some()
+                        && (replay_in_project(chat, t, project)
+                            || self.summary_in_scope(chat, t, project))
+                })
             {
                 let discussion = json!({
                     "question":byte_prefix(&turn.user,480),

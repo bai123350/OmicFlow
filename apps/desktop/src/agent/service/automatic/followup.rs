@@ -335,14 +335,20 @@ pub(in crate::agent::service) async fn try_summarize(
     } else {
         "已保存的文献"
     };
+    // Keep only validated synthesis prose. The rendered outcome also contains
+    // source addresses and can include excerpts when synthesis fails.
+    let discussion = match &result {
+        Ok(Delivery::Model(answer, _))
+            if !visible.is_empty() && !mentions_source_identifier(question) =>
+        {
+            Some(crate::research::byte_prefix(&answer.answer, 1600).to_owned())
+        }
+        _ => None,
+    };
     let result =
         outcome_for_selection(run, result, fetched, Some(label), visible, checks, selected);
     // A non-contiguous projection must never be indexed as a new bibliography.
     let turn = if selected.is_some() {
-        let discussion = result
-            .answer
-            .split_once("\n\n来源\n\n")
-            .map(|(text, _)| crate::research::byte_prefix(text, 1600).to_owned());
         chat.replay_source_links(
             id,
             binding,
@@ -350,14 +356,14 @@ pub(in crate::agent::service) async fn try_summarize(
             SourceReply {
                 answer: result.answer,
                 urls: result.source_urls,
-                discussion,
+                discussion: None,
             },
             Some(result.run),
         )
     } else {
         chat.record_paper_reading(id, binding, question, result)
     };
-    chat.set_research_focus(retained);
+    chat.set_summary_discussion(retained, discussion);
     agent.store.save(revision, chat).await?;
     Ok(Some(turn))
 }
