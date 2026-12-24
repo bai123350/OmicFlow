@@ -471,6 +471,7 @@ impl Plan {
                         label: t.label.clone(),
                         ids: t.ids.clone(),
                         next_datacite_page: t.next_datacite_page,
+                        datacite_query: (t.next_datacite_page > 0).then(|| t.query(&SOURCES[0])),
                     })
                     .collect(),
                 repository,

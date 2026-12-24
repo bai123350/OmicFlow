@@ -310,6 +310,9 @@ pub struct DatasetGroup {
     pub label: String,
     pub ids: Vec<usize>,
     pub next_datacite_page: u32,
+    /// Exact unfiltered DataCite query associated with the saved offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datacite_query: Option<String>,
     /// Absolute target when the user asked for more in each direction
     /// and the starting counts may differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]

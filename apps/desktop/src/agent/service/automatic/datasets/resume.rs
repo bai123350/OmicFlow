@@ -106,6 +106,7 @@ fn legacy(turn: &ChatTurn) -> Option<DatasetSearch> {
             label: label.into(),
             ids,
             next_datacite_page: 0,
+            datacite_query: None,
             minimum: None,
         });
     }
@@ -197,25 +198,41 @@ fn restore(
             single_cell_omics: saved.omics && topics::english(&group.label) == Some("single-cell"),
             label: group.label,
             ids: group.ids,
-            next_datacite_page: group.next_datacite_page,
             ..Default::default()
         };
         if let Some(english) = topics::english(&part.label) {
             part.terms = english.into();
-            if legacy {
-                let query = part.query(&SOURCES[0]);
-                if tool
-                    .database_searches
-                    .iter()
+        }
+        let page = if legacy { 1 } else { group.next_datacite_page };
+        if page > 0 {
+            // A page number is meaningful only for the exact, unfiltered
+            // query that produced it. Never interpolate imported search text
+            // into DataCite field syntax or translate it again at this offset.
+            let controlled = !part.terms.is_empty();
+            let saved_query = group.datacite_query.as_deref();
+            let query = if controlled {
+                part.query(&SOURCES[0])
+            } else {
+                let local = pubmed::Query::new(&part.label).ok()?;
+                saved_query
+                    .filter(|q| local.needs_translation() && pubmed::valid_search_terms(q))
+                    .unwrap_or(local.terms())
+                    .to_owned()
+            };
+            let verified = saved_query.is_none_or(|q| q == query)
+                && tool.database_searches.iter()
                     .filter(|s| s.database == "datacite")
                     .flat_map(|s| &s.batches)
                     .any(|batch| {
-                        batch.page == 1
+                        batch.page == u64::from(page)
                             && batch.query == query
-                            && matches!(batch.result, BatchResult::Succeeded { returned: 5 })
-                    })
-                {
-                    part.next_datacite_page = 1;
+                            && batch.filters.is_none()
+                            && matches!(batch.result, BatchResult::Succeeded { returned } if !legacy || returned == 5)
+                    });
+            if verified {
+                part.next_datacite_page = page;
+                if !controlled {
+                    part.terms = query;
                 }
             }
         }

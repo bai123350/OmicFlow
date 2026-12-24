@@ -272,3 +272,92 @@ async fn dataset_budget_retry_rebuilds_legacy_or_invalid_queues_within_the_origi
         assert_no_calls(&review.provider);
     }
 }
+
+async fn translated_datacite_search() -> Review {
+    let mut review = configured(1).await;
+    let provider = review.model(vec![r#"{"query":"urban heat island"}"#]);
+    let t1 = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                assert_eq!(args["query"], "urban heat island");
+                assert!(args.get("page_index").is_none());
+                let records = (1..=5)
+                    .map(|i| {
+                        json!({
+                            "id":format!("10.1234/temp-{i}"),
+                            "title":format!("Urban heat island dataset {i}"),
+                            "url":format!("https://doi.org/10.1234/temp-{i}")
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({"records":records,"has_more":true,"total":10})
+            },
+            review.send("只查 DataCite，找城市热岛数据集，至少8个", FIRST, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1.source_urls.len(), 5);
+    provider.join().unwrap();
+    let store = ChatStore::new(review.directory.path().into());
+    review.selection = ModelPicker::default()
+        .select(&store, ModelSelection::local())
+        .await
+        .unwrap();
+    review
+}
+
+#[tokio::test]
+async fn datacite_keeps_the_translated_query_and_offset_after_switching_to_local() {
+    let review = translated_datacite_search().await;
+    let next = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, args| {
+                assert_eq!(source, "datacite");
+                assert_eq!(args["query"], "urban heat island");
+                assert_eq!(args["page_index"], 1);
+                json!({"records":[],"has_more":false,"total":5})
+            },
+            review.send("继续检索", NEXT_TURN, PROJECT),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.agent_run.unwrap().tool_calls, 1);
+    assert_eq!(next.source_urls.len(), 5);
+}
+
+#[tokio::test]
+async fn unverified_datacite_offsets_restart_on_the_first_page_and_deduplicate() {
+    for query in [
+        Value::Null,
+        json!("other topic"),
+        json!("https://example.org/"),
+    ] {
+        let review = translated_datacite_search().await;
+        let store = ChatStore::new(review.directory.path().into());
+        let (revision, chat) = store.load().await.unwrap();
+        let mut raw = serde_json::to_value(chat).unwrap();
+        let group = &mut raw["turns"][0]["research_tool"]["dataset_search"]["groups"][0];
+        assert_eq!(group["next_datacite_page"], 1);
+        group["datacite_query"] = query;
+        store
+            .save(revision, serde_json::from_value(raw).unwrap())
+            .await
+            .unwrap();
+        let next = SEARCH_PAGE_FIXTURE
+            .scope(
+                |source, args| {
+                    assert_eq!(source, "datacite");
+                    assert_eq!(args["query"], "城市热岛");
+                    assert!(args.get("page_index").is_none());
+                    json!({"records":[{"id":"10.1234/temp-1","title":"Urban heat island dataset 1",
+                    "url":"https://doi.org/10.1234/temp-1"}],"has_more":false,"total":1})
+                },
+                review.send("继续检索", NEXT_TURN, PROJECT),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.agent_run.unwrap().tool_calls, 1);
+        assert_eq!(next.source_urls.len(), 5);
+    }
+}
