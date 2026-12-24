@@ -1,6 +1,6 @@
-use super::{chat::ChatStore, jobs, mixed, sessions};
-use crate::projects::ProjectStore;
-use kagent_core::chat::Conversation;
+use super::{chat::ChatStore, control, jobs, mixed, sessions};
+use crate::{models::catalog::ModelProvider, projects::ProjectStore};
+use kagent_core::{agent::decision::DecisionStatus, chat::Conversation};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -157,6 +157,41 @@ fn progress(states: &[&str]) -> (&'static str, usize) {
     (state, finished)
 }
 
+fn plan_state(
+    conn: &Connection,
+    plan: &mixed::MixedPlan,
+    steps: &'static str,
+) -> Result<&'static str, String> {
+    let (state, _) = control::state(conn, &plan.id)?;
+    match state.as_str() {
+        "paused" => return Ok("paused"),
+        "cancelling" => return Ok("cancelling"),
+        "cancelled" => return Ok("cancelled"),
+        _ => {}
+    }
+    let decision = control::current_decision(conn, plan)?;
+    if control::sealed(&state, plan, decision.as_ref()) {
+        return Ok("succeeded");
+    }
+    if let Some(view) = decision.filter(|view| view.model.provider != ModelProvider::Local) {
+        return Ok(match view.checkpoint.status {
+            DecisionStatus::Ready => "ready",
+            DecisionStatus::Thinking => "thinking",
+            DecisionStatus::WaitingEvidence => "waiting_evidence",
+            DecisionStatus::NeedsClarification => "needs_clarification",
+            DecisionStatus::Completed => "needs_evidence",
+            DecisionStatus::NoProgress => "no_progress",
+            DecisionStatus::BudgetExhausted => "budget_exhausted",
+            DecisionStatus::ModelError => "model_error",
+        });
+    }
+    Ok(if steps == "succeeded" {
+        "needs_evidence"
+    } else {
+        steps
+    })
+}
+
 fn evidence_count(conn: &Connection, operation: &str) -> Result<u64, String> {
     conn.query_row(
         "SELECT (SELECT count(*) FROM job_findings WHERE operation=?1) +
@@ -172,20 +207,7 @@ fn read_task(conn: &Connection, id: String, kind: String, title: String) -> Resu
         let plan = mixed::read_plan(conn, &id)?.ok_or("未找到此对话的研究计划。")?;
         let states: Vec<_> = plan.steps.iter().map(|step| step.state.as_str()).collect();
         let (state, finished) = progress(&states);
-        let control: Option<String> = conn
-            .query_row(
-                "SELECT state FROM research_controls WHERE plan_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db)?;
-        let state = match control.as_deref() {
-            Some("paused") => "paused",
-            Some("cancelling") => "cancelling",
-            Some("cancelled") => "cancelled",
-            _ => state,
-        };
+        let state = plan_state(conn, &plan, state)?;
         let mut evidence = kagent_core::agent::mixed::source_urls(&plan.steps).len() as u64;
         let mut hosts = BTreeSet::new();
         for step in &plan.steps {
@@ -504,8 +526,13 @@ pub(crate) async fn workspace_research_overview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::jobs::Binding;
-    use kagent_core::agent::{comparison::CapturedExperiment, execution::MetricArtifactReceipt};
+    use crate::{
+        models::ModelSelection,
+        storage::{jobs::Binding, mixed::ResearchPlanRegistration},
+    };
+    use kagent_core::agent::{
+        comparison::CapturedExperiment, decision::Proposal, execution::MetricArtifactReceipt,
+    };
     use kagent_core::dispatch::JobKind;
 
     async fn queue(store: &ChatStore, id: &str, project: Option<&str>) {
@@ -665,5 +692,143 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    async fn collect_plan(store: &ChatStore, model: ModelSelection, column: &str) {
+        let (rev, mut c) = store.load().await.unwrap();
+        let turn = c.record_research_plan("trial", "研究需求", "已记录".into());
+        store
+            .reserve_mixed_with_decision(
+                rev,
+                c,
+                turn,
+                ResearchPlanRegistration {
+                    databases: Vec::new(),
+                    topic: "public topic".into(),
+                    goal: "research goal".into(),
+                    project: "project A".into(),
+                    targets: vec![("node-a".into(), "/exp".into(), "remote/tool.py".into())],
+                    config: Some((model, 5)),
+                    required_metrics: vec!["accuracy".into()],
+                },
+            )
+            .await
+            .unwrap();
+        if let Some(claim) = store.decision_claim().await.unwrap() {
+            assert!(store
+                .decision_apply(&claim, Ok(Proposal::Plan { steps: vec![1, 2] }))
+                .await
+                .unwrap());
+        }
+        let tok = store
+            .mixed_claim_local("trial".into(), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .mixed_local_result(
+                "trial".into(),
+                1,
+                tok,
+                Ok("1. Example study\nDOI：https://doi.org/10.1234/example".into()),
+            )
+            .await
+            .unwrap();
+        assert!(store
+            .mixed_remote_ready(
+                "trial".into(),
+                2,
+                Binding {
+                    host: "node-a".into(),
+                    helper: "remote/tool.py".into(),
+                    reason: "checked".into(),
+                    fingerprint: "remote-inode".into()
+                }
+            )
+            .await
+            .unwrap());
+        let mut job = store.jobs(true).await.unwrap().pop().unwrap();
+        assert!(store.claim(job.operation.clone()).await.unwrap());
+        job.version += 1;
+        store
+            .observed(
+                job,
+                "succeeded".into(),
+                String::new(),
+                Some(format!(
+                    "metrics.csv · 1 行数据\n{column}: n=1, mean=1, min=1, max=1"
+                )),
+                Some(0),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn overview_state(store: &ChatStore) -> &'static str {
+        store
+            .run(|conn| {
+                conn.pragma_update(None, "query_only", true).map_err(db)?;
+                let view = snapshot(&conn, "project A", 1, false)?;
+                conn.pragma_update(None, "query_only", false).map_err(db)?;
+                let task = &view.tasks[0];
+                assert_eq!((task.finished, task.total), (3, 3));
+                Ok(task.state)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_plan_requires_every_requested_metric_before_showing_success() {
+        for (column, expected) in [("loss", "needs_evidence"), ("accuracy", "succeeded")] {
+            let folder = tempfile::tempdir().unwrap();
+            let store = ChatStore::new(folder.path().into());
+            collect_plan(&store, ModelSelection::local(), column).await;
+            assert_eq!(overview_state(&store).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn finished_steps_still_need_a_final_model_decision() {
+        use kagent_core::agent::decision::Slot;
+
+        let folder = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(folder.path().into());
+        let model = ModelSelection {
+            provider: crate::models::catalog::ModelProvider::Custom,
+            model: Some("planner".into()),
+            base_url: Some("http://localhost:8080/v1".into()),
+        };
+        collect_plan(&store, model, "accuracy").await;
+        assert_eq!(overview_state(&store).await, "ready");
+        let claim = store.decision_claim().await.unwrap().unwrap();
+        assert_eq!(overview_state(&store).await, "thinking");
+        assert!(store
+            .decision_apply(
+                &claim,
+                Ok(Proposal::Clarify {
+                    slot: Slot::Unit,
+                    question: "用什么单位？".into()
+                })
+            )
+            .await
+            .unwrap());
+        assert_eq!(overview_state(&store).await, "needs_clarification");
+        let revision = store
+            .decision_view("trial".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        store
+            .decision_answer("trial".into(), revision, "百分比".into())
+            .await
+            .unwrap();
+        let claim = store.decision_claim().await.unwrap().unwrap();
+        assert!(store
+            .decision_apply(&claim, Ok(Proposal::Finish {}))
+            .await
+            .unwrap());
+        assert_eq!(overview_state(&store).await, "succeeded");
     }
 }

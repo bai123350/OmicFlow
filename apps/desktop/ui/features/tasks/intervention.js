@@ -104,6 +104,7 @@
     enable();
     try {
       await window.__TAURI__.core.invoke("control_research_plan", retry);
+      document.dispatchEvent(new Event("kagent:research-overview-invalidated"));
       if (current !== generation) return;
       retry = null;
       if (action === "supplement") {

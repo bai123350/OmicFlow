@@ -7,10 +7,15 @@
   const invoke = (command, args) => window.KagentNavigation.invoke(command, args);
   const tools = () => window.KagentWorkspaceTools;
   const fileView = () => window.KagentFiles;
-  const terminalStates = new Set(["succeeded", "failed", "blocked", "cancelled"]);
+  const idleStates = new Set(["succeeded", "failed", "blocked", "cancelled", "needs_evidence",
+    "needs_clarification", "model_error", "no_progress", "budget_exhausted"]);
   const labels = {
     pending:["待执行", "Pending"], queued:["已排队", "Queued"], waiting:["等待", "Waiting"], starting:["正在启动", "Starting"],
     running:["运行中", "Running"], succeeded:["已完成", "Completed"], failed:["失败", "Failed"],
+    needs_evidence:["待补证", "Evidence missing"], ready:["等待决策", "Awaiting decision"],
+    thinking:["正在决策", "Deciding"], waiting_evidence:["等待步骤证据", "Awaiting step evidence"],
+    needs_clarification:["待用户澄清", "Awaiting clarification"], model_error:["模型决策中断", "Model decision interrupted"],
+    no_progress:["无进展停机", "Stopped for lack of progress"], budget_exhausted:["已达轮数上限", "Round limit reached"],
     blocked:["受阻", "Blocked"], unknown:["待核对", "Needs verification"], paused:["已暂停", "Paused"],
     cancelling:["正在取消", "Cancelling"], cancelled:["已取消", "Cancelled"], stopped:["已停止", "Stopped"],
     no_results:["未找到匹配资料", "No matching sources"], interrupted:["状态待确认", "Status unconfirmed"],
@@ -209,8 +214,9 @@
     summarize(progress, tr("任务进度", "Task progress"), tasks.length ? countLabel(tasks.length) : emptyLabel("暂无任务", "No tasks"),
       tasks.length > 0 || Boolean(overviewError));
     const task = current();
-    const pending = detail?.decision?.status === "needs_clarification" && detail?.control?.state === "active";
-    const modelError = detail?.decision?.status === "model_error" && detail?.control?.state === "active";
+    const decision = detail?.control?.state === "active" && detail.decision?.model?.provider !== "local" && detail.decision;
+    const pending = decision?.status === "needs_clarification";
+    const modelError = decision?.status === "model_error";
     const issue = detail?.issue || detail?.phase_note;
     const activity = chosenLive();
     const steps = activity?.steps?.length ? activity.steps : detail?.steps || [];
@@ -653,7 +659,7 @@
         artifactsPending ||= data.tasks.some(task => {
           const previous = prior.get(task.id);
           return task.finished > (previous?.finished ?? 0) ||
-            (terminalStates.has(task.state) && task.state !== previous?.state);
+            (idleStates.has(task.state) && task.state !== previous?.state);
         });
       }
       overviewError = "";
@@ -670,7 +676,7 @@
         if (isVisible() && artifactsPending) {
           artifactsPending = false;
           void refresh(true);
-        } else if (isVisible() && !overviewError && requests().some(task => !terminalStates.has(task.state))) {
+        } else if (isVisible() && !overviewError && requests().some(task => !idleStates.has(task.state))) {
           refreshTimer = setTimeout(() => refresh(false), 4000);
         }
       }

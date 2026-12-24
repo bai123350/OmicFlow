@@ -4091,6 +4091,78 @@ test("model API route recovers from conflicts and keeps endpoint reads isolated"
 test("a finished literature investigation delivers its document before offering continuation", () =>
   runConsoleRegression("680,720", require("./literature-summary.cjs")));
 
+test("research sidebar tracks acceptance after all steps finish and resumes after clarification", () =>
+  runConsoleRegression("1200,820", async function planAcceptance() {
+    const get = id => document.getElementById(id);
+    const wait = async (check, message) => {
+      for (let i = 0; i < 120; i++) {
+        if (check()) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw Error(message);
+    };
+    const project = {name:"Research",path:"C:\\Research\\Planning"};
+    const tasks = [{id:"local", state:"needs_evidence"}, {id:"managed", state:"needs_clarification"}];
+    const invoke = window.__TAURI__.core.invoke;
+    const timeout = window.setTimeout;
+    let polls = 0;
+    let acceptAnswer;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === "workspace_research_overview") {
+        if (!args.includeArtifacts) polls++;
+        return {tasks:tasks.map(task => ({...task, title:task.id, kind:"plan", total:3, finished:3,
+          hosts:[], evidence_count:1})), artifacts:[], truncated:false};
+      }
+      if (command === "research_plan") {
+        const {id, state} = tasks.find(task => task.id === args.taskId);
+        return {task_id:id, topic:id, project:project.path, control:{state:"active", events:[], revision:0},
+          decision:id === "local" ? null : {status:state === "succeeded" ? "completed" : state,
+            model:{provider:"custom",model:"planner"}, approved:[1,2], revision:1, rounds:2, limit:4,
+            question:state === "needs_clarification" ? {slot:"unit",question:"单位？"} : null},
+          steps:["literature","metrics","join"].map((kind, i) => ({ordinal:i+1,kind,state:"succeeded",dependencies:[]})),
+          provenance:[], comparisons:[], source_urls:[], report:"证据采集回执"};
+      }
+      if (command === "answer_research_question") {
+        await new Promise(resolve => { acceptAnswer = resolve; });
+        tasks[1].state = "thinking";
+        return;
+      }
+      return invoke(command, args);
+    };
+    try {
+      await projectDocument();
+      window.KagentNavigation.openWorkspace(project);
+      await window.KagentChat.selectSession(1, 1);
+      window.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 4000 ? 100 : ms, ...args);
+      get("app-tools-toggle").click();
+      get("tools-tab-research").click();
+      const caption = () => document.querySelector(".research-task-state")?.textContent;
+      await wait(() => caption()?.includes("待补证 · 3 / 3 步"), "finished steps must still show missing evidence");
+      const select = get("research-task-select");
+      select.value = "managed";
+      select.dispatchEvent(new Event("change"));
+      await wait(() => caption()?.includes("待用户澄清") && get("research-progress").textContent.includes("单位？"),
+        "a pending decision must expose its question");
+      await new Promise(resolve => timeout(resolve, 250));
+      if (polls) throw Error("idle plans polled while waiting for user input");
+      document.querySelector('[data-research-focus="task-detail:managed"]').click();
+      await wait(() => !get("plan-answer-form").hidden, "open the pending decision");
+      get("plan-answer").value = "百分数";
+      get("plan-answer").dispatchEvent(new Event("input"));
+      get("plan-answer-form").requestSubmit();
+      const closed = new Promise(resolve => get("task-history").addEventListener("close", resolve, {once:true}));
+      get("task-history-close").click();
+      await closed;
+      acceptAnswer();
+      await wait(() => caption()?.includes("正在决策"), "resume overview after the answer even if the inspector closed");
+      tasks[1].state = "succeeded";
+      await wait(() => polls && caption()?.includes("已完成"), "poll until acceptance despite 3/3 steps");
+      await fetch("/report", {method:"POST",body:"ok"});
+    } catch (error) {
+      await fetch("/report", {method:"POST",body:String(error.stack || error)});
+    }
+  }));
+
 test("research sidebar shows completed steps even when their final events fall on a middle page", () =>
   runConsoleRegression("1200,820", async function replayAcrossThreePages() {
     const id = "five-step-job";

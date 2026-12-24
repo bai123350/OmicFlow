@@ -89,6 +89,7 @@
     enable();
     try {
       await window.__TAURI__.core.invoke(command, {taskId:task, expectedRevision:revision, ...args});
+      document.dispatchEvent(new Event("kagent:research-overview-invalidated"));
       if (sequence === operation) await refresh();
     } catch (e) {
       if (sequence === operation) {

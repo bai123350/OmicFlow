@@ -253,14 +253,23 @@ pub(crate) type ResearchSnapshot = (
     BTreeMap<String, kagent_core::agent::comparison::BoundExperiment>,
 );
 
+// Both views reconcile against their read snapshot. Only the worker persists transitions.
+pub(super) fn current_decision(
+    conn: &Connection,
+    plan: &MixedPlan,
+) -> Result<Option<DecisionView>, String> {
+    let mut decision = decision::read(conn, &plan.id)?;
+    if let Some(view) = decision.as_mut() {
+        view.checkpoint.reconcile(&plan.steps);
+    }
+    Ok(decision)
+}
+
 pub(super) fn snapshot(tx: &Connection, id: &str) -> Result<Option<ResearchSnapshot>, String> {
     let Some(plan) = mixed::read_plan(tx, id)? else {
         return Ok(None);
     };
-    let mut decision = decision::read(tx, id)?;
-    if let Some(view) = decision.as_mut() {
-        view.checkpoint.reconcile(&plan.steps);
-    }
+    let decision = current_decision(tx, &plan)?;
     let controls = read(tx, id, &plan, decision.as_ref())?;
     let mut logs = BTreeMap::new();
     let mut stmt = tx

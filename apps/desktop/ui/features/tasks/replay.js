@@ -124,7 +124,7 @@
         items.replaceChildren();
         showPlan(data);
         const managed = data.decision && data.decision.model.provider !== "local";
-        const deciding = managed && ["ready","thinking","waiting_evidence","needs_clarification"].includes(data.decision.status);
+        const deciding = managed && ["ready","thinking","waiting_evidence"].includes(data.decision.status);
         const running = data.steps.some(step => (!managed || data.decision.approved.includes(step.ordinal)) &&
           !["succeeded","failed","blocked","cancelled"].includes(step.state));
         if (data.control?.state === "cancelling" || (data.control?.state !== "cancelled" && (deciding || running))) {
