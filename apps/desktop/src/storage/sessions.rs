@@ -323,6 +323,52 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn ordinary_reply_cannot_use_a_session_switched_by_another_desktop() {
+        use crate::agent::{dispatcher::Dispatcher, service::DesktopAgent};
+        use kagent_core::{agent::respond, monitor::FleetMonitor};
+        let root = tempfile::tempdir().unwrap();
+        let first = ChatStore::new(root.path().into());
+        let other = ChatStore::new(root.path().into());
+        let agent = DesktopAgent {
+            max_iterations: None,
+            progress: None,
+            store: &first,
+            session_id: Some(1),
+            projects: &crate::projects::ProjectStore::new(root.path().into()),
+            fleet: &FleetMonitor::new(),
+            routes: &Dispatcher::default(),
+            model_selection: None,
+            console: crate::servers::local_console::Scope {
+                console: &Default::default(),
+                project: None,
+            },
+        };
+        let _guard = first.session_gate.read().await;
+        first.verify_session(Some(1)).await.unwrap();
+        let bound = first.for_turn(Some(1));
+        let second = other.select(None, 1).await.unwrap();
+        let result = respond(&agent, "有哪些服务器？", None).await;
+        assert!(bound.load().await.is_err());
+        let memory =
+            crate::agent::memory::handle("记住 node-a 的 /papers 的偏好：报告中文", &bound).await;
+        assert!(memory.is_err());
+        let transcript = other.active_transcript(Some(second)).await.unwrap();
+        assert!(transcript.history().is_empty());
+        assert!(result.is_err());
+        other.select(Some(1), second).await.unwrap();
+        respond(&agent, "有哪些服务器？", None).await.unwrap();
+        assert_eq!(
+            first
+                .active_transcript(Some(1))
+                .await
+                .unwrap()
+                .history()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn archived_bibliography_requires_one_matching_turn_in_the_active_session() {
         let root = tempfile::tempdir().unwrap();
         let store = ChatStore::new(root.path().into());
@@ -663,4 +709,9 @@ mod tests {
         let _reader = restarted.session_gate.read().await;
         assert!(restarted.select(None, 1).await.is_err());
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn open_second_test_session(store: &ChatStore) -> i64 {
+    store.select(None, 1).await.unwrap()
 }

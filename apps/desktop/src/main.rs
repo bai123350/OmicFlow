@@ -312,10 +312,11 @@ async fn chat_send(
             );
         }
     };
+    let turn_store = store.for_turn(session_id);
     let agent = DesktopAgent {
         max_iterations,
         progress: Some(&progress),
-        store: &store,
+        store: &turn_store,
         projects: &app.state::<projects::ProjectStore>(),
         session_id,
         fleet: &app.state::<FleetMonitor>(),

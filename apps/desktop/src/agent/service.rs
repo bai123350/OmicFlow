@@ -116,7 +116,7 @@ impl AgentServices for DesktopAgent<'_> {
         self.fleet.all_snapshots()
     }
     async fn load(&self) -> Result<(i64, Conversation), String> {
-        self.store.load().await
+        self.store.load_for_session(self.session_id).await
     }
     async fn save(&self, revision: i64, conversation: Conversation) -> Result<(), String> {
         self.store.save(revision, conversation).await
@@ -209,7 +209,7 @@ impl AgentServices for DesktopAgent<'_> {
     async fn receipt_query(&self, question: &str) -> Result<Option<ChatTurn>, String> {
         if let Some(query) = kagent_core::agent::intervention::trace_query(question) {
             let (task, step) = query?;
-            let (revision, mut chat) = self.store.load().await?;
+            let (revision, mut chat) = self.load().await?;
             let (report, sources) = super::plans::trace(self.store, task, step).await?;
             let turn = chat.record_plan_report(question, report, sources);
             self.store.save(revision, chat).await?;
@@ -466,7 +466,7 @@ impl AgentServices for DesktopAgent<'_> {
                 let _running = self.store.start_review(id)?;
                 self.store.verify_session(self.session_id).await?;
                 self.store.model_for_turn(Some(&selected)).await?;
-                let (current, mut chat) = self.store.load().await?;
+                let (current, mut chat) = self.load().await?;
                 if current != revision {
                     return Err("对话已更新，请重新发送追问。".into());
                 }

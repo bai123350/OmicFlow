@@ -1,6 +1,6 @@
 use super::{catalog, dispatch, observe, records, replication, start, Choice, Run};
 use crate::{agent::service::DesktopAgent, models, storage::chat::ChatStore};
-use kagent_core::chat::ChatTurn;
+use kagent_core::chat::{ChatTurn, Conversation};
 use serde_json::{json, Value};
 
 const SAME_DATA: &str = "用同一批数据再跑一次对照";
@@ -177,26 +177,28 @@ async fn report(agent: &DesktopAgent<'_>, run: &Run) -> String {
     answer
 }
 
-async fn reply(
-    agent: &DesktopAgent<'_>,
-    question: &str,
-    answer: String,
-) -> Result<Option<ChatTurn>, String> {
-    let (revision, mut transcript) = agent.store.load().await?;
-    let turn = transcript.record_job_report(question, answer);
-    agent.store.save(revision, transcript).await?;
-    Ok(Some(turn))
+struct PendingReply<'a> {
+    store: &'a ChatStore,
+    question: &'a str,
+    revision: i64,
+    transcript: Conversation,
 }
 
-async fn submitted(
-    agent: &DesktopAgent<'_>,
-    question: &str,
-    run: &Run,
-) -> Result<Option<ChatTurn>, String> {
-    let (revision, mut transcript) = agent.store.load().await?;
-    let turn = transcript.record_experiment_run(&run.run_id, question, summary(run))?;
-    agent.store.save(revision, transcript).await?;
-    Ok(Some(turn))
+impl PendingReply<'_> {
+    async fn save(
+        mut self,
+        run_id: Option<&str>,
+        answer: String,
+    ) -> Result<Option<ChatTurn>, String> {
+        let turn = match run_id {
+            Some(id) => self
+                .transcript
+                .record_experiment_run(id, self.question, answer)?,
+            None => self.transcript.record_job_report(self.question, answer),
+        };
+        self.store.save(self.revision, self.transcript).await?;
+        Ok(Some(turn))
+    }
 }
 
 pub(in crate::agent) async fn chat(
@@ -217,19 +219,27 @@ pub(in crate::agent) async fn chat(
     let project = agent.console.project.ok_or("请先打开已登记的科研项目。")?;
     agent.projects.registered_name(project.to_owned()).await?;
     let session = agent.session_id.ok_or("请在当前项目会话中发起实验。")?;
-    agent.store.verify_session(Some(session)).await?;
+    // Capture the issuing session before any model or SSH work. A late
+    // receipt remains attached to its run even if the chat has since changed.
+    let (revision, transcript) = agent.store.load_for_session(Some(session)).await?;
+    let reply = PendingReply {
+        store: agent.store,
+        question,
+        revision,
+        transcript,
+    };
     if let Some(ids) = comparison {
         let answer = compare_datasets(agent.store, project, session, ids).await?;
-        return reply(agent, question, answer).await;
+        return reply.save(None, answer).await;
     }
     if let Some(id) = group_lookup {
         let group = replication::refresh(agent.store, project, session, id.trim()).await?;
-        return reply(agent, question, replication::summary(&group)).await;
+        return reply.save(None, replication::summary(&group)).await;
     }
     if let Some(id) = lookup {
         let run = records::get(agent.store, project, session, id.trim()).await?;
         let run = observe(agent.store, run).await?;
-        return reply(agent, question, report(agent, &run).await).await;
+        return reply.save(None, report(agent, &run).await).await;
     }
     let id = request_id.ok_or("运行实验需要有效的请求编号。")?;
     if let Some(mut fields) = request
@@ -268,28 +278,25 @@ pub(in crate::agent) async fn chat(
             &repetitions,
         )
         .await?;
-        let (revision, mut transcript) = agent.store.load().await?;
-        let turn = transcript.record_experiment_run(id, question, replication::summary(&runs))?;
-        agent.store.save(revision, transcript).await?;
-        return Ok(Some(turn));
+        return reply.save(Some(id), replication::summary(&runs)).await;
     }
     if let Some(bound) = records::find(agent.store, project, session, id).await? {
         if bound.question.as_deref() != Some(question) {
             return Err("该编号已用于其他实验请求。".into());
         }
         let run = dispatch::submit(agent.store, bound).await?;
-        return submitted(agent, question, &run).await;
+        return reply.save(Some(&run.run_id), summary(&run)).await;
     }
     let request = request.unwrap_or_default();
     let mut choices = catalog::recipes(agent.store, project).await?;
     if dataset_only {
         choices.retain(|r| r.dataset_output.is_some());
         if choices.is_empty() {
-            return reply(agent, question, "当前项目尚未登记会生成数据集的脚本。请在「研究 → 运行项目实验」登记脚本、输入和输出数据集路径。".into()).await;
+            return reply.save(None, "当前项目尚未登记会生成数据集的脚本。请在「研究 → 运行项目实验」登记脚本、输入和输出数据集路径。".into()).await;
         }
     }
     if choices.is_empty() {
-        return reply(agent,question,"当前项目还没有登记计算脚本。请打开「研究 → 运行项目实验」登记一个 Python 或 R 脚本及其输入。".into()).await;
+        return reply.save(None, "当前项目还没有登记计算脚本。请打开「研究 → 运行项目实验」登记一个 Python 或 R 脚本及其输入。".into()).await;
     }
     let same_data = request
         .trim_end_matches(['。', '！', '!'])
@@ -343,7 +350,7 @@ pub(in crate::agent) async fn chat(
             .model_for_session(Some(session), agent.model_selection)
             .await?;
         if model.provider == models::catalog::ModelProvider::Local {
-            return reply(agent,question,"用自然语言选择实验需要先选一个对话模型。也可直接在「研究 → 运行项目实验」选择脚本、输入与参数运行。".into()).await;
+            return reply.save(None, "用自然语言选择实验需要先选一个对话模型。也可直接在「研究 → 运行项目实验」选择脚本、输入与参数运行。".into()).await;
         }
         if models::contains_provider_key(request) {
             return Err("研究问题包含凭据，请移除后重试。".into());
@@ -371,12 +378,12 @@ pub(in crate::agent) async fn chat(
             } else {
                 "运行实验"
             };
-            return reply(
-                agent,
-                question,
-                format!("{clarify}\n请用「{prefix}：」带上补充条件，或在实验面板选择参数。"),
-            )
-            .await;
+            return reply
+                .save(
+                    None,
+                    format!("{clarify}\n请用「{prefix}：」带上补充条件，或在实验面板选择参数。"),
+                )
+                .await;
         }
         serde_json::from_value(value).map_err(|_| "模型返回的实验参数格式无效。")?
     };
@@ -396,5 +403,5 @@ pub(in crate::agent) async fn chat(
         Some(expected),
     )
     .await?;
-    submitted(agent, question, &run).await
+    reply.save(Some(&run.run_id), summary(&run)).await
 }

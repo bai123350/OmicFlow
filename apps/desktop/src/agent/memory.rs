@@ -123,12 +123,14 @@ pub async fn handle(question: &str, store: &ChatStore) -> Result<Option<ChatTurn
             return Ok(None);
         };
     let question = question.to_owned();
+    let session = store.turn_session;
     store
         .run(move |mut conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(database_error)?;
-            let (revision, mut conversation) = crate::storage::chat::load_snapshot(&tx)?;
+            let (revision, mut conversation) =
+                crate::storage::chat::load_turn_snapshot(&tx, session)?;
             let answer = apply_command(&tx, &scope, name.as_deref(), operation, revision + 1)?;
             let turn = conversation.record_memory(&question, answer);
             crate::storage::chat::save_snapshot(&tx, revision, &mut conversation)?;

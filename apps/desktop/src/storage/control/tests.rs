@@ -262,8 +262,10 @@ async fn chat_supplement_is_atomic_and_late_model_responses_cannot_approve_steps
     reserve(&store, Some(model())).await;
     let original = store.decision_claim().await.unwrap().unwrap();
     let q = "补充要求 phase-four 0：指标：accuracy,F1";
-    for _ in 0..2 {
-        let turn = store
+    // A stale turn may neither make a change nor retrieve its cached reply.
+    for session in [2, 1, 1, 2] {
+        let result = store
+            .for_turn(Some(session))
             .intervene_chat(
                 ID.into(),
                 Some(0),
@@ -272,9 +274,12 @@ async fn chat_supplement_is_atomic_and_late_model_responses_cannot_approve_steps
                 q.into(),
                 "chat-id".into(),
             )
-            .await
-            .unwrap();
-        assert!(turn.answer.contains("控制修订 1"));
+            .await;
+        if session == 1 {
+            assert!(result.unwrap().answer.contains("控制修订 1"));
+        } else {
+            assert!(result.is_err());
+        }
     }
     assert_eq!(store.load().await.unwrap().1.history().len(), 2);
     assert!(!store

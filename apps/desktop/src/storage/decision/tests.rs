@@ -218,8 +218,10 @@ async fn stale_evidence_consumes_only_the_claimed_turn_and_expired_calls_require
     let view = store.decision_view(ID.into()).await.unwrap().unwrap();
     assert_eq!(view.checkpoint.status, DecisionStatus::NeedsClarification);
     let request = "clarification-request";
-    for _ in 0..2 {
-        store
+    // Check the session both before the first answer and on replay.
+    for session in [2, 1, 1, 2] {
+        let result = store
+            .for_turn(Some(session))
             .decision_answer_chat(
                 ID.into(),
                 view.revision,
@@ -227,8 +229,8 @@ async fn stale_evidence_consumes_only_the_claimed_turn_and_expired_calls_require
                 "回答研究澄清 百分数".into(),
                 request.into(),
             )
-            .await
-            .unwrap();
+            .await;
+        assert_eq!(result.is_ok(), session == 1);
     }
     assert_eq!(store.load().await.unwrap().1.history().len(), 2);
     assert!(store

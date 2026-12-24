@@ -246,10 +246,12 @@ impl ChatStore {
         q: String,
         request_id: String,
     ) -> Result<ChatTurn, String> {
+        let session = self.turn_session;
         self.run(move |mut conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
+            super::report_exports::active_session(&tx, session)?;
             if let Some(prior) = jobs::previous(&tx, &request_id, &q)? {
                 return Ok(prior);
             }

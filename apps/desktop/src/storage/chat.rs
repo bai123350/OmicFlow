@@ -76,6 +76,14 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<(i64, Conversation), St
     Ok((revision, conversation))
 }
 
+pub(crate) fn load_turn_snapshot(
+    tx: &Transaction<'_>,
+    expected: Option<i64>,
+) -> Result<(i64, Conversation), String> {
+    super::report_exports::active_session(tx, expected)?;
+    load_snapshot(tx)
+}
+
 pub(crate) fn save_snapshot(
     tx: &Transaction<'_>,
     revision: i64,
@@ -112,6 +120,9 @@ type ActiveReviews = Mutex<HashMap<String, Option<watch::Sender<bool>>>>;
 pub struct ChatStore {
     directory: PathBuf,
     database: Arc<Mutex<Connection>>,
+    // Set only on the cheap handle passed to a single desktop chat turn.
+    // Workers retain an unbound handle and may finish jobs in inactive sessions.
+    pub(crate) turn_session: Option<i64>,
     pub(crate) work_changed: watch::Sender<()>,
     pub session_gate: Arc<tokio::sync::RwLock<()>>,
     active_reviews: Arc<ActiveReviews>,
@@ -161,6 +172,7 @@ impl ChatStore {
         Ok(Self {
             work_changed,
             directory,
+            turn_session: None,
             database: Arc::new(Mutex::new(conn)),
             session_gate: Arc::default(),
             active_reviews: Arc::default(),
@@ -228,8 +240,32 @@ impl ChatStore {
         .map_err(|e| format!("无法访问本地对话：{e}"))?
     }
 
+    pub(crate) fn for_turn(&self, session: Option<i64>) -> Self {
+        Self {
+            turn_session: session,
+            ..self.clone()
+        }
+    }
+
     pub async fn load(&self) -> Result<(i64, Conversation), String> {
-        self.run(|conn| load_snapshot(&conn)).await
+        self.load_for_session(self.turn_session).await
+    }
+
+    // A second desktop can switch sessions despite this process's session_gate.
+    // Read the identity and revision together. Subsequent switches increment
+    // the same revision checked by save_snapshot.
+    pub(crate) async fn load_for_session(
+        &self,
+        expected: Option<i64>,
+    ) -> Result<(i64, Conversation), String> {
+        let Some(session) = expected.or(self.turn_session) else {
+            return self.run(|conn| load_snapshot(&conn)).await;
+        };
+        self.run(move |mut conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            load_turn_snapshot(&tx, Some(session))
+        })
+        .await
     }
 
     pub async fn save(&self, revision: i64, mut conversation: Conversation) -> Result<(), String> {
