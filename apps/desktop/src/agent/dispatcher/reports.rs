@@ -275,6 +275,13 @@ mod tests {
         );
         assert_eq!(serialized["events"][0]["source"], "作业登记");
         assert!(serialized["events"][0]["timestamp"].is_number());
+        let latest = serialized["latest_operations"].as_array().unwrap();
+        assert_eq!(latest.len(), 9);
+        for (n, operation) in latest.iter().enumerate() {
+            assert_eq!(operation["operation"], format!("old/experiment-{n}"));
+            assert_eq!(operation["state"], "已完成");
+            assert_eq!(operation["exit_code"], 0);
+        }
         let last = report("任务回放 old/experiment 第4页", &reopened)
             .await
             .unwrap();

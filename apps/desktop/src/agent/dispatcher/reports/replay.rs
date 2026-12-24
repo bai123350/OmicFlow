@@ -17,6 +17,9 @@ pub(crate) struct ReplayPage {
     expected: usize,
     has_baseline: bool,
     issue: Option<String>,
+    /// The sidebar uses the validated projection, independent of the event page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_operations: Option<Vec<EventView>>,
     events: Vec<EventView>,
 }
 
@@ -95,6 +98,8 @@ pub(super) async fn read(store: &ChatStore, id: &str, page: usize) -> Result<Rep
         expected: replay.assessment.expected,
         has_baseline,
         issue: replay.issue,
+        latest_operations: (page == 1)
+            .then(|| replay.operations.into_iter().map(EventView::from).collect()),
         events: history
             .events
             .into_iter()

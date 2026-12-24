@@ -607,15 +607,6 @@
     void loadDetails();
   }
 
-  function replayDetails(data) {
-    const steps = new Map();
-    for (const event of data.events || []) {
-      const prior = steps.get(event.operation);
-      if (!prior || prior.seq < event.seq) steps.set(event.operation, event);
-    }
-    return {...data, steps:Array.from(steps.values())};
-  }
-
   async function loadDetails() {
     const version = ++detailRequest;
     const task = selected();
@@ -624,13 +615,9 @@
     const valid = () => context === scope && version === detailRequest && selectedTask === task.id;
     try {
       const isPlan = task.kind === "plan";
-      let data = isPlan ? await invoke("research_plan", {taskId:task.id}) : await invoke("task_replay", {taskId:task.id, page:1});
-      if (!isPlan && data.pages > 1 && valid()) {
-        const recent = await invoke("task_replay", {taskId:task.id, page:data.pages});
-        data = {...recent, events:[...data.events, ...recent.events]};
-      }
+      const data = isPlan ? await invoke("research_plan", {taskId:task.id}) : await invoke("task_replay", {taskId:task.id, page:1});
       if (!valid() || data.task_id !== task.id || (isPlan && data.project !== scope.projectPath)) return;
-      detail = isPlan ? data : replayDetails(data);
+      detail = isPlan ? data : {...data, steps:data.latest_operations};
       taskError = "";
     } catch (error) {
       if (!valid()) return;

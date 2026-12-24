@@ -4090,3 +4090,59 @@ test("model API route recovers from conflicts and keeps endpoint reads isolated"
   runConsoleRegression("680,720", require("./model-api-route.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>
   runConsoleRegression("680,720", require("./literature-summary.cjs")));
+
+test("research sidebar shows completed steps even when their final events fall on a middle page", () =>
+  runConsoleRegression("1200,820", async function replayAcrossThreePages() {
+    const id = "five-step-job";
+    const project = {name:"Replay",path:"C:\\Research\\Replay"};
+    const events = [];
+    const add = (step, state) => events.push({
+      seq:events.length + 1, step, host:"node-a", operation:"op-" + step, workdir:"/project",
+      state, exit_code:state === "已完成" ? 0 : null,
+      source:events.length < 5 ? "作业登记" : "状态变更",
+    });
+    // Same order as workflow_events for a five-step job that succeeds on its first poll.
+    for (let step = 1; step <= 5; step++) add(step, step === 1 ? "已排队" : "等待前置步骤");
+    for (let step = 1; step <= 5; step++) {
+      if (step > 1) add(step, "已排队");
+      add(step, "正在启动");
+      add(step, "已完成");
+    }
+    const pages = [];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === "workspace_research_overview") {
+        const task = {id, title:"Five steps", kind:"job", state:"succeeded", total:5,
+          finished:5, hosts:["node-a"], evidence_count:0};
+        return {tasks:[task], artifacts:[], truncated:false};
+      }
+      if (command === "task_replay") {
+        pages.push(args.page);
+        return {task_id:id, page:args.page, pages:3, total_events:19, phase:"已完成",
+          steps:5, operations:5, accepted:5, expected:5,
+          latest_operations:args.page === 1 ? events.filter(e => e.exit_code === 0) : undefined,
+          events:events.slice(8 * (args.page - 1), 8 * args.page)};
+      }
+      return invoke(command, args);
+    };
+    try {
+      await projectDocument();
+      window.KagentNavigation.openWorkspace(project);
+      await window.KagentChat.selectSession(1, 1);
+      document.getElementById("app-tools-toggle").click();
+      document.getElementById("tools-tab-research").click();
+      let states = [];
+      for (let i = 0; i < 120; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        states = Array.from(document.querySelectorAll("#research-progress .research-step"), x => x.dataset.state);
+        if (states.length === 5 && states.every(s => s === "succeeded")) break;
+      }
+      if (states.length !== 5 || states.some(s => s !== "succeeded")) {
+        throw Error("Expected 5 completed steps. Read pages " + pages + ". Got " + states);
+      }
+      if (pages.some(page => page !== 1)) throw Error("Re-read event pages for the current state: " + pages);
+      await fetch("/report", {method:"POST", body:"ok"});
+    } catch (error) {
+      await fetch("/report", {method:"POST", body:String(error.stack || error)});
+    }
+  }));
