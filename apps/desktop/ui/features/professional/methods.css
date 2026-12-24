@@ -1,0 +1,12 @@
+.lab-page[data-page="methods"] .methods-grid {
+  display:grid; gap:12px; align-items:start;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));
+}
+.lab-page[data-page="methods"] .methods-grid > * {min-width:0;}
+.lab-page[data-page="methods"] .methods-case {
+  border-left:3px solid var(--line); padding-inline-start:12px;
+}
+.lab-page[data-page="methods"] .methods-case[data-state="passed"] {border-color:var(--accent);}
+.lab-page[data-page="methods"] :is(pre,code) {user-select:text; overflow-wrap:anywhere;}
+.lab-page[data-page="methods"] pre {max-height:300px;}
+.lab-page[data-page="methods"] summary {cursor:pointer;}
