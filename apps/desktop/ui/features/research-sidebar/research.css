@@ -20,6 +20,16 @@
   margin-bottom: 16px;
 }
 .research-launchers:not(:has(> button:not([hidden]))) { display: none; }
+.research-launchers:has(#open-professional:not([hidden])) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#open-professional {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+}
+#open-professional::after {content:"›"; margin-inline-start:auto; color:var(--dim); font-size:18px;}
 .research-launcher {
   display: flex;
   flex-direction: column;

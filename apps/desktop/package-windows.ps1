@@ -29,6 +29,9 @@ try {
 $files = [ordered]@{
     'OmicFlow.exe' = $binary.FullName
     'WINDOWS.md' = Join-Path $PSScriptRoot 'WINDOWS.md'
+    'NOTEBOOK.md' = Join-Path $PSScriptRoot 'NOTEBOOK.md'
+    'architecture/agent/preregistration.md' = Join-Path $repo 'architecture/agent/preregistration.md'
+    'architecture/agent/subscriptions.md' = Join-Path $repo 'architecture/agent/subscriptions.md'
     'architecture/agent/study-workflow.md' = Join-Path $repo 'architecture/agent/study-workflow.md'
     'extensions/.mcp.json' = Join-Path $repo '.mcp.json'
 }

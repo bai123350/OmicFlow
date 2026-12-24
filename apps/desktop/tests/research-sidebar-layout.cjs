@@ -39,6 +39,7 @@ module.exports = async function checkResearchSidebarLayout() {
     open();
     const pane = get("research-pane");
     const entry = get("open-registered-experiments");
+    const tools = get("open-professional");
     const compare = get("open-hypothesis-plans");
     const context = get("research-context");
     const groups = ["progress", "evidence", "artifacts"].map(name => get("research-" + name));
@@ -50,17 +51,20 @@ module.exports = async function checkResearchSidebarLayout() {
       entry.getBoundingClientRect().bottom <= context.getBoundingClientRect().top + 1 &&
       context.getBoundingClientRect().bottom <= group.getBoundingClientRect().top + 1,
       "the experiment launcher precedes the visible context card and the operations group");
-    const icons = [entry,compare,context.querySelector("summary"),...groups.map(section => section.querySelector("summary"))];
+    const icons = [tools,entry,compare,context.querySelector("summary"),...groups.map(section => section.querySelector("summary"))];
     await wait(() => icons.every(item => item.querySelector("use")?.getBBox().width > 0), "all sidebar icons load from the sprite");
     const checkWidth = () => {
       check(pane.scrollWidth <= pane.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
         "the research panel and window fit horizontally");
       const box = pane.getBoundingClientRect();
-      for (const item of [entry, compare, context, ...groups]) {
+      for (const item of [tools, entry, compare, context, ...groups]) {
         const rect = item.getBoundingClientRect();
         check(rect.left >= box.left - 1 && rect.right <= box.right + 1, "each sidebar section fits the pane");
       }
       const left = entry.getBoundingClientRect(), right = compare.getBoundingClientRect();
+      const top = tools.getBoundingClientRect();
+      check(tools.checkVisibility() && top.bottom <= left.top && Math.abs(top.width-(right.right-left.left))<=1,
+        "the research tools launcher spans both actions without displacing either of them");
       check(Math.abs(left.top-right.top) <= 1 && Math.abs(left.width-right.width) <= 1 && left.right <= right.left,
         "the two research actions have equal width and share one row");
       for (const launcher of [entry,compare]) {

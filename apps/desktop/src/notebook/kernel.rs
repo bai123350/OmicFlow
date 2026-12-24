@@ -92,7 +92,7 @@ impl Process {
 }
 
 fn unhex(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
-    if bytes.len() > limit * 2 || bytes.len() % 2 != 0 {
+    if bytes.len() > limit * 2 || !bytes.len().is_multiple_of(2) {
         return Err(BAD_FRAME);
     }
     bytes
