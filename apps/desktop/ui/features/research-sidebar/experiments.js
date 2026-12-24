@@ -199,6 +199,9 @@
     if (!recipe) return;
     get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
     get("preview").replaceChildren(scriptReader(active,recipe));
+    const view = active;
+    if (!recipe.environment_lock) get("preview").append(
+      window.KagentExperimentPackages.panel(view.scope,recipe,null,() => current(view)));
     if (recipe.dataset_output) get("description").textContent += tr(" · 输出数据集 ", " · Output dataset ") + recipe.dataset_output;
     const lock=recipe.environment_lock;
     get("description").textContent += lock ? tr(" · Python 标准库环境锁 "," · Python standard-library lock ") + lock.sha256
@@ -632,6 +635,11 @@
       row.append(data);
       const script = scriptPanel(view, run);
       if (script) row.append(script);
+      if (!lock) {
+        if (!view.packagePanels.has(run.run_id)) view.packagePanels.set(run.run_id,
+          window.KagentExperimentPackages.panel(view.scope,recipe,run.run_id,() => current(view)));
+        row.append(view.packagePanels.get(run.run_id));
+      }
       renderTimeline(row,receipt);
       if (receipt && Object.keys(receipt.metrics || {}).length) {
         row.append(node("strong",tr("实测指标","Measured metrics")));
@@ -729,7 +737,8 @@
     const here = scope();
     if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map(),scriptPanels:new Map(),artifactPanels:new Map()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map(),scriptPanels:new Map(),
+      artifactPanels:new Map(),packagePanels:new Map()};
     refreshHosts();
     dialog.showModal();
     void load(active);

@@ -47,3 +47,9 @@
 .artifact-preview:not(:empty) { display: grid; gap: 6px; margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
 .artifact-preview img { max-width: 100%; max-height: 22rem; object-fit: contain; }
 .artifact-preview button { justify-self: start; }
+.package-panel { min-width: 0; margin-block: 6px; overflow-wrap: anywhere; }
+.package-panel > div { display: grid; gap: 6px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
+.package-panel > div > button { justify-self: start; }
+.package-panel pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.experiment-content .package-panel label { display: flex; align-items: center; gap: 6px; }
+.experiment-content .package-panel input { width: auto; }

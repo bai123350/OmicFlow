@@ -63,7 +63,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
             lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS desktop_experiment_due ON desktop_experiment_dispatch(due);",
     )
-    .map_err(db)
+    .map_err(db)?;
+    super::packages::initialize(conn)
 }
 
 pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<(), String> {
@@ -83,7 +84,10 @@ pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<
                  AND coalesce(json_extract(receipt,'$.status'),'pending') NOT IN ('succeeded','failed','timed_out')));
          DELETE FROM desktop_experiment_runs WHERE
              session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
-             AND run_id IN (SELECT run_id FROM desktop_experiment_retired_ids);",
+             AND run_id IN (SELECT run_id FROM desktop_experiment_retired_ids);
+         DELETE FROM desktop_experiment_packages WHERE
+             session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)
+             AND id NOT IN (SELECT profile_id FROM desktop_experiment_package_runs);",
         )
         .map_err(db)
 }
@@ -292,6 +296,7 @@ pub(super) fn insert(tx: &Connection, run: &Run) -> Result<(), String> {
         params![run.run_id, run.project, run.session_id, spec],
     )
     .map_err(db)?;
+    super::packages::bind(tx, run)?;
     crate::storage::studies::record_run(tx, &run.project, run.session_id, &run.run_id)?;
     // Only a newly committed launch request creates dispatch authority. Legacy
     // runs without receipts are never enqueued on upgrade or by a status read.

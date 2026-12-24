@@ -29,8 +29,13 @@ pub(super) fn command(
     ssh::validate_host(host)?;
     ssh::validate_helper(helper)?;
     let data = URL_SAFE_NO_PAD.encode(serde_json::to_vec(packet).map_err(|e| e.to_string())?);
+    let isolate = if matches!(action, "capture" | "rebuild") {
+        " -I -S"
+    } else {
+        ""
+    };
     let command = format!(
-        "python3 -B -- {} {} {}",
+        "python3{isolate} -B -- {} {} {}",
         ssh::quote_shell_arg(helper),
         action,
         data
@@ -54,7 +59,9 @@ pub(super) async fn call(
     }
     // Seed groups hash the entire input before reserving any runs. Script
     // previews and run acknowledgements still use the normal SSH deadline.
-    let data = if action == "lock" || (action == "inspect" && packet.get("input").is_some()) {
+    let data = if matches!(action, "lock" | "capture" | "rebuild")
+        || (action == "inspect" && packet.get("input").is_some())
+    {
         ssh::read_ssh_with_timeout(host, &command, RECEIPT_LIMIT, INPUT_INSPECTION_TIMEOUT).await?
     } else {
         ssh::read_ssh(host, &command, RECEIPT_LIMIT).await?
