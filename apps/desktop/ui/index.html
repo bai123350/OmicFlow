@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="features/workspace-tools/tools.css">
   <link rel="stylesheet" href="features/research-sidebar/research.css">
   <link rel="stylesheet" href="features/research-desk/desk.css">
+  <link rel="stylesheet" href="features/professional/lab.css">
   <link rel="stylesheet" href="features/voice/voice.css">
   <link rel="stylesheet" href="features/research-sidebar/research-context.css">
   <link rel="stylesheet" href="features/research-sidebar/experiments.css">
@@ -91,6 +92,8 @@
   <script src="features/research-desk/studies.js" defer></script>
   <script src="features/research-desk/review.js" defer></script>
   <script src="features/research-desk/desk.js" defer></script>
+  <script src="features/professional/lab.js" defer></script>
+  <script src="features/professional/preregistration.js" defer></script>
   <script src="features/chat/file-references.js" defer></script>
   <script src="features/chat/chat.js" defer></script>
   <script src="features/voice/voice.js" defer></script>
@@ -281,6 +284,15 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h12m-5-5 5 5-5 5"/></svg>
       </button>
     </footer>
+  </dialog>
+  <dialog id="professional-lab" aria-labelledby="lab-heading">
+    <header>
+      <div><h2 id="lab-heading" data-en="Research tools">科研工具</h2>
+        <span id="lab-project" translate="no"></span></div>
+      <button type="button" id="lab-close" aria-label="关闭科研工具" data-en-aria-label="Close research tools">×</button>
+    </header>
+    <nav id="lab-pages" aria-label="科研工具" data-en-aria-label="Research tools"></nav>
+    <div id="lab-content"></div>
   </dialog>
   <dialog id="registered-experiments" aria-labelledby="experiment-title">
     <header class="library-header">
@@ -1104,6 +1116,10 @@
     </section>
     <section id="research-pane" role="tabpanel" aria-labelledby="tools-tab-research" hidden>
       <div class="research-launchers" role="group" aria-label="研究工具" data-en-aria-label="Research tools">
+        <button id="open-professional" class="research-launcher" type="button" aria-haspopup="dialog" aria-controls="professional-lab" hidden>
+          <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#context"></use></svg>
+          <span data-en="Research tools">科研工具</span>
+        </button>
         <button id="open-registered-experiments" class="research-launcher" type="button" aria-haspopup="dialog" aria-controls="registered-experiments" hidden>
           <svg class="research-section-icon" aria-hidden="true" width="18" height="18"><use href="features/research-sidebar/icons.svg#experiment"></use></svg>
           <span data-en="Run project experiments">运行项目实验</span>

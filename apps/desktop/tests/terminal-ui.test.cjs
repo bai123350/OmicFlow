@@ -4088,6 +4088,8 @@ test("new project directory defaults reach the create form and native picker", (
   runConsoleRegression("680,720", require("./project-directory.cjs")));
 test("model API route recovers from conflicts and keeps endpoint reads isolated", () =>
   runConsoleRegression("680,720", require("./model-api-route.cjs")));
+test("professional preregistration locks the protocol before running", () =>
+  runConsoleRegression("680,780", require("./preregistration.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>
   runConsoleRegression("680,720", require("./literature-summary.cjs")));
 

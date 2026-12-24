@@ -717,6 +717,8 @@ fn main() {
             agent::plans::research_experiment_family,
             agent::claim_checks::claim_check_history,
             agent::experiments::experiment_recipes,
+            agent::experiments::preregistration::register_research_protocol,
+            agent::experiments::preregistration::research_protocols,
             agent::experiments::hypotheses::generate_hypothesis_plan,
             agent::experiments::hypotheses::hypothesis_plan_history,
             agent::experiments::inspect_experiment_script,

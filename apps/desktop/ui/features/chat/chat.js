@@ -771,6 +771,7 @@
     };
     researchSidebar?.update(workspace);
     window.KagentDesk.update(workspace);
+    window.OmicFlowLab.update(workspace);
     window.KagentVoice?.update(workspace);
   }
 
