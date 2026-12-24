@@ -13,7 +13,7 @@
 #professional-lab > header > div {min-width:0;}
 #lab-project {display:block; font-size:12px; color:var(--dim); white-space:nowrap; text-overflow:ellipsis; overflow:hidden;}
 #lab-heading {font-size:18px; margin:0 0 4px;}
-#lab-pages {overflow-x:auto; padding-block:0; border-bottom:1px solid var(--line);}
+#lab-pages {overflow:auto; flex-wrap:wrap; max-height:min(24vh,160px); gap:0 6px; padding-block:0; border-bottom:1px solid var(--line);}
 #lab-content {min-height:0; overflow:auto; overscroll-behavior:contain; padding:clamp(10px,2vw,22px);}
 #professional-lab :where(button, select, input:not([type=checkbox],[type=radio]), textarea) {
   font:inherit; color:inherit; background: var(--panel); padding:7px 10px;
@@ -23,8 +23,8 @@
 #professional-lab button:disabled {opacity:.55; cursor:default;}
 #professional-lab button:enabled:hover {border-color:var(--accent);}
 #professional-lab #lab-close {font-size:22px; border:none; color:var(--dim);}
-#lab-pages button {white-space:nowrap; border:0; border-radius:0; border-bottom:3px solid transparent; padding-block:12px;}
-#lab-pages button[aria-pressed=true] {color:var(--accent); border-color:var(--accent); font-weight:600;}
+#professional-lab #lab-pages button {flex:none;white-space:nowrap; border:0; border-radius:0; border-bottom:3px solid transparent; padding-block:8px;}
+#professional-lab #lab-pages button[aria-pressed=true] {color:var(--accent); border-color:var(--accent); font-weight:600;}
 .lab-page {min-width:0; overflow-wrap:anywhere; line-height:1.5;}
 .lab-page :where(h3,h4,p) {margin:0;}
 .lab-page :where(label) {display:grid; min-width:0; gap:4px;}

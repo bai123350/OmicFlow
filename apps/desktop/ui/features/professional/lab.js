@@ -54,6 +54,7 @@
     }
     for (const tab of tabs.children) {
       tab.setAttribute("aria-pressed",String(tab.dataset.labPage === id));
+      if (tab.dataset.labPage === id) tab.scrollIntoView({block:"nearest",inline:"nearest"});
     }
     content.scrollTop = 0;
     const ctx = {...scope, signal, active, tr, options,

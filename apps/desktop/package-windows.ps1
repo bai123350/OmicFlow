@@ -33,7 +33,11 @@ $files = [ordered]@{
     'architecture/agent/preregistration.md' = Join-Path $repo 'architecture/agent/preregistration.md'
     'architecture/agent/subscriptions.md' = Join-Path $repo 'architecture/agent/subscriptions.md'
     'architecture/agent/study-workflow.md' = Join-Path $repo 'architecture/agent/study-workflow.md'
+    'apps/desktop/src/agent/experiments/quality/cases.json' = Join-Path $PSScriptRoot 'src/agent/experiments/quality/cases.json'
     'extensions/.mcp.json' = Join-Path $repo '.mcp.json'
+}
+foreach ($guide in 'branches','tree','methods','panel','graph','quality') {
+    $files["architecture/agent/$guide.md"] = Join-Path $repo "architecture/agent/$guide.md"
 }
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {
     $files["extensions/.agents/skills/$($skill.Name)/SKILL.md"] = Join-Path $skill.FullName 'SKILL.md'
