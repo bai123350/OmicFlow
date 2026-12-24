@@ -163,6 +163,50 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
         .collect())
 }
 
+/// Count references as the manuscript exporter would resolve them. This
+/// measures provenance, not whether the text follows from the cited source.
+pub(crate) fn coverage(c: &Connection, project: &str) -> Result<Value, String> {
+    ensure(c)?;
+    let revision = latest(c, project)?;
+    if revision == 0 {
+        return Ok(Value::Null);
+    }
+    let (draft, _, _) = load(c, project, revision)?;
+    let sources = library(c, project)?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    let mut missing = vec![];
+    let (mut total, mut located, mut manual) = (0, 0, 0);
+    for (i, s) in draft.sections.iter().enumerate() {
+        let before = located;
+        for citation in &s.citations {
+            total += 1;
+            if citation.kind == "manual" {
+                manual += 1;
+            }
+            if sources.contains(citation) {
+                located += 1;
+            }
+        }
+        for display in &s.displays {
+            total += 1;
+            if display.source.as_ref().is_some_and(|r| sources.contains(r)) {
+                located += 1;
+            }
+            if display.source.as_ref().is_some_and(|r| r.kind == "manual") {
+                manual += 1;
+            }
+        }
+        if located == before {
+            missing.push(i + 1);
+        }
+    }
+    Ok(
+        json!({"revision":revision,"total":total,"located":located,"manual":manual,
+        "sections":draft.sections.len(),"missing":missing}),
+    )
+}
+
 fn plain(s: &str) -> String {
     // Imported titles and captions are text, including Markdown image syntax.
     s.replace('&', "&amp;")

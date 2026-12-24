@@ -93,6 +93,10 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
         )
     };
     let original = export(&state)?.1.unwrap();
+    let audit = coverage(&c, "A", 1)?;
+    assert_eq!(audit["total"], 4);
+    assert_eq!(audit["counts"]["confirmed"], 2);
+    assert_eq!(audit["counts"]["unread"], 2);
     assert_eq!(original.bib.matches("@misc{").count(), 4);
     assert_eq!(original.csv.matches("\"unread\"").count(), 2);
     for paper in state["papers"].as_array().unwrap() {
@@ -119,6 +123,9 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
     )?;
     assert!(export(&state).is_err());
     let revised = read()?;
+    let audit = coverage(&c, "A", 1)?;
+    assert_eq!(audit["counts"]["confirmed"], 1);
+    assert_eq!(audit["counts"]["stale"], 1);
     assert_eq!(revised["rows"][0]["cells"]["Temperature"]["stale"], true);
     assert_eq!(revised["rows"][1]["cells"]["Temperature"]["stale"], false);
     let checked = export(&revised)?.1.unwrap();

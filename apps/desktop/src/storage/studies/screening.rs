@@ -267,6 +267,36 @@ pub(super) fn run(
     Ok(response)
 }
 
+pub(crate) fn audit(c: &Connection, p: &str, session: i64) -> Result<Value, String> {
+    let (study, numbers) = rounds(c, p, session)?;
+    let Some((study, &n)) = study.zip(numbers.first()) else {
+        return Ok(Value::Null);
+    };
+    let cycle = Round::load(c, study, n)?;
+    let rows = rows(c, p, &cycle)?;
+    let mut decided = 0;
+    let mut overrides = 0;
+    let mut revised = 0;
+    let mut blocked = 0;
+    for r in &rows {
+        if !matches!(r.decision, Decision::Pending) {
+            decided += 1;
+            if r.decision != r.suggestion {
+                overrides += 1;
+            }
+        }
+        if r.history.len() > 1 {
+            revised += 1;
+        }
+        if r.blocked {
+            blocked += 1;
+        }
+    }
+    Ok(
+        json!({"round":n,"total":rows.len(),"decided":decided,"overrides":overrides,"revised":revised,"blocked":blocked}),
+    )
+}
+
 #[tauri::command]
 pub(crate) async fn study_screening(
     project_path: String,

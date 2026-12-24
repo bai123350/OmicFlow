@@ -1,6 +1,86 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[tokio::test]
+async fn locked_receipts_count_only_when_their_input_matches_the_registered_digest() {
+    let (_tmp, store) = setup().await;
+    let mut p = plan();
+    let manifest:BTreeMap<String,String>=serde_json::from_value(json!({
+        "profile":"python-stdlib-v1","system":"Linux","threads":"1","timezone":"UTC",
+        "python":"3.11","executable":"/usr/bin/python3","kernel":"6","machine":"x86_64","libc":"test",
+        "executable_sha256":"f".repeat(64),"stdlib_sha256":"f".repeat(64),
+        "runner_sha256":"f".repeat(64),"probe_sha256":"f".repeat(64),"comparison_sha256":"unavailable"
+    })).unwrap();
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&manifest).unwrap())
+    );
+    p.recipe.environment_lock = Some(super::super::environment::Lock {
+        manifest: manifest.clone(),
+        sha256: hash.clone(),
+        companions: Default::default(),
+        inputs: [
+            ("original".into(), "b".repeat(64)),
+            ("heldout".into(), "c".repeat(64)),
+        ]
+        .into(),
+    });
+    catalog::save_recipe(&store, "A", p.recipe.clone())
+        .await
+        .unwrap();
+    let entry = lock(&store, "A".into(), 1, p.clone()).await.unwrap();
+    let r = records::reserve(
+        &store,
+        "A",
+        1,
+        &entry.run_id,
+        &p.recipe.name,
+        &p.input,
+        &p.params,
+        p.timeout_seconds,
+        "helper",
+        None,
+        None,
+        &p.recipe,
+    )
+    .await
+    .unwrap();
+    let timeline = [
+        "claimed",
+        "script_verified",
+        "input_verified",
+        "process_started",
+        "process_exited",
+        "collecting_outputs",
+        "succeeded",
+    ]
+    .map(|stage| json!({"stage":stage,"at_ms":100}));
+    let receipt = json!({"run_id":r.run_id,"run_dir":format!("/lab/.omicflow-runs/{}",r.run_id),
+        "status":"succeeded","exit_code":0,"script_sha256":r.recipe.script_sha256,
+        "input_sha256":"b".repeat(64),"timeline":timeline,"environment":{"manifest":manifest,"sha256":hash},
+        "companions":{},"metrics":{"difference":0.,"n":20.},
+        "artifacts":[{"name":"metrics.csv","sha256":"c".repeat(64)}],"stdout_tail":"","stderr_tail":""});
+    records::update(
+        &store,
+        &r,
+        transport::validated_receipt(&r, receipt).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        list(&store, "A".into(), 1, None).await.unwrap()[0].state,
+        "within"
+    );
+    store.run(move|c|{
+        c.execute("UPDATE desktop_experiment_runs SET spec=json_remove(spec,'$.expected_input_sha256')",[]).map_err(db)?;
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(
+        list(&store, "A".into(), 1, None).await.unwrap()[0].state,
+        "invalid"
+    );
+}
+
 fn plan() -> Protocol {
     serde_json::from_value(json!({
         "title":"Temperature change", "controls":"same calendar year", "missing":"require_all",

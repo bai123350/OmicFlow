@@ -116,13 +116,7 @@ impl Protocol {
         if values[0].is_none() || (missing && self.missing == Missing::RequireAll) {
             "incomplete"
         } else if self.metrics.iter().zip(values).any(|(m, v)| {
-            v.is_some_and(|v| {
-                let diff = (v - m.target).abs();
-                diff > m.tolerance
-                    && (!diff.is_finite()
-                        || m.tolerance == 0.0
-                        || diff - m.tolerance > f64::EPSILON * diff)
-            })
+            v.is_some_and(|v| v < m.target - m.tolerance || v > m.target + m.tolerance)
         }) {
             "outside"
         } else if missing {
@@ -212,7 +206,11 @@ impl Entry {
             || run.replication_id.is_some()
             || run.question.is_some()
             || run.baseline_id.is_some()
-            || run.expected_input_sha256.is_some()
+            || run.expected_input_sha256.as_ref()
+                != p.recipe
+                    .environment_lock
+                    .as_ref()
+                    .and_then(|l| l.inputs.get(&p.input))
         {
             self.state = "invalid";
             return Ok(());
@@ -303,6 +301,44 @@ async fn lock(
             })
         })
         .await
+}
+
+/// Session-local prospective checks, separately counted for repeats and independent trials.
+pub(super) fn audit(
+    c: &Connection,
+    project: &str,
+    session: i64,
+) -> Result<serde_json::Value, String> {
+    init(c, session)?;
+    let mut q = c
+        .prepare(
+            "SELECT run_id FROM desktop_research_protocols
+        WHERE project=?1 AND session_id=?2 ORDER BY sequence DESC",
+        )
+        .map_err(db)?;
+    let mut counts = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    let mut unavailable = 0usize;
+    for row in q
+        .query_map(params![project, session], |r| r.get::<_, String>(0))
+        .map_err(db)?
+    {
+        let Ok(mut entry) = read(c, project, session, &row.map_err(db)?) else {
+            unavailable += 1;
+            continue;
+        };
+        let kind = match entry.body.kind {
+            Kind::Initial => "initial",
+            Kind::Repeat => "repeat",
+            Kind::Independent => "independent",
+        };
+        entry.measure(c, project, session)?;
+        *counts
+            .entry(kind)
+            .or_default()
+            .entry(entry.state)
+            .or_default() += 1;
+    }
+    Ok(serde_json::json!({"counts":counts,"unavailable":unavailable}))
 }
 
 async fn list(

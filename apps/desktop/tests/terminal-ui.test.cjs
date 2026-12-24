@@ -4108,6 +4108,8 @@ test("professional matrix traces evidence cells and exports selected fields", ()
   runConsoleRegression("590,760", require("./matrix.cjs")));
 test("professional tree handles study records and actions", () =>
   runConsoleRegression("680,780", require("./tree.cjs")));
+test("professional quality handles study records and actions", () =>
+  runConsoleRegression("680,780", require("./quality.cjs")));
 test("professional branches handles study records and actions", () =>
   runConsoleRegression("680,780", require("./branches.cjs")));
 test("professional methods handles study records and actions", () =>

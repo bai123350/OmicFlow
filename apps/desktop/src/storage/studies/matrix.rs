@@ -333,6 +333,40 @@ fn execute(c: &Connection, project: &str, session: i64, request: Request) -> Rep
     apply(c, project, study, round, &rounds, &papers, request)
 }
 
+/// Reuse the editor's membership and stale checks. Empty cells count as
+/// unread. Missing, conflicting and stale values can never inflate coverage.
+pub(crate) fn coverage(c: &Connection, project: &str, session: i64) -> Result<Value, String> {
+    let (study, rounds) = screening::rounds(c, project, session)?;
+    let Some((study, &round)) = study.zip(rounds.first()) else {
+        return Ok(Value::Null);
+    };
+    let papers = screening::marked(c, project, session, study, round)?;
+    let table = Table::load(c, project, study, round, &papers)?;
+    let mut counts = BTreeMap::<&str, usize>::new();
+    let mut total = 0;
+    for (paper, blocked) in &papers {
+        for (_, cells) in table.rows(&paper.id) {
+            for field in &table.fields {
+                total += 1;
+                let cell = cells.get(field).and_then(|entries| entries.last());
+                let kind = match cell {
+                    _ if *blocked || cell.is_some_and(|c| c.stale) => "stale",
+                    None => "unread",
+                    Some(item) => match item.entry.value.state {
+                        Status::Reported if item.entry.value.confirmed => "confirmed",
+                        Status::Reported => "unconfirmed",
+                        Status::NotReported => "absent",
+                        Status::Conflict => "conflict",
+                        Status::Unread => "unread",
+                    },
+                };
+                *counts.entry(kind).or_default() += 1;
+            }
+        }
+    }
+    Ok(json!({"total":total,"counts":counts,"round":round}))
+}
+
 #[tauri::command]
 pub(crate) async fn evidence_matrix(
     project_path: String,

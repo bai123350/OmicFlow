@@ -1,0 +1,4 @@
+.quality-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;}
+.quality-count {font-variant-numeric:tabular-nums;color:var(--accent);font-weight:600;font-size:17px;}
+.quality-case {padding:10px 0;border-bottom:1px solid var(--line);}
+.lab-page[data-page="quality"] summary {cursor:pointer;}

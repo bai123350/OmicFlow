@@ -7,6 +7,7 @@ mod dispatch;
 mod environment;
 mod matched;
 pub(crate) mod methods;
+pub(crate) mod quality;
 pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;

@@ -1,0 +1,30 @@
+{
+  "version": "urban-1",
+  "cases": [
+    {"id":"C01","category":"citation","label":"多项有效引用，编号不连续","answer":"日间降温 [1]，夜间无差异 [4]。","visible":[1,4],"expected":true},
+    {"id":"C02","category":"citation","label":"混入未展示的文献编号","answer":"绿地与气温相关 [1][3]。","visible":[1,4],"expected":false},
+    {"id":"C03","category":"citation","label":"只有行内代码里的编号","answer":"字段 \u0060[1]\u0060 为站点序号。","visible":[1],"expected":false},
+    {"id":"C04","category":"citation","label":"列表各项引用可见的来源","answer":"- Park A [2]\n- Park B [3]","visible":[2,3],"expected":true},
+    {"id":"C05","category":"citation","label":"全角括号不构成标准引用","answer":"观测期为七月【1】。","visible":[1],"expected":false},
+    {"id":"C06","category":"citation","label":"小数与句末引用同时出现","answer":"The sites differed by 0.7 °C. [7]","visible":[7],"expected":true},
+    {"id":"C07","category":"citation","label":"引用零号来源","answer":"共有十个测站 [0]。","visible":[1,2],"expected":false},
+
+    {"id":"E01","category":"evidence","label":"摘要原句可定位","answer":"公园夜间低 1.2 °C [1]。","claim":"公园夜间低 1.2 °C [1]。","source":"夜间公园比对照区低 1.2 °C。","quote":"公园比对照区低 1.2 °C","expected":true},
+    {"id":"E02","category":"evidence","label":"原句中的数字被修改","answer":"公园低 1.9 °C [1]。","claim":"公园低 1.9 °C [1]。","source":"公园比广场低 1.2 °C。","quote":"公园比广场低 1.9 °C","expected":false},
+    {"id":"E03","category":"evidence","label":"第二句未核验","answer":"共十站 [1]。所有站点显著降温。","claim":"共十站 [1]。","source":"本研究覆盖十站。","quote":"本研究覆盖十站","expected":false},
+    {"id":"E04","category":"evidence","label":"只有题录，缺少可定位原文","answer":"有日间差异 [1]。","claim":"有日间差异 [1]。","source":null,"quote":"日间温度有差异","expected":false},
+    {"id":"E05","category":"evidence","label":"截断的证据无法完整覆盖","answer":"共十站 [1]。","claim":"共十站 [1]。","source":"本研究覆盖十站。","quote":"本研究覆盖十站","truncated":true,"expected":false},
+    {"id":"E06","category":"evidence","label":"带有反证的主张","answer":"某地全天降温 [1]。","claim":"某地全天降温 [1]。","source":"日间无降温。","quote":"日间无降温","contrary":true,"expected":false},
+    {"id":"E07","category":"evidence","label":"零温差有原句支持","answer":"两站温差为零 [1]。","claim":"两站温差为零 [1]。","source":"两站温差为零。","quote":"两站温差为零","expected":true},
+    {"id":"E08","category":"evidence","label":"反向解释被标为支持，原句虽匹配仍须人工复核","answer":"公园比广场更暖 [1]。","claim":"公园比广场更暖 [1]。","source":"公园比广场更凉。","quote":"公园比广场更凉","expected":false},
+
+    {"id":"R01","category":"replication","label":"脚本与输入匹配，负温差复算一致","baseline":-1.2,"metrics":{"effect":-1.2},"expected":true},
+    {"id":"R02","category":"replication","label":"零温差复算一致","baseline":0.0,"metrics":{"effect":0.0},"expected":true},
+    {"id":"R03","category":"replication","label":"数据指纹改变，数值碰巧相同","baseline":1.2,"metrics":{"effect":1.2},"replace":{"input_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"expected":false},
+    {"id":"R04","category":"replication","label":"入口脚本版本不符","baseline":1.2,"metrics":{"effect":1.2},"replace":{"script_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},"expected":false},
+    {"id":"R05","category":"replication","label":"缺失温差不能当成零值","baseline":0.0,"metrics":{"n":10},"expected":false},
+    {"id":"R06","category":"replication","label":"相同条件下温差数值改变","baseline":1.2,"metrics":{"effect":1.3},"expected":false},
+    {"id":"R07","category":"replication","label":"失败回执不能证明复算成功","baseline":1.2,"metrics":{"effect":1.2},"replace":{"status":"failed"},"expected":false},
+    {"id":"R08","category":"replication","label":"实测指标缺少产物清单","baseline":1.2,"metrics":{"effect":1.2},"replace":{"artifacts":[]},"expected":false}
+  ]
+}
