@@ -505,6 +505,71 @@
     }
     return groups;
   }
+  function artifactPanel(view,run,file,online) {
+    const key = JSON.stringify([run.run_id,file.name,file.sha256,run.recipe.script_sha256,online]);
+    if (view.artifactPanels.has(key)) return view.artifactPanels.get(key);
+    const panel = node("div","");
+    panel.className = "experiment-artifact";
+    const result = node("div","");
+    result.className = "artifact-preview";
+    result.setAttribute("role","status");
+    const buttons = [];
+    async function read(mode) {
+      const visible = () => current(view) && panel.isConnected;
+      if (!visible()) return;
+      buttons.forEach(btn => btn.disabled = true);
+      result.classList.remove("experiment-error");
+      result.textContent = tr("正在核验完整文件…","Verifying the entire file…");
+      try {
+        const item = await invoke("experiment_artifact",{
+          ...view.scope,requestId:run.run_id,name:file.name,action:mode
+        });
+        if (!visible()) return;
+        if (item.run_id !== run.run_id || item.name !== file.name || item.sha256 !== file.sha256 ||
+            item.script_sha256 !== run.recipe.script_sha256 || item.archived !== (mode !== "verify")) {
+          throw Error(tr("文件或脚本与历史记录不符。","The file or script does not match this run."));
+        }
+        const message = mode === "offline" ? tr("本地归档复核通过","Local archive verified")
+          : item.archived ? tr("产物和脚本已核验并归档","Verified and archived output and script")
+          : tr("远端产物核验通过","Remote output verified");
+        result.replaceChildren(node("strong",message+" · "+item.bytes+" B"));
+        const preview = item.preview;
+        if (preview.kind === "text") {
+          result.append(node("pre",preview.content,true));
+          if (preview.truncated) result.append(node("p",tr("仅展示文本开头。","Showing the beginning of the text.")));
+        } else if (preview.kind === "image" && /^data:image\/(png|jpeg|gif|webp);base64,/.test(preview.content)) {
+          const image = document.createElement("img");
+          image.src = preview.content;
+          image.alt = file.name;
+          result.append(image);
+        } else result.append(node("p",tr("此文件无法直接预览。","No inline preview is available.")));
+        if (item.archived) {
+          const details = node("details","");
+          details.append(node("summary",tr("归档脚本","Archived script")+" · "+item.script_sha256),
+            node("pre",item.script ?? tr("脚本不是 UTF-8 文本。","The script is not UTF-8 text."),true));
+          result.append(details);
+        }
+        result.append(action("artifact-collapse","收起","Collapse",() => result.replaceChildren()));
+      } catch (error) {
+        if (!visible()) return;
+        result.textContent = String(error);
+        result.classList.add("experiment-error");
+      } finally {
+        buttons.forEach(btn => btn.disabled = false);
+      }
+    }
+    if (online) buttons.push(
+      action("artifact-verify","核验并预览","Verify and preview",() => read("verify")),
+      action("artifact-freeze","核验并归档至本机","Verify and archive locally",() => read("freeze"))
+    );
+    buttons.push(action("artifact-offline","离线复核归档","Verify offline archive",() => read("offline")));
+    const actions = node("div","");
+    actions.className = "experiment-actions";
+    actions.append(...buttons);
+    panel.append(actions,result);
+    view.artifactPanels.set(key,panel);
+    return panel;
+  }
   function renderRuns(view) {
     const groups = replicateGroups(view.runs);
     const rows = view.runs.map(run => {
@@ -576,6 +641,9 @@
       }
       if (receipt?.artifacts?.length) {
         row.append(node("strong",tr("产物及 SHA-256","Artifacts and SHA-256")));
+        row.append(node("p",tr("按历史回执重算 SHA-256。归档包含运行脚本，单文件上限 16 MiB，清空会话时一并移除。",
+          "Recheck SHA-256 against the receipt. Archives include the run script, allow 16 MiB per file and are removed when the chat is cleared.")));
+        const online = window.KagentFleet.nodes().some(host => !host.local && host.host === recipe.host);
         for (const file of receipt.artifacts) {
           const safe = receipt.run_dir?.startsWith("/") && file.name?.split("/").every(part => part && part !== "." && part !== "..");
           const path = safe ? receipt.run_dir.replace(/\/$/,"") + "/" + file.name : file.name;
@@ -583,12 +651,13 @@
           fileRow.className = "experiment-actions";
           if (receipt.status === "succeeded" && file.name === recipe.dataset_output) fileRow.append(node("strong",tr("已核验输出数据集","Verified output dataset")));
           fileRow.append(node("code",path + " · " + file.sha256,true));
-          if (safe && window.KagentFleet.nodes().some(host => !host.local && host.host === recipe.host)) {
+          if (safe && online) {
             fileRow.append(action("experiment-file","查看当前文件（未重新校验）","View current file (not reverified)",() => {
               if (current(view) && window.KagentFiles.openFile(path,recipe.host)) dialog.close();
             }));
           }
           row.append(fileRow);
+          if (safe && receipt.status === "succeeded") row.append(artifactPanel(view,run,file,online));
         }
       }
       renderLogs(row,receipt);
@@ -660,7 +729,7 @@
     const here = scope();
     if (entry.hidden || (expected && (expected.projectPath !== here.projectPath || expected.sessionId !== here.sessionId))) return;
     clearForm();
-    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map(),scriptPanels:new Map()};
+    active = {scope:here, focusRun, recipes:[],runs:[],errors:new Map(),refreshing:new Map(),timers:new Map(),scriptPanels:new Map(),artifactPanels:new Map()};
     refreshHosts();
     dialog.showModal();
     void load(active);

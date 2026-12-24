@@ -286,7 +286,7 @@ fn read_preview(mut file: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn preview_bytes(bytes: &[u8]) -> FilePreview {
+pub(crate) fn preview_bytes(bytes: &[u8]) -> FilePreview {
     let unsupported = |truncated| FilePreview {
         kind: PreviewKind::Unsupported,
         content: String::new(),
@@ -356,6 +356,25 @@ pub(crate) async fn verified_remote_text(
     verified_text(remote_payload(&response)?, sha256)
 }
 
+pub(crate) const SNAPSHOT_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Use the same no-follow file reader as previews, but never return a prefix
+/// for digest verification. The extra byte detects larger files of any format.
+pub(crate) async fn remote_snapshot(
+    routes: &Dispatcher,
+    host: &str,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    require_alias(routes, host)?;
+    checked_path(path)?;
+    let response = read_remote(host, "snapshot", path, SNAPSHOT_LIMIT + 1).await?;
+    let bytes = remote_payload(&response)?;
+    if bytes.len() > SNAPSHOT_LIMIT {
+        return Err("单个产物或脚本超过 16 MiB，无法完整核验或归档。".into());
+    }
+    Ok(bytes.to_vec())
+}
+
 fn preview_local(path: &Path) -> Result<FilePreview, String> {
     let directory = path.parent().ok_or("请选择要预览的文件。")?;
     #[cfg(windows)]
@@ -386,8 +405,13 @@ async fn read_remote(
     path: &str,
     limit: usize,
 ) -> Result<Vec<u8>, String> {
+    let (action, text_limit, image_limit) = if action == "snapshot" {
+        ("preview", SNAPSHOT_LIMIT, SNAPSHOT_LIMIT)
+    } else {
+        (action, TEXT_LIMIT, IMAGE_LIMIT)
+    };
     let command = format!(
-        "python3 -B -c {} {} {} {ENTRY_LIMIT} {TEXT_LIMIT} {IMAGE_LIMIT}",
+        "python3 -B -c {} {} {} {ENTRY_LIMIT} {text_limit} {image_limit}",
         ssh::quote_shell_arg(REMOTE_SCRIPT),
         ssh::quote_shell_arg(action),
         ssh::quote_shell_arg(path),

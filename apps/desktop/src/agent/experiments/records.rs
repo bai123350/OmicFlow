@@ -51,6 +51,11 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS desktop_experiment_runs_scope
         ON desktop_experiment_runs(project,session_id);
         CREATE TABLE IF NOT EXISTS desktop_experiment_retired_ids(run_id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS desktop_experiment_artifacts(
+            run_id TEXT NOT NULL REFERENCES desktop_experiment_runs(run_id) ON DELETE CASCADE,
+            name TEXT NOT NULL, sha256 TEXT NOT NULL, payload BLOB NOT NULL,
+            script BLOB NOT NULL, saved INTEGER NOT NULL DEFAULT (unixepoch()),
+            PRIMARY KEY(run_id,name));
         CREATE TABLE IF NOT EXISTS desktop_experiment_dispatch(
             run_id TEXT PRIMARY KEY REFERENCES desktop_experiment_runs(run_id) ON DELETE CASCADE,
             attempted INTEGER NOT NULL DEFAULT 0,

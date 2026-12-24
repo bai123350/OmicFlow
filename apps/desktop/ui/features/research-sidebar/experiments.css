@@ -43,3 +43,7 @@
 }
 .experiment-timeline .experiment-error::before { background: var(--amber); }
 .experiment-timeline time { color: var(--dim); font: 12px/1.5 var(--mono); }
+.experiment-artifact { margin: 5px 0 12px; min-width: 0; }
+.artifact-preview:not(:empty) { display: grid; gap: 6px; margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.artifact-preview img { max-width: 100%; max-height: 22rem; object-fit: contain; }
+.artifact-preview button { justify-self: start; }
