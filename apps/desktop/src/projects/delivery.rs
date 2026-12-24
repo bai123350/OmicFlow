@@ -18,6 +18,30 @@ pub(crate) struct ReportFile {
 }
 
 impl ProjectStore {
+    pub(crate) async fn deliver_transfer(
+        &self,
+        project: String,
+        content: String,
+        attachment: bool,
+    ) -> Result<String, String> {
+        self.run(move |store| {
+            store.in_report_directory(&project, true, |directory| {
+                let bytes = content.as_bytes();
+                let digest = format!("{:x}", Sha256::digest(bytes));
+                // Never use a package-supplied name or extension as a path.
+                let name = if attachment {
+                    format!("OmicFlow-note-{digest}.txt")
+                } else {
+                    format!("OmicFlow-project-{digest}.json")
+                };
+                let path = directory.join(name);
+                publish(directory, &path, bytes, &digest)?;
+                Ok(path.to_string_lossy().into_owned())
+            })
+        })
+        .await
+    }
+
     #[cfg(test)]
     pub(crate) async fn deliver(
         &self,
@@ -207,6 +231,24 @@ fn check_existing(path: &Path, digest: &str, size: u64) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::projects::evidence_package::{EvidenceSection, FileFingerprint};
+
+    #[tokio::test]
+    async fn transfer_files_have_fixed_extensions_and_never_replace_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ProjectStore::new(tmp.path().join("app"));
+        let project = store.test_project(tmp.path(), "项目移交");
+        let save = |attachment| store.deliver_transfer(project.clone(), "notes".into(), attachment);
+        let file = save(false).await.unwrap();
+        assert_eq!(
+            Path::new(&file).parent().unwrap(),
+            Path::new(&project).join("reports")
+        );
+        assert!(file.ends_with(".json") && save(true).await.unwrap().ends_with(".txt"));
+        assert_eq!(save(false).await.unwrap(), file);
+        fs::write(&file, "edited").unwrap();
+        assert!(save(false).await.is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "edited");
+    }
 
     #[cfg(windows)]
     #[test]

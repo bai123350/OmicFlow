@@ -619,6 +619,7 @@ fn main() {
             storage::studies::subscriptions::research_subscriptions,
             storage::studies::subscriptions::manage_research_subscription,
             storage::studies::subscriptions::check_research_subscription,
+            storage::studies::transfer::project_transfer,
             storage::research_journal::append_research_entry,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,
