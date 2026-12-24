@@ -25,7 +25,7 @@ fn number(s: &str) -> Option<&str> {
     Some(&s[..s.len() - rest.len()])
 }
 
-pub(super) fn supports(text: &str, quote: &str, raw: &str) -> bool {
+pub(in crate::storage::studies) fn supports(text: &str, quote: &str, raw: &str) -> bool {
     if quote.trim().is_empty() || raw.trim().is_empty() {
         return false;
     }

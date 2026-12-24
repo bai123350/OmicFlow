@@ -622,6 +622,7 @@ fn main() {
             storage::studies::joint::joint_search_receipts,
             storage::studies::screening::study_screening,
             storage::studies::matrix::evidence_matrix,
+            storage::studies::panel::review_panel,
             agent::experiments::methods::method_template,
             agent::experiments::branches::research_branches,
             agent::experiments::branches::tree::experiment_tree,

@@ -11,7 +11,7 @@ mod ledger;
 mod pipeline;
 #[cfg(test)]
 mod tests;
-mod text;
+pub(super) mod text;
 use export::Export;
 use ledger::{Edit, Table};
 

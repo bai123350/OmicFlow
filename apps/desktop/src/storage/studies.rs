@@ -16,6 +16,7 @@ mod comparison;
 pub(crate) mod joint;
 pub(crate) mod manuscripts;
 pub(crate) mod matrix;
+pub(crate) mod panel;
 pub(crate) mod screening;
 pub(crate) mod subscriptions;
 pub(crate) mod transfer;

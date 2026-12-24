@@ -1,0 +1,12 @@
+[data-page="panel"] fieldset {border:0;padding:0;margin:0;}
+[data-page="panel"] summary {cursor:pointer;font-weight:600;overflow-wrap:anywhere;}
+[data-page="panel"] details[open]>summary {margin-bottom:10px;}
+[data-page="panel"] .panel-choices {max-height:240px;overflow:auto;display:grid;gap:8px;}
+[data-page="panel"] .panel-option {display:flex;align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--line);border-radius:6px;cursor:pointer;}
+[data-page="panel"] .panel-option:has(:checked) {border-color:var(--accent);}
+[data-page="panel"] .panel-option input {flex:none;margin-top:5px;}
+[data-page="panel"] .panel-option .lab-stack {gap:3px;}
+[data-page="panel"] .panel-text {white-space:pre-wrap;user-select:text;}
+[data-page="panel"] .panel-finding {padding:3px 12px;border-inline-start:3px solid var(--accent);gap:6px;}
+[data-page="panel"] .panel-finding summary {font-weight:400;color:var(--dim);}
+[data-page="panel"] .panel-finding mark {background:var(--accent);color:var(--panel);}
