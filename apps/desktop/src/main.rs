@@ -615,6 +615,7 @@ fn main() {
             storage::research_journal::research_journal,
             storage::studies::study_archive,
             storage::studies::joint::joint_search_receipts,
+            storage::studies::screening::study_screening,
             notebook::interactive_notebook,
             storage::studies::manuscripts::manuscript_workspace,
             storage::studies::subscriptions::research_subscriptions,

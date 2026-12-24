@@ -1,0 +1,28 @@
+.lab-page[data-page="screening"] :is(details, .lab-row > *, pre) {min-width:0;}
+.lab-page[data-page="screening"] summary {cursor:pointer; color:var(--accent); font-weight:600;}
+.lab-page[data-page="screening"] details[open] > summary {margin-bottom:10px;}
+.lab-page[data-page="screening"] details details {margin-block-start:8px;}
+.lab-page[data-page="screening"] [role=status]:empty {display:none;}
+.screen-snapshots {display:grid; gap:6px; max-height:190px; overflow:auto;}
+.screen-option {display:flex; align-items:start; gap:8px; cursor:pointer;}
+.screen-option input {flex:none; accent-color:var(--accent); margin:4px 0 0;}
+.screen-option [data-select]:disabled {cursor:default;}
+.screen-option span {flex:1;}
+.screen-option strong {color:var(--accent);}
+.screen-criteria {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px;}
+.screen-summary progress {display:block; width:100%; height:6px; accent-color:var(--accent);}
+.screen-badge {padding:3px 9px; border-radius:6px; background:color-mix(in srgb,var(--dim) 10%,var(--panel)); font-size:13px;}
+.screen-badge:is([data-count=include],[data-decision=include]),.screen-list article:has(input:checked) {
+  border-color:var(--accent); color:var(--accent); background:color-mix(in srgb,var(--accent) 6%,var(--panel));
+}
+.screen-list article:has(input:checked) {color:var(--text);}
+.screen-list article {gap:8px;}
+.screen-list .screen-option strong {color:var(--text); font-size:15px;}
+.screen-list blockquote {margin:0; padding:6px 12px; border-inline-start:3px solid var(--accent);}
+.screen-list :is(pre,details,blockquote) {user-select:text; white-space:pre-wrap; overflow-wrap:anywhere;}
+.screen-list pre {max-height:240px; overflow:auto;}
+.screen-list details {font-size:13px;}
+.lab-page[data-page="screening"] details[data-blocked=true] summary {color:var(--danger,#ba4438);}
+.screen-batch {gap:8px; background:color-mix(in srgb,var(--accent) 3%,var(--panel));}
+.screen-batch button {flex:1 1 auto;}
+.screen-batch strong {font-size:13px; min-width:max-content;}

@@ -1,0 +1,121 @@
+module.exports = async function screening() {
+  const check=(test,message)=>{ if(!test) throw Error(message); };
+  const find=selector=>document.querySelector('[data-page="screening"] '+selector);
+  const wait=async test=>{
+    for(let n=0;n<120;n++) {
+      if(test()) return;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    throw Error("Screening timeout "+document.querySelector("#lab-content").textContent.slice(0,800));
+  };
+  const input=(selector,value)=>{
+    const el=find(selector);
+    el.value=value;
+    el.dispatchEvent(new Event(el.tagName==="SELECT"?"change":"input",{bubbles:true}));
+  };
+  const action=name=>find('[data-action="'+name+'"]');
+  const project={name:"Sites",path:"C:\\Sites"};
+  const original=window.__TAURI__.core.invoke;
+  const digest="a".repeat(64);
+  const created="2026-01-02T01:00:00Z";
+  const snapshots=[22,21].map(version=>({version,digest,kind:"discovery",question:"Sites "+version,created,count:3}));
+  const rows=["a","b","c"].map((id,i)=>({
+    id,title:"<img id=attack> Study "+id,urls:["https://doi.org/10.1234/"+id],blocked:i===2,
+    suggestion:i?"review":"include",quote:i?"":"12 sites",reason:i?"No abstract":"Matched",
+    decision:"pending",history:[],sources:[{version:21,digest,locator:"2",database:"Crossref",
+      level:i?"bibliography":"abstract",text:i?"":"We sampled 12 sites.",page:null}],
+  }));
+  const rounds=[];
+  let revision=4;
+  let delayed;
+  const calls=[];
+  window.__TAURI__.core.invoke=async(name,args)=>{
+    if(name!=="study_screening") return original(name,args);
+    check(args.projectPath===project.path&&args.sessionId===1,"project scope");
+    const r=args.request;
+    calls.push(r);
+    if(r.action!=="read"){
+      check(r.revision===revision&&r.study===5,"incorrect optimistic revision");
+      if(r.action==="export") return {path:"reports/sites.csv"};
+      revision++;
+      if(r.action==="create"){
+        rounds.unshift({...r,round:rounds.length+1,created,paused:false,rows:structuredClone(rows)});
+      } else {
+        check(r.round===rounds[0].round,"read-only round was mutated");
+        if(r.action==="pause") rounds[0].paused=r.paused;
+        else if(r.action==="decide"){
+          for(const row of rounds[0].rows.filter(v=>r.ids.includes(v.id))){
+            row.decision=r.decision;
+            row.history.push({decision:r.decision,reason:r.reason,created});
+          }
+        } else if(r.action==="extend"){
+          check(r.versions.join(",")==="22","extend sends new versions only");
+          rounds[0].versions.push(22);
+          const paper=rounds[0].rows[0];
+          paper.sources.push({...paper.sources[0],database:"OpenAlex",version:22,blocked:true});
+        } else throw Error("Unexpected action "+r.action);
+      }
+    }
+    if(delayed) await delayed;
+    const current=(r.action==="read"&&r.round?rounds.find(v=>v.round===r.round):rounds[0])||null;
+    const available=rounds.length?snapshots.slice(0,1):snapshots;
+    return structuredClone({study:5,title:"A study",revision,rounds,snapshots:available,current});
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(project);
+    await window.KagentChat.selectSession(1,1);
+    window.OmicFlowLab.open("screening",{version:21});
+    await wait(()=>find('[name="include"]'));
+    check(find('[data-version="21"]').checked&&!find('[data-version="22"]').checked,"wrong source preselection");
+    input('[name="include"]',"sites");
+    input('[name="exclude"]',"wetlands");
+    action("create").click();
+    await wait(()=>find('[data-paper="a"]'));
+    check(find('[data-version="21"]')?.checked,"cannot see the pinned snapshot after newer search results");
+    check(rounds[0].versions.join(",")==="21"&&rounds[0].exclude==="wetlands","snapshot not pinned");
+    check(!find("#attack")&&find('[data-paper="a"]').textContent.includes("12 sites"),"unsanitized or missing quote");
+    action("all").click();
+    input('[name="reason"]',"Check sites");
+    check(action("include").disabled,"cannot include a blocked source");
+    find('[data-select="c"]').click();
+    action("include").click();
+    await wait(()=>find('[data-count="include"]')?.textContent.includes("2"));
+    check(calls.at(-1).ids.join(",")==="a,b"&&find('[data-paper="a"]').textContent.includes("Check sites"),"missing batch history");
+    input('[name="decision"]',"pending");
+    check(!find('[data-paper="a"]')&&find('[data-paper="c"]'),"filter did not hide decided papers");
+    input('[name="decision"]',"all");
+    action("pause").click();
+    await wait(()=>action("resume"));
+    check(!action("extend")||action("extend").disabled,"cannot extend paused round");
+    check(!action("include")||action("include").disabled,"cannot decide on paused round");
+    action("resume").click();
+    await wait(()=>action("pause"));
+    find('[data-version="22"]').click();
+    action("extend").click();
+    await wait(()=>find('[data-paper="a"]')?.textContent.includes("OpenAlex"));
+    check(find('details[data-blocked="true"] summary')?.textContent.includes("OpenAlex"),"failed to label the flagged source");
+    check(find('[data-count="include"]').textContent.includes("2"),"extension discarded decisions");
+    input('[name="include"]',"new rules");
+    action("create").click();
+    await wait(()=>find('[name="round"]')?.value==="2");
+    input('[name="round"]',"1");
+    await wait(()=>find('[data-paper="a"]')?.textContent.includes("Check sites"));
+    check(!action("pause")&&(!action("include")||action("include").disabled),"historical round is editable");
+    action("export").click();
+    await wait(()=>find('[role="status"]')?.textContent.includes("sites.csv"));
+    check(find(".screen-list").scrollWidth<=find(".screen-list").clientWidth+1,"narrow list overflows");
+    document.getElementById("lab-close").click();
+    window.OmicFlowLab.open("screening",{study:99,round:1});
+    await wait(()=>action("reload")&&find('[role="status"]')?.classList.contains("lab-error"));
+    check(!find(".screen-list"),"a different study reused the same screening round number");
+    let release;
+    delayed=new Promise(resolve=>release=resolve);
+    action("reload").click();
+    window.OmicFlowLab.update({projectPath:null,sessionId:null,turns:[]});
+    release();
+    await new Promise(resolve=>setTimeout(resolve,50));
+    check(!document.querySelector("#professional-lab").open&&!find(".screen-list"),"late read revived old project");
+    await fetch("/report",{method:"POST",body:"ok"});
+  } catch(error){ await fetch("/report",{method:"POST",body:String(error.stack||error)}); }
+};
