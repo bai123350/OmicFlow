@@ -118,7 +118,7 @@ fn select(conn: &Connection, project: &str, session: i64, study: i64) -> Result<
     Ok(())
 }
 
-fn selected(
+pub(crate) fn selected(
     conn: &Connection,
     project: &str,
     session: i64,

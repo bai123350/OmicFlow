@@ -4106,6 +4106,8 @@ test("professional screening tracks cohorts, criteria and decisions", () =>
   runConsoleRegression("570,750", require("./screening.cjs")));
 test("professional matrix traces evidence cells and exports selected fields", () =>
   runConsoleRegression("590,760", require("./matrix.cjs")));
+test("professional branches handles study records and actions", () =>
+  runConsoleRegression("680,780", require("./branches.cjs")));
 test("professional manuscript keeps numbered evidence and opens prior versions", () =>
   runConsoleRegression("620,730", require("./manuscript.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>

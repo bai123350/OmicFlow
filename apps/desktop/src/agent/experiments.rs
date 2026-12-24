@@ -1,5 +1,6 @@
 //! Run a versioned, project-registered scientific script on its enrolled Linux host.
 pub(crate) mod archive;
+pub(crate) mod branches;
 mod catalog;
 mod dialogue;
 mod dispatch;

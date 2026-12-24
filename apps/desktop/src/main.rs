@@ -617,6 +617,7 @@ fn main() {
             storage::studies::joint::joint_search_receipts,
             storage::studies::screening::study_screening,
             storage::studies::matrix::evidence_matrix,
+            agent::experiments::branches::research_branches,
             notebook::interactive_notebook,
             storage::studies::manuscripts::manuscript_workspace,
             storage::studies::subscriptions::research_subscriptions,
