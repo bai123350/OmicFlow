@@ -14,6 +14,7 @@ use tauri::State;
 
 mod comparison;
 pub(crate) mod manuscripts;
+pub(crate) mod subscriptions;
 #[cfg(test)]
 pub(crate) fn fixture_comparison(
     conn: &Connection,

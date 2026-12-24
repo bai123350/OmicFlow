@@ -532,6 +532,8 @@ fn main() {
             app.manage(projects::ProjectStore::open(directory.clone())?);
             let store = ChatStore::open(directory)?;
             let registered = app.state::<projects::ProjectStore>().inner().clone();
+            let subscriptions = storage::studies::subscriptions::run_worker;
+            tauri::async_runtime::spawn(subscriptions(store.clone(), registered.clone()));
             let monitor = store.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) =
@@ -614,6 +616,9 @@ fn main() {
             storage::studies::study_archive,
             notebook::interactive_notebook,
             storage::studies::manuscripts::manuscript_workspace,
+            storage::studies::subscriptions::research_subscriptions,
+            storage::studies::subscriptions::manage_research_subscription,
+            storage::studies::subscriptions::check_research_subscription,
             storage::research_journal::append_research_entry,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,

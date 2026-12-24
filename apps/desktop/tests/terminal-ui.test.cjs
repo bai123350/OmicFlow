@@ -4096,6 +4096,8 @@ test("professional notebook runs individual cells in a persistent session", () =
   runConsoleRegression("760,820", require("./notebook.cjs")));
 test("professional experiment packages compare and rebuild isolated environments", () =>
   runConsoleRegression("760,820", require("./experiment-packages.cjs")));
+test("professional subscriptions display research changes and affected claims", () =>
+  runConsoleRegression("660,760", require("./subscriptions.cjs")));
 test("professional manuscript keeps numbered evidence and opens prior versions", () =>
   runConsoleRegression("620,730", require("./manuscript.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>

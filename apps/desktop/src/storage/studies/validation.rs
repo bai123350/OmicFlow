@@ -9,6 +9,61 @@ mod peer_review;
 mod plans;
 pub(super) use peer_review::PeerReviews;
 
+/// Return eligibility in the same order as the library candidates. Load
+/// notices once per study and verify each group of archived sources once.
+pub(super) fn citable(
+    conn: &Connection,
+    project: &str,
+    candidates: &[(i64, i64, Option<usize>)],
+) -> Result<Vec<bool>, String> {
+    let mut scopes = HashMap::new();
+    let mut allowed = Vec::with_capacity(candidates.len());
+    for group in candidates.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+        let (study, version, _) = group[0];
+        if let std::collections::hash_map::Entry::Vacant(entry) = scopes.entry(study) {
+            entry.insert(Scope::new(conn, project, study)?);
+        }
+        let scope = &scopes[&study];
+        let item = scope.load(version)?;
+        for &(_, _, source) in group {
+            allowed.push(scope.warning(&item, source, 0)?.is_none());
+        }
+    }
+    Ok(allowed)
+}
+
+// A subscription alert is advisory. Reuse the same digest, credential and
+// identifier checks as a study notice, without mutating the evidence archive.
+pub(super) type ArticleKeys = HashMap<String, Vec<(i64, i64)>>;
+
+pub(super) fn recent_article_keys(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+) -> Result<ArticleKeys, String> {
+    let mut index = ArticleKeys::new();
+    let mut query = conn
+        .prepare(
+            "SELECT study,id FROM desktop_study_versions WHERE project=?1 AND session=?2
+         AND kind IN ('literature','discovery') ORDER BY id DESC LIMIT 100",
+        )
+        .map_err(db)?;
+    let mut rows = query.query(params![project, session]).map_err(db)?;
+    let mut scopes = HashMap::new();
+    while let Some(r) = rows.next().map_err(db)? {
+        let study: i64 = r.get(0).map_err(db)?;
+        let version: i64 = r.get(1).map_err(db)?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = scopes.entry(study) {
+            entry.insert(Scope::new(conn, project, study)?);
+        }
+        let item = scopes[&study].load(version)?;
+        for key in identity::keys(&item, None, false) {
+            index.entry(key).or_default().push((study, version));
+        }
+    }
+    Ok(index)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {

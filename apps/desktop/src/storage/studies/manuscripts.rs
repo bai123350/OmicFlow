@@ -34,7 +34,7 @@ struct Section {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Draft {
-    title: String,
+    pub(super) title: String,
     sections: Vec<Section>,
 }
 
@@ -74,6 +74,7 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
         .map_err(db)?;
     let mut rows = stmt.query([project]).map_err(db)?;
     let mut out = Vec::new();
+    let mut candidates = Vec::new();
     let mut size = 0;
     let keys = CredentialSnapshot::read();
     while let Some(row) = rows.next().map_err(db)? {
@@ -134,6 +135,12 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
                 )
             };
             if label.len() + locator.len() + url.len() <= 8192 && !label.trim().is_empty() {
+                let source = if analysis {
+                    None
+                } else {
+                    item["id"].as_u64().and_then(|v| usize::try_from(v).ok())
+                };
+                candidates.push((row.get(1).map_err(db)?, version, source));
                 out.push(Source {
                     label: label.to_owned(),
                     url,
@@ -148,7 +155,12 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
             }
         }
     }
-    Ok(out)
+    let allowed = validation::citable(conn, project, &candidates)?;
+    Ok(out
+        .into_iter()
+        .zip(allowed)
+        .filter_map(|(r, ok)| ok.then_some(r))
+        .collect())
 }
 
 fn plain(s: &str) -> String {
@@ -162,6 +174,25 @@ fn plain(s: &str) -> String {
 }
 
 impl Draft {
+    pub(super) fn citation_urls(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.sections
+            .iter()
+            .enumerate()
+            .flat_map(|(section, data)| {
+                data.citations
+                    .iter()
+                    .chain(data.displays.iter().filter_map(|d| d.source.as_ref()))
+                    .filter_map(move |source| {
+                        let url = if source.url.is_empty() && source.kind == "manual" {
+                            source.label.trim()
+                        } else {
+                            source.url.as_str()
+                        };
+                        (!url.is_empty()).then_some((section + 1, url))
+                    })
+            })
+    }
+
     pub(super) fn encode(&self) -> Result<String, String> {
         fn line(s: &str) -> bool {
             !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
@@ -382,6 +413,61 @@ mod tests {
         )
         .unwrap();
         assert!(execute(&conn, "A", read(1)).is_err());
+    }
+
+    #[test]
+    fn paper_excludes_flagged_citations_and_invalid_analysis_only() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../sql/studies.sql"))
+            .unwrap();
+        let study = create(&conn, "A", 1, "Study").unwrap();
+        for (kind, data) in [
+            (
+                "literature",
+                json!({"sources":[
+                    {"id":1,"title":"Withdrawn","urls":["https://doi.org/10.1234/first"]},
+                    {"id":2,"title":"Unaffected","urls":["https://doi.org/10.1234/second"]}
+                ]}),
+            ),
+            (
+                "analysis",
+                json!({"binding_unverified":true,"receipt":{
+                    "status":"succeeded","artifacts":[{"name":"Unverified","sha256":"a".repeat(64)}]
+                }}),
+            ),
+        ] {
+            append_to(
+                &conn,
+                study,
+                Observation {
+                    project: "A",
+                    session: 1,
+                    kind,
+                    origin: "one",
+                    title: "",
+                    legacy: false,
+                },
+                data,
+            )
+            .unwrap();
+        }
+        validation::apply(
+            &conn,
+            "A",
+            1,
+            study,
+            validation::Action::Notice {
+                target: 1,
+                source_id: Some(1),
+                state: "withdrawn".into(),
+                reason: "withdrawn".into(),
+                source: "Crossref".into(),
+            },
+        )
+        .unwrap();
+        let sources = library(&conn, "A").unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].label, "Unaffected");
     }
 
     #[test]

@@ -222,7 +222,7 @@ async fn lookup(
     Ok(page)
 }
 
-fn client() -> Result<Client, String> {
+pub(crate) fn client() -> Result<Client, String> {
     crate::network::research_client(crate::network::ClientProfile::ScholarlySource, || {
         Client::builder()
             .user_agent(concat!(
@@ -262,7 +262,7 @@ async fn response(request: RequestBuilder) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-async fn json(request: RequestBuilder) -> Result<Value, String> {
+pub(crate) async fn json(request: RequestBuilder) -> Result<Value, String> {
     serde_json::from_slice(&response(request).await?).map_err(|_| "科研数据格式无效。".into())
 }
 

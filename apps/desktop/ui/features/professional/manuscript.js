@@ -133,19 +133,14 @@ window.OmicFlowLab.register({
         field(tr("章节标题","Heading"),"heading",s.heading,v=>{
           s.heading=v;outline.children[at+1].textContent=(at+1)+". "+v;
         }),
-        field(tr("正文","Text"),"text",s.text,v=>s.text=v,"textarea"));
+        field(tr("正文","Text"),"text",s.text,v=>{
+          const changed=Boolean(s.text.trim())!==Boolean(v.trim());
+          s.text=v;
+          if (changed) auditSources(known);
+        },"textarea"));
       editor.querySelector("textarea").rows=9;
       const numbers=new Map(), known=new Set(data.sources.map(key));
-      const audit=get("audit");
-      const gaps=draft.sections.flatMap((part,i)=>{
-        const linked=[...part.citations,...part.displays.map(d=>d.source)];
-        const pending=linked.filter(r=>!r || !known.has(key(r))).length;
-        if (!linked.length && part.text.trim()) return [tr("第 ","§ ")+(i+1)+tr(" 章无引用"," uncited")];
-        return pending ? [tr("第 ","§ ")+(i+1)+tr(" 章待核对 "," to review ")+pending] : [];
-      });
-      audit.className="lab-muted";
-      audit.textContent=tr("引用库最多显示近期 500 项。匹配档案只核对来源标识。","Up to 500 recent sources. Matching checks identity only.")+
-        (gaps.length ? "  "+gaps.join(" · ") : "");
+      auditSources(known);
       const ref=r=>{
         if (!numbers.has(key(r))) numbers.set(key(r),numbers.size+1);
         const flag=r.kind==="manual" ? tr("手工录入","Manual") :
@@ -191,6 +186,18 @@ window.OmicFlowLab.register({
         },"add-display"));
       editor.append(refs,figures);
       root.querySelector(".paper-grid").replaceChildren(outline,editor);
+    }
+    function auditSources(known){
+      const audit=get("audit");
+      const gaps=draft.sections.flatMap((part,i)=>{
+        const linked=[...part.citations,...part.displays.map(d=>d.source)];
+        const pending=linked.filter(r=>!r || !known.has(key(r))).length;
+        if (!linked.length && part.text.trim()) return [tr("第 ","§ ")+(i+1)+tr(" 章无引用"," uncited")];
+        return pending ? [tr("第 ","§ ")+(i+1)+tr(" 章待核对 "," to review ")+pending] : [];
+      });
+      audit.className="lab-muted";
+      audit.textContent=tr("引用库最多显示近期 500 项。匹配档案只核对来源标识。","Up to 500 recent sources. Matching checks identity only.")+
+        (gaps.length ? "  "+gaps.join(" · ") : "");
     }
     show();
   },

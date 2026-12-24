@@ -36,6 +36,7 @@ module.exports = async function manuscript() {
     await wait(()=>find("paper-title"));
     fill("paper-title","River study");
     fill("paper-text","Findings from a pilot");
+    check(/无引用|uncited/.test(find("paper-audit").textContent),"uncited claim not highlighted on edit");
     find("paper-add-source").click();
     find("paper-type").value="figure";
     fill("paper-caption","Sites");
