@@ -32,6 +32,7 @@ async fn single_search_is_project_scoped_in_immediate_and_reopened_receipts() {
     let saved = chat.history().last().unwrap();
     let reopened = history(saved, &chat, Some(PROJECT));
     assert_eq!(reopened, sent);
+    assert!(reopened.get("summary_out_of_scope").is_none());
     assert_eq!(
         sent["desk_literature"],
         json!({
@@ -48,6 +49,7 @@ async fn single_search_is_project_scoped_in_immediate_and_reopened_receipts() {
         json!(ChatReceipt::sent(turn, &store, Some("project B")).await),
     ] {
         assert!(receipt.get("desk_literature").is_none());
+        assert_eq!(receipt["summary_out_of_scope"], true);
         let row = &receipt["research_tool"]["database_searches"][0];
         assert!(row.get("batches").is_none());
         assert_eq!(row["pages_read"], 1);

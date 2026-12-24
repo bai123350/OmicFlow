@@ -19,7 +19,10 @@ pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
             session_id INTEGER NOT NULL REFERENCES desktop_chat_sessions(id) ON DELETE CASCADE,
             turn TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS desktop_chat_archive_session ON desktop_chat_archive(session_id,id);",
+        CREATE INDEX IF NOT EXISTS desktop_chat_archive_session ON desktop_chat_archive(session_id,id);
+        CREATE INDEX IF NOT EXISTS desktop_chat_archive_receipt
+            ON desktop_chat_archive(session_id,json_extract(turn,'$.request_id'))
+            WHERE json_valid(turn);",
     )
 }
 
@@ -107,7 +110,7 @@ fn archived_receipt(
     let mut stmt = conn
         .prepare(
             "SELECT turn FROM desktop_chat_archive
-             WHERE session_id=?1 AND json_extract(turn,'$.request_id')=?2
+             WHERE session_id=?1 AND json_valid(turn) AND json_extract(turn,'$.request_id')=?2
                AND json_extract(turn,'$.mode') <> 'replay'
              LIMIT 2",
         )
@@ -123,6 +126,20 @@ fn archived_receipt(
     serde_json::from_str(&raw)
         .map(Some)
         .map_err(|_| "无法解析历史书目。".into())
+}
+
+/// Read one bibliography with the bounded tail that owns its cached excerpts.
+/// Include archived bindings even for a recent ID to detect conflicting scopes.
+pub(crate) fn receipt_context(
+    conn: &Connection,
+    session: i64,
+    id: &str,
+) -> Result<Conversation, String> {
+    let chat = session_tail(conn, session)?;
+    Ok(match archived_receipt(conn, session, id)? {
+        Some(turn) => chat.with_earlier_turns(vec![turn]),
+        None => chat,
+    })
 }
 
 impl ChatStore {

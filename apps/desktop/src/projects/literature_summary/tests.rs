@@ -614,3 +614,72 @@ fn local_library_sources_require_their_own_receipted_document_locator() {
     turn.answer = turn.answer.replace("paper_456", "../private");
     assert!(sources::parse(&turn).is_none());
 }
+
+#[tokio::test]
+async fn scoped_lookups_skip_unrelated_archived_turns_and_only_write_for_backfill() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    let (_, t) = review(Some("A"));
+    let binding = json!(["automatic-research", "A", {}, null]).to_string();
+    chat.record_pubmed_result(
+        Some((ID, binding.clone())),
+        &t.user,
+        t.answer.clone(),
+        t.source_urls.clone(),
+        t.research_tool.clone(),
+    );
+    for _ in 0..20 {
+        chat.record_research("later", "unrelated".into());
+    }
+    let next = "12345678-1234-4123-8123-123456789001";
+    chat.record_pubmed_result(
+        Some((next, json!([binding, "continue_from", ID]).to_string())),
+        "继续检索",
+        t.answer,
+        t.source_urls,
+        t.research_tool,
+    );
+    store.save(revision, chat).await.unwrap();
+    store
+        .run(|conn| {
+            // A valid JSON row that cannot deserialize as a ChatTurn catches
+            // accidental reads of the whole archive without wall-clock limits.
+            conn.execute(
+                "INSERT INTO desktop_chat_archive(session_id,turn) VALUES(1,'{}')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let lookup = |project: &str| Lookup {
+        project: Some(project.to_owned()),
+        session: 1,
+        key: format!("id:{ID}"),
+        id: Some(ID.into()),
+        question: None,
+        answer: None,
+    };
+    assert!(lookup("B").document(&store, false).await.unwrap().is_none());
+    let stored = lookup("A").document(&store, false).await.unwrap().unwrap();
+    let continuation = Lookup {
+        key: format!("id:{next}"),
+        id: Some(next.to_owned()),
+        ..lookup("A")
+    };
+    let resumed = continuation.document(&store, false).await.unwrap().unwrap();
+    assert_eq!(resumed.title, stored.title);
+    assert!(resumed.markdown.contains(&t.user));
+    store
+        .run(|conn| {
+            conn.execute_batch("PRAGMA query_only=ON")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    assert!(lookup("B").document(&store, false).await.unwrap().is_none());
+    let reopened = lookup("A").document(&store, false).await.unwrap().unwrap();
+    assert_eq!(reopened.markdown, stored.markdown);
+}

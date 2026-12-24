@@ -31,6 +31,13 @@ module.exports = async function literatureSummary() {
   };
   try {
     await projectDocument();
+    const foreign = document.createElement("article");
+    window.KagentLiteratureSummary.attach(foreign, {
+      mode:"model", action:"research", request_id:"12345678-1234-4123-8123-123456789000",
+      source_urls:["https://doi.org/10.1234/graphs"], summary_out_of_scope:true,
+    });
+    window.KagentLiteratureSummary.refresh(foreign, 1, other.path, () => {});
+    check(!reads.length && !foreign.childElementCount, "skip summary requests for receipts from another project");
     window.KagentNavigation.openWorkspace(project);
     await window.KagentChat.selectSession(1, 1);
     await window.KagentModels.configure({provider:"deepseek", model:"deepseek-chat"});

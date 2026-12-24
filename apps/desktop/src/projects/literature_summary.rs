@@ -62,35 +62,13 @@ pub(crate) fn identity(
     Some(format!("turn:{:x}", hash.finalize()))
 }
 
-fn topic<'a>(chat: &'a Conversation, turn: &'a ChatTurn, project: Option<&str>) -> &'a str {
-    let mut current = turn;
-    for _ in 0..chat.history().len() {
-        let Some(binding) = current
-            .request_id
-            .as_deref()
-            .and_then(|id| chat.review_binding(id))
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-        else {
-            break;
-        };
-        let id = if binding[1] == "continue_from" || binding[0] == "literature-summary" {
-            binding[2].as_str()
-        } else {
-            None
-        };
-        let Some(parent) = id
-            .and_then(|id| {
-                chat.history()
-                    .iter()
-                    .find(|t| t.request_id.as_deref() == Some(id))
-            })
-            .filter(|t| sources::belongs(chat, t, project))
-        else {
-            break;
-        };
-        current = parent;
+fn parent_id(chat: &Conversation, turn: &ChatTurn) -> Option<String> {
+    let binding = chat.review_binding(turn.request_id.as_deref()?)?;
+    let fields: serde_json::Value = serde_json::from_str(binding).ok()?;
+    if fields[1] == "continue_from" || fields[0] == "literature-summary" {
+        return fields[2].as_str().map(str::to_owned);
     }
-    &current.user
+    None
 }
 
 async fn resolve_session(store: &ChatStore, expected: Option<i64>) -> Result<i64, String> {
@@ -124,28 +102,38 @@ impl Lookup {
         let lookup = self.clone();
         store
             .run(move |mut c| {
-                // A cleared chat must never acquire a newly backfilled document from
-                // an obsolete read of its transcript.
-                let tx = c
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                let tx = c.transaction().map_err(|e| e.to_string())?;
+                let project = lookup.project.as_deref();
+                if let Some(doc) = saved_document(&tx, lookup.session, project, &lookup.key)? {
+                    return Ok(Some(doc));
+                }
+                let Some(doc) = lookup.build(&tx, live)? else {
+                    return Ok(None);
+                };
+                let revision: i64 = tx.query_row("SELECT revision FROM conversation WHERE id=1", [], |r| r.get(0))
                     .map_err(|e| e.to_string())?;
-                let doc = lookup.in_transaction(&tx, live)?;
                 tx.commit().map_err(|e| e.to_string())?;
-                Ok(doc)
+                // Only a real backfill takes a write lock. A clear or session
+                // change advances the revision and invalidates this snapshot.
+                let inserted = c.execute(
+                    "INSERT INTO literature_summaries(session_id,project,receipt,title,markdown,evidence_package)
+                     SELECT ?1,?2,?3,?4,?5,?6 FROM conversation WHERE id=1 AND revision=?7
+                     ON CONFLICT(session_id,project,receipt) DO NOTHING",
+                    params![lookup.session, project.unwrap_or(""), lookup.key, doc.title, doc.markdown, doc.package, revision],
+                ).map_err(|e| e.to_string())?;
+                if inserted == 0 {
+                    return saved_document(&c, lookup.session, project, &lookup.key);
+                }
+                Ok(Some(doc))
             })
             .await
     }
 
-    fn in_transaction(
-        &self,
-        c: &rusqlite::Connection,
-        live: bool,
-    ) -> Result<Option<Stored>, String> {
-        let found = saved_document(c, self.session, self.project.as_deref(), &self.key)?;
-        if found.is_some() {
-            return Ok(found);
-        }
-        let chat = sessions::transcript(c, self.session)?;
+    fn build(&self, c: &rusqlite::Connection, live: bool) -> Result<Option<Stored>, String> {
+        let chat = match &self.id {
+            Some(id) => sessions::receipt_context(c, self.session, id)?,
+            None => sessions::transcript(c, self.session)?,
+        };
         let turn = chat
             .history()
             .iter()
@@ -169,9 +157,28 @@ impl Lookup {
         if (!live || has_binding) && !sources::belongs(&chat, turn, self.project.as_deref()) {
             return Ok(None);
         }
-        let subject = topic(&chat, turn, self.project.as_deref());
+        // A continuation can point to an archived investigation. Follow only
+        // its verified ancestors, never the intervening unrelated turns.
+        let mut subject = turn.user.clone();
+        let mut parent = parent_id(&chat, turn);
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = parent {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let context = sessions::receipt_context(c, self.session, &id)?;
+            let Some(origin) = context.history().iter().find(|t| {
+                t.request_id.as_ref() == Some(&id)
+                    && t.mode != "replay"
+                    && sources::belongs(&context, t, self.project.as_deref())
+            }) else {
+                break;
+            };
+            subject.clone_from(&origin.user);
+            parent = parent_id(&context, origin);
+        }
         let keys = CredentialSnapshot::read();
-        if [subject, &turn.user, &turn.answer]
+        if [&subject, &turn.user, &turn.answer]
             .iter()
             .any(|s| keys.contains_key(s))
         {
@@ -183,15 +190,11 @@ impl Lookup {
             &mut scoped,
             self.project.as_deref(),
         );
-        let Some(doc) = render::render(&scoped, self.session, subject, self.project.as_deref())
+        let Some(doc) = render::render(&scoped, self.session, &subject, self.project.as_deref())
         else {
             return Ok(None);
         };
         check_secrets(&doc)?;
-        c.execute(
-            "INSERT INTO literature_summaries(session_id,project,receipt,title,markdown,evidence_package) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![self.session,self.project.as_deref().unwrap_or(""),self.key,doc.title,doc.markdown,doc.package],
-        ).map_err(|e|e.to_string())?;
         Ok(Some(doc))
     }
 }

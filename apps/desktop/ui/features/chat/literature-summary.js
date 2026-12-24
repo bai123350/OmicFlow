@@ -84,6 +84,7 @@
   }
 
   function attach(row, turn) {
+    if (turn.summary_out_of_scope) return;
     const tool = turn.research_tool;
     const localLiterature = tool?.source_providers?.some(row => row.providers?.includes("wisp-study"));
     if (turn.mode === "replay" || turn.agent_run?.stop_reason === "checkpoint" || !["literature_search", "research"].includes(turn.action) ||

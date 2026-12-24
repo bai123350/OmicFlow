@@ -29,6 +29,7 @@ fn scope_literature(
     turn: &mut ChatTurn,
     chat: Option<&Conversation>,
     project: Option<&str>,
+    belongs: bool,
 ) -> Option<DeskLiterature> {
     turn.research_tool.as_ref()?;
     // A just-sent projectless turn does not need a stored binding. History
@@ -36,9 +37,7 @@ fn scope_literature(
     if chat.is_none() && project.is_none() {
         return None;
     }
-    let Some(chat) =
-        chat.filter(|chat| literature_summary::belongs_to_project(chat, turn, project))
-    else {
+    let Some(chat) = chat.filter(|_| belongs) else {
         for row in &mut turn.research_tool.as_mut()?.database_searches {
             row.batches.clear();
             row.omitted_batches = 0;
@@ -73,6 +72,8 @@ pub(crate) struct ChatReceipt {
     continuation_intent: Option<ContinuationIntent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     desk_literature: Option<DeskLiterature>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    summary_out_of_scope: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     claim_assessment: Option<literature_summary::ClaimAssessment>,
 }
@@ -115,11 +116,17 @@ impl ChatReceipt {
                 }
             }
         }
-        let desk_literature = scope_literature(&mut turn, chat, project);
-        let claim_assessment = if desk_literature.is_some()
-            || (project.is_none()
-                && chat.is_none_or(|c| literature_summary::belongs_to_project(c, &turn, project)))
-        {
+        let belongs =
+            chat.is_none_or(|c| literature_summary::belongs_to_project(c, &turn, project));
+        // A legacy receipt without an explicit binding may still have a
+        // frozen summary. Only suppress reads for a known scope mismatch.
+        let summary_out_of_scope = !belongs
+            && turn
+                .request_id
+                .as_deref()
+                .is_some_and(|id| chat.and_then(|c| c.review_binding(id)).is_some());
+        let desk_literature = scope_literature(&mut turn, chat, project, belongs);
+        let claim_assessment = if desk_literature.is_some() || (project.is_none() && belongs) {
             literature_summary::assess(&turn, project)
         } else {
             None
@@ -141,6 +148,7 @@ impl ChatReceipt {
             turn,
             continuation_intent,
             desk_literature,
+            summary_out_of_scope,
             claim_assessment,
         }
     }
