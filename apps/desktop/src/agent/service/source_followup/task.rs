@@ -42,6 +42,7 @@ impl Kind {
     pub(super) fn lookup(self, text: &str) -> Lookup {
         Lookup {
             kind: self,
+            joint_only: false,
             include_reads: false,
             historical: [
                 "之前",
@@ -60,6 +61,7 @@ impl Kind {
 
 #[derive(Default)]
 pub(super) struct Lookup {
+    pub(super) joint_only: bool,
     kind: Kind,
     historical: bool,
     pub(super) include_reads: bool,
@@ -135,7 +137,10 @@ pub(super) async fn resolve<'a>(
                             && agent.session_id.is_none_or(|id| v[2].as_i64() == Some(id))
                     });
         }
-        receipt(history, t) && lookup.kind.accepts(t) && belongs_to_project(history, t, project)
+        !lookup.joint_only
+            && receipt(history, t)
+            && lookup.kind.accepts(t)
+            && belongs_to_project(history, t, project)
     };
     if let Some(focus) = focus {
         let history = if chat
@@ -158,10 +163,7 @@ pub(super) async fn resolve<'a>(
             .rposition(|t| t.request_id.as_ref() == Some(&focus.origin))
         {
             let turn = &turns[index];
-            if receipt(&history, turn)
-                && lookup.kind.accepts(turn)
-                && belongs_to_project(&history, turn, project)
-            {
+            if candidate(&history, turn) {
                 return Ok(Some(Resolved {
                     history,
                     index,

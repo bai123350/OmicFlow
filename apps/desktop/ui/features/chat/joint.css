@@ -1,0 +1,27 @@
+.joint-receipt {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 12px;
+  margin-block: 6px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.joint-header {display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--dim);}
+.joint-header strong {color:var(--accent);}
+.joint-header button {margin-inline-start:auto;}
+.joint-receipt p {margin:0;}
+.joint-receipt summary {cursor:pointer; font-weight:600;}
+.joint-receipt .joint-entry {display:grid; grid-template-columns:minmax(0,1fr); padding:6px 0; border-top:1px solid var(--line);}
+.joint-receipt .joint-entry small {color:var(--dim);}
+.joint-receipt .joint-screen {justify-self:start;}
+.joint-receipt :is(.answer-source-link,.doi-source) {white-space:normal; overflow-wrap:anywhere; max-width:100%; min-width:0;}
+.joint-receipt:is([data-state=failed],[data-state=recheck],[data-state=error]) strong {color:var(--danger, #ba4438);}
+.chat-turn[data-joint-valid=false] :is(.chat-body:not(.chat-user),.turn-research-actions),
+.chat-turn[data-joint-valid=true] .joint-check {display:none!important;}

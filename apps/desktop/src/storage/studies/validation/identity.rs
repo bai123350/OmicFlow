@@ -72,10 +72,15 @@ pub(super) fn keys(v: &Version, source: Option<usize>, target: bool) -> BTreeSet
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            if target && papers.len() + data.len() != 1 {
+            if target && source.is_none() && papers.len() + data.len() != 1 {
                 return ids;
             }
-            for paper in papers {
+            // Papers use their one-based position in this immutable batch.
+            // Some(0) is internal to dataset reads and cannot be a notice target.
+            for (i, paper) in papers.iter().enumerate() {
+                if source.is_some_and(|n| n != i + 1) {
+                    continue;
+                }
                 for url in paper["identifiers"]
                     .as_array()
                     .into_iter()
@@ -85,8 +90,10 @@ pub(super) fn keys(v: &Version, source: Option<usize>, target: bool) -> BTreeSet
                     ids.extend(article(url));
                 }
             }
-            for item in data {
-                add_pair(&mut ids, &item["matrix_sha256"], &item["samples_sha256"]);
+            if source.is_none_or(|n| n == 0) {
+                for item in data {
+                    add_pair(&mut ids, &item["matrix_sha256"], &item["samples_sha256"]);
+                }
             }
         }
         // Notice about the interpretation of one run must not blanket-block

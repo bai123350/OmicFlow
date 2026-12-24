@@ -462,6 +462,148 @@ async fn submit_discovery(review: &Review, project: &str) {
 }
 
 #[tokio::test]
+async fn study_discovery_progress_is_local_and_batch_links_do_not_cross_projects() {
+    use crate::storage::studies::worker;
+    for question in [
+        "联合检索进度如何？",
+        "联合检索的结果",
+        "study search status",
+        "study search links",
+    ] {
+        assert!(worker::public_topic(question).is_none(), "{question}");
+    }
+    assert_eq!(worker::public_topic("联合检索：进度预测"), Some("进度预测"));
+    let review = configured(4).await;
+    submit_discovery(&review, PROJECT.unwrap()).await;
+    let pending = review
+        .send("联合检索进度如何？", FIRST, PROJECT)
+        .await
+        .unwrap();
+    assert!(pending.answer.contains("排队"));
+    let store = ChatStore::new(review.directory.path().into());
+    store.run(|db|worker::finish_fixture(&db,json!({
+        "question":"城市绿地与气温","status":"completed","summary":"Done",
+        "papers":[{"title":"Fixture","url":"https://doi.org/10.1234/river"}],"datasets":[]
+    }))).await.unwrap();
+    let done = review
+        .send("study search status", LAST, PROJECT)
+        .await
+        .unwrap();
+    assert!(done.answer.contains("已完成") && done.source_urls.is_empty());
+    let next = review
+        .send("Give me the links from this batch", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(next.source_urls, ["https://doi.org/10.1234/river"]);
+    let chat = store.active_transcript(Some(1)).await.unwrap();
+    let other = json!(crate::chat_receipt::ChatReceipt::from_history(
+        &next,
+        &chat,
+        Some("other")
+    ));
+    assert!(!other.to_string().contains("river") && !other.to_string().contains("Fixture"));
+    let current = json!(crate::chat_receipt::ChatReceipt::from_history(
+        &next, &chat, PROJECT
+    ));
+    assert_eq!(
+        current["joint_origin"],
+        chat.research_focus().unwrap().origin
+    );
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn study_discovery_follows_only_the_selected_batch_across_restart_and_rechecks() {
+    use crate::storage::studies::worker;
+    let review = configured(4).await;
+    let project = PROJECT.unwrap();
+    let store = ChatStore::new(review.directory.path().into());
+    let batch = |topic: &str| {
+        json!({
+            "question":topic,"status":"partial","summary":"Some providers failed",
+            "papers":[
+                {"title":format!("Primary {topic}"),"lanes":["primary"],"identifiers":[format!("https://doi.org/10.1234/{topic}")]},
+                {"title":"Negative candidate","lanes":["counter"],"url":"https://pubmed.ncbi.nlm.nih.gov/132/"}
+            ],
+            "datasets":[{"title":"Samples","url":"https://zenodo.org/records/42"},{"title":"Local","url":"file:///etc"}]
+        })
+    };
+    for (id, topic) in [(FIRST, "alpha"), (NEXT_TURN, "beta")] {
+        worker::submit(
+            &store,
+            project,
+            Some(1),
+            Some(id),
+            &format!("联合检索 {topic}"),
+            topic,
+        )
+        .await
+        .unwrap();
+        if topic == "beta" {
+            let pending = review.send("把这批链接给我", LAST, PROJECT).await.unwrap();
+            assert!(
+                pending.answer.contains("排队") && pending.source_urls.is_empty(),
+                "{}",
+                pending.answer
+            );
+        }
+        let data = batch(topic);
+        store
+            .run(move |conn| worker::finish_fixture(&conn, data))
+            .await
+            .unwrap();
+    }
+    drop(store);
+    let next = review.send("把这批链接给我", AGAIN, PROJECT).await.unwrap();
+    assert_eq!(
+        next.source_urls,
+        [
+            "https://doi.org/10.1234/beta",
+            "https://pubmed.ncbi.nlm.nih.gov/132/",
+            "https://zenodo.org/records/42"
+        ]
+    );
+    for text in ["主文献", "反例线索", "数据集", "部分", "归档 v"] {
+        assert!(next.answer.contains(text), "{}", next.answer)
+    }
+    assert!(!next.answer.contains("alpha") && !next.answer.contains("file:"));
+    let query = "00000000-5544-4455-8833-abcdfed00001";
+    let counter = review
+        .send("只给我反例线索的链接", query, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(
+        counter.source_urls,
+        ["https://pubmed.ncbi.nlm.nih.gov/132/"]
+    );
+    let store = ChatStore::new(review.directory.path().into());
+    store.run(|db|{
+        db.execute("UPDATE desktop_study_versions SET digest='bad' WHERE id=(SELECT max(id) FROM desktop_study_versions WHERE kind='discovery')",[]).unwrap();
+        Ok(())
+    }).await.unwrap();
+    assert!(review
+        .send("只给我反例线索的链接", query, PROJECT)
+        .await
+        .is_err());
+    let blocked = review
+        .send(
+            "把这批链接给我",
+            "00000000-5544-4455-8833-abcdfed00002",
+            PROJECT,
+        )
+        .await
+        .unwrap();
+    assert!(
+        blocked.source_urls.is_empty() && blocked.answer.contains("核"),
+        "{}",
+        blocked.answer
+    );
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn study_discovery_blocks_stale_links_but_allows_explicit_history() {
     let review = configured(4).await;
     let first = lookup(&review).await;

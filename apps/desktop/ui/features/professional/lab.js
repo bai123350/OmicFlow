@@ -28,7 +28,7 @@
     scope = ready ? {projectPath,sessionId,turns} : null;
     opener.hidden = !scope || !pages.size;
   }
-  function open(id = pages.keys().next().value) {
+  function open(id = pages.keys().next().value, options = {}) {
     if (!scope || !pages.has(id) || current === id || (canLeave && !canLeave())) return;
     unmount();
     current = id;
@@ -56,7 +56,7 @@
       tab.setAttribute("aria-pressed",String(tab.dataset.labPage === id));
     }
     content.scrollTop = 0;
-    const ctx = {...scope, signal, active, tr,
+    const ctx = {...scope, signal, active, tr, options,
       beforeLeave(fn) { if (active()) canLeave = fn; },
       invoke(command,args) {
         if (!active()) return Promise.reject(new Error(tr("当前页面已关闭。","Page closed.")));
@@ -79,6 +79,7 @@
   opener.onclick = () => open();
   window.OmicFlowLab = {
     register(page) {pages.set(page.id,page); if (scope) opener.hidden=false;},
+    has(id) {return pages.has(id);},
     update, open,
   };
 })();

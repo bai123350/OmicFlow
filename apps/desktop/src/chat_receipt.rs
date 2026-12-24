@@ -75,6 +75,8 @@ pub(crate) struct ChatReceipt {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     summary_out_of_scope: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    joint_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     claim_assessment: Option<literature_summary::ClaimAssessment>,
 }
 
@@ -90,10 +92,11 @@ impl ChatReceipt {
     }
 
     pub(crate) async fn sent(turn: ChatTurn, store: &ChatStore, project: Option<&str>) -> Self {
-        let snapshot = if turn
-            .research_tool
-            .as_ref()
-            .is_some_and(|tool| tool.can_continue || project.is_some())
+        let snapshot = if turn.mode == "replay"
+            || turn
+                .research_tool
+                .as_ref()
+                .is_some_and(|tool| tool.can_continue || project.is_some())
         {
             store.load().await.ok()
         } else {
@@ -103,6 +106,26 @@ impl ChatReceipt {
     }
 
     fn new(mut turn: ChatTurn, chat: Option<&Conversation>, project: Option<&str>) -> Self {
+        let mut joint_origin = None;
+        if turn.mode == "replay" {
+            if let Some(fields) = turn
+                .request_id
+                .as_deref()
+                .and_then(|id| chat?.review_binding(id))
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .filter(|entry| entry[0] == "joint-links")
+            {
+                // The local replay step duplicates the answer verbatim,
+                // including links that can be withdrawn at any time.
+                turn.execution_trace = None;
+                if project.is_none() || fields[1].as_str() != project {
+                    turn.answer = "请在原项目中查看这次联合检索的历史回执。".into();
+                    turn.source_urls.clear();
+                } else if !turn.source_urls.is_empty() {
+                    joint_origin = fields[3].as_str().map(str::to_owned);
+                }
+            }
+        }
         // A chat session can be reopened from a different project. Scope the
         // extra details on this projection only, leaving the saved turn intact.
         if let Some(trace) = &mut turn.execution_trace {
@@ -149,6 +172,7 @@ impl ChatReceipt {
             continuation_intent,
             desk_literature,
             summary_out_of_scope,
+            joint_origin,
             claim_assessment,
         }
     }

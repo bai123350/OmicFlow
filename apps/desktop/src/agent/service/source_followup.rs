@@ -8,6 +8,7 @@ use crate::{
 };
 use kagent_core::chat::{Action, ResearchFocus, SourceReply};
 mod context;
+mod joint;
 mod selection;
 mod task;
 use selection::Selection;
@@ -24,6 +25,8 @@ pub(super) use introduction::introduce;
 #[derive(Default)]
 struct Links {
     kind: Kind,
+    status_only: bool,
+    lane: Option<&'static str>,
     target: LinkKind,
     selection: Selection,
     original: bool,
@@ -119,14 +122,16 @@ fn link_request(question: &str) -> Option<Links> {
             查找 查 找 搜 查询 搜索 检索
             类似于 类似 比如 例如 像 这种 这样的 那样的 这类 那种 那就 我要 我想要 我需要 能不能 能否 可以
             only like similar official repository page pages and
-            文献 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references 和 以及 与 、
+            文献 主文献 反例 反例线索 论文 文章 题录 来源 检索结果 搜索结果 结果 papers articles sources references 和 以及 与 、
             上面 上文 上述 以上 之前 前面 前文 前边 刚刚 刚才 上次 上一轮 这些 那些 这批 那批 它们 这个 那个
             原始检索结果 原始清单 最初的检索结果 原来的检索结果
             除 除了 除去 去掉 排除 剔除 除外 以外 之外 其余 其他 剩下
             这几个 那几个 几个 几篇 几条 你 的 给我 给出 给 提供 找到 查到 检索到 搜到 列出 推荐 返回
             请 帮我 麻烦 把 将 发我 发 再 一次 一遍 一下 提取 整理 汇总 罗列 展示 显示
             输出 单独 只要 只 直接 全部 所有 都 出来 来 呢 是什么 在哪里 有哪些 吗
-            please give show list extract send me all the for of to these those previous above you found"
+            最近 最新 这一批 这次 本次
+            please give show list extract send me all the for of to these those previous above you found
+            this batch latest recent from results"
             .split_whitespace()
             .filter(|token| rest.starts_with(token))
             .max_by_key(|token| token.len())?;
@@ -152,6 +157,8 @@ fn link_request(question: &str) -> Option<Links> {
             "和" | "以及" | "与" | "and" => conjunction = true,
             "doi" | "dois" => doi = true,
             "题录" if request.kind == Kind::Any => request.kind = Kind::Papers,
+            "主文献" => request.lane = Some("primary"),
+            "反例" | "反例线索" => request.lane = Some("counter"),
             "原始检索结果" | "原始清单" | "最初的检索结果" | "原来的检索结果" => {
                 request.original = true
             }
@@ -583,25 +590,61 @@ pub(super) async fn try_links(
     request_id: Option<&str>,
 ) -> Result<Option<ChatTurn>, String> {
     let question = input.question;
-    let Some(mut request) = link_request(input.intent()) else {
-        return Ok(None);
+    use crate::storage::studies::joint::{intent, Intent};
+    let special = intent(input.intent());
+    let mut request = match special {
+        Some(Intent::Status) => Links {
+            status_only: true,
+            ..Links::default()
+        },
+        Some(Intent::Results) => Links::default(),
+        None => match link_request(input.intent()) {
+            Some(request) => request,
+            None => return Ok(None),
+        },
     };
     let id = request_id.ok_or("提取链接需要有效的请求编号，请重新发送。")?;
     let _running = agent.store.start_review(id)?;
     agent.store.verify_session(agent.session_id).await?;
     let (revision, mut chat) = agent.store.load().await?;
     let project = agent.console.project;
+    if let Some(origin) = joint::cached_origin(&chat, id) {
+        return joint::replay(agent, revision, origin, id, question, request).await;
+    }
     let binding = json!(["source-links", project]).to_string();
     if let Some(turn) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(turn));
     }
     let text = input.intent().to_ascii_lowercase();
-    let depth = if request.original || names_search(&text, request.kind) {
+    let explicit_joint = special.is_some()
+        && (text.contains("联合检索")
+            || text.contains("study search")
+            || text.contains("joint search"));
+    let depth = if explicit_joint || request.original || names_search(&text, request.kind) {
         usize::MAX
     } else {
         1
     };
-    let resolved = resolve(agent, &chat, request.kind.lookup(&text), depth).await?;
+    let mut lookup = request.kind.lookup(&text);
+    lookup.joint_only = explicit_joint;
+    let resolved = resolve(agent, &chat, lookup, depth).await?;
+    if let Some(item) = resolved.as_ref().filter(|r| r.is_discovery()) {
+        let origin = item
+            .turn()
+            .request_id
+            .clone()
+            .ok_or("无法核对联合检索编号。")?;
+        return joint::replay(agent, revision, origin, id, question, request).await;
+    }
+    if request.lane.is_some() {
+        return Err("请在原课题的联合检索之后查询主文献与反例线索。".into());
+    }
+    if explicit_joint {
+        return Err("当前项目和会话中没有可核对的联合检索。".into());
+    }
+    if special.is_some() {
+        return Ok(None);
+    }
     if resolved.as_ref().is_some_and(|r| dataset_search(r.turn())) {
         request.kind = Kind::Datasets;
         if request.target == LinkKind::Ncbi {
@@ -616,15 +659,8 @@ pub(super) async fn try_links(
     request.selection.retain(&mut records);
     // Missing addresses do not erase the referent of "那就给我 DOI".
     let selected: Vec<_> = records.iter().map(|r| r.id).collect();
-    let mut reply = render(request, records, None);
-    let origin = resolved.and_then(|r| {
-        if r.is_discovery() {
-            reply.answer = DISCOVERY_NOTICE.into();
-            None
-        } else {
-            r.turn().request_id.clone()
-        }
-    });
+    let reply = render(request, records, None);
+    let origin = resolved.and_then(|r| r.turn().request_id.clone());
     let turn = chat.replay_source_links(id, binding, question, reply, None);
     if let Some(origin) = origin {
         chat.set_research_focus(ResearchFocus {

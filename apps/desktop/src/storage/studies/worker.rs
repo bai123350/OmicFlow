@@ -139,7 +139,7 @@ pub(super) fn enqueue(
     Ok(study)
 }
 
-fn topic(
+pub(super) fn topic(
     conn: &Connection,
     project: &str,
     session: i64,
@@ -426,6 +426,9 @@ pub(crate) fn headless(mut args: impl Iterator<Item = std::ffi::OsString>) -> Re
 }
 
 pub(crate) fn public_topic(text: &str) -> Option<&str> {
+    if joint::intent(text).is_some() {
+        return None;
+    }
     let text = text.trim();
     let q = text
         .strip_prefix("联合检索")
@@ -479,3 +482,12 @@ pub(crate) async fn submit(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn finish_fixture(conn: &Connection, data: Value) -> Result<(), String> {
+    let task = claim(conn)?.ok_or("missing test search")?;
+    if !finish(conn, &task, Ok(data))? {
+        return Err("fixture completion failed".into());
+    }
+    Ok(())
+}

@@ -4100,6 +4100,8 @@ test("professional subscriptions display research changes and affected claims", 
   runConsoleRegression("660,760", require("./subscriptions.cjs")));
 test("professional project transfer previews imports and pins peer feedback", () =>
   runConsoleRegression("590,760", require("./transfer.cjs")));
+test("professional joint search receipts follow the originating message", () =>
+  runConsoleRegression("640,740", require("./joint.cjs")));
 test("professional manuscript keeps numbered evidence and opens prior versions", () =>
   runConsoleRegression("620,730", require("./manuscript.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>

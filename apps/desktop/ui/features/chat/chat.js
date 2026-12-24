@@ -626,6 +626,8 @@
     let provenance = "";
     if (replay) {
       provenance = "历史调研回执";
+    } else if (turn.mode === "study_discovery") {
+      provenance = "课题联合检索";
     } else if (!plan && !activity) {
       const source = pubmed ? "PubMed MCP" : literature ? "Crossref" : "";
       provenance = source ? `来源 · ${source}` : turn.mode === "local" ? "本地回复" : "模型回复";
@@ -772,6 +774,7 @@
     researchSidebar?.update(workspace);
     window.KagentDesk.update(workspace);
     window.OmicFlowLab.update(workspace);
+    window.OmicFlowJoint.sync(workspace, log, renderedTurns, sourceControl);
     window.KagentVoice?.update(workspace);
   }
 
@@ -1496,7 +1499,7 @@
       window.KagentLiteratureSummary.close();
       // Project history loads asynchronously. Drop the previous project's
       // passages immediately, including when the next history read fails.
-      for (const row of log.children) {
+      for (const row of [...log.children]) {
         const saved = renderedTurns.get(row);
         if (!saved) {
           // An in-flight receipt can still be updated by the old project.
@@ -1504,6 +1507,10 @@
           continue;
         }
         if (saved.projectPath === historyProject()) continue;
+        if (saved.turn.joint_origin) {
+          row.remove();
+          continue;
+        }
         if (row.querySelector(".agent-dispatch, .database-search-batches")) {
           row.querySelector(".agent-run-receipt")?.remove();
           saved.key = null;

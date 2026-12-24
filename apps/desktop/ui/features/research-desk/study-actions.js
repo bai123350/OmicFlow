@@ -190,7 +190,8 @@ window.KagentStudyActions = ({el,button,tr}) => {
         item.append(entry);
       }
     }
-    if(!["analysis","discovery","literature","hypothesis","observation","validation"].includes(v.kind)||d.validation_warning)return;
+    if(!["analysis","discovery","literature","hypothesis","observation","validation"].includes(v.kind))return;
+    if(d.validation_warning && v.kind!=="discovery")return;
     if(d.pending||(v.kind==="analysis"&&(!d.receipt||d.receipt.status==="running")))return;
     const info=group(tr("登记更正、撤回或反证","Report a correction, withdrawal or counterevidence"));
     const form=el("form","","desk-row");
@@ -205,6 +206,11 @@ window.KagentStudyActions = ({el,button,tr}) => {
     if(v.kind==="literature")for(const s of window.KagentStudyView.sources(v)){
       const opt=el("option","["+s.id+"] "+s.title);opt.value=String(s.id);target.append(opt);
     }
+    if(v.kind==="discovery" && Array.isArray(d.papers))d.papers.forEach((paper,index)=>{
+      const opt=el("option","["+(index+1)+"] "+paper.title);
+      opt.value=String(index+1);
+      target.append(opt);
+    });
     const source=label(tr("来源","Source"),tr("来源编号或链接","Record ID or URL"),512);
     const reason=label(tr("原因","Reason"),tr("说明发生了什么","What changed?"),1024);
     form.append(state);

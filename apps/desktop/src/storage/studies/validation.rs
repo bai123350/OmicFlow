@@ -324,10 +324,12 @@ impl<'a> Scope<'a> {
             let rows = v.data["sources"]
                 .as_array()
                 .or_else(|| v.data["evidence"]["sources"].as_array());
-            if v.kind != "literature"
-                || id == 0
-                || rows.into_iter().flatten().filter(|s| s["id"] == id).count() != 1
-            {
+            let identified = match v.kind.as_str() {
+                "literature" => rows.into_iter().flatten().filter(|s| s["id"] == id).count() == 1,
+                "discovery" => v.data["papers"].as_array().is_some_and(|a| id <= a.len()),
+                _ => false,
+            };
+            if id == 0 || !identified {
                 return Err("无法唯一定位受影响的文献来源。".into());
             }
             what.push_str(&format!(" 来源 [{id}]"));
@@ -468,6 +470,8 @@ pub(super) fn reconcile(conn: &Connection, project: &str, study: i64) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
+mod discovery_notices;
 #[cfg(test)]
 mod peer_review_tests;
 #[cfg(test)]
