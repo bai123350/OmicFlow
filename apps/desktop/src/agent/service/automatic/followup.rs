@@ -1,8 +1,13 @@
+use super::super::numbered::read_binding;
 use super::*;
 use crate::projects::literature_summary::{
     belongs_to_project, reference_sources, sources_for_turn, SummarySource,
 };
-use kagent_core::chat::{Action, Conversation, ResearchFocus, SourceReply};
+use kagent_core::{
+    agent::research_loop::{EvidenceLevel, PubmedBibliography, SourceEvidence},
+    chat::{Action, Conversation, ResearchFocus, SourceReply},
+};
+use std::collections::BTreeMap;
 
 fn excerpt_address(row: &Evidence) -> Option<&str> {
     row.urls.first().map(String::as_str).or_else(|| {
@@ -35,6 +40,86 @@ pub(super) fn excerpts(rows: &[Evidence]) -> Value {
         bytes = left;
     }
     Value::Array(saved)
+}
+
+// A direct or exhausted bibliography has no live paging checkpoint. Only a
+// successful, independently bound read can add an abstract to its numbered row.
+fn numbered_abstract<'a>(
+    chat: &Conversation,
+    turn: &'a ChatTurn,
+    origin: &str,
+    bibliography: &PubmedBibliography,
+) -> Option<(&'a SourceEvidence, &'a str)> {
+    let tool = turn.research_tool.as_ref()?;
+    let read = tool.pubmed_read.as_ref()?;
+    let receipt = tool.source_evidence.as_ref()?;
+    let [source] = receipt.sources.as_slice() else {
+        return None;
+    };
+    let binding = chat.review_binding(turn.request_id.as_deref()?)?;
+    (turn.action == Action::Research
+        && turn.mode == "local"
+        && tool.status == ResearchToolStatus::Succeeded
+        && read.bibliography_request_id == origin
+        && receipt.project == bibliography.project
+        && binding == read_binding(bibliography.project.as_deref(), origin, read.source_id)
+        && source.id == read.source_id
+        && source.level == EvidenceLevel::Abstract
+        && source.text.as_deref().is_some_and(|s| !s.trim().is_empty())
+        && bibliography.pmid(source.id) == Some(&read.pmid)
+        && pubmed::id_from_url(turn.source_urls.first()?) == Some(&read.pmid))
+    .then_some((source, &read.pmid))
+}
+
+fn merge_numbered_reads(
+    chat: &Conversation,
+    project: Option<&str>,
+    origin: &str,
+    activity: &mut ResearchToolActivity,
+    evidence: &mut [Evidence],
+    truncated: &mut Vec<usize>,
+) {
+    let Some(bib) = activity
+        .pubmed_bibliography
+        .as_ref()
+        .filter(|bib| bib.project.as_deref() == project)
+    else {
+        return;
+    };
+    let mut additions = BTreeMap::new();
+    for turn in chat.history() {
+        let Some((source, pmid)) = numbered_abstract(chat, turn, origin, bib) else {
+            continue;
+        };
+        let Some(row) = source.id.checked_sub(1).and_then(|i| evidence.get_mut(i)) else {
+            continue;
+        };
+        if row.pmid.as_deref() != Some(pmid) || row.level == "全文节选" {
+            continue;
+        }
+        row.level = "摘要".into();
+        row.text.clone_from(&source.text);
+        truncated.retain(|n| *n != source.id);
+        if source.truncated {
+            truncated.push(source.id);
+        }
+        additions.insert(source.id, source.clone());
+    }
+    if additions.is_empty() {
+        return;
+    }
+    // Keep the summary's quote checks aligned with the model's observations
+    // without changing the original receipt or dropping unrelated evidence.
+    let mut previous = activity.source_evidence.take();
+    if let Some(receipt) = &mut previous {
+        for source in receipt.sources.drain(..) {
+            additions.entry(source.id).or_insert(source);
+        }
+    }
+    activity.source_evidence = citation_evidence::receipt(project, additions.into_values());
+    if let Some(receipt) = &mut activity.source_evidence {
+        receipt.facet_summary = previous.and_then(|r| r.facet_summary);
+    }
 }
 
 fn original<'a>(
@@ -188,6 +273,14 @@ fn original<'a>(
                 }
             }
         }
+        merge_numbered_reads(
+            chat,
+            project,
+            id,
+            &mut activity,
+            &mut evidence,
+            &mut truncated,
+        );
         return Some((
             id,
             Retrieved {

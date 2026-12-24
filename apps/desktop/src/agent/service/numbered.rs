@@ -46,6 +46,10 @@ fn ordinal(question: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+pub(super) fn read_binding(project: Option<&str>, origin: &str, number: usize) -> String {
+    json!(["pubmed_abstract", project, origin, number]).to_string()
+}
+
 pub(super) async fn try_read(
     agent: &DesktopAgent<'_>,
     question: &str,
@@ -89,7 +93,7 @@ pub(super) async fn try_read(
     if origin == id {
         return Err("读取摘要需要新的请求编号。".into());
     }
-    let binding = json!(["pubmed_abstract", project, origin, number]).to_string();
+    let binding = read_binding(project, &origin, number);
     if let Some(turn) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(turn));
     }

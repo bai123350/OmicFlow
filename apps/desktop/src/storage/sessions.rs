@@ -22,7 +22,10 @@ pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS desktop_chat_archive_session ON desktop_chat_archive(session_id,id);
         CREATE INDEX IF NOT EXISTS desktop_chat_archive_receipt
             ON desktop_chat_archive(session_id,json_extract(turn,'$.request_id'))
-            WHERE json_valid(turn);",
+            WHERE json_valid(turn);
+        CREATE INDEX IF NOT EXISTS desktop_chat_archive_pubmed_reads
+            ON desktop_chat_archive(session_id,json_extract(turn,'$.research_tool.pubmed_read.bibliography_request_id'))
+            WHERE json_valid(turn) AND json_extract(turn,'$.research_tool.pubmed_read.bibliography_request_id') IS NOT NULL;",
     )
 }
 
@@ -147,12 +150,14 @@ impl ChatStore {
         self.run(move |conn| session_tail(&conn, id)).await
     }
 
-    /// A read-only projection of the bounded tail and one archived origin.
+    /// A read-only projection of the bounded tail, one archived origin and,
+    /// for summaries only, its independently recorded abstract reads.
     /// Verify that a concurrent change hasn't replaced the selected task.
     pub(crate) async fn active_research_context(
         &self,
         expected_session: Option<i64>,
         expected: &ResearchFocus,
+        include_reads: bool,
     ) -> Result<Conversation, String> {
         let expected = expected.clone();
         self.run(move |mut conn| {
@@ -164,7 +169,32 @@ impl ChatStore {
             }
             let turn = archived_receipt(&tx, session, &expected.origin)?
                 .ok_or("无法找到当前检索的历史记录，请重新选择来源。")?;
-            Ok(chat.with_earlier_turns(vec![turn]))
+            let mut earlier = vec![turn];
+            if include_reads {
+                // Keep at most one successful read per number, even if a
+                // paper was opened many times. The caller verifies the
+                // project, binding, PMID and evidence against the origin.
+                let mut stmt = tx.prepare(
+                    "SELECT turn FROM desktop_chat_archive WHERE id IN (
+                        SELECT MAX(id) FROM desktop_chat_archive AS read
+                        WHERE session_id=?1 AND json_valid(turn)
+                          AND json_extract(turn,'$.research_tool.pubmed_read.bibliography_request_id')=?2
+                          AND json_extract(turn,'$.research_tool.status')='succeeded'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM desktop_chat_archive AS other
+                              WHERE other.session_id=?1 AND json_valid(other.turn) AND other.id<>read.id
+                                AND json_extract(other.turn,'$.request_id')=json_extract(read.turn,'$.request_id')
+                          )
+                        GROUP BY json_extract(turn,'$.research_tool.pubmed_read.source_id')
+                     ) ORDER BY id",
+                ).map_err(db_error)?;
+                let mut rows = stmt.query(params![session, expected.origin]).map_err(db_error)?;
+                while let Some(row) = rows.next().map_err(db_error)? {
+                    let raw: String = row.get(0).map_err(db_error)?;
+                    earlier.push(serde_json::from_str(&raw).map_err(|_| "无法解析历史摘要阅读记录。")?);
+                }
+            }
+            Ok(chat.with_earlier_turns(earlier))
         })
         .await
     }
@@ -333,6 +363,11 @@ pub async fn chat_select_session(
     store: State<'_, ChatStore>,
 ) -> Result<i64, String> {
     store.select(id, expected_id).await
+}
+
+#[cfg(test)]
+pub(crate) async fn open_second_test_session(store: &ChatStore) -> i64 {
+    store.select(None, 1).await.unwrap()
 }
 
 #[cfg(test)]
@@ -726,9 +761,4 @@ mod tests {
         let _reader = restarted.session_gate.read().await;
         assert!(restarted.select(None, 1).await.is_err());
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn open_second_test_session(store: &ChatStore) -> i64 {
-    store.select(None, 1).await.unwrap()
 }

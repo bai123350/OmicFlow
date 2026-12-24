@@ -232,7 +232,9 @@ pub(super) async fn summary_scope<'a>(
 ) -> Result<Option<(std::borrow::Cow<'a, Conversation>, ResearchFocus)>, String> {
     let text = question.to_ascii_lowercase();
     let kind = Kind::from_question(&text);
-    let Some(resolved) = resolve(agent, chat, kind.lookup(&text), usize::MAX).await? else {
+    let mut lookup = kind.lookup(&text);
+    lookup.include_reads = kind != Kind::Datasets;
+    let Some(resolved) = resolve(agent, chat, lookup, usize::MAX).await? else {
         if kind == Kind::Papers
             && chat
                 .history()

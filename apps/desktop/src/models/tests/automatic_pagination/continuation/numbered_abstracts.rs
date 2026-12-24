@@ -358,3 +358,150 @@ async fn read_older_bibliography(archive: bool) {
     assert_no_calls(&review.connector);
     assert_no_calls(&review.provider);
 }
+
+#[tokio::test]
+async fn numbered_read_enriches_offline_summary_of_direct_pubmed_results() {
+    let review = Review::configured().await;
+    let page = review.page_for_query(0, 5, 10, "urban heat island");
+    review
+        .send("PubMed检索：urban heat island", FIRST, None)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    let text = "Temperatures were slightly higher in the city.";
+    let meta = review.metadata("102", article("102", text));
+    let read = review.send(SECOND, NEXT_TURN, None).await.unwrap();
+    meta.join().unwrap();
+    assert_read(&read, 2, "102", ResearchToolStatus::Succeeded);
+    let next = review.send("离线总结这些论文", LAST, None).await.unwrap();
+    assert_eq!(next.source_urls, ["https://pubmed.ncbi.nlm.nih.gov/102/"]);
+    assert!(next.answer.contains(text), "{}", next.answer);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn numbered_read_enriches_exhausted_search_without_replacing_other_abstracts() {
+    let review = Review::configured().await;
+    let project = Some("graphs");
+    let page = review.page_for_query(0, 2, 2, "graph learning");
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"graph learning","count":2}}"#,
+        r#"{"answer":"首篇有可核对的摘要 [1]。"}"#,
+        r#"{"answer":"这两篇使用了不同的验证方案 [1][2]。"}"#,
+    ]);
+    let original = review
+        .send("请查两篇 graph learning 论文并总结主要发现", FIRST, project)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    assert!(!original.research_tool.unwrap().can_continue);
+    let text = "A second validation scheme was used.";
+    let meta = review.metadata("102", article("102", text));
+    review.send(SECOND, NEXT_TURN, project).await.unwrap();
+    meta.join().unwrap();
+    review
+        .send("给我原始检索结果的全部链接", LAST, project)
+        .await
+        .unwrap();
+    let summary = review
+        .send("请总结这些论文", CONTINUE, project)
+        .await
+        .unwrap();
+    let calls = model.join().unwrap();
+    let rows = calls[2]["context"]["observations"].as_array().unwrap();
+    let first = rows.iter().find(|row| row["id"] == 1).unwrap();
+    assert!(first["text"]
+        .as_str()
+        .unwrap()
+        .contains("Verified abstract"));
+    let second = rows.iter().find(|row| row["id"] == 2).unwrap();
+    assert_eq!(second["level"], "摘要");
+    assert_eq!(second["text"], text);
+    let evidence = summary.research_tool.unwrap().source_evidence.unwrap();
+    assert_eq!(evidence.sources[1].text.as_deref(), Some(text));
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn numbered_read_cannot_enrich_a_new_bibliography_with_the_same_pmids() {
+    let review = Review::configured().await;
+    let page = review.page_for_query(0, 5, 10, "urban heat island");
+    review
+        .send("PubMed检索：urban heat island", FIRST, None)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    let old = "Old result from an independent bibliography.";
+    let meta = review.metadata("102", article("102", old));
+    review.send(SECOND, NEXT_TURN, None).await.unwrap();
+    meta.join().unwrap();
+    let page = review.page_for_query(0, 5, 10, "urban temperature");
+    review
+        .send("PubMed检索：urban temperature", LAST, None)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    let summary = review
+        .send("离线总结这些论文", CONTINUE, None)
+        .await
+        .unwrap();
+    assert!(summary.answer.contains("只有题录"), "{}", summary.answer);
+    assert!(!summary.answer.contains(old));
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn numbered_read_summary_keeps_both_selected_abstracts_after_link_replays() {
+    let review = Review::configured().await;
+    let project = Some("urban");
+    let page = review.page_for_query(0, 5, 5, "urban temperature");
+    review
+        .send("PubMed检索：urban temperature", FIRST, project)
+        .await
+        .unwrap();
+    page.join().unwrap();
+    for (request, question, pmid, text) in [
+        (NEXT_TURN, SECOND, "102", "Abstract on urban shade."),
+        (LAST, FOURTH, "104", "Abstract on temperature."),
+    ] {
+        let meta = review.metadata(pmid, article(pmid, text));
+        review.send(question, request, project).await.unwrap();
+        meta.join().unwrap();
+    }
+    for _ in 0..17 {
+        let id = uuid::Uuid::new_v4().to_string();
+        review
+            .send("给我第 2、4 篇论文的链接", &id, project)
+            .await
+            .unwrap();
+    }
+    for unrelated in [Some("forestry"), None] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let error = review
+            .send("离线总结这些论文", &id, unrelated)
+            .await
+            .unwrap_err();
+        assert!(error.contains("没有可核对的文献"), "{error}");
+    }
+    let summary = review
+        .send("离线总结这些论文", CONTINUE, project)
+        .await
+        .unwrap();
+    assert!(
+        summary.answer.contains("Abstract on urban shade."),
+        "{}",
+        summary.answer
+    );
+    assert!(summary.answer.contains("Abstract on temperature."));
+    assert_eq!(
+        summary.source_urls,
+        [
+            "https://pubmed.ncbi.nlm.nih.gov/102/",
+            "https://pubmed.ncbi.nlm.nih.gov/104/"
+        ]
+    );
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}

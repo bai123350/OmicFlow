@@ -42,6 +42,7 @@ impl Kind {
     pub(super) fn lookup(self, text: &str) -> Lookup {
         Lookup {
             kind: self,
+            include_reads: false,
             historical: [
                 "之前",
                 "前面的",
@@ -61,6 +62,7 @@ impl Kind {
 pub(super) struct Lookup {
     kind: Kind,
     historical: bool,
+    pub(super) include_reads: bool,
 }
 
 pub(super) struct Resolved<'a> {
@@ -146,7 +148,7 @@ pub(super) async fn resolve<'a>(
             Cow::Owned(
                 agent
                     .store
-                    .active_research_context(agent.session_id, focus)
+                    .active_research_context(agent.session_id, focus, lookup.include_reads)
                     .await?,
             )
         };
