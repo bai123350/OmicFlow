@@ -1,0 +1,197 @@
+"use strict";
+
+window.OmicFlowLab.register({
+  id:"manuscript", title:["论文写作","Manuscript"],
+  async mount(root, {projectPath,sessionId,invoke,tr,active,beforeLeave}) {
+    const call = request => invoke("manuscript_workspace",{projectPath,sessionId,request});
+    const section = heading => ({heading,text:"",citations:[],displays:[]});
+    let data = await call({action:"read"});
+    if (!active()) return;
+    let draft, at=0, dirty=false, busy=false;
+    const node = (tag,text,id) => {
+      const el=document.createElement(tag);
+      if (text != null) el.textContent=text;
+      if (id) el.id="paper-"+id;
+      return el;
+    };
+    const group = (style,...children) => {
+      const box=node("div");
+      box.className=style;
+      box.append(...children);
+      return box;
+    };
+    const field = (caption,id,value="",update,tag="input") => {
+      const label=node("label",caption);
+      const input=node(tag,null,id);
+      label.append(input);
+      input.value=value;
+      if (update) input.oninput=()=>{update(input.value);change();};
+      return label;
+    };
+    const get = id => root.querySelector("#paper-"+id);
+    const button = (text,fn,id,disabled=false) => {
+      const btn=node("button",text,id);
+      btn.type="button";
+      btn.onclick=fn;
+      btn.disabled=disabled;
+      return btn;
+    };
+    const select = (id,caption,items) => {
+      const el=node("select",null,id);
+      el.setAttribute("aria-label",caption);
+      for (const [key,title] of items) el.add(new Option(title,key));
+      return el;
+    };
+    const status=node("p");
+    status.setAttribute("role","status");
+    const notice=(msg,error=false)=>{
+      status.className=error?"lab-error":"lab-muted";
+      status.textContent=msg;
+    };
+    const confirmLeave = () => !busy && (!dirty || window.confirm(tr("放弃尚未保存的稿件修改？","Discard unsaved changes?")));
+    beforeLeave(confirmLeave);
+    function change() {
+      dirty=true;
+      get("export").disabled=true;
+      notice(tr("尚未保存。保存将创建新版本。","Unsaved. Saving creates a new revision."));
+    }
+    async function sync(request) {
+      if (busy) return;
+      busy=true;
+      root.inert=true;
+      get("save").disabled=true;
+      try {
+        const result=await call(request);
+        if (!active()) return;
+        if (request.action==="export") notice(tr("导出至 ","Exported to ")+result.path);
+        else {
+          data=result;
+          if (request.action==="read") at=0;
+          show();
+        }
+      } catch(error) {
+        if (active()) {
+          notice(String(error),true);
+          get("revision").value=data.current?.revision || "";
+        }
+      } finally {
+        busy=false;
+        root.inert=false;
+        if (active()) get("save").disabled=false;
+      }
+    }
+    const key = s => JSON.stringify([s.kind,s.version,s.digest,s.locator,s.label,s.url]);
+    function show(){
+      dirty=false;
+      draft=structuredClone(data.current?.draft) || {title:"",sections:[
+        section(tr("摘要","Abstract")),section(tr("引言","Introduction")),section(tr("方法","Methods")),
+        section(tr("结果","Results")),section(tr("讨论","Discussion"))]};
+      const rev=data.current?.revision;
+      const versions=select("revision",tr("版本","Revision"),data.versions.map(v=>[v.revision,"v"+v.revision+" · "+v.created]));
+      versions.value=rev || "";
+      versions.disabled=!rev;
+      versions.onchange=()=>{
+        if (confirmLeave()) sync({action:"read",revision:Number(versions.value)});
+        else versions.value=rev;
+      };
+      const save=button(tr("保存新版本","Save revision"),()=>sync({action:"save",revision:data.versions[0]?.revision||0,draft}),"save");
+      save.className="lab-primary";
+      const title=field(tr("论文标题","Paper title"),"title",draft.title,v=>draft.title=v);
+      const bar=group("lab-row",versions,save,
+        button(tr("导出 Markdown","Export Markdown"),()=>sync({action:"export",revision:rev}),"export",!rev));
+      notice(rev ? "v"+rev+" · SHA-256 "+data.current.digest : tr("每个项目保存一篇稿件。","One manuscript per project."));
+      root.className="lab-page lab-stack";
+      root.replaceChildren(bar,status,node("p","","audit"),title,group("paper-grid"));
+      edit();
+    }
+    function edit(){
+      const s=draft.sections[at];
+      const outline=group("lab-stack",node("h3",tr("大纲","Outline")));
+      draft.sections.forEach((part,i)=>{
+        const btn=button((i+1)+". "+part.heading,()=>{at=i;edit();});
+        btn.setAttribute("aria-pressed",String(i===at));
+        outline.append(btn);
+      });
+      const move = offset=>{
+        draft.sections.splice(at,1);
+        at+=offset;
+        draft.sections.splice(at,0,s);
+        change(); edit();
+      };
+      outline.append(button(tr("新增章节","Add section"),()=>{
+        at=draft.sections.push(section(tr("新章节","New section")))-1;
+        change();edit();
+      },"new",draft.sections.length>=100));
+      const actions=group("lab-row",
+        button(tr("上移","Move up"),()=>move(-1),"up",!at),
+        button(tr("下移","Move down"),()=>move(1),"down",at===draft.sections.length-1),
+        button(tr("删除章节","Remove section"),()=>{
+          if (!window.confirm(tr("删除本章及其引用和图表？","Remove this section, citations and captions?"))) return;
+          draft.sections.splice(at,1); at=Math.max(0,at-1);change();edit();
+        },"delete",draft.sections.length===1));
+      const editor=group("lab-panel lab-stack",actions,
+        field(tr("章节标题","Heading"),"heading",s.heading,v=>{
+          s.heading=v;outline.children[at+1].textContent=(at+1)+". "+v;
+        }),
+        field(tr("正文","Text"),"text",s.text,v=>s.text=v,"textarea"));
+      editor.querySelector("textarea").rows=9;
+      const numbers=new Map(), known=new Set(data.sources.map(key));
+      const audit=get("audit");
+      const gaps=draft.sections.flatMap((part,i)=>{
+        const linked=[...part.citations,...part.displays.map(d=>d.source)];
+        const pending=linked.filter(r=>!r || !known.has(key(r))).length;
+        if (!linked.length && part.text.trim()) return [tr("第 ","§ ")+(i+1)+tr(" 章无引用"," uncited")];
+        return pending ? [tr("第 ","§ ")+(i+1)+tr(" 章待核对 "," to review ")+pending] : [];
+      });
+      audit.className="lab-muted";
+      audit.textContent=tr("引用库最多显示近期 500 项。匹配档案只核对来源标识。","Up to 500 recent sources. Matching checks identity only.")+
+        (gaps.length ? "  "+gaps.join(" · ") : "");
+      const ref=r=>{
+        if (!numbers.has(key(r))) numbers.set(key(r),numbers.size+1);
+        const flag=r.kind==="manual" ? tr("手工录入","Manual") :
+          known.has(key(r)) ? "v"+r.version : tr("待核对","Unmatched");
+        return "["+numbers.get(key(r))+"] "+r.label+" · "+flag+" "+(r.url||r.locator);
+      };
+      const refs=group("lab-stack",node("h4",tr("章节引用","Section citations")));
+      const figures=group("lab-stack",node("h4",tr("图表题注","Captions")));
+      const entry=(text,list,i)=>group("lab-row",node("span",text),
+        button(tr("移除","Remove"),()=>{list.splice(i,1);change();edit();}));
+      let fig=0,tab=0;
+      for (const part of draft.sections){
+        part.citations.forEach((r,i)=>{
+          const label=ref(r);
+          if (part===s) refs.append(entry(label,part.citations,i));
+        });
+        part.displays.forEach((item,i)=>{
+          const label=(item.kind==="figure"?tr("图 ","Fig. ")+(++fig):tr("表 ","Table ")+(++tab))+
+            " · "+item.caption+(item.source?" "+ref(item.source):"");
+          if (part===s) figures.append(entry(label,part.displays,i));
+        });
+      }
+      const choices=data.sources.map((r,i)=>[i,"v"+r.version+" · "+r.label+" "+(r.url||r.locator)]);
+      const library=select("source",tr("项目档案","Project archive"),choices);
+      const add=r=>{
+        if (!s.citations.some(c=>key(r)===key(c))) {s.citations.push(r);change();edit();}
+      };
+      refs.append(group("lab-row",library,button(tr("引用档案","Cite record"),()=>add(data.sources[library.value]),"add-source",!choices.length)),
+        group("lab-row",field(tr("手工书目或 DOI","Manual citation or DOI"),"manual"),
+          button(tr("加入引用","Add citation"),()=>{
+            const label=get("manual").value.trim();
+            if (label) add({label,url:"",kind:"manual",version:0,digest:"",locator:""});
+          })));
+      const kind=select("type",tr("类型","Type"),[["figure",tr("图","Figure")],["table",tr("表","Table")]]);
+      const link=select("link",tr("关联产物","Artifact"),[["",tr("可选关联实验产物","Optional artifact")],
+        ...choices.filter(([i])=>data.sources[i].kind==="analysis")]);
+      figures.append(group("lab-row",kind,link),field(tr("题注","Caption"),"caption"),
+        button(tr("加入图表","Add caption"),()=>{
+          const caption=get("caption").value.trim();
+          if (!caption) return;
+          s.displays.push({kind:kind.value,caption,source:data.sources[link.value]||null});
+          change();edit();
+        },"add-display"));
+      editor.append(refs,figures);
+      root.querySelector(".paper-grid").replaceChildren(outline,editor);
+    }
+    show();
+  },
+});

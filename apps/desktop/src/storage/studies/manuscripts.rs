@@ -1,0 +1,422 @@
+//! A project has one append-only manuscript. A reference is a copy of a
+//! study locator, never authority to load a different project's evidence.
+use super::*;
+use crate::projects::evidence_package::FrozenReport;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    label: String,
+    url: String,
+    version: i64,
+    digest: String,
+    kind: String,
+    locator: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayItem {
+    kind: String,
+    caption: String,
+    source: Option<Source>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    heading: String,
+    text: String,
+    citations: Vec<Source>,
+    displays: Vec<DisplayItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Draft {
+    title: String,
+    sections: Vec<Section>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    Read { revision: Option<i64> },
+    Save { revision: i64, draft: Draft },
+    Export { revision: i64 },
+}
+
+pub(super) fn ensure(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_manuscripts(
+        project TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL,
+        created TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now')), PRIMARY KEY(project,revision))").map_err(db)
+}
+
+pub(super) fn latest(conn: &Connection, project: &str) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT coalesce(max(revision),0) FROM desktop_manuscripts WHERE project=?1",
+        [project],
+        |r| r.get(0),
+    )
+    .map_err(db)
+}
+
+pub(super) fn hash(body: &str) -> String {
+    format!("{:x}", Sha256::digest(body.as_bytes()))
+}
+
+fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,study,session,kind,origin,digest,body FROM desktop_study_versions
+        WHERE project=?1 AND kind IN ('literature','analysis') ORDER BY id DESC LIMIT 250",
+        )
+        .map_err(db)?;
+    let mut rows = stmt.query([project]).map_err(db)?;
+    let mut out = Vec::new();
+    let mut size = 0;
+    let keys = CredentialSnapshot::read();
+    while let Some(row) = rows.next().map_err(db)? {
+        let version = row.get(0).map_err(db)?;
+        let kind: String = row.get(3).map_err(db)?;
+        let origin: String = row.get(4).map_err(db)?;
+        let fingerprint: String = row.get(5).map_err(db)?;
+        let body: String = row.get(6).map_err(db)?;
+        size += body.len();
+        if size > 16 * 1024 * 1024 || out.len() >= 500 {
+            break;
+        }
+        let obs = Observation {
+            project,
+            session: row.get(2).map_err(db)?,
+            kind: &kind,
+            origin: &origin,
+            title: "",
+            legacy: false,
+        };
+        if digest(row.get(1).map_err(db)?, &obs, &body) != fingerprint {
+            continue;
+        }
+        let Ok(data) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        if secret(&data, &keys) {
+            continue;
+        }
+        let analysis = kind == "analysis";
+        let items = if analysis {
+            if data["receipt"]["status"] != "succeeded" {
+                continue;
+            }
+            &data["receipt"]["artifacts"]
+        } else if data["sources"].is_array() {
+            &data["sources"]
+        } else {
+            &data["evidence"]["sources"]
+        };
+        for (i, item) in items.as_array().into_iter().flatten().enumerate() {
+            let Some(label) = item[if analysis { "name" } else { "title" }].as_str() else {
+                continue;
+            };
+            let (locator, url) = if analysis {
+                let Some(sha) = item["sha256"].as_str() else {
+                    continue;
+                };
+                (format!("{origin}/{label} SHA-256 {sha}"), String::new())
+            } else {
+                (
+                    item["id"].as_u64().unwrap_or(i as u64 + 1).to_string(),
+                    item["urls"][0]
+                        .as_str()
+                        .or_else(|| item["url"].as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            };
+            if label.len() + locator.len() + url.len() <= 8192 && !label.trim().is_empty() {
+                out.push(Source {
+                    label: label.to_owned(),
+                    url,
+                    version,
+                    digest: fingerprint.clone(),
+                    kind: kind.clone(),
+                    locator,
+                });
+            }
+            if out.len() >= 500 {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn plain(s: &str) -> String {
+    // Imported titles and captions are text, including Markdown image syntax.
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+impl Draft {
+    pub(super) fn encode(&self) -> Result<String, String> {
+        fn line(s: &str) -> bool {
+            !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
+        }
+        if !line(&self.title) || self.sections.is_empty() || self.sections.len() > 100 {
+            return Err("请填写标题并保留 1 至 100 个章节。".into());
+        }
+        for section in &self.sections {
+            if !line(&section.heading)
+                || section.citations.len() > 200
+                || section.displays.len() > 100
+                || section.displays.iter().any(|d| {
+                    !matches!(d.kind.as_str(), "figure" | "table")
+                        || !line(&d.caption)
+                        || d.source.as_ref().is_some_and(|r| r.kind != "analysis")
+                })
+            {
+                return Err("请检查章节名、图表标题和数量。".into());
+            }
+            for r in section
+                .citations
+                .iter()
+                .chain(section.displays.iter().filter_map(|v| v.source.as_ref()))
+            {
+                if r.label.trim().is_empty()
+                    || !matches!(r.kind.as_str(), "manual" | "literature" | "analysis")
+                    || r.label.len() + r.url.len() + r.locator.len() + r.digest.len() > 8300
+                {
+                    return Err("引用信息无效。".into());
+                }
+            }
+        }
+        let body = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        if body.len() > 2 * 1024 * 1024 || secret(&json!(self), &CredentialSnapshot::read()) {
+            return Err("稿件超过 2 MiB 或含已配置的密钥。".into());
+        }
+        Ok(body)
+    }
+
+    fn markdown(&self, rev: i64, sources: &[Source]) -> String {
+        let mut md = format!("# {}\n\n稿件 v{rev}\n", plain(&self.title));
+        let mut numbers = std::collections::HashMap::new();
+        let mut refs = vec![];
+        let mut figures = 0;
+        let mut tables = 0;
+        for (i, section) in self.sections.iter().enumerate() {
+            md.push_str(&format!(
+                "\n## {}. {}\n\n{}",
+                i + 1,
+                plain(&section.heading),
+                plain(&section.text)
+            ));
+            let mut cite = |r: &Source| {
+                let number = numbers.entry(r.clone()).or_insert_with(|| {
+                    let detail = if r.kind == "manual" {
+                        "手工录入".into()
+                    } else if sources.contains(r) {
+                        format!("档案 v{} · {} · SHA-256 {}", r.version, r.locator, r.digest)
+                    } else {
+                        "待核对，当前项目引用库未匹配".into()
+                    };
+                    refs.push(format!(
+                        "{}. {} {} （{}）",
+                        refs.len() + 1,
+                        plain(&r.label),
+                        plain(&r.url),
+                        plain(&detail)
+                    ));
+                    refs.len()
+                });
+                format!(" [{number}]")
+            };
+            for r in &section.citations {
+                md.push_str(&cite(r))
+            }
+            md.push('\n');
+            for item in &section.displays {
+                let label = if item.kind == "figure" {
+                    figures += 1;
+                    format!("图 {figures}")
+                } else {
+                    tables += 1;
+                    format!("表 {tables}")
+                };
+                md.push_str(&format!(
+                    "\n**{label}**　{}{}\n",
+                    plain(&item.caption),
+                    item.source.as_ref().map(&mut cite).unwrap_or_default()
+                ));
+            }
+        }
+        if !refs.is_empty() {
+            md.push_str(&format!("\n## 参考资料\n\n{}\n", refs.join("\n")))
+        }
+        md
+    }
+}
+
+pub(super) fn load(
+    conn: &Connection,
+    project: &str,
+    revision: i64,
+) -> Result<(Draft, String, String), String> {
+    let (body, digest, created): (String, String, String) = conn
+        .query_row(
+            "SELECT body,digest,created FROM desktop_manuscripts WHERE project=?1 AND revision=?2",
+            params![project, revision],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(db)?;
+    let draft: Draft = serde_json::from_str(&body).map_err(|_| "稿件格式无效。")?;
+    if hash(&body) != digest || draft.encode()? != body {
+        return Err("稿件完整性检查失败。".into());
+    }
+    Ok((draft, digest, created))
+}
+
+fn execute(conn: &Connection, project: &str, request: Request) -> Result<Value, String> {
+    ensure(conn)?;
+    let last = latest(conn, project)?;
+    let export = matches!(request, Request::Export { .. });
+    let revision = match request {
+        Request::Read { revision: None } => last,
+        Request::Read { revision: Some(n) } | Request::Export { revision: n } if n > 0 => n,
+        Request::Save { revision, draft } if revision == last => {
+            let body = draft.encode()?;
+            conn.execute(
+                "INSERT INTO desktop_manuscripts(project,revision,digest,body) VALUES(?1,?2,?3,?4)",
+                params![project, last + 1, hash(&body), body],
+            )
+            .map_err(db)?;
+            last + 1
+        }
+        _ => return Err("版本已变化，请保留修改并刷新稿件。".into()),
+    };
+    let sources = library(conn, project)?;
+    let mut result = json!({"current":null});
+    if revision > 0 {
+        let (draft, digest, created) = load(conn, project, revision)?;
+        if export {
+            result["markdown"] = json!(draft.markdown(revision, &sources))
+        }
+        result["current"] =
+            json!({"draft":draft,"revision":revision,"created":created,"digest":digest});
+    }
+    result["versions"]=Value::Array(conn.prepare("SELECT revision,created FROM desktop_manuscripts WHERE project=?1 ORDER BY revision DESC").map_err(db)?
+        .query_map([project],|r|Ok(json!({"revision":r.get::<_,i64>(0)?,"created":r.get::<_,String>(1)?}))).map_err(db)?
+        .collect::<Result<_,_>>().map_err(db)?);
+    result["sources"] = json!(sources);
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) async fn manuscript_workspace(
+    project_path: String,
+    session_id: i64,
+    request: Request,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+) -> Result<Value, String> {
+    projects.registered_name(project_path.clone()).await?;
+    let _guard = store.session_gate.read().await;
+    let project = project_path.clone();
+    let mut result = store
+        .run(move |mut conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
+            report_exports::active_session(&tx, Some(session_id))?;
+            let result = execute(&tx, &project, request)?;
+            tx.commit().map_err(db)?;
+            Ok(result)
+        })
+        .await?;
+    if let Some(markdown) = result["markdown"].take().as_str() {
+        let file = projects
+            .deliver_frozen(
+                project_path,
+                FrozenReport {
+                    markdown: markdown.into(),
+                    package: None,
+                },
+            )
+            .await?;
+        result["path"] = json!(file.path);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_history_is_scoped_conflict_checked_and_tamper_evident() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../sql/studies.sql"))
+            .unwrap();
+        let draft = json!({"title":"Test","sections":[{"heading":"A","text":"First","citations":[],"displays":[]}]});
+        let save = |revision| {
+            serde_json::from_value(json!({"action":"save","revision":revision,"draft":draft}))
+                .unwrap()
+        };
+        let read = |revision| {
+            serde_json::from_value(json!({"action":"read","revision":revision})).unwrap()
+        };
+        assert!(execute(&conn, "A", save(0)).is_ok());
+        assert!(execute(&conn, "A", save(0)).is_err());
+        assert!(execute(&conn, "A", save(1)).is_ok());
+        assert_eq!(
+            execute(&conn, "A", read(1)).unwrap()["current"]["revision"],
+            1
+        );
+        assert!(execute(&conn, "B", read(1)).is_err());
+        conn.execute(
+            "UPDATE desktop_manuscripts SET body=replace(body,'First','Second')",
+            [],
+        )
+        .unwrap();
+        assert!(execute(&conn, "A", read(1)).is_err());
+    }
+
+    #[test]
+    fn paper_numbers_in_outline_order_and_marks_missing_provenance() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../sql/studies.sql"))
+            .unwrap();
+        let study = create(&conn, "A", 1, "Study").unwrap();
+        append_to(
+            &conn,
+            study,
+            Observation {
+                project: "A",
+                session: 1,
+                kind: "literature",
+                origin: "one",
+                title: "",
+                legacy: false,
+            },
+            json!({"sources":[{"id":3,"title":"Pilot","urls":["https://example.com/1"]}]}),
+        )
+        .unwrap();
+        let sources = library(&conn, "A").unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(library(&conn, "B").unwrap().is_empty());
+        let section = json!({"heading":"A","text":"<img>","citations":sources,"displays":[{"kind":"figure","caption":"Fig"},{"kind":"table","caption":"Tab"}]});
+        let draft: Draft =
+            serde_json::from_value(json!({"title":"Survey","sections":[section,section]})).unwrap();
+        let md = draft.markdown(1, &sources);
+        assert!(md.contains("图 2") && md.contains("表 2") && !md.contains("<img>"));
+        assert_eq!(md.matches("Pilot").count(), 1);
+        assert!(!md.contains("待核对"));
+        assert!(draft.markdown(1, &[]).contains("待核对"));
+        conn.execute("UPDATE desktop_study_versions SET digest='broken'", [])
+            .unwrap();
+        assert!(library(&conn, "A").unwrap().is_empty());
+    }
+}

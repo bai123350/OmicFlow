@@ -610,6 +610,7 @@ fn main() {
             storage::workspace_research::workspace_research_overview,
             storage::research_journal::research_journal,
             storage::studies::study_archive,
+            storage::studies::manuscripts::manuscript_workspace,
             storage::research_journal::append_research_entry,
             projects::extensions::project_extensions,
             projects::extensions::packages::list_skill_packages,

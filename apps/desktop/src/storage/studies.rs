@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 mod comparison;
+pub(crate) mod manuscripts;
 #[cfg(test)]
 pub(crate) fn fixture_comparison(
     conn: &Connection,
