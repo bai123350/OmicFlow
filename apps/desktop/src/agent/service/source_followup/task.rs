@@ -38,6 +38,29 @@ impl Kind {
             Self::Papers => !dataset_search(turn),
         }
     }
+
+    pub(super) fn lookup(self, text: &str) -> Lookup {
+        Lookup {
+            kind: self,
+            historical: [
+                "之前",
+                "前面的",
+                "原始检索结果",
+                "原始清单",
+                "最初的检索结果",
+                "原来的检索结果",
+                "previous",
+            ]
+            .iter()
+            .any(|term| text.contains(term)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Lookup {
+    kind: Kind,
+    historical: bool,
 }
 
 pub(super) struct Resolved<'a> {
@@ -50,6 +73,10 @@ pub(super) struct Resolved<'a> {
 impl Resolved<'_> {
     pub fn turn(&self) -> &ChatTurn {
         &self.history.history()[self.index]
+    }
+
+    pub fn is_discovery(&self) -> bool {
+        self.turn().mode == "study_discovery"
     }
 
     pub fn records(&self, project: Option<&str>, original: bool) -> Option<Vec<SummarySource>> {
@@ -83,7 +110,7 @@ fn receipt(chat: &Conversation, turn: &ChatTurn) -> bool {
 pub(super) async fn resolve<'a>(
     agent: &DesktopAgent<'_>,
     chat: &'a Conversation,
-    kind: Kind,
+    lookup: Lookup,
     depth: usize,
 ) -> Result<Option<Resolved<'a>>, String> {
     if depth == 0 {
@@ -91,8 +118,23 @@ pub(super) async fn resolve<'a>(
     }
     let project = agent.console.project;
     let focus = chat.research_focus();
-    let candidate =
-        |t: &ChatTurn| receipt(chat, t) && kind.accepts(t) && belongs_to_project(chat, t, project);
+    let candidate = |history: &Conversation, t: &ChatTurn| {
+        // A study owns its results outside the chat bibliography. Stop here
+        // unless the user explicitly requested a previous chat search.
+        if t.mode == "study_discovery" {
+            return !lookup.historical
+                && t.request_id
+                    .as_deref()
+                    .and_then(|id| history.review_binding(id))
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .is_some_and(|v| {
+                        v[0] == "study_discovery"
+                            && v[1].as_str() == project
+                            && agent.session_id.is_none_or(|id| v[2].as_i64() == Some(id))
+                    });
+        }
+        receipt(history, t) && lookup.kind.accepts(t) && belongs_to_project(history, t, project)
+    };
     if let Some(focus) = focus {
         let history = if chat
             .history()
@@ -115,7 +157,7 @@ pub(super) async fn resolve<'a>(
         {
             let turn = &turns[index];
             if receipt(&history, turn)
-                && kind.accepts(turn)
+                && lookup.kind.accepts(turn)
                 && belongs_to_project(&history, turn, project)
             {
                 return Ok(Some(Resolved {
@@ -137,7 +179,7 @@ pub(super) async fn resolve<'a>(
     };
     // Inspect the full transcript only when we must discover an older
     // receipt without a matching cursor (legacy sessions or another kind).
-    let need_archive = !chat.history().iter().any(candidate)
+    let need_archive = !chat.history().iter().any(|turn| candidate(chat, turn))
         && (depth == usize::MAX
             || chat
                 .history()
@@ -151,9 +193,7 @@ pub(super) async fn resolve<'a>(
         Cow::Borrowed(chat)
     };
     let turns = history.history();
-    let Some(index) = turns.iter().rposition(|t| {
-        receipt(&history, t) && kind.accepts(t) && belongs_to_project(&history, t, project)
-    }) else {
+    let Some(index) = turns.iter().rposition(|t| candidate(&history, t)) else {
         return Ok(None);
     };
     let turn = &turns[index];
@@ -216,7 +256,10 @@ pub(in crate::agent::service) async fn active_origin<'a>(
                 && super::super::automatic::datasets::is_quota_refinement(&t.user)
         })
         .count();
-    Ok(resolve(agent, chat, Kind::Any, depth.min(corrections + 1))
-        .await?
-        .map(|r| (r.history, r.index)))
+    Ok(
+        resolve(agent, chat, Lookup::default(), depth.min(corrections + 1))
+            .await?
+            .filter(|r| !r.is_discovery())
+            .map(|r| (r.history, r.index)),
+    )
 }

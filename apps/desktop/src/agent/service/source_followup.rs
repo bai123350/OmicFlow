@@ -13,7 +13,9 @@ mod task;
 use selection::Selection;
 use serde_json::{json, Value};
 pub(super) use task::active_origin;
-use task::{resolve, Kind};
+use task::{resolve, Kind, Lookup};
+
+const DISCOVERY_NOTICE: &str = "最近一次是联合检索。请到课题工作台查看进度和结果。如需回看之前的清单，请指定之前的文献或数据集。";
 
 mod introduction;
 mod title_hint;
@@ -230,7 +232,7 @@ pub(super) async fn summary_scope<'a>(
 ) -> Result<Option<(std::borrow::Cow<'a, Conversation>, ResearchFocus)>, String> {
     let text = question.to_ascii_lowercase();
     let kind = Kind::from_question(&text);
-    let Some(resolved) = resolve(agent, chat, kind, usize::MAX).await? else {
+    let Some(resolved) = resolve(agent, chat, kind.lookup(&text), usize::MAX).await? else {
         if kind == Kind::Papers
             && chat
                 .history()
@@ -242,6 +244,9 @@ pub(super) async fn summary_scope<'a>(
         }
         return Ok(None);
     };
+    if resolved.is_discovery() {
+        return Err(DISCOVERY_NOTICE.into());
+    }
     let origin = resolved
         .turn()
         .request_id
@@ -273,11 +278,11 @@ pub(super) async fn summary_scope<'a>(
 async fn current(
     agent: &DesktopAgent<'_>,
     chat: &Conversation,
-    kind: Kind,
+    lookup: Lookup,
     depth: usize,
     original: bool,
 ) -> Result<Option<Window>, String> {
-    Ok(resolve(agent, chat, kind, depth)
+    Ok(resolve(agent, chat, lookup, depth)
         .await?
         .and_then(|resolved| verified_window(resolved, agent.console.project, original)))
 }
@@ -380,7 +385,8 @@ impl Window {
         } else {
             1
         };
-        let Some(mut window) = current(agent, chat, kind, depth, requested.original()).await?
+        let Some(mut window) =
+            current(agent, chat, kind.lookup(&text), depth, requested.original()).await?
         else {
             return Ok(None);
         };
@@ -587,13 +593,13 @@ pub(super) async fn try_links(
     if let Some(turn) = chat.cached_review(id, &binding, question)? {
         return Ok(Some(turn));
     }
-    let depth =
-        if request.original || names_search(&input.intent().to_ascii_lowercase(), request.kind) {
-            usize::MAX
-        } else {
-            1
-        };
-    let resolved = resolve(agent, &chat, request.kind, depth).await?;
+    let text = input.intent().to_ascii_lowercase();
+    let depth = if request.original || names_search(&text, request.kind) {
+        usize::MAX
+    } else {
+        1
+    };
+    let resolved = resolve(agent, &chat, request.kind.lookup(&text), depth).await?;
     if resolved.as_ref().is_some_and(|r| dataset_search(r.turn())) {
         request.kind = Kind::Datasets;
         if request.target == LinkKind::Ncbi {
@@ -608,8 +614,15 @@ pub(super) async fn try_links(
     request.selection.retain(&mut records);
     // Missing addresses do not erase the referent of "那就给我 DOI".
     let selected: Vec<_> = records.iter().map(|r| r.id).collect();
-    let origin = resolved.and_then(|r| r.turn().request_id.clone());
-    let reply = render(request, records, None);
+    let mut reply = render(request, records, None);
+    let origin = resolved.and_then(|r| {
+        if r.is_discovery() {
+            reply.answer = DISCOVERY_NOTICE.into();
+            None
+        } else {
+            r.turn().request_id.clone()
+        }
+    });
     let turn = chat.replay_source_links(id, binding, question, reply, None);
     if let Some(origin) = origin {
         chat.set_research_focus(ResearchFocus {

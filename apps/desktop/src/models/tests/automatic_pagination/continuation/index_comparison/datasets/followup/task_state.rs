@@ -446,3 +446,93 @@ async fn original_numbers_resolve_even_outside_the_last_projection() {
     );
     assert_no_calls(&review.provider);
 }
+
+async fn submit_discovery(review: &Review, project: &str) {
+    let store = ChatStore::new(review.directory.path().into());
+    crate::storage::studies::worker::submit(
+        &store,
+        project,
+        Some(1),
+        Some(NEXT_TURN),
+        "联合检索 城市绿地与气温",
+        "城市绿地与气温",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn study_discovery_blocks_stale_links_but_allows_explicit_history() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    submit_discovery(&review, PROJECT.unwrap()).await;
+    let next = review
+        .send("把这些检索结果的链接给我", LAST, PROJECT)
+        .await
+        .unwrap();
+    assert!(next.source_urls.is_empty(), "{}", next.answer);
+    assert!(next.answer.contains("课题工作台"));
+    let previous = review
+        .send("给我之前的数据集链接", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(previous.source_urls, first.source_urls);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn study_discovery_keeps_unrelated_sources_out_of_model_followups() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    submit_discovery(&review, PROJECT.unwrap()).await;
+    let provider = review.model(vec![
+        r#"{"action":"clarify","message":"请指定要比较的记录。"}"#,
+    ]);
+    review
+        .send("这些数据集里哪条比较合适？", LAST, PROJECT)
+        .await
+        .unwrap();
+    let calls = provider.join().unwrap();
+    assert!(calls[0]["context"].get("previous_sources").is_none());
+    let reply = review
+        .send("离线介绍这些数据集", AGAIN, PROJECT)
+        .await
+        .unwrap();
+    assert!(reply.source_urls.is_empty());
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn study_discovery_stops_summaries_at_the_project_boundary_even_in_the_archive() {
+    let review = configured(4).await;
+    lookup(&review).await;
+    submit_discovery(&review, PROJECT.unwrap()).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let (revision, mut chat) = store.load().await.unwrap();
+    for _ in 0..17 {
+        chat.record_research("other", "unrelated".into());
+    }
+    store.save(revision, chat).await.unwrap();
+    let error = review
+        .send("离线总结这些检索结果", LAST, PROJECT)
+        .await
+        .unwrap_err();
+    assert!(error.contains("课题工作台"), "{error}");
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn study_discovery_in_another_project_keeps_the_current_projects_links() {
+    let review = configured(4).await;
+    let first = lookup(&review).await;
+    submit_discovery(&review, "other").await;
+    let links = review
+        .send("把这些检索结果的链接给我", LAST, PROJECT)
+        .await
+        .unwrap();
+    assert_eq!(links.source_urls, first.source_urls);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
