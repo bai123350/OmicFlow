@@ -1,4 +1,6 @@
+mod matrix;
 mod screening;
+
 use super::{
     evidence_package::{package_digest, package_name, validate_package_link, FrozenReport},
     ProjectStore,
