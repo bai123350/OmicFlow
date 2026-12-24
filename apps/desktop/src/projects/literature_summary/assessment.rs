@@ -104,6 +104,88 @@ fn citations(sentence: &str) -> BTreeSet<usize> {
     }
 }
 
+// A copied sentence with just its direction reversed is not support. Only
+// compare identical surrounding text. Never infer agreement from this check.
+fn reversed_direction(claim: &str, quote: &str) -> bool {
+    fn plain(text: &str) -> String {
+        let mut body = text.trim();
+        loop {
+            body = body
+                .trim_end_matches(['。', '.', '!', '！', ';', '；'])
+                .trim_end();
+            let Some((prefix, tail)) = body.strip_suffix(']').and_then(|s| s.rsplit_once('['))
+            else {
+                break;
+            };
+            if !tail
+                .split([',', '，'])
+                .all(|id| id.trim().parse::<usize>().is_ok())
+            {
+                break;
+            }
+            body = prefix.trim_end();
+        }
+        body.to_ascii_lowercase()
+    }
+    let a = plain(claim);
+    let b = plain(quote);
+    if a == b {
+        return false;
+    }
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let (lhs, rhs) = (&a[prefix..], &b[prefix..]);
+    let opposite = |x: &str, y: &str| match (lhs.strip_prefix(x), rhs.strip_prefix(y)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    };
+    // Prefixes shared by both alternatives (e.g. 更) have already been removed.
+    [
+        ("高", "低"),
+        ("凉", "暖"),
+        ("冷", "热"),
+        ("多", "少"),
+        ("大", "小"),
+        ("快", "慢"),
+        ("长", "短"),
+        ("强", "弱"),
+        ("上升", "下降"),
+        ("升高", "降低"),
+        ("提高", "降低"),
+        ("增加", "减少"),
+        ("升温", "降温"),
+        ("正相关", "负相关"),
+        ("higher", "lower"),
+        ("warmer", "cooler"),
+        ("greater", "smaller"),
+        ("increased", "decreased"),
+        ("increase", "decrease"),
+        ("rose", "fell"),
+        ("positive", "negative"),
+        ("above", "below"),
+        ("more", "less"),
+    ]
+    .iter()
+    .any(|(x, y)| opposite(x, y) || opposite(y, x))
+}
+
+#[test]
+fn reversed_comparisons_require_the_same_subject_and_qualifiers() {
+    assert!(reversed_direction("流量上升 2% [1]。", "流量下降 2%"));
+    assert!(reversed_direction(
+        "The average decreased [2, 5].",
+        "The average increased."
+    ));
+    assert!(reversed_direction("A 组得分更高 [3]", "A 组得分更低。"));
+    assert!(!reversed_direction("A 组得分更高 [3]", "B 组得分更低。"));
+    assert!(!reversed_direction("A 组得分更高 [3]", "A 组得分更高。"));
+    assert!(!reversed_direction("流量上升 2% [1]。", "流量下降 3%"));
+}
+
 /// Call only on a turn belonging to the requested project. An absent assessment
 /// must never be interpreted as a successful evidence check.
 pub(crate) fn assess(turn: &ChatTurn, project: Option<&str>) -> Option<ClaimAssessment> {
@@ -147,6 +229,8 @@ pub(super) fn assess_prose(
                 || source.level == EvidenceLevel::Bibliography
                 || source.level != level(&item.level)
                 || entry.quote.trim().is_empty()
+                || (matches!(entry.relation, ClaimRelation::Supports)
+                    && reversed_direction(&claim.text, &entry.quote))
                 || !source
                     .text
                     .as_deref()
