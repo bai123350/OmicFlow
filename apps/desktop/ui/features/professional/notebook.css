@@ -1,0 +1,21 @@
+.nb-settings, .nb-columns {display:grid; gap:12px; align-items:start; min-width:0;}
+.nb-settings {grid-template-columns:minmax(110px,1fr) minmax(0,1.6fr) minmax(0,2.5fr);}
+.nb-columns {grid-template-columns:minmax(0,2.4fr) minmax(0,1fr);}
+.nb-side {position:sticky; top:0; background:var(--panel);}
+.nb-cell strong {margin-right:auto;}
+.nb-cell:focus-within {border-color:var(--accent);}
+#professional-lab .nb-source, .nb-output, #nb-variables {
+  font:13px/1.6 Consolas, "SFMono-Regular", monospace;
+  tab-size:4; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+#professional-lab .nb-source {resize:vertical; width:100%;}
+.nb-output, #nb-variables {margin:0; max-height:36vh; overflow:auto;}
+.nb-result {min-width:0; border-top:1px solid var(--line); padding-top:8px;}
+.nb-plot {display:block; max-width:100%; height:auto; margin-top:8px;}
+@media (max-width:740px) {
+  .nb-settings {grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);}
+  .nb-settings label:last-child {grid-column:1/-1;}
+  .nb-columns {grid-template-columns:minmax(0,1fr);}
+  .nb-side {position:static; grid-row:1;}
+  #nb-variables {max-height:18vh;}
+}

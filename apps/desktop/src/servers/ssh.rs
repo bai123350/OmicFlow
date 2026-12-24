@@ -59,7 +59,7 @@ fn helper_command(helper: &str, action: &'static str, args: &[&str]) -> Result<S
     Ok(command)
 }
 
-fn ssh_args(host: &str, command: &str) -> Result<Vec<String>, String> {
+pub(crate) fn ssh_args(host: &str, command: &str) -> Result<Vec<String>, String> {
     validate_host(host)?;
     Ok([
         "-T",

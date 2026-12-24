@@ -8,6 +8,7 @@ mod local_environment;
 mod model_credentials;
 mod models;
 mod network;
+mod notebook;
 mod pet;
 mod project_context;
 mod project_permissions;
@@ -512,6 +513,7 @@ fn main() {
         .manage(Dispatcher::default())
         .manage(voice::VoiceSessions::default())
         .manage(ModelPicker::default())
+        .manage(notebook::Kernels::default())
         .manage(pet::PetHost::default())
         .manage(remote_access::RemoteAccess::default())
         .manage(local_console::LocalConsole::default())
@@ -610,6 +612,7 @@ fn main() {
             storage::workspace_research::workspace_research_overview,
             storage::research_journal::research_journal,
             storage::studies::study_archive,
+            notebook::interactive_notebook,
             storage::studies::manuscripts::manuscript_workspace,
             storage::research_journal::append_research_entry,
             projects::extensions::project_extensions,
