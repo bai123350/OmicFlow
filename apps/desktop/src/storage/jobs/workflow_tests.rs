@@ -31,6 +31,10 @@ async fn terminal_operations_are_bounded_and_bound_to_host_and_helper() {
 }
 
 async fn submit(store: &ChatStore, id: &str) -> ChatTurn {
+    submit_scoped(store, id, None).await
+}
+
+async fn submit_scoped(store: &ChatStore, id: &str, project: Option<String>) -> ChatTurn {
     let (rev, mut c) = store.load().await.unwrap();
     let hosts = ["node-a".to_owned(), "node-b".to_owned()];
     let turn = c.record_assignment(
@@ -50,13 +54,13 @@ async fn submit(store: &ChatStore, id: &str) -> ChatTurn {
         })
         .collect();
     store
-        .reserve(
+        .reserve_scoped(
             rev,
             c,
             turn,
             "/project".into(),
-            vec![JobKind::Directory, JobKind::MetricsSummary],
-            bindings,
+            (vec![JobKind::Directory, JobKind::MetricsSummary], bindings),
+            project,
         )
         .await
         .unwrap()
@@ -500,4 +504,72 @@ async fn upgrading_v1_preserves_operation_identity_and_pending_recovery() {
     assert_eq!(imported.events.len(), 1);
     assert_eq!(imported.events[0].origin, "legacy_snapshot");
     assert_eq!(imported.events[0].timestamp, None);
+}
+
+#[tokio::test]
+async fn second_step_metric_artifacts_reopen_under_their_task_with_each_hosts_batch_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    submit_scoped(&store, "r", Some("A".into())).await;
+    for job in store.jobs(true).await.unwrap() {
+        observe(&store, job, "succeeded", Some(0)).await;
+    }
+    for mut job in store.jobs(true).await.unwrap() {
+        assert_eq!(job.step_index, 2);
+        assert!(store.claim(job.operation.clone()).await.unwrap());
+        job.version += 1;
+        let experiment = serde_json::json!({
+            "workdir": job.workdir,
+            "binding": job.fingerprint,
+            "summary": "metrics.csv · 1 行数据\naccuracy: n=1, mean=1, min=1, max=1",
+            "capture": {"metrics_sha256": "a".repeat(64)}
+        });
+        // A mismatched task must roll back the successful observation so
+        // the correctly bound receipt can still be recorded.
+        let mut mismatched = store
+            .jobs_for_request("r".into())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|candidate| candidate.operation == job.operation)
+            .unwrap();
+        mismatched.request_id = "another-task".into();
+        assert!(store
+            .record_observation(
+                mismatched,
+                "succeeded".into(),
+                String::new(),
+                None,
+                Some(0),
+                Some(serde_json::from_value(experiment.clone()).unwrap()),
+            )
+            .await
+            .is_err());
+        store
+            .record_observation(
+                job,
+                "succeeded".into(),
+                String::new(),
+                None,
+                Some(0),
+                Some(serde_json::from_value(experiment).unwrap()),
+            )
+            .await
+            .unwrap();
+    }
+    let reopened = ChatStore::new(tmp.path().into());
+    let hosts = reopened
+        .run(|db| {
+            let mut stmt = db.prepare(
+                "SELECT a.host FROM metric_artifacts a
+                 JOIN agent_jobs j USING (operation,request_id,host,helper,workdir,fingerprint,output)
+                 WHERE j.task_id='r' AND j.step_index=2 AND j.state='succeeded' AND j.exit_code=0
+                 ORDER BY a.host"
+            ).map_err(db_error)?;
+            let rows = stmt.query_map([], |r| r.get::<_,String>(0)).map_err(db_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(hosts, ["node-a", "node-b"]);
 }
