@@ -1,0 +1,41 @@
+.lab-page[data-page="graph"] {container-type:inline-size;}
+.graph-layout {
+  display:grid; grid-template-columns:minmax(190px,30fr) minmax(0,70fr); align-items:start; gap:16px;
+}
+.graph-filter input[type=search] {flex:1 1 200px;}
+.graph-filter label {display:flex; align-items:center; gap:6px;}
+.graph-results {display:grid; gap:7px; grid-template-columns:minmax(0,1fr);}
+#professional-lab .graph-node {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:4px;
+  text-align:start; padding:10px; overflow-wrap:anywhere;
+}
+.graph-node[aria-pressed=true], .graph-center {
+  border-color:var(--accent)!important;
+  background:color-mix(in srgb,var(--accent) 7%,var(--panel))!important;
+}
+.graph-node>span:last-child,.graph-node>strong {
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+}
+.graph-tag,.graph-verb {font-size:12px; color:var(--accent); font-weight:600;}
+.graph-tag[data-kind=metric],.graph-tag[data-kind=dataset] {color:var(--dim);}
+.graph-tag.lab-error,.graph-verb[data-kind=contradicts],.graph-verb[data-kind=flags] {color:var(--danger,#ba4438);}
+.graph-center summary {cursor:pointer;}
+.graph-center code,.graph-center p,.graph-branch p {user-select:text; white-space:pre-wrap; overflow-wrap:anywhere;}
+.graph-focus {position:relative;}
+.graph-branch {
+  display:grid; grid-template-columns:minmax(84px,24%) minmax(0,1fr); gap:6px;
+  margin-inline-start:8px; padding-inline-start:12px; position:relative; align-items:center;
+}
+.graph-branch::before {
+  content:""; position:absolute; inset:-12px auto 0 0; border-left:2px solid var(--line);
+}
+.graph-branch::after {
+  content:""; position:absolute; left:0; width:8px; top:22px; border-top:2px solid var(--line);
+}
+.graph-branch p,.graph-branch [data-action=unlink] {grid-column:2; justify-self:start;}
+.graph-verb[data-kind=manual] {font-style:italic;}
+@container (max-width:700px) {
+  .graph-layout {grid-template-columns:minmax(0,1fr);}
+  .graph-results {max-height:165px; overflow:auto; grid-template-columns:repeat(2,minmax(0,1fr));}
+  .graph-results>:first-child,.graph-results>.lab-row {grid-column:1/-1;}
+}

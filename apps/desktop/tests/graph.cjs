@@ -1,0 +1,104 @@
+module.exports = async function graph(){
+  const check=(ok,why)=>{if(!ok) throw Error(why);};
+  const find=s=>document.querySelector('[data-page="graph"] '+s);
+  const action=id=>find('[data-action="'+id+'"]');
+  const field=name=>find('[name="'+name+'"]');
+  const node=id=>find('.graph-results [data-id="'+id+'"]');
+  const center=()=>find(".graph-center");
+  const search=value=>{
+    field("search").value=value;
+    field("search").dispatchEvent(new Event("input"));
+  };
+  const wait=async cb=>{
+    for(let i=0;i<110;i++) {
+      if(cb()) return;
+      await new Promise(r=>setTimeout(r,20));
+    }
+    throw Error("Graph timeout "+document.querySelector("#lab-content").textContent.slice(0,800));
+  };
+  const invoke=window.__TAURI__.core.invoke;
+  const project={name:"Park",path:"C:\\Park"};
+  const item=(kind,title,detail,version,warning="")=>({
+    kind,title,detail,version,warning,digest:"f".repeat(64),created:"2026-12-01",locator:"sources[3]"
+  });
+  const records={
+    a:item("paper","Shade over parks <img id=hack>","DOI 10.1234/shade",3),
+    b:item("claim","Less heat","°C",3),
+    c:item("dataset","Station readings","eligible",1),
+    d:item("experiment","Earlier analysis","failed",2,"Needs review")
+  };
+  const links=[{from:"a",to:"b",kind:"supports",detail:"Darker places were cooler."}];
+  let rev=7, study=2, hold, release, count=0;
+  window.__TAURI__.core.invoke=async(cmd,args)=>{
+    if(cmd!=="research_graph")return invoke(cmd,args);
+    check(args.projectPath===project.path && args.sessionId===1,"scope");
+    const r=args.request;
+    if(r.action!=="read") {
+      check(r.study===study&&r.revision==="r"+rev,"wrong revision");
+      check(r.from==="a"&&r.to==="c","wrong link");
+      if(r.action==="link"){
+        check(r.note==="Same sites?","wrong note");
+        links.push({from:r.from,to:r.to,kind:"manual",detail:r.note});
+      }else if(r.action==="unlink")links.pop();
+      else throw Error("unexpected action");
+      rev++;
+    }
+    count++;
+    const result=structuredClone({
+      study,revision:"r"+rev,title:"Graph "+study,
+      nodes:study===2?records:{z:item("method","New study","x",9)},
+      edges:study===2?(r.before===4?[...links,{from:"a",to:"c",kind:"manual",detail:"Earlier note"}]:links):[],
+      before:r.before??null,hidden:0,unresolved:0,outside:study===2&&rev===9&&!r.before?[[3,1]]:[]
+    });
+    if(hold)return new Promise(ok=>{release=()=>ok(result);});
+    return result;
+  };
+  try {
+    await projectDocument();
+    window.KagentNavigation.openWorkspace(project);
+    await window.KagentChat.selectSession(1,1);
+    window.OmicFlowLab.open("graph");
+    await wait(()=>node("a"));
+    check(!document.getElementById("hack"),"markup injected");
+    check(center().textContent.includes("sources[3]") && center().textContent.includes("f".repeat(64)),"locator missing");
+    action("neighbor").click();
+    check(center().dataset.id==="b"&&find(".graph-branch").textContent.includes("cooler"),"follow quote");
+    action("back").click();
+    check(center().dataset.id==="a","back");
+    field("warnings").click();
+    check(node("d")&&!node("a")&&action("pin").disabled,"warnings");
+    field("warnings").click();
+    search("10.1234/shade");
+    check(center().dataset.id==="a"&&!node("b"),"DOI search");
+    action("pin").click();
+    search("station");
+    field("reason").value="Same sites?";
+    action("link").click();
+    await wait(()=>action("unlink"));
+    check(find(".graph-branch").textContent.includes("Same sites?"),"missing annotation");
+    window.confirm=()=>true;
+    action("unlink").click();
+    await wait(()=>rev===9&&!action("unlink"));
+    check(count===3,"navigation should be local");
+    action("locate").click();
+    await wait(()=>action("latest")&&action("unlink"));
+    check(center().dataset.id==="a"&&find(".graph-focus").textContent.includes("Earlier note"),"manual link displaced by archive pagination");
+    hold=true;
+    action("refresh").click();
+    await wait(()=>release);
+    hold=false; study=3;
+    document.dispatchEvent(new Event("kagent:study-changed"));
+    await wait(()=>node("z"));
+    release();
+    await new Promise(ok=>setTimeout(ok,80));
+    check(!node("a")&&center().dataset.id==="z","late reply crossed study");
+    check(rootFits(),"graph overflows");
+    await fetch("/report",{method:"POST",body:"ok"});
+  } catch(error) {
+    await fetch("/report",{method:"POST",body:String(error.stack||error)});
+  }
+  function rootFits() {
+    const panel=document.querySelector("#lab-content");
+    return panel.scrollWidth<=panel.clientWidth+1;
+  }
+};

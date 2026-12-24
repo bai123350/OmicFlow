@@ -4114,6 +4114,8 @@ test("professional methods handles study records and actions", () =>
   runConsoleRegression("680,780", require("./methods.cjs")));
 test("professional panel handles study records and actions", () =>
   runConsoleRegression("680,780", require("./panel.cjs")));
+test("professional graph handles study records and actions", () =>
+  runConsoleRegression("680,780", require("./graph.cjs")));
 test("professional manuscript keeps numbered evidence and opens prior versions", () =>
   runConsoleRegression("620,730", require("./manuscript.cjs")));
 test("a finished literature investigation delivers its document before offering continuation", () =>
