@@ -11,7 +11,7 @@ pub(super) use peer_review::PeerReviews;
 
 /// Return eligibility in the same order as the library candidates. Load
 /// notices once per study and verify each group of archived sources once.
-pub(super) fn citable(
+pub(crate) fn citable(
     conn: &Connection,
     project: &str,
     candidates: &[(i64, i64, Option<usize>)],

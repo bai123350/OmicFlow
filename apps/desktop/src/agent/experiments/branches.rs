@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree;
 
 type Settings = BTreeMap<String, String>;
 const CHANGED: &str = "课题、配方或基线已变化，请重新预览。";
@@ -108,6 +109,27 @@ fn checked(
     Ok(r)
 }
 
+fn eligible(c: &Connection, base: &Run, study: i64, ids: &[&str]) -> Result<bool, String> {
+    let mut query = c
+        .prepare(
+            "SELECT id FROM desktop_study_versions WHERE project=?1 AND session=?2
+        AND study=?3 AND kind='analysis' AND origin=?4 ORDER BY id DESC LIMIT 1",
+        )
+        .map_err(db)?;
+    let mut candidates = vec![];
+    for id in std::iter::once(base.run_id.as_str()).chain(ids.iter().copied()) {
+        let version = query
+            .query_row(params![base.project, base.session_id, study, id], |r| {
+                r.get(0)
+            })
+            .map_err(db)?;
+        candidates.push((study, version, None));
+    }
+    Ok(studies::citable(c, &base.project, &candidates)?
+        .into_iter()
+        .all(|ok| ok))
+}
+
 fn metric(r: &Run, name: &str) -> Option<f64> {
     let receipt = r.receipt.as_ref()?;
     if receipt["status"] != "succeeded" {
@@ -153,11 +175,23 @@ fn outcome(
         return Err(CHANGED.into());
     }
     let state = receipt["status"].as_str().unwrap_or("queued");
-    let delta = score.map(|s| s - metric(base, &p.metric).expect("verified baseline"));
-    let gain = delta.map(|d| if p.minimize { -d } else { d });
-    let verdict = match gain {
-        Some(d) if d > p.threshold => "better",
-        Some(d) if d < -p.threshold => "worse",
+    let initial = metric(base, &p.metric).ok_or(CHANGED)?;
+    let delta = score.map(|s| s - initial);
+    let verdict = match score {
+        Some(v) if v > initial + p.threshold => {
+            if p.minimize {
+                "worse"
+            } else {
+                "better"
+            }
+        }
+        Some(v) if v < initial - p.threshold => {
+            if p.minimize {
+                "better"
+            } else {
+                "worse"
+            }
+        }
         Some(_) => "within",
         None if state == "succeeded" => "missing",
         None => state,
@@ -312,6 +346,9 @@ fn execute(
         || path != Some(base.helper.as_str())
     {
         return Err(CHANGED.into());
+    }
+    if !eligible(c, &base, study, &[])? {
+        return Err("基线关联的证据已变更，请先复核。".into());
     }
     let score = metric(&base, &p.metric).ok_or("请选择基线已报告的指标。")?;
     let [a, b] = p

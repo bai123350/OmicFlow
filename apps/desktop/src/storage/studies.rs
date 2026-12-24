@@ -42,6 +42,7 @@ pub(crate) fn fixture_comparison(
     Ok(id)
 }
 mod validation;
+pub(crate) use validation::citable;
 pub(crate) mod worker;
 pub(crate) use comparison::valid_comparison;
 

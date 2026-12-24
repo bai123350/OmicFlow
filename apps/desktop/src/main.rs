@@ -532,6 +532,11 @@ fn main() {
             app.manage(projects::ProjectStore::open(directory.clone())?);
             let store = ChatStore::open(directory)?;
             let registered = app.state::<projects::ProjectStore>().inner().clone();
+            tauri::async_runtime::spawn(agent::experiments::branches::tree::run_worker(
+                app.handle().clone(),
+                store.clone(),
+                registered.clone(),
+            ));
             let subscriptions = storage::studies::subscriptions::run_worker;
             tauri::async_runtime::spawn(subscriptions(store.clone(), registered.clone()));
             let monitor = store.clone();
@@ -619,6 +624,7 @@ fn main() {
             storage::studies::matrix::evidence_matrix,
             agent::experiments::methods::method_template,
             agent::experiments::branches::research_branches,
+            agent::experiments::branches::tree::experiment_tree,
             notebook::interactive_notebook,
             storage::studies::manuscripts::manuscript_workspace,
             storage::studies::subscriptions::research_subscriptions,

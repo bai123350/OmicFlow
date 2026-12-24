@@ -1,0 +1,3 @@
+.tree-rows {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;}
+.tree-node {padding:5px 12px;border-inline-start:2px solid var(--accent);overflow-wrap:anywhere;}
+.lab-page[data-page="tree"] input {width:8em;}
