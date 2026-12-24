@@ -176,10 +176,11 @@ pub(super) fn assess(
             return "incomplete";
         };
         let delta = (value - a.target).abs();
-        if delta > a.tolerance
-            && (!delta.is_finite()
-                || a.tolerance == 0.0
-                || delta - a.tolerance > f64::EPSILON * delta)
+        // Subtraction inherits rounding from both operands, not just their
+        // (often much smaller) difference. Keep zero and sub-ULP checks strict.
+        let rounding = f64::EPSILON * value.abs().max(a.target.abs()).max(delta);
+        if !delta.is_finite()
+            || (delta > a.tolerance && (a.tolerance < rounding || delta - a.tolerance > rounding))
         {
             mismatch = true;
         }

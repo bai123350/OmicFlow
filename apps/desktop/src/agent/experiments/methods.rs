@@ -3,7 +3,8 @@
 //! the registered recipe, never instructions typed into the paper or example.
 use super::{
     catalog::{self, db},
-    records, start, transport, ChatStore, Choice, Dispatcher, ProjectStore, Recipe,
+    dispatch, helper, records, run_packet, transport, ChatStore, Dispatcher, ProjectStore, Recipe,
+    Run,
 };
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -149,7 +150,7 @@ impl Check<'_> {
             || run.baseline_id.is_some()
             || run.replication_id.is_some()
             || run.expected_input_sha256.as_ref()
-                != r.environment_lock.as_ref().map(|l| &l.inputs[&case.input])
+                != (!case.sha256.is_empty()).then_some(&case.sha256)
         {
             result["status"] = json!("invalid");
             return Ok(result);
@@ -170,6 +171,14 @@ impl Check<'_> {
                 .iter()
                 .map(|a| &receipt["metrics"][&a.name])
                 .collect::<Vec<_>>());
+        } else if receipt["status"] == "failed"
+            && !case.sha256.is_empty()
+            && receipt["input_sha256"]
+                .as_str()
+                .is_some_and(|actual| transport::digest(actual) && actual != case.sha256)
+        {
+            result["status"] = json!("wrong_input");
+            result["input_sha256"] = receipt["input_sha256"].clone();
         } else {
             result["status"] = receipt["status"].clone();
         }
@@ -224,6 +233,9 @@ fn read(c: &Connection, p: &str, s: i64, digest: &str) -> Result<Record, String>
         test = check.evaluate(c, &trial, case, demo["input_sha256"].as_str())?;
         if demo["status"] != "passed" && test["status"] != "unrun" {
             test["status"] = json!("blocked");
+        } else if demo["status"] == "passed" && demo["input_sha256"] == case.sha256 {
+            // With an unpinned sample the duplicate may only become known now.
+            test["status"] = json!("same_input");
         }
     }
     let view = json!({"seq":seq,"created":created,"digest":digest,"input":input,"draft":draft,"sample":demo,"trial":test});
@@ -245,6 +257,60 @@ fn list(c: &Connection, p: &str, s: i64, before: Option<i64>) -> Result<Value, S
     Ok(Value::Array(result))
 }
 
+// Re-read the template and the sample under the reservation write lock.
+// Acknowledgement loss can only retry the same immutable run and helper.
+fn reserve(
+    c: &Connection,
+    project: &str,
+    session: i64,
+    digest: &str,
+    stage: Stage,
+    route: Result<String, String>,
+) -> Result<Run, String> {
+    let Record { input, view } = read(c, project, session, digest)?;
+    let (key, case) = match stage {
+        Stage::Sample => ("sample", input.sample),
+        Stage::Trial => {
+            if view["sample"]["status"] != "passed" {
+                return Err("请先取得通过的样例回执。".into());
+            }
+            ("trial", input.trial.ok_or("未登记正式复现实验。")?)
+        }
+    };
+    let id = view[key]["run_id"].as_str().ok_or("无效验证编号。")?;
+    records::check_id(id)?;
+    match view[key]["status"].as_str() {
+        Some("pending") => {
+            return records::lookup(c, project, session, id)?
+                .ok_or_else(|| "未找到原验证记录。".into())
+        }
+        Some("unrun") => (),
+        Some("same_input") => return Err("正式数据与样例数据摘要相同，未启动复现实验。".into()),
+        _ => return Err("本组验证已提交，不能重复启动。".into()),
+    }
+    if catalog::lookup(c, project, &input.recipe.name)? != input.recipe {
+        return Err("实验配方已更新，请重新检查后启动。".into());
+    }
+    let run = Run {
+        run_id: id.to_owned(),
+        project: project.to_owned(),
+        session_id: session,
+        recipe: input.recipe,
+        input: case.input,
+        params: input.params,
+        timeout_seconds: input.timeout_seconds,
+        helper: route?,
+        question: Some(question(digest, id)),
+        baseline_id: None,
+        expected_input_sha256: (!case.sha256.is_empty()).then_some(case.sha256),
+        replication_id: None,
+        receipt: None,
+    };
+    transport::command(&run.recipe.host, &run.helper, "start", &run_packet(&run)?)?;
+    records::insert(c, &run)?;
+    Ok(run)
+}
+
 async fn handle(
     store: &ChatStore,
     routes: &Dispatcher,
@@ -252,7 +318,19 @@ async fn handle(
     s: i64,
     request: Request,
 ) -> Result<Value, String> {
-    let p = project.clone();
+    let p = catalog::project_key(&project)?;
+    let route = if let Request::Run { digest, .. } = &request {
+        let digest = digest.clone();
+        let host = store
+            .run(move |c| {
+                init(&c, s)?;
+                Ok(read(&c, &project, s, &digest)?.input.recipe.host)
+            })
+            .await?;
+        Some(helper(routes, &host))
+    } else {
+        None
+    };
     let (response, launch) = store
         .run(move |mut c| {
             let tx = c
@@ -269,30 +347,14 @@ async fn handle(
                     digest,
                 } => prepare(&tx, &p, s, *input, Some((nonce, digest)))?,
                 Request::Run { digest, stage } => {
-                    let Record { input, view } = read(&tx, &p, s, &digest)?;
-                    let (key, case) = match stage {
-                        Stage::Sample => ("sample", input.sample),
-                        Stage::Trial => {
-                            if view["sample"]["status"] != "passed" {
-                                return Err("请先取得通过的样例回执。".into());
-                            }
-                            ("trial", input.trial.ok_or("未登记正式复现实验。")?)
-                        }
-                    };
-                    if !matches!(view[key]["status"].as_str(), Some("unrun" | "pending")) {
-                        return Err("本组验证已提交，不能重复启动。".into());
-                    }
-                    let id = view[key]["run_id"]
-                        .as_str()
-                        .ok_or("无效验证编号。")?
-                        .to_owned();
-                    let choice = Choice {
-                        name: input.recipe.name.clone(),
-                        input: case.input,
-                        params: input.params,
-                        timeout_seconds: input.timeout_seconds,
-                    };
-                    launch = Some((question(&digest, &id), id, choice, input.recipe));
+                    launch = Some(reserve(
+                        &tx,
+                        &p,
+                        s,
+                        &digest,
+                        stage,
+                        route.ok_or("未选择登记主机。")?,
+                    )?);
                     Value::Null
                 }
             };
@@ -300,20 +362,9 @@ async fn handle(
             Ok((response, launch))
         })
         .await?;
-    if let Some((label, id, choice, recipe)) = launch {
-        start(
-            store,
-            routes,
-            &project,
-            s,
-            &id,
-            &choice,
-            Some(&label),
-            None,
-            Some(&recipe),
-        )
-        .await?;
-        return Ok(json!({"run_id":id}));
+    if let Some(run) = launch {
+        let saved = dispatch::submit(store, run).await?;
+        return Ok(json!({"run_id":saved.run_id}));
     }
     Ok(response)
 }

@@ -48,6 +48,11 @@ fn template_requires_pinned_code_and_unambiguous_references() {
 fn reply(action: &str, packet: &Value) -> Result<Value, String> {
     assert_eq!(action, "start");
     let sample = packet["spec"]["input"] == "demo.csv";
+    if sample {
+        assert!(packet["spec"]["expected_input_sha256"].is_null());
+    } else {
+        assert_eq!(packet["spec"]["expected_input_sha256"], "c".repeat(64));
+    }
     let id = packet["run_id"].as_str().unwrap();
     Ok(
         json!({"run_id":id,"status":"succeeded","run_dir":format!("/lab/.omicflow-runs/{id}"),
@@ -55,6 +60,91 @@ fn reply(action: &str, packet: &Value) -> Result<Value, String> {
         "metrics":{"change":if sample {0.0}else{-1.3},"sites":3},
         "stdout_tail":"","stderr_tail":"","artifacts":[{"name":"metrics.csv","sha256":"d".repeat(64)}]}),
     )
+}
+
+#[test]
+fn decimal_tolerance_includes_both_edges_and_preserves_exact_checks() {
+    let result = |target: &str, n: f64| {
+        let r = json!({"metrics":{"change":n}});
+        assess(&r, &parse(target).unwrap(), "", None)
+    };
+    let target = "change = -1.3 ± 0.1 °C";
+    assert_eq!(result(target, -1.2), "passed");
+    assert_eq!(result(target, -1.4), "passed");
+    assert_eq!(result(target, -1.19999), "outside");
+    assert_eq!(result(target, -1.40001), "outside");
+    assert_eq!(result("change = 0.4 ± 0.1 °C", 0.3), "passed");
+    assert_eq!(result("change = 1 °C", 1.0 + f64::EPSILON), "outside");
+}
+
+#[tokio::test]
+async fn changed_file_fails_before_the_script_and_retry_keeps_its_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let routes = Dispatcher::default();
+    routes
+        .subscriptions
+        .lock()
+        .unwrap()
+        .insert(1, ("node-a".into(), "remote/kagent_tmux.py".into()));
+    let mut input = example();
+    input.sample.sha256 = "b".repeat(64);
+    catalog::save_recipe(&store, "A", input.recipe.clone())
+        .await
+        .unwrap();
+    let send = |r: Value| {
+        handle(
+            &store,
+            &routes,
+            "A".into(),
+            1,
+            serde_json::from_value(r).unwrap(),
+        )
+    };
+    let draft = send(json!({"action":"draft","input":input})).await.unwrap();
+    let item = send(
+        json!({"action":"lock","input":input,"nonce":draft["nonce"],"digest":draft["digest"]}),
+    )
+    .await
+    .unwrap();
+    let run = || send(json!({"action":"run","digest":draft["digest"],"stage":"sample"}));
+    fn disconnected(action: &str, packet: &Value) -> Result<Value, String> {
+        assert_eq!(action, "start");
+        assert_eq!(packet["spec"]["expected_input_sha256"], "b".repeat(64));
+        Err("lost acknowledgement".into())
+    }
+    assert!(transport::TEST_CALL
+        .scope(disconnected, run())
+        .await
+        .is_err());
+    let reserved = records::list(&store, "A", 1).await.unwrap();
+    assert_eq!(reserved.len(), 1);
+    assert_eq!(reserved[0].run_id, item["sample"]["run_id"]);
+    assert_eq!(reserved[0].expected_input_sha256, Some("b".repeat(64)));
+    fn swapped(action: &str, packet: &Value) -> Result<Value, String> {
+        assert_eq!(packet["spec"]["expected_input_sha256"], "b".repeat(64));
+        let id = packet["run_id"].as_str().unwrap();
+        if action == "lookup" {
+            return Ok(json!({"run_id":id,"missing":true}));
+        }
+        assert_eq!(action, "start");
+        Ok(
+            json!({"run_id":id,"status":"failed","run_dir":format!("/lab/.omicflow-runs/{id}"),
+            "script_sha256":"a".repeat(64),"input_sha256":"e".repeat(64),
+            "timeline":[{"stage":"claimed","at_ms":1},{"stage":"script_verified","at_ms":2},{"stage":"failed","at_ms":3}],
+            "metrics":{},"stdout_tail":"","stderr_tail":"","artifacts":[]}),
+        )
+    }
+    transport::TEST_CALL.scope(swapped, run()).await.unwrap();
+    let result = send(json!({"action":"list"})).await.unwrap();
+    assert_eq!(result[0]["sample"]["status"], "wrong_input");
+    assert_eq!(result[0]["sample"]["input_sha256"], "e".repeat(64));
+    assert!(
+        send(json!({"action":"run","digest":draft["digest"],"stage":"trial"}))
+            .await
+            .is_err()
+    );
+    assert_eq!(records::list(&store, "A", 1).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

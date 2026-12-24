@@ -84,8 +84,8 @@ window.OmicFlowLab.register({
         el("p",tr("输出 ","Outputs ")+outputs),el("code",JSON.stringify(p.params)),
         el("p",tr("依赖要求 ","Requirements ")+d.dependencies),
         note(d.environment?tr("环境锁 ","Environment lock ")+d.environment:
-          tr("环境未锁定。依赖仅为声明，输入摘要仅在运行后核对。请另行检查包版本。",
-             "Unlocked environment. Dependencies are declared only. Input hashes are checked after execution. Verify package versions separately.")),
+          tr("环境未锁定，请另行检查包版本。已填的输入 SHA-256 在脚本启动前核对，未填写的样例摘要以回执为准。",
+             "Verify packages separately. Supplied SHA-256 hashes are checked before launch. An unpinned sample uses the digest from the receipt.")),
         note(tr("模板 SHA-256 ","Template SHA-256 ")+item.digest),
         fold(tr("完整登记内容和附加输入","Registration and companion inputs"),el("pre",JSON.stringify(r,null,2))));
     }
