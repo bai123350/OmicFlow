@@ -2,6 +2,7 @@
 //! Imported records never grant capabilities or become verified observations.
 use super::*;
 use manuscripts::hash;
+mod artifacts;
 mod snapshots;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,8 @@ struct Payload {
     papers: Vec<Paper>,
     records: Vec<Record>,
     reviews: Vec<Review>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    artifacts: Vec<artifacts::Item>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,6 +67,7 @@ pub(crate) enum Mode {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Read,
+    Inventory,
     Export {
         mode: Mode,
         notebooks: bool,
@@ -200,7 +204,7 @@ impl Payload {
         for item in &self.records {
             if !matches!(
                 item.kind.as_str(),
-                "notebook" | "journal" | "study" | "protocol" | "attachment"
+                "notebook" | "journal" | "study" | "protocol" | "attachment" | "artifact"
             ) || !short(&item.title)
                 || item.content.contains('\0')
             {
@@ -209,6 +213,13 @@ impl Payload {
         }
         for review in &self.reviews {
             review.validate()?
+        }
+        let expected = artifacts::manifest(
+            &self.records,
+            self.papers.iter().map(|p| (p.revision, &p.draft)),
+        )?;
+        if !self.artifacts.is_empty() && expected != self.artifacts {
+            return Err("产物清单与稿件或分析回执不符。".into());
         }
         safe(self)
     }
@@ -220,6 +231,8 @@ fn inspect(file: &str) -> Result<Bundle, String> {
     }
     let bundle: Bundle = serde_json::from_str(file).map_err(|_| "无法读取 OmicFlow 项目包。")?;
     if hash(&encode(&bundle.payload)?) != bundle.digest {
+        // Diagnose an altered embedded file before reporting the outer checksum.
+        artifacts::verify_files(&bundle.payload.records, &bundle.payload.artifacts)?;
         return Err("项目包摘要不符，已取消导入。".into());
     }
     bundle.payload.validate()?;
@@ -239,6 +252,7 @@ fn pack(
         papers: vec![],
         records: vec![],
         reviews: reviews(c, p)?,
+        artifacts: vec![],
     };
     if mode != Mode::Reviews {
         let mut size = 0;
@@ -258,15 +272,22 @@ fn pack(
     }
     if mode == Mode::Project {
         if attachments.len() > 32
-            || attachments
-                .iter()
-                .any(|r| r.kind != "attachment" || r.content.len() > 1024 * 1024)
+            || attachments.iter().map(|a| a.content.len()).sum::<usize>() > LIMIT
+            || attachments.iter().any(|r| match r.kind.as_str() {
+                "attachment" => r.content.len() > 1024 * 1024,
+                "artifact" => false,
+                _ => true,
+            })
         {
-            return Err("最多添加 32 份文本附件，每份限 1 MiB。".into());
+            return Err("最多添加 32 份附件，文本每份限 1 MiB，合计限 12 MiB。".into());
         }
         payload.records = snapshots::collect(c, p, session, notebooks)?;
         payload.records.append(&mut attachments);
     }
+    payload.artifacts = artifacts::manifest(
+        &payload.records,
+        payload.papers.iter().map(|p| (p.revision, &p.draft)),
+    )?;
     payload.validate()?;
     Ok(Bundle {
         digest: hash(&encode(&payload)?),
@@ -297,17 +318,21 @@ fn restore(c: &Connection, p: &str, payload: &Payload) -> Result<(), String> {
 
 fn view(c: &Connection, p: &str) -> Result<Value, String> {
     let mut papers = vec![];
+    let mut history = vec![];
     for revision in (1..=manuscripts::latest(c, p)?).rev() {
         let (draft, digest, _) = manuscripts::load(c, p, revision)?;
         papers.push(json!({"revision":revision,"digest":digest,"title":draft.title}));
+        history.push((revision, draft));
     }
     let mut list = vec![];
-    for record in records(c, p)? {
+    let stored = records(c, p)?;
+    let artifacts = artifacts::manifest(&stored, history.iter().map(|(n, d)| (*n, d)))?;
+    for record in stored {
         let mut row = json!(record);
         row["digest"] = json!(hash(&encode(&record)?));
         list.push(row);
     }
-    Ok(json!({"papers":papers,"records":list,"reviews":reviews(c,p)?}))
+    Ok(json!({"papers":papers,"records":list,"reviews":reviews(c,p)?,"artifacts":artifacts}))
 }
 
 enum ResultData {
@@ -319,6 +344,10 @@ fn execute(c: &Connection, p: &str, session: i64, request: Request) -> Result<Re
     ensure(c)?;
     match request {
         Request::Read => (),
+        Request::Inventory => {
+            let bundle = pack(c, p, session, false, Mode::Project, vec![])?;
+            return Ok(ResultData::View(json!(bundle.payload.artifacts)));
+        }
         Request::Review { review } => add_review(c, p, &review)?,
         Request::Export {
             mode,
@@ -331,6 +360,7 @@ fn execute(c: &Connection, p: &str, session: i64, request: Request) -> Result<Re
         Request::Extract { digest } => {
             let item = records(c, p)?
                 .into_iter()
+                .filter(|record| record.kind != "artifact")
                 .find(|record| encode(record).is_ok_and(|body| hash(&body) == digest))
                 .ok_or("找不到该移交资料。")?;
             return Ok(ResultData::File(item.content, true));
@@ -339,7 +369,7 @@ fn execute(c: &Connection, p: &str, session: i64, request: Request) -> Result<Re
             let bundle = inspect(&file)?;
             let data = bundle.payload;
             return Ok(ResultData::View(
-                json!({"digest":bundle.digest,"papers":data.papers.len(),
+                json!({"digest":bundle.digest,"papers":data.papers.len(),"artifacts":data.artifacts,
                 "title":data.papers.last().map(|paper|&paper.draft.title),
                 "reviews":data.reviews.len(),"records":data.records.len(),
                 "names":data.records.iter().take(12).map(|r|&r.title).collect::<Vec<_>>() }),

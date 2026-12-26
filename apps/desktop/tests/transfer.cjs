@@ -15,17 +15,20 @@ module.exports = async function transfer(){
     await window.KagentChat.selectSession(1,1);
     const original=window.__TAURI__.core.invoke;
     const digest="a".repeat(64);
+    const artifacts=[{name:"winter.png",version:2,sha256:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",sections:["v1 · North"],source_digest:digest,bytes:null}];
     const reviews=[], actions=[];
     window.__TAURI__.core.invoke=async (name,args)=>{
       if(name!=="project_transfer") return original(name,args);
       check(args.projectPath===project.path && args.sessionId===1,"wrong scope");
       const r=args.request;
       actions.push(r.action);
+      if(r.action==="inventory") return artifacts;
       if(r.action==="export") {
+        check(r.attachments[0]?.title===artifacts[0].sha256&&r.attachments[0].content==="YWJj","lost original");
         check(!r.notebooks,"Notebook code must be opt-in");
         return {path:"reports/project.json"};
       }
-      if(r.action==="inspect") return {papers:1,records:1,reviews:0,digest};
+      if(r.action==="inspect") return {papers:1,records:1,reviews:0,digest,artifacts};
       if(r.action==="import") check(r.digest===digest && r.file==="fixture","changed package");
       if(r.action==="review") {
         check(r.review.digest===digest && r.review.revision===1 && r.review.reason==="Verify","wrong target");
@@ -36,6 +39,20 @@ module.exports = async function transfer(){
     };
     window.OmicFlowLab.open("transfer");
     await wait(()=>find("export"));
+    find("inventory").click();
+    await wait(()=>document.querySelector('[data-page="transfer"] details')?.textContent.includes("North"));
+    const select=(input,text)=>{
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([text],"winter.png"));
+      input.files=transfer.files;
+      input.dispatchEvent(new Event("change"));
+    };
+    const detail=document.querySelector('[data-page="transfer"] details');
+    select(detail.querySelector("input"),"abd");
+    await wait(()=>detail.querySelector(".lab-error"));
+    select(detail.querySelector("input"),"abc");
+    await wait(()=>!detail.querySelector(".lab-error"));
+    select(find("binaries"),"abc");
     find("export").click();
     await wait(()=>document.body.textContent.includes("reports/project.json"));
     const files=new DataTransfer();

@@ -79,6 +79,7 @@ fn study_records(c: &Connection, p: &str, out: &mut Vec<Record>) -> Result<(), S
                 "id":s["id"],"title":s["title"],"urls":s["urls"],"doi":s["doi"],"pmid":s["pmid"]
             })).collect());
         } else if kind == "analysis" {
+            summary["version"] = json!(id);
             summary["experiment"] = data["recipe"]["name"].clone();
             for field in [
                 "status",

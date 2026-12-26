@@ -288,6 +288,29 @@ impl Draft {
             })
     }
 
+    pub(super) fn analysis_references(
+        &self,
+    ) -> impl Iterator<Item = (i64, &str, &str, &str, &str)> {
+        self.sections.iter().flat_map(|section| {
+            section
+                .citations
+                .iter()
+                .chain(section.displays.iter().filter_map(|d| d.source.as_ref()))
+                .filter(|s| s.kind == "analysis")
+                .map(move |s| {
+                    (
+                        s.version,
+                        s.digest.as_str(),
+                        s.label.as_str(),
+                        s.locator
+                            .rsplit_once(" SHA-256 ")
+                            .map_or("", |(_, sha)| sha),
+                        section.heading.as_str(),
+                    )
+                })
+        })
+    }
+
     pub(super) fn encode(&self) -> Result<String, String> {
         fn line(s: &str) -> bool {
             !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
