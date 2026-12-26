@@ -37,12 +37,24 @@ module.exports = async function screening() {
     if(r.action!=="read"){
       check(r.revision===revision&&r.study===5,"incorrect optimistic revision");
       if(r.action==="export") return {path:"reports/sites.csv"};
+      if(r.action==="export_csl") return {path:"reports/sites.csl.json"};
+      if(r.action==="zotero"&&!r.selected) {
+        check(r.entries[0].key==="Smith-2026"&&r.entries[0].doi==="10.1234/a"&&!JSON.stringify(r).includes("private"),
+          "unexpected citation key or private attachment");
+        return {preview:[{id:"a",status:"available"},{id:"b",status:"occupied"}]};
+      }
       revision++;
       if(r.action==="create"){
         rounds.unshift({...r,round:rounds.length+1,created,paused:false,rows:structuredClone(rows)});
       } else {
         check(r.round===rounds[0].round,"read-only round was mutated");
-        if(r.action==="pause") rounds[0].paused=r.paused;
+        if(r.action==="zotero"){
+          check(r.selected.join(",")==="0","unconfirmed mapping applied");
+          rounds[0].rows[0].zotero_key=r.entries[0].key;
+        } else if(r.action==="unlink") {
+          check(r.id==="a"&&r.key==="Smith-2026","wrong citation mapping unlinked");
+          delete rounds[0].rows[0].zotero_key;
+        } else if(r.action==="pause") rounds[0].paused=r.paused;
         else if(r.action==="decide"){
           for(const row of rounds[0].rows.filter(v=>r.ids.includes(v.id))){
             row.decision=r.decision;
@@ -114,12 +126,41 @@ module.exports = async function screening() {
     await wait(()=>find('.screen-replay [data-read="2"]'));
     check(calls.length===callCount,"ranking or replay wrote to study");
     input('[name="decision"]',"all");
+    const importKeys=json=>{
+      const picker=find('[name="zotero"]');
+      picker.closest("details").open=true;
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([JSON.stringify(json)],"papers.json",{type:"application/json"}));
+      picker.files=transfer.files;
+      picker.dispatchEvent(new Event("change"));
+    };
+    const version=revision;
+    importKeys({items:[{citationKey:"Smith-2026",DOI:"10.1234/a",attachments:["private"]},{citationKey:"Taken",PMID:"102"}]});
+    await wait(()=>find('[data-match="available"]'));
+    check(find('[data-match="occupied"]').disabled&&action("map-keys").disabled,"can bind occupied key");
+    importKeys([{"citation-key":"Smith-2026",DOI:"10.1234/a",note:"private"},{"citation-key":"Taken",PMID:"102"}]);
+    await wait(()=>find('[data-match="available"]'));
+    check(revision===version,"file selection wrote mappings");
+    find('[data-match="available"]').click();
+    action("map-keys").click();
+    await wait(()=>find('[data-paper="a"]')?.textContent.includes("Smith-2026"));
+    action("export_csl").click();
+    await wait(()=>find('[role="status"]')?.textContent.includes("sites.csl.json"));
+    const confirm=window.confirm;
+    window.confirm=()=>false;
+    action("unlink").click();
+    check(calls.at(-1).action==="export_csl","unlinked without confirmation");
+    window.confirm=()=>true;
+    action("unlink").click();
+    window.confirm=confirm;
+    await wait(()=>!action("unlink"));
     input('[name="include"]',"new rules");
     action("create").click();
     await wait(()=>find('[name="round"]')?.value==="2");
     check(find('[name="order"]').value==="original","new round inherited priority order");
     input('[name="round"]',"1");
     await wait(()=>find('[data-paper="a"]')?.textContent.includes("Check sites"));
+    check(!find('[name="zotero"]'),"historic keys are editable");
     check(!action("pause")&&(!action("include")||action("include").disabled),"historical round is editable");
     action("export").click();
     await wait(()=>find('[role="status"]')?.textContent.includes("sites.csv"));

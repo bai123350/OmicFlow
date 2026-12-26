@@ -253,3 +253,147 @@ fn reasons_and_csv_distinguish_absent_text_and_escape_spreadsheet_commands() {
     );
     assert!(!csv.contains("12.5"));
 }
+
+#[test]
+fn zotero_preview_rechecks_identifiers_and_never_overwrites_another_key() {
+    let c = db_for_tests();
+    let s = create(&c, "A", 1, "Study").unwrap();
+    let v = add(
+        &c,
+        s,
+        "discovery",
+        "search",
+        json!({"question":"Example","papers":[
+            {"title":"Alpha","identifiers":["https://doi.org/10.1234/a","https://pubmed.ncbi.nlm.nih.gov/101/"]},
+            {"title":"Beta","identifiers":["https://pubmed.ncbi.nlm.nih.gov/102/"]},
+            {"title":"Gamma","identifiers":["https://doi.org/10.1234/g"]}
+        ]}),
+    );
+    let start = read(&c, cycle(s, 0, v)).unwrap();
+    let alpha = &start["current"]["rows"][0];
+    let entry = |key: &str, doi: &str, pmid: &str| json!({"key":key,"doi":doi,"pmid":pmid});
+    let request = |revision, entries: Value, selected: Value| json!({"action":"zotero","study":s,"revision":revision,"round":1,"entries":entries,"selected":selected});
+    let a = entry("Smith-2026", "https://doi.org/10.1234/A", "");
+    let b = entry("Wang2025", "", "102");
+    let pairs = json!([a, b]);
+    let preview = read(&c, request(1, pairs.clone(), Value::Null)).unwrap();
+    assert_eq!(preview["preview"][0]["status"], "available");
+    assert_eq!(preview["preview"][0]["id"], alpha["id"]);
+    assert_eq!(preview["preview"][1]["status"], "available");
+    assert_eq!(read(&c, json!({"action":"read"})).unwrap(), start);
+    let conflicts = json!([
+        a,
+        entry("SMITH-2026", "", "102"),
+        entry("Gamma", "10.1234/g", ""),
+        entry("GammaNew", "10.1234/g", ""),
+        entry("Both", "10.1234/a", "102"),
+        entry("Missing", "10.1234/unknown", ""),
+        entry("@bad", "", "101"),
+        entry("Wrong", "10.1234/a", "103"),
+        entry("omicflow0123456789abcdef01234567", "", "101"),
+        entry("BadDOI", "broken", "101")
+    ]);
+    let result = read(&c, request(1, conflicts.clone(), Value::Null)).unwrap();
+    let status: Vec<_> = result["preview"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        status,
+        [
+            "duplicate_key",
+            "duplicate_key",
+            "duplicate_paper",
+            "duplicate_paper",
+            "conflict_id",
+            "unmatched",
+            "invalid_key",
+            "conflict_id",
+            "invalid_key",
+            "invalid_id"
+        ]
+    );
+    assert!(read(&c, request(1, conflicts, json!([1]))).is_err());
+    for selected in [json!([]), json!([0, 0]), json!([0, 99])] {
+        assert!(read(&c, request(1, pairs.clone(), selected)).is_err());
+    }
+    let commit = request(1, pairs.clone(), json!([0]));
+    let mapped = read(&c, commit.clone()).unwrap();
+    assert!(read(&c, commit).is_err());
+    assert_eq!(mapped["current"]["rows"][0]["zotero_key"], "Smith-2026");
+    assert_eq!(mapped["current"]["rows"][0]["decision"], "pending");
+    assert!(mapped["current"]["rows"][1].get("zotero_key").is_none());
+    for (item, status) in [
+        (a, "same"),
+        (entry("Another", "", "101"), "linked"),
+        (entry("Smith-2026", "", "102"), "occupied"),
+    ] {
+        let mut req = request(2, json!([item]), Value::Null);
+        assert_eq!(
+            read(&c, req.clone()).unwrap()["preview"][0]["status"],
+            status
+        );
+        req["selected"] = json!([0]);
+        assert!(read(&c, req).is_err());
+    }
+    let export = |action: &str| {
+        read(
+            &c,
+            json!({"action":action,"study":s,"revision":2,"round":1}),
+        )
+        .unwrap()
+    };
+    let csl: Value = serde_json::from_str(export("export_csl")["csl"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        csl,
+        json!([{"id":export::key(alpha["id"].as_str().unwrap()),"type":"article","citation-key":"Smith-2026","title":"Alpha","DOI":"10.1234/a","PMID":"101"}])
+    );
+    let csv = export("export");
+    assert!(csv["csv"].as_str().unwrap().contains("zotero_key"));
+    assert!(csv["csv"].as_str().unwrap().contains("Smith-2026"));
+    let mut unlink = json!({"action":"unlink","study":s,"revision":2,"round":1,"id":alpha["id"],"key":"Another"});
+    assert!(read(&c, unlink.clone()).is_err());
+    unlink["key"] = json!("Smith-2026");
+    let unlinked = read(&c, unlink).unwrap();
+    assert!(unlinked["current"]["rows"][0].get("zotero_key").is_none());
+    assert!(read(
+        &c,
+        json!({"action":"export_csl","study":s,"revision":3,"round":1})
+    )
+    .is_err());
+}
+
+#[test]
+fn zotero_revalidates_source_state_between_preview_and_save() {
+    let c = db_for_tests();
+    let (s, r) = fixture(&c);
+    let paper = &marked(&c, "A", 1, s, r).unwrap()[0].0;
+    let mut request = json!({"action":"zotero","study":s,"revision":2,"round":r,
+        "entries":[{"key":"ABC","doi":"10.1234/abc","pmid":""}]});
+    assert_eq!(
+        read(&c, request.clone()).unwrap()["preview"][0]["status"],
+        "available"
+    );
+    validation::apply(
+        &c,
+        "A",
+        1,
+        s,
+        validation::Action::Notice {
+            target: paper.sources[0].version,
+            source_id: Some(1),
+            state: "withdrawn".into(),
+            source: "source".into(),
+            reason: "withdrawn".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read(&c, request.clone()).unwrap()["preview"][0]["status"],
+        "blocked"
+    );
+    request["selected"] = json!([0]);
+    assert!(read(&c, request).is_err());
+}

@@ -27,6 +27,8 @@ pub(super) struct Round {
     pub exclude: String,
     pub paused: bool,
     pub pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub zotero: std::collections::BTreeMap<String, String>,
 }
 
 fn terms(text: &str) -> Result<String, String> {
@@ -66,6 +68,7 @@ impl Round {
             exclude,
             paused: false,
             pins: vec![],
+            zotero: Default::default(),
         })
     }
 

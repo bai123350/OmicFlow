@@ -54,7 +54,9 @@ window.OmicFlowLab.register({
     async function run(request,expectedStudy) {
       if(!active()||busy) return;
       const {action}=request;
-      if(action!=="export"&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":"")) return;
+      const preview=action==="zotero"&&!request.selected;
+      const exporting=action==="export"||action==="export_csl";
+      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":"")) return;
       if(action!=="read") {
         Object.assign(request,{study:data.study,revision:data.revision});
         if(action!=="create") request.round=data.current.round;
@@ -66,7 +68,8 @@ window.OmicFlowLab.register({
         if(!active()) return;
         if(expectedStudy!=null&&result.study!==expectedStudy)
           throw Error(tr("课题已切换，请重新读取当前课题。","Study changed. Reload the current study."));
-        if(action==="export") {report(tr("已导出 ","Exported ")+result.path);return;}
+        if(exporting) {report(tr("已导出 ","Exported ")+result.path);return;}
+        if(preview) {report("");return result.preview;}
         if(data?.current?.round!==result.current?.round||data?.study!==result.study) {
           filter=suggestion="all"; search=""; order="original"; page=0;
         } else if(order==="priority"&&action==="decide") page=0;
@@ -146,6 +149,96 @@ window.OmicFlowLab.register({
       box.append(panel);
       return box;
     }
+    function zotero(current,editable) {
+      const box=el("details","","lab-panel");
+      const mapped=current.rows.filter(p=>p.zotero_key);
+      box.append(el("summary",tr("Zotero 引文键 · 已映射 ","Zotero citation keys · mapped ")+mapped.length));
+      const content=group("lab-stack",note(tr(
+        "仅匹配本轮 DOI 或 PMID。内部引文键不变。导出 CSL JSON 仅包含已映射且来源有效的论文。",
+        "Match this round by DOI or PMID. Internal keys stay unchanged. CSL JSON exports valid mapped papers only.")));
+      box.append(content);
+      if(mapped.length) {
+        const list=group("screen-snapshots");
+        for(const p of mapped) {
+          const item=row(el("strong",p.zotero_key),el("span",p.title));
+          if(p.blocked) item.append(el("span",tr("来源失效","Flagged"),"lab-error"));
+          if(editable) item.append(button("unlink",tr("解绑","Unlink"),()=>{
+            if(window.confirm(tr("确认解绑引文键？","Unlink this citation key?")+" "+p.zotero_key))
+              run({action:"unlink",id:p.id,key:p.zotero_key});
+          }));
+          list.append(item);
+        }
+        const save=button("export_csl",tr("导出映射 CSL JSON","Export mapped CSL JSON"),()=>run({action:"export_csl"}));
+        save.disabled=mapped.every(p=>p.blocked);
+        content.append(list,save);
+      }
+      if(!editable) return box;
+      const picker=el("input");
+      picker.type="file"; picker.name="zotero"; picker.accept=".json,application/json";
+      const review=group("lab-stack");
+      content.append(field(tr("预览 CSL JSON 或 Better BibTeX JSON","Preview CSL JSON or Better BibTeX JSON"),picker),
+        note(tr("需显式提供 citation-key 或 citationKey。最多 2,000 条，8 MiB。冲突项须先修正文件或解绑后再导入。",
+          "Requires citation-key or citationKey. Up to 2,000 items and 8 MiB. Resolve conflicts in the file or unlink first.")),review);
+      const reasons={
+        available:tr("可绑定","Available"),same:tr("已绑定","Already linked"),
+        invalid_key:tr("引文键缺失、格式无效或占用内部命名空间","Missing, invalid or reserved citation key"),
+        invalid_id:tr("DOI 或 PMID 缺失或无效","Missing or invalid DOI or PMID"),
+        unmatched:tr("本轮无匹配","No match in this round"),blocked:tr("来源失效或冲突","Source flagged"),
+        conflict_id:tr("标识互相矛盾","Conflicting identifiers"),
+        duplicate_key:tr("文件中引文键重复","Duplicate key in file"),
+        duplicate_paper:tr("文件中同一论文有多个键","Multiple keys for the same paper"),
+        occupied:tr("此键已绑定其他论文","Key already in use"),linked:tr("此论文已绑定其他键","Paper already linked")
+      };
+      picker.onchange=async()=>{
+        review.replaceChildren();
+        const file=picker.files[0];
+        if(!file) return;
+        picker.disabled=true;
+        try {
+          if(file.size>8*1024*1024) throw Error();
+          const json=JSON.parse(await file.text());
+          if(!active()||!picker.isConnected) return;
+          const items=Array.isArray(json)?json:json?.items;
+          if(!Array.isArray(items)||!items.length||items.length>2000) throw Error();
+          // Send only identifiers and keys. Notes, attachments and paths stay out of the request.
+          const entries=items.map(item=>{
+            if(!item||typeof item!=="object") throw Error();
+            const key=item["citation-key"]??item.citationKey??"";
+            if(item.citationKey!=null&&item.citationKey!==key) throw Error();
+            return {key:key.trim(),doi:(item.DOI??"").trim(),pmid:(item.PMID??"").trim()};
+          });
+          const preview=await run({action:"zotero",entries});
+          if(!preview||!active()||!picker.isConnected) return;
+          const papers=new Map(current.rows.map(p=>[p.id,p]));
+          const list=group("screen-snapshots"),selected=new Set();
+          const save=button("map-keys",tr("确认所选映射","Confirm selected mappings"),
+            ()=>run({action:"zotero",entries,selected:[...selected]}),true);
+          save.disabled=true;
+          let available=0;
+          preview.forEach(({id,status},i)=>{
+            const paper=papers.get(id),entry=entries[i];
+            const check=el("input");
+            check.type="checkbox"; check.dataset.match=status; check.disabled=status!=="available";
+            if(!check.disabled) available++;
+            check.onchange=()=>{
+              if(check.checked) selected.add(i); else selected.delete(i);
+              save.disabled=!selected.size;
+            };
+            const label=el("label","","screen-option");
+            const details=[i+1,entry.key,entry.doi,entry.pmid&&"PMID "+entry.pmid,paper?.title,paper?.zotero_key,reasons[status]];
+            label.append(check,el("span",details.filter(Boolean).join(" · ")));
+            list.append(label);
+          });
+          review.append(note(tr("可绑定 ","Available ")+available+" / "+entries.length),list,save);
+        } catch {
+          if(active()&&picker.isConnected) report(tr("文件格式或大小不符合要求，请核对 JSON。","Check the JSON file format and size."),true);
+        } finally {
+          picker.disabled=false;
+          picker.value="";
+        }
+      };
+      return box;
+    }
     function tally(current) {
       const counts={pending:0,include:0,exclude:0,review:0};
       for(const paper of current.rows) counts[paper.decision]++;
@@ -169,6 +262,7 @@ window.OmicFlowLab.register({
       const user=el("span",tr("人工 · ","Decision · ")+labels[paper.decision],"screen-badge");
       user.dataset.decision=paper.decision;
       item.append(heading,row(user,el("span",tr("建议 · ","Suggested · ")+labels[paper.suggestion]),note(paper.reason)));
+      if(paper.zotero_key) item.append(note("Zotero · "+paper.zotero_key));
       if(paper.blocked) item.append(el("p",tr("来源失效或有变更，请核对后再纳入。","Source changed or unavailable. Verify before inclusion."),"lab-error"));
       if(paper.quote) item.append(el("blockquote",paper.quote));
       const sources=el("details");
@@ -340,7 +434,7 @@ window.OmicFlowLab.register({
       if(latest) panel.append(setup(current));
       else panel.append(note(tr("检索版本 ","Snapshots ")+current.versions.map(v=>"v"+v).join(", ")));
       pinned=null;
-      panel.append(queue(current,latest&&!current.paused));
+      panel.append(zotero(current,latest&&!current.paused),queue(current,latest&&!current.paused));
     }
     return read(options?.round,options?.study);
   },

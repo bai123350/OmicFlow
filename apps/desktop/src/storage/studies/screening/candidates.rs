@@ -195,6 +195,7 @@ impl Snapshot {
                 title,
                 urls: links.into_iter().collect(),
                 sources,
+                zotero_key: None,
             };
             result.push(Entry {
                 paper,
@@ -425,5 +426,14 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
         });
     }
     round.histories(c, &mut result, &index)?;
+    for (id, key) in &round.zotero {
+        let Some(&i) = index.get(id) else {
+            return Err("新标识将合并已映射论文，请先解绑对应引文键或另建一轮。".into());
+        };
+        if !zotero::valid_key(key) {
+            return Err("本轮保存的引文键格式无效。".into());
+        }
+        result[i].paper.zotero_key = Some(key.clone());
+    }
     Ok(result)
 }

@@ -34,6 +34,9 @@ fn cite(paper: &Paper, pending: bool) -> String {
     }
     if pending {
         entry.push_str(",\n  note = {pending review}")
+    } else if let Some(alias) = &paper.zotero_key {
+        // BibLaTeX can resolve this alias without renumbering existing citations.
+        entry.push_str(&format!(",\n  ids = {{{alias}}}"));
     }
     entry.push_str("\n}\n\n");
     entry
@@ -133,16 +136,31 @@ pub(super) fn render(
             header.push(format!("{name}.quote"))
         }
     }
+    header.push("zotero_key".into());
     record(&mut csv, &header)?;
     for (paper, blocked) in papers {
-        let mut pending = *blocked;
+        let pending = *blocked
+            || table.rows(&paper.id).any(|(_, values)| {
+                fields.iter().any(|field| {
+                    values
+                        .get(field)
+                        .and_then(|h| h.last())
+                        .is_some_and(|c| c.stale)
+                })
+            });
         for (condition, values) in table.rows(&paper.id) {
             let mut row = vec![key(&paper.id), paper.title.clone(), condition.into()];
             for field in fields {
                 let cell = values.get(field).and_then(|history| history.last());
-                pending |= cell.is_some_and(|c| c.stale);
                 add_cell(&mut row, cell, *blocked, quotes);
             }
+            row.push(
+                paper
+                    .zotero_key
+                    .clone()
+                    .filter(|_| !pending)
+                    .unwrap_or_default(),
+            );
             record(&mut csv, &row)?;
         }
         bib.push_str(&cite(paper, pending));

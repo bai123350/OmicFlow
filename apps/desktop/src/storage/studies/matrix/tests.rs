@@ -136,6 +136,7 @@ fn matrix_rejects_unread_values_wrong_sources_and_unexplained_normalization() {
 fn matrix_exports_selected_columns_only_and_pins_sources_across_incremental_screening() {
     let c = db_fixture();
     let mut batch = vec![(paper(), false)];
+    batch[0].0.zotero_key = Some("Urban2026".into());
     let start = initial(&c, &batch);
     let saved = run(&c, &batch, &start, cell()).unwrap().0;
     let export = json!({"action":"export","fields":["Cooling"]});
@@ -143,6 +144,9 @@ fn matrix_exports_selected_columns_only_and_pins_sources_across_incremental_scre
     let key = saved["papers"][0]["key"].as_str().unwrap();
     assert!(result.csv.contains(key) && result.bib.contains(key));
     assert!(result.bib.contains("10.1234/example"));
+    assert!(result.bib.contains(&format!("@misc{{{key},")));
+    assert!(result.bib.contains("ids = {Urban2026}"));
+    assert!(result.csv.contains("zotero_key") && result.csv.contains("Urban2026"));
     assert!(!result.csv.contains("Private") && !result.csv.contains("Night cooling"));
     assert!(result.csv.contains("\"0\"") && result.csv.contains(&"a".repeat(64)));
     assert!(run(
@@ -171,6 +175,7 @@ fn matrix_exports_selected_columns_only_and_pins_sources_across_incremental_scre
     let flagged = run(&c, &batch, &revised, export).unwrap().1.unwrap();
     assert!(flagged.csv.contains("stale") && !flagged.csv.contains("\"0\""));
     assert!(flagged.bib.contains("pending review"));
+    assert!(!flagged.bib.contains("Urban2026") && !flagged.csv.contains("Urban2026"));
 }
 
 #[test]

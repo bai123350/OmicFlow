@@ -109,6 +109,7 @@ pub(super) fn export(cycle: &Round, rows: Vec<Row>) -> Result<String, String> {
             "decided_at",
             "decision_count",
             "blocked",
+            "zotero_key",
         ]
         .map(str::to_owned),
     )?;
@@ -150,6 +151,10 @@ pub(super) fn export(cycle: &Round, rows: Vec<Row>) -> Result<String, String> {
             last.map(|h| h.created.clone()).unwrap_or_default(),
             row.history.len().to_string(),
             row.blocked.to_string(),
+            row.paper
+                .zotero_key
+                .filter(|_| !row.blocked)
+                .unwrap_or_default(),
         ];
         if values.iter().any(|v| keys.contains_key(v)) {
             return Err("筛选清单含已配置的模型密钥，已停止导出。".into());

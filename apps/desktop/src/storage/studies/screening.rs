@@ -8,6 +8,7 @@ pub(super) mod export;
 mod ledger;
 #[cfg(test)]
 mod tests;
+mod zotero;
 use candidates::rows;
 use ledger::{ensure, Round};
 
@@ -30,6 +31,8 @@ pub(super) struct Paper {
     pub title: String,
     pub urls: Vec<String>,
     pub sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zotero_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,25 @@ pub(crate) enum Request {
         study: i64,
         revision: i64,
         round: i64,
+    },
+    ExportCsl {
+        study: i64,
+        revision: i64,
+        round: i64,
+    },
+    Zotero {
+        study: i64,
+        revision: i64,
+        round: i64,
+        entries: Vec<zotero::Entry>,
+        selected: Option<Vec<usize>>,
+    },
+    Unlink {
+        study: i64,
+        revision: i64,
+        round: i64,
+        id: String,
+        key: String,
     },
 }
 
@@ -193,6 +215,15 @@ pub(super) fn run(
             let cycle = Round::load(c, study, round)?;
             return Ok(json!({"csv":export::export(&cycle,rows(c,p,&cycle)?)?}));
         }
+        Request::ExportCsl {
+            study: scope,
+            revision,
+            round,
+        } => {
+            check(scope, revision)?;
+            let cycle = Round::load(c, study, round)?;
+            return Ok(json!({"csl":zotero::export(&rows(c,p,&cycle)?)?}));
+        }
         Request::Create {
             study: scope,
             revision,
@@ -226,6 +257,18 @@ pub(super) fn run(
                     revision,
                     round,
                     ..
+                }
+                | Request::Zotero {
+                    study,
+                    revision,
+                    round,
+                    ..
+                }
+                | Request::Unlink {
+                    study,
+                    revision,
+                    round,
+                    ..
                 } => (*study, *revision, *round),
                 _ => unreachable!(),
             };
@@ -239,6 +282,21 @@ pub(super) fn run(
                 Request::Pause { paused, .. } => cycle.paused = paused,
                 _ if cycle.paused => return Err("请先恢复本轮筛选。".into()),
                 Request::Extend { versions, .. } => cycle.extend(c, p, versions)?,
+                Request::Zotero {
+                    entries, selected, ..
+                } => {
+                    let preview = zotero::preview(&rows(c, p, &cycle)?, &entries)?;
+                    let Some(indices) = selected else {
+                        return Ok(json!({"preview":preview}));
+                    };
+                    zotero::apply(&mut cycle, &entries, &preview, &indices)?;
+                }
+                Request::Unlink { id, key, .. } => {
+                    if cycle.zotero.get(&id) != Some(&key) {
+                        return Err("引文键映射已变更，请刷新重试。".into());
+                    }
+                    cycle.zotero.remove(&id);
+                }
                 Request::Decide {
                     ids,
                     decision,
@@ -320,7 +378,11 @@ pub(crate) async fn study_screening(
         })
         .await?;
     if let Value::String(csv) = result["csv"].take() {
-        let path = projects.deliver_screening(project_path, csv).await?;
+        let path = projects.deliver_screening(project_path, csv, false).await?;
+        return Ok(json!({"path":path}));
+    }
+    if let Value::String(csl) = result["csl"].take() {
+        let path = projects.deliver_screening(project_path, csl, true).await?;
         return Ok(json!({"path":path}));
     }
     Ok(result)
