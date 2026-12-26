@@ -9,12 +9,14 @@ import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {verifyComparisons} from "./comparisons.mjs";
 import {verifyVariants} from "./variants.mjs";
+import pdfEvidence from "../pdf.cjs";
 
 const exe = fs.realpathSync(process.argv[2]);
 const args = process.argv.slice(3);
 const modes = ["predictions", "observations", "split", "comparison", "variants"];
 const mode = modes.find(name => args.includes("--" + name));
-const helpers = fs.realpathSync(args.find(arg => !modes.some(name => arg === "--" + name)) || path.join(path.dirname(exe), "remote"));
+const pdfOnly=args.includes("--pdf");
+const helpers = pdfOnly ? null : fs.realpathSync(args.find(arg => !modes.some(name => arg === "--" + name)) || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const run = "omicflow-smoke-" + crypto.randomUUID().replaceAll("-", "");
 const root = path.resolve("target", run);
@@ -23,11 +25,13 @@ fs.mkdirSync(project, {recursive:true});
 const distro = process.env.KAGENT_TEST_WSL_DISTRO || "Ubuntu-22.04";
 const wsl = (...args) => execFileSync("wsl.exe", ["-d",distro,"--exec",...args], {encoding:"utf8",windowsHide:true}).trim();
 const linux = s => wsl("wslpath","-a",s.replaceAll("\\","/"));
-const bridge = linux(path.join(scripts,"nodes.py"));
-const fixture = linux(root);
-execFileSync("rustc",[path.join(scripts,"ssh.rs"),"-o",path.join(root,"ssh.exe")],{windowsHide:true});
-const setup = mode ? "setup-" + mode : "setup";
-wsl("python3","-B",bridge,setup,fixture,linux(helpers));
+const bridge = pdfOnly ? "" : linux(path.join(scripts,"nodes.py"));
+const fixture = pdfOnly ? "" : linux(root);
+if (!pdfOnly) {
+  execFileSync("rustc",[path.join(scripts,"ssh.rs"),"-o",path.join(root,"ssh.exe")],{windowsHide:true});
+  const setup = mode ? "setup-" + mode : "setup";
+  wsl("python3","-B",bridge,setup,fixture,linux(helpers));
+}
 const env = {...process.env,KAGENT_DATA_DIR:root,WEBVIEW2_USER_DATA_FOLDER:path.join(root,"webview"),
   OMICFLOW_SMOKE_FIXTURE:fixture,OMICFLOW_SMOKE_BRIDGE:bridge,KAGENT_TEST_WSL_DISTRO:distro};
 const oldPath=env.Path || env.PATH;
@@ -191,10 +195,7 @@ async function verifyIntervention() {
   console.log(JSON.stringify({report:file("acceptance.json"),task:id,operations:ops,starts:hosts.map(dispatches),final:final.control.state}));
 }
 
-const wslSession=spawn("wsl.exe",["-d",distro,"--exec","cat"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
-try {
-  await workspace();
-  await invoke("chat_set_model",{selection:{provider:"local",model:null}});
+async function verifyRemote() {
   for(const host of hosts) {
     await click("#add");
     await fill("#host", host);
@@ -216,7 +217,20 @@ try {
   } else {
     await verifyIntervention();
   }
+}
+
+const wslSession=pdfOnly ? null : spawn("wsl.exe",["-d",distro,"--exec","cat"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
+try {
+  await workspace();
+  await invoke("chat_set_model",{selection:{provider:"local",model:null}});
+  if(pdfOnly) {
+    await until(()=>evaluate("!document.querySelector('#open-professional').hidden"),"research tools");
+    assert.equal(await evaluate("("+pdfEvidence.toString()+")(true)"),"ok");
+    console.log("Packaged PDF and evidence locator passed in WebView2");
+  } else {
+    await verifyRemote();
+  }
 } finally {
-  wslSession.stdin.end();
+  wslSession?.stdin.end();
   await close();
 }

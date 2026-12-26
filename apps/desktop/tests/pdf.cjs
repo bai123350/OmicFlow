@@ -1,4 +1,4 @@
-module.exports = async function pdfEvidence() {
+module.exports = async function pdfEvidence(native=false) {
   const check=(value,error)=>{if(!value) throw Error(error);};
   function sample(change="") {
     const page=n=>"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 5 0 R >> >> /Contents "+n+" 0 R >>";
@@ -27,9 +27,11 @@ module.exports = async function pdfEvidence() {
     throw Error(root.textContent.slice(0,600));
   }
   try {
-    await projectDocument();
-    window.KagentNavigation.openWorkspace({name:"Samples",path:"C:\\Samples"});
-    await window.KagentChat.selectSession(1,1);
+    if(native!==true) {
+      await projectDocument();
+      window.KagentNavigation.openWorkspace({name:"Samples",path:"C:\\Samples"});
+      await window.KagentChat.selectSession(1,1);
+    }
     window.OmicFlowLab.open("pdf");
     const root=document.querySelector('[data-page="pdf"]');
     load(root,sample());
@@ -99,6 +101,10 @@ module.exports = async function pdfEvidence() {
       layout.lines=originalLines;
       binding.abort();
     }
+    if(native===true) return "ok";
     await fetch("/report",{method:"POST",body:"ok"});
-  } catch(e){await fetch("/report",{method:"POST",body:String(e.stack||e)});}
+  } catch(e){
+    if(native===true) throw e;
+    await fetch("/report",{method:"POST",body:String(e.stack||e)});
+  }
 };
