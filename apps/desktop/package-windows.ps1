@@ -40,7 +40,8 @@ $files = [ordered]@{
     'apps/desktop/src/agent/experiments/quality/cases.json' = Join-Path $PSScriptRoot 'src/agent/experiments/quality/cases.json'
     'extensions/.mcp.json' = Join-Path $repo '.mcp.json'
 }
-foreach ($guide in 'branches','tree','methods','panel','graph','quality','graph-questions','screening-priority','workflow-skill','zotero','search-checklist') {
+foreach ($guide in 'branches','tree','methods','panel','graph','quality','graph-questions','screening-priority','workflow-skill','zotero','search-checklist',
+    'sample-overlap','input-check','project-regression','experiment-diff','passages','workflow-history','skill-comparison') {
     $files["architecture/agent/$guide.md"] = Join-Path $repo "architecture/agent/$guide.md"
 }
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {

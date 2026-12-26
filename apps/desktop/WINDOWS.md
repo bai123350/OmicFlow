@@ -9,21 +9,25 @@
 | 工作 | 操作和核对要点 |
 | --- | --- |
 | 文献批筛 | 选择当前课题的检索快照并锁定纳排条件，记录人工决定。可切换[主动学习排序与离线回放](architecture/agent/screening-priority.md)，或导入并确认 [Zotero 引文键](architecture/agent/zotero.md)。 |
-| [PDF 精读](PDF.md) | 选择本机 PDF 查找原文、核对跨页表格，或在证据表的单元格内保存 PDF 定位。 |
+| [PDF 精读](PDF.md) | 选择本机 PDF 查找原文。扫描页可用本机已安装的 Windows OCR 语言识别。核对数值、单位及上下文后再保存证据定位。 |
+| [原文回读](architecture/agent/passages.md) | 按项目和会话限期授权，分段查看检索保存的原文，随时可撤回。 |
 | 证据表 | 从人工纳入的论文开始，自选字段，按时间点或亚组分行。点单元格核对原文、来源版本与修改记录，可按列导出 CSV 和 BibTeX。 |
 | [交互分析](NOTEBOOK.md) | 在已登记的 Linux 节点逐个运行 Python 或 R 单元。笔记、文本和图形输出存到本机。解释器变量随内核退出而丢失。运行代码具有该 SSH 账号的文件操作权限。 |
 | 复现环境 | 在未锁定的实验中采集依赖，复跑前比较差异。使用可信离线包重建独立环境后，手动核对解释器路径。详细步骤见下文「核对 Python 第三方包与 R 依赖」。 |
 | [方案预登记](architecture/agent/preregistration.md) | 选已登记实验，填写主次指标、单位、对照、缺失值策略和容差。先锁定，再单独提交远端运行。锁定时间来自本机，独立验证还需人工确认样本互不重叠。 |
+| [跨实验样本核对](architecture/agent/sample-overlap.md) | 预登记时以本地 CSV 或 TSV 副本声明用途、标识列和命名空间，核对首跑、训练与调参样本。无法比较的记录单列。 |
+| 运行项目实验 | 登记脚本时设置[输入预检](architecture/agent/input-check.md)的阻断和警告规则。运行前查看[重跑差异](architecture/agent/experiment-diff.md)。远端节点需同步更新包内的 `remote/kagent_experiment.py`。 |
 | 产物核验 | 在成功运行的产物旁点「核验并预览」或「核验并归档至本机」。完整文件和归档脚本分别限 16 MiB，预览可能只显示部分。离线复核会重算两份摘要。清除对应的已结束实验记录会连同本机归档一起删除。 |
-| 论文写作 | 每项目一篇。调整大纲顺序，在章节中添加书目、档案引用和图表题注。题注可关联已有实验产物。保存会新建版本。从旧版继续保存也不会覆盖历史。Markdown 按章节依次编号，图表导出为题注及来源，原始图像需另行保存。 |
+| 论文写作 | 章节可添加书目、档案引用与实验产物题注，也可插入[笔记结果快照](NOTEBOOK.md)。导出时将笔记快照和 Markdown 一起移动。实验产物题注对应的原件另行保存。 |
 | [科研动态订阅](architecture/agent/subscriptions.md) | 使用公开检索词、DOI 或 PMID。桌面应用运行时可每 6 小时、每天或每周检查。订阅显示新增匹配、变更通知和可定位的档案及稿件章节。核对原始来源后在课题中标记更正或撤稿。 |
 | [项目移交](HANDOFF.md) | 查看原件摘要、来源版本和引用章节，选择导出范围，在另一台设备逐项核对原件。 |
 | [探索分支](architecture/agent/branches.md) | 选一次成功运行作为基线，调整两组参数。核对脚本、输入、指标方向、差异阈值和预算后，确认提交两次独立运行。 |
-| [自动实验树](architecture/agent/tree.md) | 从已有的分支比较开始，在登记选项内自动试验。每棵树最多授权追加 12 次，暂停只阻止新增运行。 |
+| [自动实验树](architecture/agent/tree.md) | 从已有的分支比较开始，在登记选项内自动试验。每棵树最多授权追加 12 次，暂停只阻止新增运行。分支和实验树均可按多个指标比较可行结果，比较不改变调度。 |
 | [方法复现](architecture/agent/methods.md) | 填写论文出处、GitHub 仓库和固定提交号，选择已登记脚本并提供预期值。审阅后分别授权样例和正式复现实验。 |
 | [交叉审查](architecture/agent/panel.md) | 选择稿件段落或自拟主张，附上课题证据。可离线检查，或预览后授权三个独立角色和一次交叉复核。意见与处理理由留在本机。 |
-| [知识图谱](architecture/agent/graph.md) | 搜索论文、假设、数据、方法、实验和结论。可在[图谱问答](architecture/agent/graph-questions.md)中只查某轮纳入的论文。 |
-| [质量评估](architecture/agent/quality.md) | 运行固定样例，记录当前稿件的引用定位、证据覆盖、人工筛选与预登记复算统计。可回看此前的结果。 |
+| [知识图谱](architecture/agent/graph.md) | 在[图谱问答](architecture/agent/graph-questions.md)中限定纳入范围，标注预期命中及反证，检查排在展示范围之外的论文。 |
+| [质量评估](architecture/agent/quality.md) | 运行固定样例，核对稿件、筛选与预登记复算统计。将纠错记录保存为[项目回归样例](architecture/agent/project-regression.md)，离线核对分题补查。 |
+| 设置 → 工作流 | 从[课题历史提取步骤](architecture/agent/workflow-history.md)，核对并行关系后保存模板。批准项目技能前可做[留出样例对照](architecture/agent/skill-comparison.md)，单独查看退步。 |
 
 **从联合检索到证据表**
 
