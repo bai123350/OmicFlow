@@ -224,22 +224,93 @@ window.OmicFlowLab.register({
       question.maxLength=240;
       question.placeholder=tr("输入问题或原文关键词","Question or keywords from the papers");
       question.setAttribute("aria-label",question.placeholder);
-      const ask=btn("ask",tr("查找原文回答","Find answers"),submit);
+      const ask=btn("ask",tr("查找原文回答","Find answers"),()=>submit(false));
+      const evaluate=btn("evaluate",tr("保存标注并评估","Save labels and evaluate"),()=>submit(true));
+      const roles={support:tr("支持","Support"),counter:tr("反证","Counterevidence"),condition:tr("适用条件","Conditions")};
+      const judgments=new Map();
+      const panel=el("details","","graph-recall");
+      const history=el("select"), papers=el("select"), role=el("select"), chosen=group("lab-stack");
+      for(const [field,name,label] of [[history,"judgments",tr("已有标注","Saved labels")],
+          [papers,"expected",tr("应命中的论文","Expected paper")],[role,"role",tr("证据类别","Evidence role")]]) {
+        field.name=name;field.setAttribute("aria-label",label);
+      }
+      for(const id of entries) if(data.nodes[id].kind==="paper"){
+        const p=data.nodes[id];
+        papers.add(new Option(p.title+" · "+(p.detail||id),id));
+      }
+      for(const [id,label] of Object.entries(roles))role.add(new Option(label,id));
+      const stale=note("");
+      function options(){
+        history.replaceChildren(new Option(tr("新建标注","New labels"),""));
+        for(const item of data.labels?.current||[])history.add(new Option("#"+item.id+" · "+item.question,item.id));
+        stale.hidden=!data.labels?.stale;
+        stale.textContent=tr("范围变化或标注失效，请重新核对。已隐藏 ","Recheck changed or unavailable scopes. Hidden ")+(data.labels?.stale||0);
+      }
+      function labels(){
+        chosen.replaceChildren();
+        for(const [id,key] of judgments) {
+          const p=data.nodes[id];
+          chosen.append(row(el("strong",roles[key]),el("span",p.title),note(p.detail||id),
+            btn("remove-label",tr("移除","Remove"),()=>{judgments.delete(id);labels();})));
+        }
+        reset();
+      }
+      history.onchange=()=>{
+        const item=data.labels?.current.find(v=>String(v.id)===history.value);
+        question.value=item?.question||"";
+        judgments.clear();
+        for(const e of item?.expected||[])judgments.set(e.paper,e.role);
+        labels();
+      };
+      const mark=btn("label",tr("标注 / 改类","Label or change role"),()=>{
+        if(!papers.value)return;
+        judgments.set(papers.value,role.value);
+        labels();
+      });
+      mark.disabled=!papers.length;
+      panel.append(el("summary",tr("召回率与遗漏反证","Recall and missed counterevidence")),
+        group("lab-stack",note(tr("先标注本题应找到的论文。分母仅为人工标注集。按命中论文原顺序作对照，最近 30 份标注保存在当前会话。",
+          "Label expected papers first. Recall uses only these labels. Compare with the original order of matches. Shows 30 recent labels in this session.")),
+        history,stale,papers,row(role,mark),chosen,evaluate));
+      function showRecall(result){
+        const rr=result.first?(1/result.first).toFixed(3):"0";
+        const card=group("lab-panel lab-stack graph-scores",el("strong",tr("首次正确命中 ","First relevant rank ")+(result.first||"—")+" · RR "+rr));
+        for(const [key,label] of Object.entries({overall:tr("全部","All"),...roles})){
+          const scores=result[key];
+          const format=counts=>counts.map((n,i)=>"@"+[1,3,6][i]+" "+n+"/"+scores.count).join(" · ");
+          const line=group("lab-stack",el("strong",label));
+          line.dataset.metric=key;
+          if(scores.count)line.append(el("span",tr("检索 ","Retrieved ")+format(scores.found)),note(tr("原顺序 ","Original ")+format(scores.original)));
+          else line.append(note(tr("未标注，无法计算","No labels, not scored")));
+          card.append(line);
+        }
+        const misses=result.papers.filter(p=>!p.rank||p.rank>6);
+        card.append(el("strong",tr("前六篇遗漏 ","Missed in top six ")+misses.length));
+        for(const p of misses)card.append(row(el("span",roles[p.role],p.role==="counter"?"lab-error":""),
+          btn("missed",p.title+" · "+(p.rank?"#"+p.rank:tr("未命中","No match")),()=>select(p.paper))));
+        answers.append(card);
+      }
+      options();
       answers.setAttribute("aria-live","polite");
       let ticket=0;
       function reset() {
         ticket++;
         answers.replaceChildren();
         ask.disabled=!data.readable||!question.value.trim();
+        evaluate.disabled=!question.value.trim()||!judgments.size;
       }
-      question.oninput=reset;
+      question.oninput=()=>{history.value="";reset();};
       question.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)ask.click();};
       reset();
-      async function submit() {
+      async function submit(scoring) {
         const token=++ticket, version=generation;
         const current=()=>active()&&version===generation&&token===ticket;
         const request={action:"ask",study:data.study,round:data.round,revision:data.revision,question:question.value.trim()};
-        ask.disabled=true;
+        if(scoring) {
+          request.action="evaluate";
+          request.expected=[...judgments].map(([paper,role])=>({paper,role}));
+        }
+        ask.disabled=evaluate.disabled=true;
         answers.replaceChildren(note(tr("复核范围与原文中…","Checking scope and sources…")));
         try {
           const result=await invoke("research_graph",{projectPath,sessionId,request});
@@ -250,6 +321,7 @@ window.OmicFlowLab.register({
           answers.replaceChildren(note(result.total?
             tr("命中 "+result.total+" 篇，展示 "+result.answers.length+" 条原文摘录。请核对上下文。",result.total+" papers matched. Showing "+result.answers.length+" extracts. Check the context."):
             tr("纳入范围内没有匹配的原文。","No matching text in the included sources.")));
+          if(scoring) {data.labels=result.labels;options();showRecall(result.recall);}
           for(const hit of result.answers) {
             const source=data.nodes[hit.source], paper=data.nodes[hit.paper];
             if(!paper||!source||source.digest!==hit.digest||source.version!==hit.version||source.locator!==hit.locator) {
@@ -263,12 +335,15 @@ window.OmicFlowLab.register({
         } catch(error) {
           if(current())answers.replaceChildren(el("p",String(error),"lab-error"));
         } finally {
-          if(current())ask.disabled=false;
+          if(current()) {
+            ask.disabled=!data.readable;
+            evaluate.disabled=!judgments.size;
+          }
         }
       }
       box.append(note(tr("离线匹配摘要和原文片段，每篇最多一条，最多展示六篇。题录不作证据。",
         "Offline matching of abstracts and excerpts, one passage per paper, up to six papers. Metadata alone is not evidence.")),
-        row(question,ask),answers);
+        row(question,ask),panel,answers);
       return box;
     }
     function render() {

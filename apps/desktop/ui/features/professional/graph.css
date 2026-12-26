@@ -5,6 +5,11 @@
 .graph-filter input[type=search] {flex:1 1 200px;}
 .graph-questions input {flex:1 1 230px; min-width:0;}
 .graph-questions select {max-width:100%;}
+.graph-recall summary {cursor:pointer; color:var(--accent);}
+.graph-recall[open] summary {margin-bottom:10px;}
+.graph-recall select {min-width:0;}
+.graph-recall .lab-row,.graph-scores {overflow-wrap:anywhere;}
+.graph-scores .lab-stack {gap:3px;}
 .graph-answers :is(code,blockquote,strong) {overflow-wrap:anywhere; user-select:text;}
 .graph-answers blockquote {
   margin:0; padding-inline-start:12px; border-inline-start:2px solid var(--accent);

@@ -27,6 +27,13 @@ pub(crate) enum Request {
         revision: String,
         question: String,
     },
+    Evaluate {
+        study: i64,
+        round: i64,
+        revision: String,
+        question: String,
+        expected: Vec<questions::Expected>,
+    },
     Link {
         before: Option<i64>,
         study: i64,
@@ -134,15 +141,30 @@ fn build(
 fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<Value, String> {
     let mut value = match request {
         Request::Scope { study, round } => {
-            questions::Scope::load(c, project, session, study, round)?.graph()
+            let scope = questions::Scope::load(c, project, session, study, round)?;
+            let mut value = scope.graph();
+            value["labels"] = scope.labels(c, project, session)?;
+            value
         }
         Request::Ask {
             study,
             round,
             revision,
             question,
+        } => questions::Scope::load(c, project, session, study, round)?
+            .ask(&revision, &question, None)?,
+        Request::Evaluate {
+            study,
+            round,
+            revision,
+            question,
+            expected,
         } => {
-            questions::Scope::load(c, project, session, study, round)?.ask(&revision, &question)?
+            let scope = questions::Scope::load(c, project, session, study, round)?;
+            let mut value = scope.ask(&revision, &question, Some(&expected))?;
+            scope.save_labels(c, project, session, question.trim(), &expected)?;
+            value["labels"] = scope.labels(c, project, session)?;
+            value
         }
         Request::Read { before } => graph_value(&build(c, project, session, before)?)?,
         Request::Link {
@@ -213,7 +235,10 @@ pub(crate) async fn research_graph(
         .run(move |mut conn| {
             let tx = conn
                 .transaction_with_behavior(
-                    if matches!(request, Request::Link { .. } | Request::Unlink { .. }) {
+                    if matches!(
+                        request,
+                        Request::Link { .. } | Request::Unlink { .. } | Request::Evaluate { .. }
+                    ) {
                         TransactionBehavior::Immediate
                     } else {
                         TransactionBehavior::Deferred

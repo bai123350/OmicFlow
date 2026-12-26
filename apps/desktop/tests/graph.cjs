@@ -39,12 +39,19 @@ module.exports = async function graph(){
         nodes:{paper:records.a,passage:item("passage","Checked source","Shade in parks.",3)},
         edges:[{from:"paper",to:"passage",kind:"contains",detail:""}],hidden:0,unresolved:0,outside:[]};
     }
-    if(r.action==="ask") {
+    if(r.action==="ask"||r.action==="evaluate") {
       check(r.study===2&&r.round===4&&r.revision==="included-v1","unbound question");
       const result={study,round:4,revision:r.revision,total:1,answers:[
         {paper:"paper",source:"passage",quote:"Shade <img id=quote-hack> in parks.",version:3,locator:"sources[3]",page:7,digest:"f".repeat(64)}]};
       if(r.question==="slow")return new Promise(ok=>{releaseAnswer=()=>ok(result);});
       if(r.question==="changed")return {...result,revision:"included-v2"};
+      if(r.action==="evaluate") {
+        check(r.expected.length===1&&r.expected[0].role==="counter"&&r.expected[0].paper==="paper","wrong labels");
+        const overall={count:1,found:[0,0,0],original:[0,0,0]};
+        result.labels={current:[{id:1,question:r.question,expected:r.expected}],stale:1};
+        result.recall={first:7,overall,counter:overall,condition:{count:0},support:{count:0},
+          papers:[{...r.expected[0],rank:7,title:"A <img id=bad>"}]};
+      }
       return result;
     }
     if(r.action!=="read") {
@@ -114,6 +121,16 @@ module.exports = async function graph(){
     check(!document.getElementById("quote-hack")&&find(".graph-answers").textContent.includes("p. 7")&&rootFits(),"safe scoped citation");
     action("source").click();
     check(center().dataset.id==="passage","locate checked source");
+    find(".graph-recall").open=true;
+    field("role").value="counter";
+    action("label").click();
+    action("evaluate").click();
+    await wait(()=>action("missed"));
+    check(!document.getElementById("bad")&&find('[data-metric="counter"]').textContent.includes("@6 0/1")&&rootFits(),"counter recall");
+    action("missed").click();
+    check(center().dataset.id==="paper","missing reference jump");
+    field("judgments").value="1";field("judgments").dispatchEvent(new Event("change"));
+    check(field("question").value==="Shade"&&action("remove-label"),"reopen labels");
     ask("changed");
     await wait(()=>find(".graph-answers .lab-error"));
     check(!action("source"),"old scope answered after revision changed");

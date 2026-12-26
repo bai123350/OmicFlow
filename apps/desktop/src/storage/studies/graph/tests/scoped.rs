@@ -120,6 +120,21 @@ fn withdrawals_and_corrupt_or_foreign_sources_invalidate_question_scope() -> Res
     let scope = json!({"action":"scope","study":study,"round":1});
     let view = graph(&c, scope.clone())?;
     let request = json!({"action":"ask","study":study,"round":1,"revision":view["revision"],"question":"Shade"});
+    let hit = graph(&c, request.clone())?["answers"][0]["paper"].clone();
+    let mut judged = request.clone();
+    judged["action"] = json!("evaluate");
+    judged["expected"] = json!([{"paper":hit,"role":"condition"}]);
+    let evaluation = graph(&c, judged.clone())?;
+    assert_eq!(evaluation["recall"]["condition"]["found"], json!([1, 1, 1]));
+    assert_eq!(
+        graph(&c, scope.clone())?["labels"]["current"][0]["question"],
+        "Shade"
+    );
+    let mut invalid = judged.clone();
+    invalid["expected"] = json!([{"paper":"other","role":"support"}]);
+    assert!(graph(&c, invalid.clone()).is_err());
+    invalid["expected"] = json!([{"paper":hit,"role":"support"},{"paper":hit,"role":"counter"}]);
+    assert!(graph(&c, invalid).is_err());
     assert!(run(
         &c,
         "Other",
@@ -142,6 +157,8 @@ fn withdrawals_and_corrupt_or_foreign_sources_invalidate_question_scope() -> Res
     )?;
     assert!(graph(&c, request).is_err());
     let after = graph(&c, scope.clone())?;
+    assert!(graph(&c, judged).is_err());
+    assert_eq!(after["labels"], json!({"current":[],"stale":1}));
     assert_eq!(after["blocked"], 1);
     assert_eq!(after["readable"], 0);
     assert!(!after.to_string().contains("1.25"));

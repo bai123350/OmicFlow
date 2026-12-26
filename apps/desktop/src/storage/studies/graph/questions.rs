@@ -2,6 +2,8 @@
 //! Never expand from subjects, identifiers, manual links or cross-paper claims.
 use super::*;
 use screening::{Paper, Source};
+mod recall;
+pub(crate) use recall::Expected;
 
 pub(super) struct Scope {
     study: i64,
@@ -142,7 +144,12 @@ impl Scope {
         value
     }
 
-    pub(super) fn ask(&self, revision: &str, question: &str) -> Result<Value, String> {
+    pub(super) fn ask(
+        &self,
+        revision: &str,
+        question: &str,
+        expected: Option<&[Expected]>,
+    ) -> Result<Value, String> {
         if revision != self.revision {
             return Err("筛选决定、纳入范围或可引用版本已变化，请刷新图谱并重新提问。".into());
         }
@@ -208,9 +215,12 @@ impl Scope {
         }
         hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         let total = hits.len();
+        let recall = expected
+            .map(|judgments| self.recall(judgments, &hits))
+            .transpose()?;
         let answers: Vec<_> = hits.into_iter().take(6).map(|(_, value)| value).collect();
         Ok(
-            json!({"study":self.study,"round":self.round,"revision":self.revision,"total":total,"answers":answers}),
+            json!({"study":self.study,"round":self.round,"revision":self.revision,"total":total,"answers":answers,"recall":recall}),
         )
     }
 }
