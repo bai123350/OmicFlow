@@ -12,7 +12,7 @@ fn example() -> Book {
     notebook(&["x = 3", "x + 5"])
 }
 
-fn notebook(sources: &[&str]) -> Book {
+pub(super) fn notebook(sources: &[&str]) -> Book {
     Book {
         host: "research".into(),
         workdir: "/tmp/work's dir".into(),

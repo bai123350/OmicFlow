@@ -2,6 +2,7 @@
 //! to the model. A run identifies a saved source by scope, revision and cell id.
 mod dependencies;
 mod kernel;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -68,6 +69,10 @@ pub(crate) struct Request {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
     Load,
+    Preview {
+        revision: i64,
+        selections: Vec<snapshot::Selection>,
+    },
     Save {
         revision: i64,
         host: String,
@@ -362,6 +367,13 @@ pub(crate) struct View {
     dependencies: Vec<dependencies::Dependencies>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Reply {
+    Book(View),
+    Preview(snapshot::Snapshot),
+}
+
 type Slot = Arc<tokio::sync::Mutex<Option<Live>>>;
 
 #[derive(Default)]
@@ -396,7 +408,7 @@ pub(crate) async fn interactive_notebook(
     store: State<'_, ChatStore>,
     routes: State<'_, Dispatcher>,
     kernels: State<'_, Kernels>,
-) -> Result<View, String> {
+) -> Result<Reply, String> {
     projects.registered_name(project_path.clone()).await?;
     let _guard = store.session_gate.read().await;
     let scope = Key {
@@ -427,6 +439,19 @@ pub(crate) async fn interactive_notebook(
     let mut warning = None;
     match request.action {
         Action::Load => (),
+        Action::Preview {
+            revision,
+            selections,
+        } => {
+            return snapshot::preview(
+                &record,
+                scope.language,
+                revision,
+                selections,
+                live.as_ref().map(|k| k.state.epoch.as_str()),
+            )
+            .map(Reply::Preview);
+        }
         Action::Save { revision, .. }
         | Action::Run { revision, .. }
         | Action::Reset { revision }
@@ -476,7 +501,7 @@ pub(crate) async fn interactive_notebook(
                     process: match kernel::Process::start(&record.book, scope.language) {
                         Ok(process) => process,
                         Err(message) => {
-                            return Ok(View {
+                            return Ok(Reply::Book(View {
                                 dependencies: dependencies::graph(
                                     scope.language,
                                     &record.book.cells,
@@ -484,7 +509,7 @@ pub(crate) async fn interactive_notebook(
                                 record,
                                 live: None,
                                 warning: Some(message),
-                            })
+                            }))
                         }
                     },
                     revision: record.revision,
@@ -524,10 +549,10 @@ pub(crate) async fn interactive_notebook(
     if let Some(live) = live.as_mut() {
         live.revision = record.revision;
     }
-    Ok(View {
+    Ok(Reply::Book(View {
         dependencies: dependencies::graph(scope.language, &record.book.cells),
         record,
         live: live.as_ref().map(|k| k.state.clone()),
         warning,
-    })
+    }))
 }

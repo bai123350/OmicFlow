@@ -206,6 +206,12 @@ pub(crate) async fn test_acp_agent(
 }
 
 fn prompt_blocks(chat: &Conversation, binding: &str, question: &str) -> Value {
+    // Notebook consent is per excerpt and per turn. Do not prepend a previous
+    // output to a code-only selection or replay it on a later chat message.
+    const NOTEBOOK: &str = "\n[OmicFlow notebook]\n";
+    if question.contains(NOTEBOOK) {
+        return json!([{"type":"text","text":question}]);
+    }
     let credentials = models::CredentialSnapshot::read();
     let mut prior: Vec<_> = chat
         .history()
@@ -216,6 +222,7 @@ fn prompt_blocks(chat: &Conversation, binding: &str, question: &str) -> Value {
                 .as_deref()
                 .and_then(|id| chat.review_binding(id))
                 == Some(binding)
+                && !turn.user.contains(NOTEBOOK)
                 && !credentials.contains_key(&turn.user)
                 && !credentials.contains_key(&turn.answer)
                 && turn.mode != "replay"

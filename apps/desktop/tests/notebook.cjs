@@ -29,6 +29,17 @@ module.exports = async function notebook() {
       const {language,action} = args.request;
       const data = books[language];
       calls.push(action.kind);
+      if (action.kind === "preview") {
+        check(action.revision === data.revision, "preview revision changed");
+        return {language,revision:data.revision,cells:action.selections.map(({id,code,output}) => {
+          const index = data.book.cells.findIndex(c => c.id === id);
+          const cell = data.book.cells[index];
+          const excerpt = {id,number:index+1};
+          if (code) excerpt.code = cell.code;
+          if (output) excerpt.output = {historical:true,text:cell.output.text};
+          return excerpt;
+        })};
+      }
       if (action.kind !== "load") check(action.revision === data.revision++, "wrong revision");
       if (action.kind === "save") {
         check(!action.cells.some(cell => "output" in cell || "stale" in cell), "webview supplied output");
@@ -95,6 +106,90 @@ module.exports = async function notebook() {
     await wait(() => find(".nb-source")?.value === "x = 42");
     const dialog = find("#professional-lab");
     check(dialog.scrollWidth <= dialog.clientWidth+1, "overflow on narrow screens");
+    check(find("#nb-preview").disabled && !find(".nb-share-code").checked && !find(".nb-share-output").checked,
+      "sharing was pre-authorized");
+    find(".nb-share-output").click();
+    find("#nb-preview").click();
+    await wait(() => find(".nb-share:not([hidden])"));
+    const text = () => find(".nb-share pre").textContent;
+    check(text().includes("unsafe-notebook") && !text().includes("x = 42") && !find("#unsafe-notebook") && !text().includes("iVBOR"),
+      "output-only excerpt includes unapproved source, image or HTML");
+    find(".nb-share-output").click();
+    check(find(".nb-share").hidden && !text(), "selection changes left a stale preview");
+    find(".nb-share-code").click();
+    find("#nb-preview").click();
+    await wait(() => find(".nb-share:not([hidden])"));
+    const approved = text();
+    check(approved.includes("x = 42") && !approved.includes("unsafe-notebook") && !approved.includes("x + 1") && !approved.includes("/tmp"),
+      "code-only excerpt leaked output, another cell or the remote directory");
+    find("#nb-attach").click();
+    check(!dialog.open && find("#chat-notebook pre")?.textContent === approved && !window.chatRequests.length,
+      "attachment changed the approved preview or auto-sent it");
+    const composer = window.KagentComposerFiles;
+    check(!composer.notebook({projectPath:"other",sessionId:1}) &&
+      !composer.notebook({projectPath:project.path,sessionId:2}), "attachment leaked across chat scopes");
+    find("#chat-notebook button").click();
+    check(find("#chat-notebook").hidden && !find("#chat-notebook pre"), "removing an excerpt retained the payload");
+    window.OmicFlowLab.open("notebook");
+    await wait(() => find(".nb-share-code:enabled"));
+    find(".nb-share-code").click();
+    find("#nb-preview").click();
+    await wait(() => find(".nb-share:not([hidden])"));
+    find("#nb-attach").click();
+    await window.KagentModels.configure({provider:"deepseek",model:"deepseek-chat"});
+    fill("#chat-question","检索文献：test");
+    check(find("#chat-send").disabled, "search would leak notebook to a literature provider");
+    fill("#chat-question","x".repeat(8192));
+    check(find("#chat-send").disabled, "oversized excerpt was allowed");
+    fill("#chat-question","请分析这段代码");
+    await wait(() => !find("#chat-send").disabled);
+    find("#chat-form").requestSubmit();
+    await wait(() => window.chatRequests.length);
+    const sent = window.chatRequests.shift();
+    check(sent.question === "请分析这段代码\n\n" + approved && sent.specialistId === "methods-reviewer" &&
+      sent.projectPath === project.path && sent.sessionId === 1, "wrong snapshot or chat routing");
+    sent.complete({user:sent.question,request_id:sent.requestId,answer:"```python cell=1\nx = 49\n```",action:"research",mode:"model",evidence:[]});
+    await wait(() => find("#chat-notebook").hidden && !find("#chat-question").readOnly);
+    window.OmicFlowLab.open("notebook");
+    await wait(() => find(".nb-suggestion button:enabled"));
+    const previousRuns = calls.filter(c => c === "run" || c === "save").length;
+    check(find(".nb-source").value === "x = 42", "reply overwrote source without confirmation");
+    window.confirm = () => false;
+    find(".nb-suggestion button").click();
+    check(find(".nb-source").value === "x = 42", "cancelled edit changed source");
+    window.confirm = () => true;
+    find(".nb-suggestion button").click();
+    await wait(() => find(".nb-source:enabled")?.value === "x = 49");
+    check(find("#nb-preview").disabled && books.python.book.cells[0].code === "x = 42" &&
+      calls.filter(c => c === "run" || c === "save").length === previousRuns, "acceptance saved or executed code");
+    find("#nb-reload").click();
+    await wait(() => find(".nb-source:enabled")?.value === "x = 42" && find(".nb-suggestion button:enabled"));
+    books.python.revision++;
+    find(".nb-suggestion button").click();
+    await wait(() => find(".nb-source:enabled") && find('[role="alert"].lab-error:not([hidden])'));
+    check(find(".nb-source").value === "x = 42", "stale suggestion was applied over a concurrent change");
+    find("#nb-reload").click();
+    await wait(() => find(".nb-source:enabled") && !find(".nb-suggestion"));
+    find(".nb-share-output").click();
+    find("#nb-preview").click();
+    await wait(() => find(".nb-share:not([hidden])"));
+    const outputOnly = text();
+    find("#nb-attach").click();
+    books.python.revision++;
+    books.python.book.cells[0].output.text = "future output";
+    window.KagentChat.attachAssistant({kind:"acp",id:"reading-peer",title:"Reading peer"});
+    fill("#chat-question","Review result");
+    find("#chat-form").requestSubmit();
+    await wait(() => window.chatRequests.length);
+    const external = window.chatRequests.shift();
+    check(external.acpId === "reading-peer" && !external.specialistId &&
+      external.question === "Review result\n\n" + outputOnly && !external.question.includes("x = 42"),
+      "explicit ACP recipient or immutable output-only grant was lost");
+    external.complete({user:external.question,request_id:external.requestId,answer:"```python cell=1\nx = 123\n```",action:"research",mode:"model",evidence:[]});
+    await wait(() => find("#chat-notebook").hidden && !find("#chat-question").readOnly);
+    window.OmicFlowLab.open("notebook");
+    await wait(() => find(".nb-source:enabled"));
+    check(!find(".nb-suggestion"), "stale or output-only grants proposed changes to source");
     const previous = window.__TAURI__.core.invoke;
     let complete;
     window.__TAURI__.core.invoke = (cmd, args) => cmd === "interactive_notebook"

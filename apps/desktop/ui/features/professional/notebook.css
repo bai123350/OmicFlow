@@ -11,6 +11,15 @@
 #professional-lab .nb-source {resize:vertical; width:100%;}
 .nb-output, #nb-variables {margin:0; max-height:36vh; overflow:auto;}
 .nb-result {min-width:0; border-top:1px solid var(--line); padding-top:8px;}
+.nb-options label {display:inline-flex; flex-direction:row-reverse; align-items:center; font-size:13px;}
+.nb-share pre, .nb-suggestion pre, #chat-notebook pre {
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:30vh; overflow:auto; user-select:text;
+}
+.nb-share pre, .nb-suggestion pre {margin:0; padding:8px; background:var(--bg);}
+.nb-suggestion summary, #chat-notebook summary {cursor:pointer;}
+#chat-notebook {align-items:flex-start; margin-bottom:5px; padding-block:3px;}
+#chat-notebook details {min-width:0;}
+#chat-notebook pre {max-height:14vh; margin:6px 0;}
 .nb-plot {display:block; max-width:100%; height:auto; margin-top:8px;}
 @media (max-width:740px) {
   .nb-settings {grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);}

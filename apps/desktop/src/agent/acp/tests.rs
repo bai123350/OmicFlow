@@ -83,6 +83,22 @@ fn validates_direct_argv_and_scopes_history_to_profile_launch_project_and_sessio
         .binding(path, Some("projectA"), 5),
         "another adapter",
     );
+    let note = "review\n[OmicFlow notebook]\n{\"cells\":[{\"code\":\"x = 2\"}]}";
+    assert_eq!(
+        prompt_blocks(&chat, &binding, note),
+        json!([{"type":"text","text":note}])
+    );
+    chat.record_paper_reading(
+        "excerpt",
+        binding.clone(),
+        note,
+        ResearchOutcome {
+            run: AgentRun::single_decision(AgentSettings::default()),
+            answer: "private analysis".into(),
+            source_urls: vec![],
+            research_tool: None,
+        },
+    );
     let blocks = prompt_blocks(&chat, &binding, "follow up");
     let history = blocks[0]["text"].as_str().unwrap();
     assert!(history.contains("owned history"));
@@ -91,6 +107,8 @@ fn validates_direct_argv_and_scopes_history_to_profile_launch_project_and_sessio
         "other session",
         "another executable",
         "another adapter",
+        "OmicFlow notebook",
+        "private analysis",
     ] {
         assert!(!history.contains(excluded));
     }

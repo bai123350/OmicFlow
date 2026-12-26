@@ -386,6 +386,8 @@
   function controls() {
     const busy = chatBusy();
     const prompt = submittedDraft?.text ?? question.value;
+    const context = {projectPath:historyProject(), sessionId:activeSession};
+    const notebook = composerFiles.notebook(context);
     const prefix = !attachment && literaturePrefix.exec(prompt);
     const searching = Boolean(prefix);
     const review = prefix?.[1] === "调研文献";
@@ -394,7 +396,7 @@
     const usesModel = selectedModel && selectedModel.provider !== "local";
     const workflow = attachment?.kind === "workflow";
     const external = attachment?.kind === "acp";
-    const needsModel = attachment && !external && !usesModel;
+    const needsModel = (attachment || notebook) && !external && !usesModel;
     if (!review && !plan && !workflow) reviewLimit.value = "";
     reviewBudget.hidden = !(review || plan || workflow) || !usesModel;
     const attachmentChip = document.getElementById("chat-assistant-chip");
@@ -413,15 +415,24 @@
         ? `轮数最大支持 ${reviewLimit.max}。` : "请输入正整数。";
     }
     const incomplete = searching && !prompt.slice(prefix[0].length).trim();
-    const fileCommand = (searching || exporting) && composerFiles.entries({projectPath:historyProject(), sessionId:activeSession}).length > 0;
-    literatureHint.hidden = !searching && !plan && !exporting && !needsModel && !external;
+    const fileCommand = (searching || exporting) && (!!notebook || composerFiles.entries(context).length > 0);
+    const noteLimit = external || workflow ? 16384 : 8192;
+    const oversized = notebook && new TextEncoder().encode(composerFiles.message(
+      prompt.trim(), context, fileReferences.filter(ref => ref.projectPath === context.projectPath)
+    )).length > noteLimit;
+    literatureHint.hidden = !searching && !plan && !exporting && !needsModel && !external && !notebook;
     if (fileCommand) {
       literatureHint.textContent = window.KagentLocale.text(
-        "此命令需要单独发送，请先移除草稿中的文件引用。", "Send this command by itself. Remove file references from the draft first.");
-    } else if (external) {
+        "此命令需要单独发送，请先移除草稿中的文件引用或笔记摘录。", "Send this command by itself. Remove file references and notebook excerpts first.");
+    } else if (oversized) {
+      literatureHint.textContent = window.KagentLocale.text("问题和附件合计超出限制，请缩短问题或减少勾选的单元。", "Shorten the question or select fewer cells.") + " (" + noteLimit / 1024 + " KiB)";
+    } else if (external && !notebook) {
       literatureHint.textContent = "发送给所选外部 Agent，并附上此 Agent 在当前项目和会话中的最近对话摘录。";
     } else if (needsModel) {
-      literatureHint.textContent = "请先选择对话模型。";
+      literatureHint.textContent = window.KagentLocale.text("请先选择对话模型。", "Choose a chat model first.");
+    } else if (notebook) {
+      literatureHint.textContent = window.KagentLocale.text("笔记摘录将发送给 ", "Notebook excerpt goes to ") +
+        (attachment?.title || window.KagentLocale.text("研究方法审读", "Methods reviewer"));
     } else if (exporting) {
       literatureHint.textContent = "默认导出本会话在当前项目创建的最近一项科研计划。指定计划时，在命令后加空格和任务编号。";
     } else {
@@ -430,7 +441,7 @@
     }
     question.setAttribute("aria-describedby", literatureHint.hidden ? "composer-hint" : "composer-hint literature-hint");
     send.disabled = busy || sessionUnavailable() || needsModel || (!external && (loadingInitialModel || savingModel)) ||
-      !question.value.trim() || incomplete || fileCommand || !reviewLimit.validity.valid;
+      !question.value.trim() || incomplete || fileCommand || oversized || !reviewLimit.validity.valid;
     templateToggle.disabled = busy;
     projectFile.disabled = projectDirectory.disabled = busy || !history.state?.project?.path;
     jobList.querySelectorAll(".receipt-result").forEach(button => { button.disabled = busy; });
@@ -1386,7 +1397,10 @@
     const maxIterations = !fromHistory && !reviewBudget.hidden && reviewLimit.value ? reviewLimit.valueAsNumber : undefined;
     let request = fromHistory ? sourceAction?.request : snapshot.request;
     const modelSelection = selectedModel ?? {provider:"local", model:null};
-    const attached = snapshot?.attachment;
+    // Keep notebook material out of the general command planner. With no
+    // explicit assistant, the built-in reviewer gives a text-only response.
+    const attached = snapshot?.attachment ?? (snapshot && composerFiles.notebook({projectPath, sessionId})
+      ? {kind:"specialist", id:"methods-reviewer"} : undefined);
     const workflowId = attached?.kind === "workflow" ? attached.id : undefined;
     const specialistId = attached?.kind === "specialist" ? attached.id : undefined;
     const acpId = attached?.kind === "acp" ? attached.id : undefined;
