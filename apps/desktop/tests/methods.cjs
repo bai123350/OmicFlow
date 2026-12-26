@@ -87,6 +87,15 @@ module.exports = async function methods() {
     action("run-sample").click();
     await wait(()=>action("run-trial"));
     check(runs.join()==="sample","sample execution");
+    Object.assign(locked.sample,{status:"review",archive_version:17,archive_issue:"warning"});
+    action("refresh").click();
+    await wait(()=>find('[data-stage="sample"][data-state="review"]'));
+    const held=find('[data-stage="sample"][data-state="review"]');
+    check(!action("run-trial")&&held.textContent.includes("v17")&&held.textContent.includes("实测 0")&&
+      held.textContent.includes("撤回"),"withdrawal must block replication without erasing history");
+    locked.sample.status="passed";
+    action("refresh").click();
+    await wait(()=>action("run-trial"));
     action("run-trial").click();
     await wait(()=>find('[data-stage="trial"][data-state="passed"]'));
     check(runs.join()==="sample,trial"&&!action("run-trial"),"finished run");

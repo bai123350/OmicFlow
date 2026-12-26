@@ -211,6 +211,24 @@ async fn separate_authorizations_bound_to_project_checks_and_verified_receipts()
             .unwrap()[0]["trial"]["status"],
         "passed"
     );
+    let trial = item["trial"]["run_id"].as_str().unwrap().to_owned();
+    // A changed metric would still satisfy the assertion. It cannot silently
+    // replace the result archived when the job finished.
+    store
+        .run(move |conn| {
+            conn.execute(
+            "UPDATE desktop_experiment_runs SET receipt=json_set(receipt,'$.metrics.change',-1.31)
+             WHERE run_id=?1",
+            [&trial],
+        ).map_err(db)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let changed = read().await.unwrap();
+    assert_eq!(changed[0]["sample"]["status"], "passed");
+    assert_eq!(changed[0]["trial"]["status"], "review");
+    assert_eq!(changed[0]["trial"]["archive_issue"], "mismatch");
     store
         .run(|c| {
             c.execute("UPDATE desktop_method_templates SET body='{}'", [])
@@ -234,4 +252,144 @@ fn no_fabricated_pass_for_wrong_inputs_or_missing_metrics() {
     assert_eq!(assess(&r, &expected, &hash, None), "incomplete");
     let r = json!({"input_sha256":hash,"metrics":{"effect":1.01}});
     assert_eq!(assess(&r, &expected, &hash, None), "outside");
+}
+
+#[tokio::test]
+async fn withdrawn_example_cannot_authorize_replication_even_after_switching_studies() {
+    use crate::storage::studies;
+    use tauri::{
+        test::{mock_builder, mock_context, noop_assets},
+        Manager,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(dir.path().into());
+    let projects = ProjectStore::new(dir.path().into());
+    let project = projects.test_project(dir.path(), "Research");
+    let app = mock_builder()
+        .manage(store.clone())
+        .manage(projects)
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let routes = Dispatcher::default();
+    routes
+        .subscriptions
+        .lock()
+        .unwrap()
+        .insert(1, ("node-a".into(), "remote/kagent_tmux.py".into()));
+    catalog::save_recipe(&store, &project, example().recipe)
+        .await
+        .unwrap();
+    let send = |request| handle(&store, &routes, project.clone(), 1, request);
+    let draft = send(Request::Draft {
+        input: Box::new(example()),
+    })
+    .await
+    .unwrap();
+    let digest = draft["digest"].as_str().unwrap().to_owned();
+    let lock = send(Request::Lock {
+        input: Box::new(example()),
+        nonce: draft["nonce"].as_str().unwrap().into(),
+        digest: digest.clone(),
+    })
+    .await
+    .unwrap();
+    let run = |stage| {
+        send(Request::Run {
+            stage,
+            digest: digest.clone(),
+        })
+    };
+    transport::TEST_CALL
+        .scope(reply, run(Stage::Sample))
+        .await
+        .unwrap();
+    let history = || send(Request::List { before: None });
+    assert_eq!(history().await.unwrap()[0]["sample"]["status"], "passed");
+    let archive = |action| {
+        studies::study_archive(
+            project.clone(),
+            1,
+            None,
+            None,
+            action,
+            app.state(),
+            app.state(),
+        )
+    };
+    let snapshot = json!(archive(None).await.unwrap());
+    let latest = &snapshot["versions"][0];
+    assert_eq!(latest["origin"], lock["sample"]["run_id"]);
+    let change = |op| archive(Some(serde_json::from_value(op).unwrap()));
+    change(
+        json!({"action":"validate","id":snapshot["active"],"revision":snapshot["revision"],
+        "op":{"kind":"notice","target":latest["id"],"state":"withdrawn",
+        "reason":"sample mislabeled","source":"lab log 42"}}),
+    )
+    .await
+    .unwrap();
+    change(json!({"action":"create","title":"A different study"}))
+        .await
+        .unwrap();
+    let item = &history().await.unwrap()[0];
+    assert_eq!(item["sample"]["status"], "review");
+    assert_eq!(item["sample"]["archive_version"], latest["id"]);
+    assert_eq!(item["sample"]["values"][0], 0.0);
+    assert_eq!(item["trial"]["status"], "unrun");
+    assert!(transport::TEST_CALL
+        .scope(reply, run(Stage::Trial))
+        .await
+        .is_err());
+    assert_eq!(records::list(&store, &project, 1).await.unwrap().len(), 1);
+}
+
+#[test]
+fn deleted_study_is_distinct_from_a_legacy_run_without_an_archive() {
+    let c = crate::storage::test_connection();
+    init(&c, 1).unwrap();
+    let input = example();
+    let id = Uuid::new_v4().to_string();
+    let run = Run {
+        run_id: id.clone(),
+        project: "A".into(),
+        session_id: 1,
+        recipe: input.recipe.clone(),
+        input: input.sample.input.clone(),
+        params: input.params.clone(),
+        timeout_seconds: input.timeout_seconds,
+        helper: "remote/kagent_experiment.py".into(),
+        question: Some(question("contract", &id)),
+        baseline_id: None,
+        replication_id: None,
+        receipt: None,
+        expected_input_sha256: None,
+    };
+    let raw = reply("start", &run_packet(&run).unwrap()).unwrap();
+    c.execute(
+        "INSERT INTO desktop_experiment_runs(run_id,project,session_id,spec,receipt)
+        VALUES(?1,'A',1,?2,?3)",
+        params![id, json!(run).to_string(), raw.to_string()],
+    )
+    .unwrap();
+    let check = Check {
+        project: "A",
+        session: 1,
+        digest: "contract",
+        input: &input,
+    };
+    let evaluate = || check.evaluate(&c, &id, &input.sample, None).unwrap();
+    assert_eq!(evaluate()["status"], "passed");
+    studies::record_run(&c, "A", 1, &id).unwrap();
+    assert_eq!(evaluate()["status"], "passed");
+    c.execute(
+        "UPDATE desktop_study_versions SET body='{}' WHERE origin=?1",
+        [&id],
+    )
+    .unwrap();
+    assert_eq!(evaluate()["archive_issue"], "warning");
+    c.execute("DELETE FROM desktop_studies WHERE project='A'", [])
+        .unwrap();
+    let removed = evaluate();
+    assert_eq!(removed["status"], "review");
+    assert_eq!(removed["archive_issue"], "removed");
+    assert_eq!(removed["values"][1], 3.0);
 }

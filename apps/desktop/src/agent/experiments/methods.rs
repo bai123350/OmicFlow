@@ -6,7 +6,8 @@ use super::{
     dispatch, helper, records, run_packet, transport, ChatStore, Dispatcher, ProjectStore, Recipe,
     Run,
 };
-use rusqlite::{params, Connection, TransactionBehavior};
+use crate::storage::studies;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -116,6 +117,48 @@ struct Check<'a> {
     input: &'a Input,
 }
 
+// A successful numeric check can still be ineligible. Look up the study
+// pinned at launch, not whichever study is currently open in this session.
+fn verify_archive(c: &Connection, run: &Run, result: &mut Value) -> Result<(), String> {
+    let latest: Option<(i64, i64, String)> = c
+        .query_row(
+            "SELECT study,id,body FROM desktop_study_versions
+         WHERE project=?1 AND session=?2 AND kind='analysis' AND origin=?3
+         ORDER BY id DESC LIMIT 1",
+            params![run.project, run.session_id, run.run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    let issue = if let Some((study, version, body)) = latest {
+        result["archive_version"] = json!(version);
+        if studies::citable(c, &run.project, &[(study, version, None)])? != [true] {
+            "warning"
+        } else if serde_json::from_str::<Run>(&body).as_ref().ok() != Some(run) {
+            "mismatch"
+        } else {
+            return Ok(());
+        }
+    } else if c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM desktop_study_retired
+         WHERE session=?1 AND kind='analysis' AND origin=?2)",
+            params![run.session_id, run.run_id],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db)?
+    {
+        "removed"
+    } else {
+        // Legacy receipts can predate the study archive. Only an explicit
+        // retirement distinguishes a removed study from a never-archived run.
+        return Ok(());
+    };
+    result["status"] = json!("review");
+    result["archive_issue"] = json!(issue);
+    Ok(())
+}
+
 impl Check<'_> {
     fn evaluate(
         &self,
@@ -135,7 +178,7 @@ impl Check<'_> {
             result["status"] = json!("retired");
             return Ok(result);
         }
-        let Some(run) = records::lookup(c, self.project, self.session, id)? else {
+        let Some(mut run) = records::lookup(c, self.project, self.session, id)? else {
             return Ok(result);
         };
         let r = &self.input.recipe;
@@ -155,7 +198,7 @@ impl Check<'_> {
             result["status"] = json!("invalid");
             return Ok(result);
         }
-        let Some(receipt) = run.receipt.clone() else {
+        let Some(receipt) = run.receipt.take() else {
             result["status"] = json!("pending");
             return Ok(result);
         };
@@ -171,6 +214,10 @@ impl Check<'_> {
                 .iter()
                 .map(|a| &receipt["metrics"][&a.name])
                 .collect::<Vec<_>>());
+            if result["status"] == "passed" {
+                run.receipt = Some(receipt);
+                verify_archive(c, &run, &mut result)?;
+            }
         } else if receipt["status"] == "failed"
             && !case.sha256.is_empty()
             && receipt["input_sha256"]
@@ -231,7 +278,7 @@ fn read(c: &Connection, p: &str, s: i64, digest: &str) -> Result<Record, String>
     let mut test = Value::Null;
     if let Some(case) = &input.trial {
         test = check.evaluate(c, &trial, case, demo["input_sha256"].as_str())?;
-        if demo["status"] != "passed" && test["status"] != "unrun" {
+        if demo["status"] != "passed" && test["status"] == "passed" {
             test["status"] = json!("blocked");
         } else if demo["status"] == "passed" && demo["input_sha256"] == case.sha256 {
             // With an unpinned sample the duplicate may only become known now.
@@ -271,6 +318,9 @@ fn reserve(
     let (key, case) = match stage {
         Stage::Sample => ("sample", input.sample),
         Stage::Trial => {
+            if view["sample"]["status"] == "review" {
+                return Err("样例档案需复核，不能启动正式复现实验。".into());
+            }
             if view["sample"]["status"] != "passed" {
                 return Err("请先取得通过的样例回执。".into());
             }

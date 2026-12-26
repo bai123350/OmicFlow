@@ -72,6 +72,7 @@ window.OmicFlowLab.register({
       outside:tr("超出容差","Outside tolerance"),incomplete:tr("缺少实测指标","Missing metrics"),
       failed:tr("运行失败","Run failed"),timed_out:tr("超时","Timed out"),
       passed:tr("通过","Passed"),blocked:tr("样例回执不可用","Example unavailable"),
+      review:tr("档案需复核","Review required"),
       same_input:tr("与样例数据相同","Same bytes as sample"),wrong_input:tr("输入摘要不符","Input hash mismatch"),
     };
     function summary(item) {
@@ -104,6 +105,16 @@ window.OmicFlowLab.register({
       });
       if(!result)return section;
       section.append(note(tr("运行编号 ","Run ID ")+result.run_id));
+      if(result.archive_version)section.append(note(tr("课题档案 v","Study record v")+result.archive_version));
+      if(status==="review"){
+        const reasons={
+          removed:tr("原课题已删除。","The original study was deleted."),
+          mismatch:tr("当前运行与归档回执不一致。","The run differs from its archived receipt."),
+          warning:tr("请在原课题核对更正、撤回或关联依据的警告。","Check the original study for corrections, withdrawals or warnings about linked evidence."),
+        };
+        section.append(el("p",reasons[result.archive_issue]+" "+tr("保留实测值供回查，本次验证不能判为通过。",
+          "Observed values remain visible for review. This check cannot pass."),"lab-error"));
+      }
       if(result.input_sha256)section.append(note(tr("实测 SHA-256 ","Observed SHA-256 ")+result.input_sha256));
       const run=async(refresh)=>{
         try {
