@@ -19,15 +19,22 @@
       for (const k of new Set([...Object.keys(a),...Object.keys(b)])) record(key+"."+k,a[k],b[k]);
     };
     for (const key of ["host","root","script","dataset_output","input_check"]) record(key,old[key],recipe[key]);
-    record("script.sha256",receipt.script_sha256 ?? old.script_sha256,recipe.script_sha256,true);
+    if (old.script_sha256 !== recipe.script_sha256) record("script.registered",old.script_sha256,recipe.script_sha256,true);
+    record("script.sha256",receipt.script_sha256,recipe.script_sha256,true);
     record("input",run.input,next.input);
     record("input.path",old.inputs[run.input],recipe.inputs[next.input],true);
     record("input.sha256",receipt.input_sha256,lock?.inputs?.[next.input],true);
     record("environment.sha256",receipt.environment?.sha256,lock?.sha256,true);
-    mapping("environment",receipt.environment?.manifest || prev?.manifest || {},lock?.manifest || {});
+    // A registered lock states an expectation. A failed run may never have measured it.
+    const measured = (key, registration, actual, proposed) => {
+      for (const field of new Set([registration,actual,proposed].flatMap(obj => Object.keys(obj || {})))) {
+        record(key+"."+field,actual?.[field],proposed?.[field],true);
+      }
+    };
+    measured("environment",prev?.manifest,receipt.environment?.manifest,lock?.manifest);
     mapping("companion",old.companions || {},recipe.companions || {});
     const hashes=Object.fromEntries(Object.entries(receipt.companions || {}).map(([k,v])=>[k,v.sha256]));
-    mapping("companion.sha256",{...prev?.companions,...hashes},lock?.companions || {});
+    measured("companion.sha256",prev?.companions,hashes,lock?.companions);
     mapping("params",run.params,next.params);
     record("timeout_seconds",run.timeout_seconds,next.seconds,true);
     return rows;
