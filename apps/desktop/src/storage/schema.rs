@@ -74,6 +74,7 @@ pub(super) fn initialize(conn: &mut Connection) -> Result<(), String> {
     super::workspace_research::initialize(conn)?;
     super::claim_checks::initialize(conn)?;
     super::sessions::initialize(conn).map_err(|e| e.to_string())?;
+    super::passages::initialize(conn)?;
     super::research_journal::initialize(conn)?;
     super::studies::initialize(conn)?;
     conn.execute_batch(include_str!("sql/study_work.sql"))

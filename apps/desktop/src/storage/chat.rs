@@ -28,8 +28,19 @@ impl ReviewWrites {
     pub(crate) async fn save(
         &self,
         store: &ChatStore,
+        chat: Conversation,
+        final_receipt: bool,
+    ) -> Result<(), String> {
+        self.save_with_passages(store, chat, final_receipt, None)
+            .await
+    }
+
+    pub(crate) async fn save_with_passages(
+        &self,
+        store: &ChatStore,
         mut chat: Conversation,
         final_receipt: bool,
+        batch: Option<super::passages::Batch>,
     ) -> Result<(), String> {
         if final_receipt {
             crate::servers::local_console::trace::attach(&mut chat);
@@ -49,6 +60,9 @@ impl ReviewWrites {
                 }
                 let tx = conn.transaction().map_err(|e| e.to_string())?;
                 save_snapshot(&tx, revision, &mut chat)?;
+                if let Some(batch) = batch {
+                    super::passages::save(&tx, batch)?;
+                }
                 tx.commit().map_err(|e| e.to_string())?;
                 *next = if final_receipt {
                     None
@@ -321,6 +335,7 @@ impl ChatStore {
             .map_err(|e| e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
             crate::agent::templates::skill::clear(&tx, session)?;
+            super::passages::clear(&tx, session)?;
             if clear_journal {
                 tx.execute(
                     "DELETE FROM research_journal_entries WHERE session_id=?1",

@@ -4114,6 +4114,8 @@ test("professional tree handles study records and actions", () =>
   runConsoleRegression("680,780", require("./tree.cjs")));
 test("professional quality handles study records and actions", () =>
   runConsoleRegression("680,780", require("./quality.cjs")));
+test("professional passages checks scope and never loads text before selection", () =>
+  runConsoleRegression("590,760", require("./passages.cjs")));
 test("professional branches handles study records and actions", () =>
   runConsoleRegression("680,780", require("./branches.cjs")));
 test("professional methods handles study records and actions", () =>

@@ -18,6 +18,27 @@ fn excerpt_address(row: &Evidence) -> Option<&str> {
     })
 }
 
+pub(super) fn materials(rows: &[Evidence]) -> Vec<crate::storage::passages::Material> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            if !public_paper(row)
+                || row.wisp_study.is_some()
+                || !matches!(row.level.as_str(), "摘要" | "全文节选")
+            {
+                return None;
+            }
+            Some(crate::storage::passages::Material {
+                number: index + 1,
+                title: row.title.clone(),
+                address: row.urls.first()?.clone(),
+                level: row.level.clone(),
+                text: row.text.clone()?,
+            })
+        })
+        .collect()
+}
+
 // The ordinary synthesis window already bounds the amount of source text sent
 // to a model. Keep at most one such window of excerpts after pagination ends.
 pub(super) fn excerpts(rows: &[Evidence]) -> Value {

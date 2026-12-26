@@ -1684,6 +1684,15 @@ pub(super) async fn execute(
         plan.record(&mut state.collected, agent.console.project);
     }
     let excerpts = followup::excerpts(&state.collected.evidence);
+    let batch = agent
+        .console
+        .project
+        .map(|project| crate::storage::passages::Batch {
+            project: project.to_owned(),
+            session: agent.session_id,
+            origin: id.to_owned(),
+            items: followup::materials(&state.collected.evidence),
+        });
     let turn = chat.record_paper_reading(
         id,
         binding,
@@ -1699,7 +1708,9 @@ pub(super) async fn execute(
     if let Some(paper) = paper {
         chat.remember_pubmed_paper_source(agent.console.project, paper);
     }
-    writes.save(agent.store, chat, true).await?;
+    writes
+        .save_with_passages(agent.store, chat, true, batch)
+        .await?;
     Ok(turn)
 }
 

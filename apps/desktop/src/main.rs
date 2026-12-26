@@ -620,6 +620,7 @@ fn main() {
             storage::workspace_research::workspace_research_overview,
             storage::research_journal::research_journal,
             storage::studies::study_archive,
+            storage::passages::research_passages,
             storage::studies::joint::joint_search_receipts,
             storage::studies::screening::study_screening,
             storage::studies::matrix::evidence_matrix,
