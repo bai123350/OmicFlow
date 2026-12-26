@@ -30,13 +30,17 @@ $files = [ordered]@{
     'OmicFlow.exe' = $binary.FullName
     'WINDOWS.md' = Join-Path $PSScriptRoot 'WINDOWS.md'
     'NOTEBOOK.md' = Join-Path $PSScriptRoot 'NOTEBOOK.md'
+    'PDF.md' = Join-Path $PSScriptRoot 'PDF.md'
+    'HANDOFF.md' = Join-Path $PSScriptRoot 'HANDOFF.md'
+    'licenses/pdfjs/LICENSE' = Join-Path $PSScriptRoot 'ui/vendor/pdfjs/LICENSE'
+    'licenses/pdfjs/README.md' = Join-Path $PSScriptRoot 'ui/vendor/pdfjs/README.md'
     'architecture/agent/preregistration.md' = Join-Path $repo 'architecture/agent/preregistration.md'
     'architecture/agent/subscriptions.md' = Join-Path $repo 'architecture/agent/subscriptions.md'
     'architecture/agent/study-workflow.md' = Join-Path $repo 'architecture/agent/study-workflow.md'
     'apps/desktop/src/agent/experiments/quality/cases.json' = Join-Path $PSScriptRoot 'src/agent/experiments/quality/cases.json'
     'extensions/.mcp.json' = Join-Path $repo '.mcp.json'
 }
-foreach ($guide in 'branches','tree','methods','panel','graph','quality') {
+foreach ($guide in 'branches','tree','methods','panel','graph','quality','graph-questions','screening-priority','workflow-skill','zotero','search-checklist') {
     $files["architecture/agent/$guide.md"] = Join-Path $repo "architecture/agent/$guide.md"
 }
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {

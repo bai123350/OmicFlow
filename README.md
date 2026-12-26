@@ -1,5 +1,7 @@
 # OmicFlow 科研工作台
 
+[九项科研功能与验收](architecture/reviews/c8eabe0/README.md) · [PDF 精读](apps/desktop/PDF.md) · [交互分析与笔记助手](apps/desktop/NOTEBOOK.md) · [项目移交与原件核对](apps/desktop/HANDOFF.md)
+
 OmicFlow 是一个 Rust 桌面科研 Agent。打开项目，在 **课题工作台** 查看自动归档的文献、分析回执、假设和 Agent 协作记录。换会话后仍能回查同一课题的原句、缺口和历史版本。课题日志和团队复核单可按需使用。
 
 **请同行复核一条判断。** 展开「课题工作台 → 查看依据和历史版本」，在一条文献判断或一份分析回执下打开复核入口。可先预览并复制不带已有意见的复核单，再把同事的意见和理由记到原版本。新版本须重新判断。[复核流程与证据限制](architecture/agent/research-desk.md#逐条复核归档证据)
