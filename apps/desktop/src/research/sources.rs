@@ -67,6 +67,9 @@ pub(crate) struct Record {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct SearchPage {
+    // In-process reading material only. It never crosses the MCP boundary.
+    #[serde(skip)]
+    pub arxiv_abstracts: std::collections::BTreeMap<String, String>,
     pub records: Vec<Record>,
     pub has_more: bool,
     pub total: Option<u64>,
@@ -88,6 +91,7 @@ impl SearchPage {
         let next = (u64::from(page_index) + 1) * LIMIT as u64;
         let has_more = total.map_or(raw_count >= LIMIT, |total| next < total);
         Self {
+            arxiv_abstracts: Default::default(),
             records,
             has_more,
             total,

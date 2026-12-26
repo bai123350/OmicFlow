@@ -38,6 +38,59 @@ fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchTo
 }
 
 #[tokio::test]
+async fn explicit_pubmed_read_snapshots_the_authorized_result_once() {
+    let review = Review::configured().await;
+    let store = ChatStore::new(review.directory.path().into());
+    let project = Some("reading");
+    let model = review.model(vec![SELECT, r#"{"answer":"初次取得的文献见 [5]。"}"#]);
+    let mcp = review.page(0, 5, 10);
+    review
+        .send("请查5篇肝癌相关文献", FIRST, project)
+        .await
+        .unwrap();
+    model.join().unwrap();
+    mcp.join().unwrap();
+    store
+        .run(|c| {
+            c.execute_batch("INSERT INTO passage_grants VALUES('reading',1,unixepoch()+86400)")
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+    let text = "量化结果。".repeat(750);
+    let metadata = review.metadata("104", article("104", &text));
+    let read = review
+        .read_from(FOURTH, NEXT_TURN, project, FIRST)
+        .await
+        .unwrap();
+    metadata.join().unwrap();
+    assert_read(&read, 4, "104", ResearchToolStatus::Succeeded);
+    review
+        .read_from(FOURTH, NEXT_TURN, project, FIRST)
+        .await
+        .unwrap();
+    let (n, info, body): (usize, String, String) = store
+        .run(|c| {
+            c.query_row(
+        "SELECT COUNT(*),info,body FROM saved_passages WHERE session=1 AND project='reading'",[],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|e|e.to_string())
+        })
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let info: Value = serde_json::from_str(&info).unwrap();
+    assert_eq!(
+        info["source"]["address"],
+        "https://pubmed.ncbi.nlm.nih.gov/104/"
+    );
+    assert_eq!(info["source"]["number"], 4);
+    assert_eq!(info["origin"], NEXT_TURN);
+    assert_eq!(body, text);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
 async fn a_numbered_read_registers_the_doi_before_reopening_a_buffered_comparison() {
     use crate::research::sources::SEARCH_PAGE_FIXTURE;
     let review = Review::configured().await;

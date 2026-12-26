@@ -80,6 +80,7 @@ pub(super) async fn search(
     let records = parse(&payload)?;
     if source == "loc-archives" {
         return Ok(SearchPage {
+            arxiv_abstracts: Default::default(),
             records,
             has_more: false,
             total: None,

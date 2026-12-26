@@ -200,7 +200,26 @@ pub(super) async fn try_read(
     if let Some(material) = article.followup_material(Some(number)) {
         chat.remember_pubmed_paper_source(project, material);
     }
-    agent.store.save(revision, chat).await?;
+    // Keep the ordinary bounded follow-up and model context untouched. The
+    // extra reading copy is authorized in the same transaction as the receipt.
+    let batch = project
+        .zip(article.text)
+        .map(|(project, text)| crate::storage::passages::Batch {
+            project: project.into(),
+            session: agent.session_id,
+            origin: id.to_owned(),
+            items: vec![crate::storage::passages::Material {
+                number,
+                title: article.title,
+                address: article.url,
+                level: "摘要".into(),
+                text,
+            }],
+        });
+    agent
+        .store
+        .save_with_passages(revision, chat, batch)
+        .await?;
     Ok(Some(turn))
 }
 

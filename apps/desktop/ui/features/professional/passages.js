@@ -19,7 +19,7 @@ window.OmicFlowLab.register({
     status.setAttribute("role","status");
     controls.className=content.className="lab-stack";
     root.append(make("h3",tr("本地原文回读","Read saved passages")),
-      make("p",tr("仅保存授权期内完成的自动检索中已取得的公开论文摘要和全文节选。限本项目、本会话，最多 128 条、4 MiB。回读内容不会自动发送给模型。","Save retrieved public abstracts and excerpts from automatic searches completed during consent. Local to this project and session, up to 128 items and 4 MiB. Reading does not send text to a model.")),
+      make("p",tr("授权后保存自动检索实际取得的 PubMed、arXiv 摘要，以及点击「读摘要」取得的 PubMed 摘要。只保存本项目、本会话的回读副本，最多 128 条、4 MiB。回读不会自动发送给模型。","After consent, keep PubMed and arXiv abstracts retrieved by automatic searches and PubMed abstracts opened with Read abstract. Local to this project and session, up to 128 items and 4 MiB. Reading does not send text to a model.")),
       controls,status,content);
     signal.addEventListener("abort",()=>clearTimeout(expiry),{once:true});
 
@@ -64,7 +64,7 @@ window.OmicFlowLab.register({
         refresh,button("revoke",tr("撤回并清除本会话的回读副本","Revoke and clear saved passages"),()=>{
           if(window.confirm(tr("清除当前项目本会话的全部回读副本？原有检索回执保留。","Clear all saved passages for this project and session? Original search receipts remain.")))update({action:"revoke"});
         }));
-      if(!items.length)content.append(make("p",tr("还没有可读的材料。授权期间完成文献检索后请刷新。","No passages yet. Refresh after a literature search.")));
+      if(!items.length)content.append(make("p",tr("暂无可回读的摘要。完成自动检索或点击「读摘要」后请刷新。仅取得题录时不会生成副本。","No saved abstracts yet. Refresh after an automatic search or Read abstract. Bibliography-only results are excluded.")));
       else reader(items);
       expireAt(expires);
     }

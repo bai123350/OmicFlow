@@ -138,6 +138,7 @@ async fn crossref_search(
         })
         .collect();
     Ok(SearchPage {
+        arxiv_abstracts: Default::default(),
         records,
         has_more: page.has_more,
         total: None,
@@ -296,12 +297,20 @@ fn arxiv_feed(body: &str, limit: usize) -> Result<ArxivFeed, String> {
 
 fn parse_arxiv(body: &str, page_index: u32) -> Result<SearchPage, String> {
     let feed = arxiv_feed(body, LIMIT)?;
-    Ok(SearchPage::from_batch(
-        feed.articles.into_iter().map(|a| a.record).collect(),
-        page_index,
-        feed.raw_count,
-        feed.total,
-    ))
+    let mut abstracts = std::collections::BTreeMap::new();
+    let rows = feed
+        .articles
+        .into_iter()
+        .map(|a| {
+            if let Some(text) = a.abstract_text {
+                abstracts.insert(a.record.url.clone(), text);
+            }
+            a.record
+        })
+        .collect();
+    let mut page = SearchPage::from_batch(rows, page_index, feed.raw_count, feed.total);
+    page.arxiv_abstracts = abstracts;
+    Ok(page)
 }
 
 pub(crate) async fn claim_arxiv_search(
@@ -600,7 +609,13 @@ mod tests {
         );
         assert!(feed.articles[1].abstract_text.is_none());
         assert_eq!(arxiv_feed(body, 1).unwrap().articles.len(), 1);
-        let rows = parse_arxiv(body, 0).unwrap().records;
+        let page = parse_arxiv(body, 0).unwrap();
+        assert_eq!(
+            page.arxiv_abstracts["https://arxiv.org/abs/2009.09863v1"],
+            "Held-out results were unchanged."
+        );
+        assert!(!serde_json::to_string(&page).unwrap().contains("Held-out"));
+        let rows = page.records;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "2009.09863v1");
         assert_eq!(rows[0].title, "Graph & structure");

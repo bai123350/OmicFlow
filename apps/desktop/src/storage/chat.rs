@@ -282,11 +282,23 @@ impl ChatStore {
         .await
     }
 
-    pub async fn save(&self, revision: i64, mut conversation: Conversation) -> Result<(), String> {
+    pub async fn save(&self, revision: i64, conversation: Conversation) -> Result<(), String> {
+        self.save_with_passages(revision, conversation, None).await
+    }
+
+    pub(crate) async fn save_with_passages(
+        &self,
+        revision: i64,
+        mut conversation: Conversation,
+        batch: Option<super::passages::Batch>,
+    ) -> Result<(), String> {
         crate::servers::local_console::trace::attach(&mut conversation);
         self.run(move |mut conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             save_snapshot(&tx, revision, &mut conversation)?;
+            if let Some(batch) = batch {
+                super::passages::save(&tx, batch)?;
+            }
             tx.commit().map_err(|e| e.to_string())
         })
         .await

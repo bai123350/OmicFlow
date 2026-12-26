@@ -484,7 +484,7 @@ impl IndexComparison {
         }
         let cursor = self.cursor.get_or_insert_with(IndexCursor::default);
         if let Some(page) = page {
-            cursor.accept(page, &call);
+            cursor.accept(collected.collect_passages(page), &call);
         }
         let ids = cursor.take_records(&mut collected.evidence, search, maximum);
         if capture_abstracts {

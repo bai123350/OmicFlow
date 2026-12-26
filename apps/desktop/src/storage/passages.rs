@@ -9,7 +9,7 @@ use tauri::State;
 
 const MISSING: &str = "未找到获授权的原文，可能已过期、撤回或清理。请重新检索。";
 const LIMIT: usize = 128;
-const BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const BYTES: usize = 4 * 1024 * 1024;
 
 fn db(e: rusqlite::Error) -> String {
     format!("原文回读失败：{e}")

@@ -18,22 +18,38 @@ fn excerpt_address(row: &Evidence) -> Option<&str> {
     })
 }
 
-pub(super) fn materials(rows: &[Evidence]) -> Vec<crate::storage::passages::Material> {
-    rows.iter()
+pub(super) fn materials(fetched: &Retrieved) -> Vec<crate::storage::passages::Material> {
+    fetched
+        .evidence
+        .iter()
         .enumerate()
         .filter_map(|(index, row)| {
-            if !public_paper(row)
-                || row.wisp_study.is_some()
-                || !matches!(row.level.as_str(), "摘要" | "全文节选")
-            {
+            if !public_paper(row) || row.wisp_study.is_some() {
                 return None;
             }
+            // Merged records can have a DOI or OpenAlex link first. Keep the
+            // address of the provider that actually supplied this abstract.
+            let (address, text) =
+                if row.level == "摘要" && row.providers.iter().any(|p| p == "pubmed") {
+                    let pmid = row.pmid.as_deref()?;
+                    let address = row
+                        .urls
+                        .iter()
+                        .find(|s| pubmed::id_from_url(s) == Some(pmid))?;
+                    (address, row.text.as_ref()?)
+                } else if row.providers.iter().any(|p| p == "arxiv") {
+                    row.urls
+                        .iter()
+                        .find_map(|url| fetched.arxiv_abstracts.get_key_value(url))?
+                } else {
+                    return None;
+                };
             Some(crate::storage::passages::Material {
                 number: index + 1,
                 title: row.title.clone(),
-                address: row.urls.first()?.clone(),
-                level: row.level.clone(),
-                text: row.text.clone()?,
+                address: address.clone(),
+                level: "摘要".into(),
+                text: text.clone(),
             })
         })
         .collect()
@@ -536,6 +552,47 @@ pub(in crate::agent::service) async fn try_summarize(
 mod tests {
     use super::*;
     use kagent_core::agent::research_loop::AgentSettings;
+
+    #[test]
+    fn public_reading_copies_are_scoped_to_actual_sources_and_never_expand_model_evidence() {
+        let url = "https://arxiv.org/abs/2009.09863v1";
+        let article = Evidence {
+            providers: vec!["arxiv".into()],
+            bibliography: Default::default(),
+            wisp_study: None,
+            identity_urls: vec![],
+            pmid: None,
+            locator: "arXiv".into(),
+            level: "目录元数据".into(),
+            title: "Study".into(),
+            text: Some("预印本 · 2020".into()),
+            urls: vec![url.into()],
+        };
+        let mut mixed = article.clone();
+        mixed.providers.push("wisp-study".into());
+        let mut pubmed = Evidence::from(pubmed::Evidence {
+            id: "104".into(),
+            title: "Study".into(),
+            url: "https://pubmed.ncbi.nlm.nih.gov/104/".into(),
+            doi_url: None,
+            bibliography: Default::default(),
+            text: Some("A measured result.".into()),
+        });
+        pubmed.urls.insert(0, "https://openalex.org/W104".into());
+        let mut fetched = Retrieved::default();
+        let mut page = Page::single(vec![mixed, article, pubmed]);
+        page.arxiv_abstracts
+            .insert(url.into(), "Only in the local copy".into());
+        fetched.evidence = fetched.collect_passages(page).records;
+        let items = materials(&fetched);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].number, 2);
+        assert_eq!(items[0].text, "Only in the local copy");
+        assert_eq!(items[0].address, url);
+        assert_eq!(items[1].address, "https://pubmed.ncbi.nlm.nih.gov/104/");
+        assert!(!serde_json::to_string(&fetched).unwrap().contains("Only in"));
+        assert!(!excerpts(&fetched.evidence).to_string().contains("Only in"));
+    }
 
     #[test]
     fn followup_recovers_local_library_excerpt_only_at_its_saved_paper_and_page() {

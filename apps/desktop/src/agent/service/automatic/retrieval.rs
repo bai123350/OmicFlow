@@ -6,7 +6,7 @@ use super::{
 };
 use crate::models::literature_paging::{decide, PageAction};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const MAX_PAGES_WITHOUT_NEW_RECORDS: usize = 3;
 
@@ -43,6 +43,7 @@ pub(super) async fn revise_pubmed(
 }
 
 pub(super) struct Page {
+    pub arxiv_abstracts: BTreeMap<String, String>,
     pub records: Vec<Evidence>,
     pub total: Option<u64>,
     pub has_more: bool,
@@ -51,6 +52,7 @@ pub(super) struct Page {
 impl Page {
     pub(super) fn single(records: Vec<Evidence>) -> Self {
         Self {
+            arxiv_abstracts: Default::default(),
             records,
             total: None,
             has_more: false,
@@ -319,6 +321,10 @@ enum Next {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Retrieved {
+    // Private to this retrieval. Do not place additional text in the model
+    // observations, pagination cursor or ordinary follow-up evidence.
+    #[serde(skip)]
+    pub arxiv_abstracts: BTreeMap<String, String>,
     pub evidence: Vec<Evidence>,
     pub research_tool: Option<ResearchToolActivity>,
     #[serde(skip)]
@@ -327,6 +333,18 @@ pub(super) struct Retrieved {
 }
 
 impl Retrieved {
+    pub(super) fn collect_passages(&mut self, mut page: Page) -> Page {
+        let mut total: usize = self.arxiv_abstracts.values().map(String::len).sum();
+        for (url, text) in std::mem::take(&mut page.arxiv_abstracts) {
+            if total + text.len() <= crate::storage::passages::BYTES
+                && !self.arxiv_abstracts.contains_key(&url)
+            {
+                total += text.len();
+                self.arxiv_abstracts.insert(url, text);
+            }
+        }
+        page
+    }
     pub(super) fn prepare_bibliography(
         &mut self,
         search: &LiteratureSearch,
@@ -778,7 +796,7 @@ impl Retrieved {
                         }
                     }
                     checkpoint.primary_page_error = None;
-                    checkpoint.primary.accept(page, call);
+                    checkpoint.primary.accept(self.collect_passages(page), call);
                 }
                 pages_read = pages_read.saturating_add(1);
                 let previous = self.evidence.len();

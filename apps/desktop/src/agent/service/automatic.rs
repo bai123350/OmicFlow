@@ -360,6 +360,7 @@ impl<'a> Call<'a> {
             Self::PubmedSearch(pages, _) => {
                 let result = pages.next_with_retry(count, report).await?;
                 Ok(Page {
+                    arxiv_abstracts: Default::default(),
                     records: result.articles.into_iter().map(Evidence::from).collect(),
                     total: Some(result.total),
                     has_more: result.has_more,
@@ -437,6 +438,7 @@ impl<'a> Call<'a> {
                             ));
                         }
                         Page {
+                            arxiv_abstracts: page.arxiv_abstracts,
                             total: page.total,
                             has_more: page.has_more,
                             records: page
@@ -1691,7 +1693,7 @@ pub(super) async fn execute(
             project: project.to_owned(),
             session: agent.session_id,
             origin: id.to_owned(),
-            items: followup::materials(&state.collected.evidence),
+            items: followup::materials(&state.collected),
         });
     let turn = chat.record_paper_reading(
         id,

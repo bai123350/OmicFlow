@@ -846,7 +846,7 @@ pub(super) async fn collect(
                     if let Some(row) = fetched.topic_search(Some((db, db_label))) {
                         row.page(page.records.len());
                     }
-                    cell.cursor.accept(page, &call);
+                    cell.cursor.accept(fetched.collect_passages(page), &call);
                     cell.error = None;
                 }
                 Err(error) => {
