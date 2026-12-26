@@ -7,7 +7,7 @@ window.OmicFlowLab.register({
       reported:tr("已报告","Reported"), not_reported:tr("材料未报告","Not reported in source"),
       unread:tr("未读到","Unread"), conflict:tr("提取冲突","Conflicting extractions"),
     };
-    const levels={abstract:tr("摘要","Abstract"),full_text:tr("原文","Full text"),bibliography:tr("题录","Record")};
+    const levels={abstract:tr("摘要","Abstract"),full_text:tr("全文摘录","Full text excerpt"),bibliography:tr("题录","Record")};
     const el=(tag,text="",className="")=>Object.assign(document.createElement(tag),{textContent:text,className});
     const note=text=>el("p",text,"lab-muted");
     function group(cls,...items) {

@@ -7,7 +7,7 @@ window.OmicFlowLab.register({
       include:tr("纳入","Include"), exclude:tr("排除","Exclude"),
       review:tr("待核","Review"), pending:tr("待筛","Pending")
     };
-    const levels={bibliography:tr("题录","Record"),abstract:tr("摘要","Abstract"),full_text:tr("原文","Full text")};
+    const levels={bibliography:tr("题录","Record"),abstract:tr("摘要","Abstract"),full_text:tr("全文摘录","Full text excerpt")};
     const el=(tag,text="",className="")=>Object.assign(document.createElement(tag),{textContent:text,className});
     const note=text=>el("p",text,"lab-muted");
     function group(cls,...children) {
