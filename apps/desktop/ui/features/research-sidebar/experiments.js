@@ -151,6 +151,92 @@
     }
     return Object.fromEntries(pairs);
   }
+  function checkEditor() {
+    const panel = node("details",""), fields = node("div","");
+    const version = Object.assign(node("input",""), {type:"number", min:1, max:2147483647, defaultValue:"1"});
+    const label = node("label",tr("规则版本","Rule version"));
+    label.append(version);
+    const add = action("experiment-add-check","添加必填列","Add required column",() => {
+      const row = node("section",""), grid = node("div","");
+      grid.className = "experiment-fields";
+      function field(key, title, props = {}, choices) {
+        const control = Object.assign(node(choices ? "select" : "input",""),props);
+        control.dataset.rule = key;
+        if (choices) for (const [value,text] of Object.entries(choices)) control.add(new Option(text,value));
+        const group = node("label",title);
+        if (control.type === "checkbox") group.className = "experiment-baseline-label";
+        group.append(control);
+        grid.append(group);
+        return control;
+      }
+      const name = field("name",tr("列名","Column"),{required:true,maxLength:128});
+      const kind = field("kind",tr("类型","Type"),{},{
+        text:tr("文本","Text"),number:tr("数值","Number"),integer:tr("整数","Integer")});
+      field("unit",tr("单位（可选）","Unit (optional)"),{maxLength:48});
+      field("severity",tr("不符合时","On failure"),{},{block:tr("阻断","Block"),warn:tr("警告","Warn")});
+      field("missing_pct",tr("允许缺失 (%)","Missing limit (%)"),{type:"number",required:true,min:0,max:100,value:0});
+      field("unique",tr("非空键唯一","Unique non-empty keys"),{type:"checkbox"});
+      const numeric = [
+        field("min",tr("最小值（可选）","Minimum (optional)"),{type:"number",step:"any"}),
+        field("max",tr("最大值（可选）","Maximum (optional)"),{type:"number",step:"any"}),
+        field("outliers",tr("检查离群值（1.5 × IQR）","Check outliers (1.5 × IQR)"),{type:"checkbox"}),
+      ];
+      kind.onchange = () => numeric.forEach(input => { input.disabled = kind.value === "text"; });
+      kind.onchange();
+      row.append(grid,action("","移除此列","Remove column",() => { row.remove(); update(); }));
+      fields.append(row);
+      update();
+      name.focus();
+    });
+    function update() {
+      add.disabled = fields.childElementCount >= 16;
+      version.required = Boolean(fields.childElementCount);
+      version.disabled = !version.required;
+    }
+    panel.append(node("summary",tr("启动前检查输入（可选）","Check input before launch (optional)")),
+      node("p",tr("限 UTF-8 CSV/TSV 主输入，最多 32 MiB。表头按「列名 [单位]」精确匹配，未指定单位时只写列名。空白算缺失。仅返回问题类别、首行位置与计数。",
+        "UTF-8 CSV/TSV primary input up to 32 MiB. Use exact headers such as height [cm], or just height without a unit. Blanks count as missing. Only categories, first positions and counts are returned.")),
+      label,fields,add);
+    get("inputs").closest("label").after(panel);
+    get("registration").addEventListener("reset",() => { fields.replaceChildren(); panel.open = false; update(); });
+    update();
+    return () => {
+      const rules = Array.from(fields.children,row => Object.fromEntries(Array.from(row.querySelectorAll("[data-rule]"),control =>
+        [control.dataset.rule, control.type === "checkbox" ? !control.disabled && control.checked :
+          control.disabled ? "" : control.dataset.rule === "missing_pct" ? control.valueAsNumber : control.value.trim()])));
+      return rules.length ? {version:version.valueAsNumber,rules} : null;
+    };
+  }
+  function showChecks(target, schema, receipt) {
+    const report = receipt?.input_check;
+    const title = tr("输入预检","Input checks") + " v" + schema.version;
+    const details = node("details","");
+    const warnings = report?.issues.some(i => i.code !== "allowed_missing");
+    const result = !report ? (receipt === undefined ? "" : tr(" · 未完成"," · Incomplete")) :
+      report.blocked ? tr(" · 已阻断，脚本未启动"," · Blocked before launch") :
+      warnings ? tr(" · 仅警告，允许启动"," · Warnings only, launch allowed") : tr(" · 通过"," · Passed");
+    details.append(node("summary",title + result));
+    if (warnings) details.open = true;
+    const reasons = {type:tr("类型错误","Invalid type"),column:tr("缺列","Absent column"),unit:tr("单位不符","Wrong unit"),
+      missing:tr("缺失超限","Excess missing"),allowed_missing:tr("允许内缺失","Allowed missing"),
+      duplicate:tr("重复键","Duplicate key"),range:tr("越界","Outside range"),outlier:tr("离群","Outlier")};
+    for (const [index,rule] of schema.rules.entries()) {
+      const parts = [rule.name + (rule.unit ? " ["+rule.unit+"]" : ""),rule.kind,
+        tr("缺失 ≤ ","Missing ≤ ") + rule.missing_pct + "%",rule.severity === "warn" ? tr("警告","Warn") : tr("阻断","Block")];
+      if (rule.min) parts.push("≥ "+rule.min);
+      if (rule.max) parts.push("≤ "+rule.max);
+      if (rule.unique) parts.push(tr("唯一键","Unique"));
+      if (rule.outliers) parts.push("1.5 × IQR");
+      details.append(node("p",parts.join(" · "),true));
+      for (const issue of report?.issues || []) {
+        if (issue.rule !== index) continue;
+        details.append(node("p",reasons[issue.code] + tr(` · 首次第 ${issue.first_row} 行，共 ${issue.count} 处`,
+          ` · First at row ${issue.first_row}, ${issue.count} total`)));
+      }
+    }
+    if (report) details.append(node("p",report.rows + tr(" 行 · 规则 SHA-256 "," rows · Rules SHA-256 ") + report.rules_sha256));
+    target.append(details);
+  }
   async function save(event) {
     event.preventDefault();
     const view = active;
@@ -162,6 +248,8 @@
         inputs:mapping(get("inputs").value, false), parameters:mapping(get("parameters").value, true), max_seconds:get("maximum").valueAsNumber};
       const dataset = get("dataset-output").value.trim();
       if (dataset) recipe.dataset_output = dataset;
+      const checks = readChecks();
+      if (checks) recipe.input_check = checks;
       const companions = mapping(get("companions").value,false);
       const lockEnvironment = get("lock").checked;
       if (Object.keys(companions).length) recipe.companions = companions;
@@ -199,6 +287,7 @@
     if (!recipe) return;
     get("description").textContent = recipe.host + " · " + recipe.root + "/" + recipe.script + " · SHA-256 " + recipe.script_sha256;
     get("preview").replaceChildren(scriptReader(active,recipe));
+    if (recipe.input_check) showChecks(get("preview"),recipe.input_check);
     const view = active;
     if (!recipe.environment_lock) get("preview").append(
       window.KagentExperimentPackages.panel(view.scope,recipe,null,() => current(view)));
@@ -249,7 +338,7 @@
     const recipe = active.recipes.find(item => item.name === get("recipe").value);
     const input = get("input").value;
     const same = ["host","root","script","script_sha256","dataset_output"].every(k => recipe[k] === base.recipe[k]) &&
-      JSON.stringify([recipe.environment_lock,recipe.companions])===JSON.stringify([base.recipe.environment_lock,base.recipe.companions]) &&
+      JSON.stringify([recipe.environment_lock,recipe.companions,recipe.input_check])===JSON.stringify([base.recipe.environment_lock,base.recipe.companions,base.recipe.input_check]) &&
       base.input === input && recipe.inputs[input] === base.recipe.inputs[input] && /^[a-f0-9]{64}$/.test(base.receipt.input_sha256);
     control.disabled = !same;
     if (setDefault || !same) control.checked = same;
@@ -274,7 +363,7 @@
   }
   function requestKey(scope, recipe, input, params, seconds, baselineId, seeds = []) {
     return JSON.stringify([scope.projectPath,scope.sessionId,recipe.name,recipe.host,recipe.root,recipe.script,recipe.script_sha256,
-      recipe.dataset_output,recipe.environment_lock,recipe.companions,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
+      recipe.dataset_output,recipe.environment_lock,recipe.companions,recipe.input_check,input,recipe.inputs[input],Object.keys(params).sort().map(name => [name,params[name]]),seconds,baselineId,seeds]);
   }
   function reservedRequestId(view, key, seeds) {
     if (!seeds.length) {
@@ -633,6 +722,7 @@
       if (receipt?.script_sha256) dataRow(data,tr("实测脚本 SHA-256","Measured script SHA-256"),receipt.script_sha256);
       if (receipt?.input_sha256) dataRow(data,tr("输入 SHA-256","Input SHA-256"),receipt.input_sha256);
       row.append(data);
+      if (recipe.input_check) showChecks(row,recipe.input_check,receipt || null);
       const script = scriptPanel(view, run);
       if (script) row.append(script);
       if (!lock) {
@@ -767,6 +857,7 @@
   };
   for (const id of ["host","root","script"]) get(id).addEventListener("input", invalidateHash);
   get("inspect").onclick = inspect;
+  const readChecks = checkEditor();
   get("registration").onsubmit = save;
   get("run-form").onsubmit = start;
   get("recipe").onchange = () => chooseRecipe();

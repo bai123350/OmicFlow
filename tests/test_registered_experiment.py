@@ -89,6 +89,50 @@ class RegisteredExperiment(unittest.TestCase):
         self.assertFalse((self.root / ".omicflow-runs").exists())
         return req
 
+    def test_preflight_binds_rules_and_counts_all_offenders_before_execution(self):
+        req = self.request("from pathlib import Path\nPath('metrics.csv').write_text('score\\n1\\n')\n")
+        self.input.write_text("subject,temp [C]\nprivate-a,120\nprivate-a,120\nprivate-b,\nprivate-c,err\n")
+        key = {"name":"subject", "kind":"text", "unit":"", "min":"", "max":"",
+               "missing_pct":0, "unique":True, "severity":"block", "outliers":False}
+        rules = [key, dict(key, name="temp", kind="number", unit="C", unique=False, min="-5", max="60")]
+        raw = json.dumps({"version":1, "rules":rules})
+        req["spec"]["input_check"] = raw
+        self.invoke("start", req)
+        failed = self.finish(req)
+        self.assertEqual(failed["status"], "failed", failed)
+        self.assert_stages(failed, ["claimed", "script_verified", "failed"])
+        report = failed["input_check"]
+        self.assertEqual(report["rules_sha256"], hashlib.sha256(raw.encode()).hexdigest())
+        self.assertEqual(report["input_sha256"], hashlib.sha256(self.input.read_bytes()).hexdigest())
+        self.assertEqual({i["code"]:i["count"] for i in report["issues"]},
+                         {"range":2, "missing":1, "duplicate":1, "type":1})
+        self.assertNotIn("private-a", json.dumps(failed))
+        self.assertFalse((Path(failed["run_dir"]) / "metrics.csv").exists())
+        req["spec"]["input_check"] = json.dumps({"version":2, "rules":[dict(r, severity="warn") for r in rules]})
+        self.assertNotEqual(self.invoke("start", req, False).returncode, 0)
+        req["run_id"] = str(uuid.uuid4())
+        self.input.write_text(self.input.read_text().replace("120", "110"))
+        self.invoke("start", req)
+        ok = self.finish(req)
+        self.assertEqual(ok["status"], "succeeded", ok)
+        self.assertFalse(ok["input_check"]["blocked"])
+        for field in ["input_sha256","rules_sha256"]:
+            self.assertNotEqual(ok["input_check"][field], report[field])
+
+    def test_tabular_check_detects_unit_missing_columns_and_outliers(self):
+        self.input = self.root / "samples.tsv"
+        self.input.write_text("mass [mg]\n1\n2\n2\n3\n999\n")
+        req = self.request()
+        rule = {"name":"mass", "kind":"number", "unit":"mg", "min":"", "max":"",
+                "missing_pct":0, "unique":False, "severity":"block", "outliers":True}
+        for unit, name, error in [("mg", "mass", "outlier"), ("kg","mass","unit"), ("", "height", "column")]:
+            req["run_id"] = str(uuid.uuid4())
+            req["spec"]["input_check"] = json.dumps({"version":1, "rules":[dict(rule, unit=unit, name=name)]})
+            self.invoke("start", req)
+            receipt = self.finish(req)
+            self.assertEqual(receipt["input_check"]["issues"][0]["code"], error)
+            self.assertNotIn("process_started", [event["stage"] for event in receipt["timeline"]])
+
     def test_stable_environment_and_second_snapshot_across_fresh_runs(self):
         req = self.locked_request(PROGRAM + """
 assert sys.flags.isolated and sys.flags.no_site

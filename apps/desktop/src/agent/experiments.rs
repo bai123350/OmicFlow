@@ -5,6 +5,7 @@ mod catalog;
 mod dialogue;
 mod dispatch;
 mod environment;
+mod input_check;
 mod matched;
 pub(crate) mod methods;
 pub(crate) mod quality;
@@ -208,6 +209,9 @@ fn request_packet(
                 "params":params,"timeout_seconds":seconds} });
     if let Some(output) = &recipe.dataset_output {
         packet["spec"]["dataset_output"] = json!(output);
+    }
+    if let Some(rules) = &recipe.input_check {
+        packet["spec"]["input_check"] = json!(rules.encode()?);
     }
     environment::apply(&mut packet["spec"], recipe, input)?;
     Ok(packet)

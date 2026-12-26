@@ -13,6 +13,8 @@ pub(crate) struct Recipe {
     pub(crate) script_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dataset_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_check: Option<super::input_check::Rules>,
     pub(crate) inputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) companions: BTreeMap<String, String>,
@@ -104,6 +106,16 @@ impl Recipe {
     }
 
     pub(super) fn validate_fields(&self) -> Result<(), String> {
+        if let Some(check) = &self.input_check {
+            check.encode()?;
+            if self
+                .inputs
+                .values()
+                .any(|p| !matches!(dataset_format(p), Some("csv" | "tsv")))
+            {
+                return Err("启用预检时，全部主输入须为 CSV 或 TSV。".into());
+            }
+        }
         if self.name.trim() != self.name
             || self.name.is_empty()
             || self.name.len() > 160

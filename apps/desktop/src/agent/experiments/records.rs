@@ -173,6 +173,7 @@ pub(super) fn baseline_input(
         || previous.script != recipe.script
         || previous.script_sha256 != recipe.script_sha256
         || previous.dataset_output != recipe.dataset_output
+        || previous.input_check != recipe.input_check
         || previous.environment_lock != recipe.environment_lock
         || previous.companions != recipe.companions
         || baseline.input != input
@@ -482,6 +483,7 @@ async fn archive_revalidates_receipts_and_only_versions_run_transitions() {
             host: "node-a".into(),
             root: "/srv/check".into(),
             dataset_output: None,
+            input_check: None,
             companions: Default::default(),
             environment_lock: None,
             parameters: BTreeMap::new(),

@@ -14,6 +14,7 @@ fn recipe() -> Recipe {
         script: "code/evaluate.R".into(),
         script_sha256: "ab".repeat(32),
         dataset_output: None,
+        input_check: None,
         companions: Default::default(),
         environment_lock: None,
         inputs: [("pilot".into(), "data/pilot.csv".into())].into(),

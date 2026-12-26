@@ -103,6 +103,8 @@ module.exports = async function registeredExperiments() {
         return run;
       }
       const failed = run.params.subset === "paired";
+      run.receipt.input_check = {version:1,rows:12,blocked:false,rules_sha256:artifactHash,input_sha256:"c".repeat(64),
+        issues:[{rule:0,code:"range",count:2,first_row:2}]};
       run.receipt = {...run.receipt,status:failed ? "failed" : "succeeded", metrics:failed ? {} : {rmse:0},
         stdout_bytes:8111,stderr_bytes:failed ? 13 : 0,exit_code:failed ? 5 : 0,
         timeline:["claimed","script_verified","input_verified","process_started","process_exited",
@@ -153,9 +155,18 @@ module.exports = async function registeredExperiments() {
     get("experiment-save").click();
     await wait(() => !recipes.length && get("experiment-registration-status").textContent.includes("环境锁"),"multiple inputs never silently downgrade");
     change("experiment-companions","");
+    get("experiment-registration").querySelector(".experiment-add-check").click();
+    const field = key => get("experiment-registration").querySelector('[data-rule="'+key+'"]');
+    field("name").value = "temperature";
+    field("kind").value = "number";
+    field("kind").dispatchEvent(new Event("change"));
+    field("max").value = "50";
+    field("severity").value = "warn";
     get("experiment-save").click();
     await wait(() => get("experiment-recipe").value === "station", "saved recipe selected");
     const recipe = recipes[0];
+    check(recipe.input_check?.rules[0].max === "50" && recipe.input_check.version === 1, "send versioned input checks");
+    get("experiment-registration").querySelector("[data-rule]").closest("section").querySelector("button").click();
     const reader = get("experiment-preview");
     check(reader?.querySelector("button") && !previews.length,"review the registered script before launching, on demand");
     reader.querySelector("button").click();
@@ -192,6 +203,8 @@ module.exports = async function registeredExperiments() {
       starts[0].expectedRecipe?.script_sha256 === digest && !starts[0].baselineId, "idempotent independent start carries the shown recipe snapshot, chosen inputs and timeout");
     first.querySelector(".experiment-refresh").click();
     await wait(() => history.textContent.includes("residuals.csv"), "refresh reads scientific results");
+    check(history.textContent.includes("首次第 2 行，共 2 处") && history.textContent.includes("仅警告") &&
+      history.textContent.includes("temperature"), "preview only the first warning but include the full count");
     check(history.textContent.includes(artifactHash) && history.textContent.includes("computed twelve pairs") &&
       history.textContent.includes("/srv/stations/out/") && history.querySelector("dd[data-metric=rmse]")?.textContent === "0", "actual numeric zero, log, path and artifact digest remain visible");
     first = history.querySelector("article");

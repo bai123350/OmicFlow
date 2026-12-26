@@ -11,6 +11,7 @@ fn recipe() -> catalog::Recipe {
         script: "count.py".into(),
         script_sha256: "a".repeat(64),
         dataset_output: None,
+        input_check: None,
         companions: Default::default(),
         environment_lock: None,
         inputs: BTreeMap::from([("input".into(), "observations.csv".into())]),

@@ -90,6 +90,8 @@ struct Receipt {
     script_sha256: Option<String>,
     input_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    input_check: Option<super::input_check::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<environment::Environment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     companions: Option<BTreeMap<String, environment::File>>,
@@ -204,6 +206,18 @@ pub(super) fn validated_receipt(run: &Run, value: Value) -> Result<Value, String
         || r.timeline
             .as_ref()
             .is_some_and(|items| items.iter().any(|m| m.stage == "input_verified"));
+    let checked = match (&run.recipe.input_check, &r.input_check) {
+        (None, None) => true,
+        (Some(_), None) => !measured,
+        (Some(rules), Some(report)) => {
+            report.matches(rules, r.input_sha256.as_deref())
+                && (!report.blocked || (!measured && r.status == "failed"))
+        }
+        _ => false,
+    };
+    if !checked || (run.recipe.input_check.is_some() && r.timeline.is_none()) {
+        return Err("远端预检回执与输入、规则或执行时间线不符。".into());
+    }
     if run.recipe.environment_lock.is_some() && r.timeline.is_none() {
         return Err("锁定运行缺少执行时间线，请更新 Linux 辅助程序。".into());
     }

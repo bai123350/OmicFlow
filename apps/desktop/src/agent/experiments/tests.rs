@@ -197,6 +197,7 @@ fn sample_recipe(root: &str, hash: &str) -> Recipe {
         script: "station.py".into(),
         script_sha256: hash.into(),
         dataset_output: None,
+        input_check: None,
         companions: Default::default(),
         environment_lock: None,
         inputs: BTreeMap::from([("observations".into(), "observations.csv".into())]),
@@ -227,6 +228,46 @@ fn completed_run() -> (Run, serde_json::Value) {
         {"name":"figures/result.svg","sha256":"d".repeat(64)}],"stdout_tail":"","stderr_tail":"",
         "input_sha256":"b".repeat(64),"script_sha256":run.recipe.script_sha256});
     (run, receipt)
+}
+
+#[test]
+fn input_checks_bind_the_sent_spec_and_block_before_launch() {
+    use sha2::{Digest, Sha256};
+    let (mut run, mut receipt) = completed_run();
+    run.recipe.input_check = Some(
+        serde_json::from_value(json!({"version":2,"rules":[{
+            "name":"height","kind":"number","unit":"m","min":"0","max":"3",
+            "missing_pct":0,"unique":false,"outliers":false,"severity":"block"
+        }]}))
+        .unwrap(),
+    );
+    run.recipe.validate().unwrap();
+    let packet = run_packet(&run).unwrap();
+    let encoded = packet["spec"]["input_check"].as_str().unwrap();
+    let sha = format!("{:x}", Sha256::digest(encoded.as_bytes()));
+    receipt["timeline"] = json!([
+        {"stage":"claimed","at_ms":1},{"stage":"script_verified","at_ms":2},
+        {"stage":"input_verified","at_ms":3},{"stage":"process_started","at_ms":4},
+        {"stage":"process_exited","at_ms":5},{"stage":"collecting_outputs","at_ms":6},
+        {"stage":"succeeded","at_ms":7}
+    ]);
+    receipt["exit_code"] = json!(0);
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    receipt["input_check"] = json!({"version":2,"rules_sha256":sha,
+        "input_sha256":receipt["input_sha256"],"rows":2,"issues":[],"blocked":false});
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_ok());
+    receipt["input_check"]["blocked"] = json!(true);
+    receipt["input_check"]["issues"] = json!([{"rule":0,"code":"range","count":2,"first_row":2}]);
+    assert!(transport::validated_receipt(&run, receipt.clone()).is_err());
+    receipt["timeline"].as_array_mut().unwrap().truncate(3);
+    receipt["timeline"][2]["stage"] = json!("failed");
+    receipt["status"] = json!("failed");
+    receipt["exit_code"] = json!(null);
+    receipt["metrics"] = json!({});
+    receipt["artifacts"] = json!([]);
+    assert!(transport::validated_receipt(&run, receipt).is_ok());
+    run.recipe.inputs.insert("other".into(), "data.rds".into());
+    assert!(run.recipe.validate().is_err());
 }
 
 #[test]

@@ -142,10 +142,14 @@ def request(command, token):
     spec = obj["spec"]
     required = {"script", "script_sha256", "input", "params", "timeout_seconds"}
     if (not isinstance(spec, dict) or not required.issubset(spec)
-            or set(spec) - required - {"expected_input_sha256", "dataset_output", "environment_sha256", "companions"}):
+            or set(spec) - required - {"expected_input_sha256", "dataset_output", "environment_sha256", "companions", "input_check"}):
         raise ValueError("unexpected experiment fields")
     check_script(spec["script"])
     path_parts(spec["input"])
+    if "input_check" in spec:
+        if not spec["input"].lower().endswith((".csv", ".tsv")):
+            raise ValueError("input checks require CSV or TSV")
+        read_rules(spec["input_check"])
     if "environment_sha256" in spec or "companions" in spec:
         if (not digest_string(spec.get("environment_sha256")) or not spec["script"].lower().endswith(".py")
                 or not digest_string(spec.get("expected_input_sha256"))):
@@ -409,6 +413,127 @@ def become_subreaper():
     return prctl
 
 
+def read_rules(raw):
+    # The compact JSON string is part of the immutable run specification.
+    if not isinstance(raw, str) or len(raw.encode()) > 8192:
+        raise ValueError("invalid preflight specification")
+    obj = json.loads(raw, object_pairs_hook=object_pairs)
+    if (not isinstance(obj, dict) or set(obj) != {"version", "rules"}
+            or type(obj["version"]) is not int or not 1 <= obj["version"] <= 2147483647
+            or not isinstance(obj["rules"], list) or not 1 <= len(obj["rules"]) <= 16):
+        raise ValueError("invalid preflight version or rule count")
+    names = set()
+    for rule in obj["rules"]:
+        if (not isinstance(rule, dict)
+                or set(rule) != {"name", "kind", "unit", "min", "max", "missing_pct", "unique", "outliers", "severity"}
+                or not clean_string(rule["name"], 128) or not rule["name"].strip()
+                or rule["name"] != rule["name"].strip() or rule["name"] in names
+                or not clean_string(rule["unit"], 48) or rule["unit"] != rule["unit"].strip()
+                or rule["kind"] not in ("text", "integer", "number")
+                or rule["severity"] not in ("block", "warn")
+                or type(rule["missing_pct"]) is not int or not 0 <= rule["missing_pct"] <= 100
+                or type(rule["unique"]) is not bool or type(rule["outliers"]) is not bool):
+            raise ValueError("invalid input column rule")
+        names.add(rule["name"])
+        numeric = rule["kind"] != "text"
+        for limit in (rule["min"], rule["max"]):
+            if not clean_string(limit, 48) or (limit and (not numeric or not math.isfinite(float(limit)))):
+                raise ValueError("invalid input range")
+        if ((rule["outliers"] and not numeric) or (rule["min"] and rule["max"]
+                and float(rule["min"]) > float(rule["max"]))):
+            raise ValueError("invalid numeric rule")
+    return obj
+
+
+def check_inputs(path, raw, digest, deadline):
+    config = read_rules(raw)
+    rules = config["rules"]
+    # Bound per-column state before reading a data file. Keep at most one
+    # location for each category, but count every violating observation.
+    if path.stat().st_size > 32 * 1024 * 1024:
+        raise ValueError("input preflight exceeds 32 MiB")
+    issues = {}
+
+    def add(slot, code, row):
+        issue = issues.setdefault((slot, code), {"rule": slot, "code": code, "first_row": row, "count": 0})
+        issue["first_row"] = min(row, issue["first_row"])
+        issue["count"] += 1
+
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+    seen = [set() for _ in rules]
+    values = [[] for _ in rules]
+    total = 0
+    with path.open("r", encoding="utf-8-sig", newline="") as data:
+        reader = csv.reader(data, delimiter=delimiter, strict=True)
+        headers = next(reader, [])
+        if not headers or any(not label.strip() for label in headers) or len(headers) != len(set(headers)):
+            raise ValueError("missing or duplicate input header")
+        indexes = {}
+        for slot, rule in enumerate(rules):
+            label = rule["name"] + (f' [{rule["unit"]}]' if rule["unit"] else "")
+            if label in headers:
+                indexes[slot] = headers.index(label)
+            else:
+                unit_mismatch = rule["unit"] and any(h.split(" [")[0] == rule["name"] for h in headers)
+                add(slot, "unit" if unit_mismatch else "column", 1)
+        for total, row in enumerate(reader, 1):
+            deadline_check(deadline)
+            if total * len(rules) > 1000000:
+                raise ValueError("preflight exceeds one million cells")
+            if len(row) != len(headers) or any("\0" in cell for cell in row):
+                raise ValueError("invalid input row structure")
+            for slot, index in indexes.items():
+                rule = rules[slot]
+                cell = row[index].strip()
+                if not cell:
+                    add(slot, "missing", total + 1)
+                    continue
+                if rule["unique"]:
+                    if cell in seen[slot]:
+                        add(slot, "duplicate", total + 1)
+                    seen[slot].add(cell)
+                if rule["kind"] == "text":
+                    continue
+                try:
+                    if (rule["kind"] == "integer" and not re.fullmatch(r"[+-]?[0-9]+", cell)) or "_" in cell:
+                        raise ValueError
+                    number = float(cell)
+                    if not math.isfinite(number):
+                        raise ValueError
+                except (ValueError, OverflowError):
+                    add(slot, "type", total + 1)
+                    continue
+                if ((rule["min"] and number < float(rule["min"])) or
+                        (rule["max"] and number > float(rule["max"]))):
+                    add(slot, "range", total + 1)
+                if rule["outliers"]:
+                    values[slot].append((number, total + 1))
+    if not total:
+        raise ValueError("no input rows")
+    for slot, series in enumerate(values):
+        deadline_check(deadline)
+        missing = issues.get((slot, "missing"))
+        if missing and missing["count"] * 100 <= rules[slot]["missing_pct"] * total:
+            missing["code"] = "allowed_missing"
+        if len(series) >= 4:
+            series.sort()
+            # Linear interpolation at (N - 1) * p for the two quartiles.
+            def quantile(p):
+                pos = (len(series) - 1) * p
+                idx = int(pos)
+                part = pos - idx
+                return series[idx][0] * (1 - part) + series[idx + 1][0] * part
+            q1, q3 = quantile(.25), quantile(.75)
+            margin = 1.5 * (q3 - q1)
+            for value, row in series:
+                if value < q1 - margin or value > q3 + margin:
+                    add(slot, "outlier", row)
+    return {"version": config["version"], "rules_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+            "input_sha256": digest, "rows": total, "issues": list(issues.values()),
+            "blocked": any(rules[item["rule"]]["severity"] == "block" and item["code"] != "allowed_missing"
+                           for item in issues.values())}
+
+
 def execute(root, spec, receipt, deadline):
     os.mkdir(".inputs", 0o700)
     py = Path(spec["script"]).suffix.lower() == ".py"
@@ -447,6 +572,15 @@ def execute(root, spec, receipt, deadline):
         os.chmod(".inputs/environment.json", 0o400)
         if receipt["environment"]["sha256"] != spec["environment_sha256"]:
             raise ValueError("environment SHA-256 mismatch; script was not started")
+    if "input_check" in spec:
+        try:
+            report = check_inputs(inputs, spec["input_check"], receipt["input_sha256"], deadline)
+        except (UnicodeError, csv.Error):
+            raise ValueError("preflight requires well-formed UTF-8 CSV or TSV") from None
+        receipt["input_check"] = report
+        if report["blocked"]:
+            raise ValueError("input check blocked execution; script was not started")
+        deadline_check(deadline)
     checkpoint(receipt, "input_verified")
     binary = sys.executable if py else shutil.which("Rscript")
     if not binary:

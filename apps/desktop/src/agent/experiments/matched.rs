@@ -194,6 +194,7 @@ fn registration_name_cannot_substitute_for_method_or_input_identity() {
             "../../../../../examples/group-comparison/compare.py"
         )),
         dataset_output: None,
+        input_check: None,
         environment_lock: Some(lock),
         max_seconds: 40,
         parameters: BTreeMap::new(),

@@ -10,6 +10,7 @@ fn recipe() -> Recipe {
         script: "score.py".into(),
         script_sha256: "a".repeat(64),
         dataset_output: None,
+        input_check: None,
         companions: Default::default(),
         environment_lock: None,
         inputs: BTreeMap::from([("test".into(), "test.csv".into())]),

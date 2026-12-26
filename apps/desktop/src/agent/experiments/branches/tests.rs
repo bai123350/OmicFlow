@@ -10,6 +10,7 @@ pub(super) fn example() -> (Connection, Run) {
         script: "site.py".into(),
         script_sha256: "a".repeat(64),
         dataset_output: None,
+        input_check: None,
         companions: Default::default(),
         environment_lock: None,
         inputs: [("data".into(), "city.csv".into())].into(),
