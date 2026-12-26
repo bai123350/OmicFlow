@@ -281,6 +281,61 @@ fn replacement_requires_the_latest_external_version_and_a_direct_correction() {
 }
 
 #[test]
+fn plan_only_attaches_complete_measurements_from_the_original_literature() {
+    let original = "The baseline was 12 °C and the change was −3.5 °C.";
+    for (quote, valid) in [
+        ("2 °C", false),
+        ("3.5 °C", false),
+        ("−3", false),
+        (original, true),
+    ] {
+        let conn = super::super::super::test_connection();
+        let id = create(&conn, "P", 1, "study").unwrap();
+        let scope = Scope::new(&conn, "P", id).unwrap();
+        let source = write(
+            &scope,
+            "literature",
+            "paper",
+            json!({
+                "evidence":{"sources":[{"id":7,"text":original}]}
+            }),
+        );
+        let base = write(&scope, "analysis", "base", run(1.5));
+        write(
+            &scope,
+            "hypothesis",
+            "hyp",
+            json!({
+                "phenomenon":"Station variance",
+                "explanations":[
+                    {"explanation":"first","prediction":"low","evidence":[{"kind":"literature","reference":"paper/7","quote":quote}]},
+                    {"explanation":"second","prediction":"high","evidence":[{"kind":"experiment","reference":"base","quote":"effect = 1.5"}]}],
+                "selected":{"metric":"effect","ranges":[{"max":1.5},{"min":2.5}],
+                    "baseline_id":"base","recipe":base.data["recipe"],"input":"observations","params":{"scale":2}}
+            }),
+        );
+        reconcile(&conn, "P", id).unwrap();
+        let plan = newest(&scope, "validation");
+        assert_eq!(
+            plan.data["rule"],
+            if valid { "intervals" } else { "descriptive" },
+            "{quote}"
+        );
+        assert_eq!(
+            plan.data["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|link| link["version"] == source.id
+                    && link["source_id"] == 7
+                    && link["quote"] == quote),
+            valid,
+            "{quote}"
+        );
+    }
+}
+
+#[test]
 fn predeclared_intervals_use_exact_quotes_and_propagate_only_matching_notices() {
     let conn = super::super::super::test_connection();
     let id = create(&conn, "P", 1, "study").unwrap();

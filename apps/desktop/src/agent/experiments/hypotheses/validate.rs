@@ -67,7 +67,7 @@ fn explanation(h: Hypothesis, sources: &[Evidence]) -> Result<Explanation, Strin
                 .ok_or("解释引用了当前资料之外的编号。")?;
         let quote = c.quote.trim();
         if !text(quote)
-            || !src.quote.contains(quote)
+            || !models::contains_paper_quote(&src.quote, quote)
             || (src.kind == "experiment" && src.quote != quote)
             || !cited.insert((c.id, quote.to_owned()))
         {

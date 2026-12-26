@@ -78,6 +78,49 @@ async fn literature_is_bound_to_an_identifiable_project_excerpt_without_chat_tex
     assert!(!sent.contains("PRIVATE") && !sent.contains("TITLE_ONLY"));
 }
 #[test]
+fn literature_quotes_cannot_drop_digits_signs_or_exponents() {
+    let (mut m, mut response) = fixture();
+    m.sources[0].kind = "literature".into();
+    let full = "The baseline was 12 °C and the change was −3.5 °C at 2e-3 s.";
+    m.sources[0].quote = full.into();
+    response["explanations"][1]["evidence"][0]["quote"] = json!(full);
+    for (quote, valid) in [
+        ("2 °C", false),
+        ("3.5 °C", false),
+        ("−3", false),
+        ("5 °C", false),
+        ("at 2", false),
+        ("−3.5 °C", true),
+        ("2e-3 s", true),
+        (full, true),
+    ] {
+        response["explanations"][0]["evidence"][0]["quote"] = json!(quote);
+        assert_eq!(
+            validate::build("p", 1, "id", "question", &m, &response.to_string()).is_ok(),
+            valid,
+            "{quote}"
+        );
+    }
+}
+
+#[test]
+fn model_excerpt_ends_before_partial_measurements_or_omission_markers() {
+    let head = "文".repeat(999);
+    for tail in [
+        "12 °C",
+        "−3.5",
+        "1e-3",
+        "1,234",
+        crate::research::pubmed::ABSTRACT_GAP,
+    ] {
+        assert_eq!(literature_excerpt(&format!("{head}{tail}")), head);
+    }
+    let exact = format!("{}−1e-3", "热".repeat(995));
+    assert_eq!(literature_excerpt(&format!("{exact} kelvin")), exact);
+    assert_eq!(literature_excerpt("12 °C"), "12 °C");
+}
+
+#[test]
 fn compares_all_eligible_budgets_and_binds_evidence_and_ranges() {
     let (m, response) = fixture();
     let plan = validate::build("p", 1, "id", "phenomenon", &m, &response.to_string()).unwrap();

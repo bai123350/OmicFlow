@@ -296,8 +296,10 @@ fn hypotheses(scope: &Scope<'_>, p: &mut Value, v: &Version) -> Result<(), Strin
                                 .filter(|x| x["id"] == id);
                             let row = matched.next()?;
                             if matched.next().is_some()
-                                || quote.is_empty()
-                                || !row["text"].as_str()?.contains(quote)
+                                || !crate::models::contains_paper_quote(
+                                    row["text"].as_str()?,
+                                    quote,
+                                )
                             {
                                 return None;
                             }

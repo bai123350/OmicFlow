@@ -93,6 +93,30 @@ fn successful(run: &Run) -> Option<&Value> {
             && r["input_sha256"].as_str().is_some_and(transport::digest)
     })
 }
+
+// Keep the model's original 1,000-character budget without turning a prefix
+// of a signed value, decimal or exponent into an apparently complete number.
+fn literature_excerpt(text: &str) -> &str {
+    let Some((end, _)) = text.char_indices().nth(1000) else {
+        return text;
+    };
+    let mut offset = 0;
+    while offset < end {
+        let rest = &text[offset..];
+        let next = if rest.starts_with(crate::research::pubmed::ABSTRACT_GAP) {
+            crate::research::pubmed::ABSTRACT_GAP.len()
+        } else {
+            crate::research::numbers::measurement_prefix(rest)
+                .map_or_else(|| rest.chars().next().unwrap().len_utf8(), str::len)
+        };
+        if offset + next > end {
+            break;
+        }
+        offset += next;
+    }
+    &text[..offset]
+}
+
 async fn material(
     store: &ChatStore,
     project: &str,
@@ -166,11 +190,15 @@ async fn material(
             if src.id == 0 || evidence.sources.iter().filter(|s| s.id == src.id).count() != 1 {
                 continue;
             }
+            let quote = literature_excerpt(excerpt);
+            if quote.trim().is_empty() {
+                continue;
+            }
             sources.push(Evidence {
                 kind: "literature".into(),
                 reference: format!("{request}/{}", src.id),
                 label: src.title.chars().take(240).collect(),
-                quote: excerpt.chars().take(1000).collect(),
+                quote: quote.into(),
             });
             count += 1;
             if count == 4 {
