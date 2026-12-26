@@ -305,5 +305,11 @@
     if (await mayLeave()) load(original?.id);
   });
   document.getElementById("choose-workflow").addEventListener("click", () => open());
+  window.OmicFlowWorkflowHistory({invoke,async create(template,current){
+    if (writing || loading || !await mayLeave() || !current()) return false;
+    select(template,null);
+    get("title").focus();
+    return true;
+  }});
   window.KagentWorkflows = {list,prepare,open,clear:() => window.KagentChat.clearAssistant()};
 })();

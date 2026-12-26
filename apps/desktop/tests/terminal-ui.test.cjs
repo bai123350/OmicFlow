@@ -4035,6 +4035,8 @@ test("installed skill packages preview before import and activate per project", 
   runConsoleRegression("680,700", require("./packages-browser.cjs")));
 test("project budgets persist, inherit application limits and allow per-turn overrides", () =>
   runConsoleRegression("720,800", checkProjectBudgets));
+test("workflow history confirms and preserves parallel steps without copying machine details", () =>
+  runConsoleRegression("760,780", require("./workflow-history.cjs")));
 test("workflow editor saves and runs a specialist graph copied from a built-in template", () =>
   runConsoleRegression("900,760", checkWorkflowEditor));
 test("shipped advanced workflows preview their purpose and graph and can be used or copied", () =>

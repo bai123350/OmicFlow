@@ -1,3 +1,15 @@
+#wf-history {
+  margin-bottom: 14px; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--settings-edge); overflow-wrap: anywhere;
+}
+#wf-history summary { cursor: pointer; color: var(--accent); }
+#wf-history fieldset { margin: 8px 0; border: 0; padding: 0; min-inline-size: 0; }
+#wf-history [data-node] { background: var(--settings-card); padding: 12px; border-radius: 8px; }
+#wf-history label { display: block; margin: 8px 0; }
+#wf-history input[type="text"] { display: block; width: 100%; }
+#wf-history input[type="checkbox"] { margin-inline-end: 8px; }
+#wf-history p { color: var(--dim); font-size: 13px; }
+
 #workflow-skill {
   margin-bottom: 14px; padding: 12px; border-radius: 10px;
   border: 1px solid var(--settings-edge); overflow-wrap: anywhere;
