@@ -27,7 +27,7 @@ fn supplement_pmid_102(
             Some((
                 &["102"],
                 json!({"structuredContent":{"articles":[
-                    {"identifiers":{"pmid":"102"},"abstract":EXTRA_ABSTRACT}
+                    {"identifiers":{"pmid":"102","doi":"10.1234/supplement"},"abstract":EXTRA_ABSTRACT}
                 ]}}),
             )),
             2,
@@ -67,10 +67,49 @@ async fn crossref_primary_meets_an_abstract_minimum_with_verified_secondary_pubm
         assert_eq!(providers(&turn, id), ["pubmed"]);
     }
     assert_eq!(providers(&turn, 1), ["crossref"]);
+    assert!(turn
+        .source_urls
+        .iter()
+        .any(|url| url == "https://doi.org/10.1234/supplement"));
     assert_synthesis_sources(&turn, std::slice::from_ref(context));
     let run = turn.agent_run.unwrap();
     assert_eq!(run.tool_calls, 3);
     assert_eq!(run.stop_reason, StopReason::Completed);
+    assert_no_calls(&review.provider);
+    assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn a_conflicting_supplement_cannot_satisfy_an_abstract_minimum() {
+    let review = configured(2).await;
+    let model = review.model(vec![ROUTE]);
+    let listener = review.connector.try_clone().unwrap();
+    let pubmed = thread::spawn(move || {
+        serve_pages(
+            listener,
+            vec![(0, 2, false)],
+            Some((
+                &["102"],
+                json!({"structuredContent":{"articles":[
+                    {"identifiers":{"pmid":"102","doi":"10.1234/crossref-only"},"abstract":EXTRA_ABSTRACT}
+                ]}}),
+            )),
+            2,
+        );
+    });
+    let turn = SEARCH_PAGE_FIXTURE
+        .scope(crossref_paper, review.send(QUESTION, FIRST, None))
+        .await
+        .unwrap();
+    pubmed.join().unwrap();
+    model.join().unwrap();
+    assert!(turn.answer.contains("冲突"), "{}", turn.answer);
+    assert!(turn.answer.contains("未达到至少 2 篇"));
+    assert!(!turn.answer.contains(EXTRA_ABSTRACT));
+    assert_eq!(providers(&turn, 1), ["crossref"]);
+    assert_eq!(providers(&turn, 3), ["pubmed"]);
+    let receipt = turn.research_tool.unwrap().source_evidence.unwrap();
+    assert!(receipt.sources[2].text.is_none());
     assert_no_calls(&review.provider);
     assert_no_calls(&review.connector);
 }

@@ -147,8 +147,15 @@ pub(super) async fn try_read(
     };
     let answer = article.display_abstract(Some(number));
     if let Some(checkpoint) = checkpoint {
-        let updated =
-            super::automatic::include_numbered_abstract(checkpoint, project, number, &article)?;
+        let updated = match super::automatic::include_numbered_abstract(
+            checkpoint, project, number, &article,
+        ) {
+            Ok(updated) => updated,
+            Err(error) => {
+                operation.finish(Err(&error));
+                return Err(error);
+            }
+        };
         chat.remember_literature_cursor(project, &read.bibliography_request_id, updated);
     }
     let status = if article.text.is_some() {

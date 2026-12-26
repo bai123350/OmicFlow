@@ -38,6 +38,102 @@ fn assert_read(turn: &ChatTurn, source_id: usize, pmid: &str, status: ResearchTo
 }
 
 #[tokio::test]
+async fn a_numbered_read_registers_the_doi_before_reopening_a_buffered_comparison() {
+    use crate::research::sources::SEARCH_PAGE_FIXTURE;
+    let review = Review::configured().await;
+    let store = ChatStore::new(review.directory.path().into());
+    store
+        .write_research_setting(
+            "agent",
+            AgentSettings {
+                max_search_pages: Some(2),
+                ..AgentSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let page = review.page(0, 1, 1);
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"pubmed_search","query":"liver cancer"},"secondary_index":"crossref"}"#,
+        r#"{"answer":"首批文献见 [1] 和 [2]。"}"#,
+    ]);
+    let first = SEARCH_PAGE_FIXTURE
+        .scope(
+            |source, _| {
+                assert_eq!(source, "crossref");
+                let rows: Vec<_> = ["other", "SHARED", "next"].iter().map(|id| {
+                    json!({"id":id,"title":id,"url":format!("https://doi.org/10.1234/{id}")})
+                }).collect();
+                json!({"records":rows,"has_more":false,"total":3})
+            },
+            review.send(
+                "请从 PubMed 和 Crossref 检索 liver cancer 相关文献，总共只要2篇。",
+                FIRST,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    page.join().unwrap();
+    model.join().unwrap();
+    assert_eq!(first.source_urls.len(), 2);
+    let mut record = article("101", "Previously unavailable passage.");
+    record["identifiers"]["doi"] = "10.1234/shared".into();
+    let lookup = review.metadata("101", record);
+    review.send("读第1篇的摘要", NEXT_TURN, None).await.unwrap();
+    lookup.join().unwrap();
+
+    let model = review.model(vec![r#"{"answer":"新增题录见 [3]。"}"#]);
+    let more = review.send("再查1篇", LAST, None).await.unwrap();
+    let requests = model.join().unwrap();
+    assert_eq!(more.agent_run.unwrap().tool_calls, 0);
+    assert_eq!(requests[0]["context"]["source_count"], 3);
+    assert!(more
+        .source_urls
+        .iter()
+        .any(|url| url == "https://doi.org/10.1234/next"));
+    let providers = &more.research_tool.unwrap().source_providers;
+    assert_eq!(providers[0].providers, ["pubmed", "crossref"]);
+    assert_eq!(providers[2].providers, ["crossref"]);
+}
+
+#[tokio::test]
+async fn a_conflicting_or_empty_numbered_read_does_not_erase_verified_evidence() {
+    let review = Review::first_page(10).await;
+    let store = ChatStore::new(review.directory.path().into());
+    let mut record = article("104", "Original fourth abstract.");
+    record["identifiers"]["doi"] = "10.1234/original".into();
+    let lookup = review.metadata("104", record);
+    review.send(FOURTH, NEXT_TURN, None).await.unwrap();
+    lookup.join().unwrap();
+    let before = store.load().await.unwrap().1;
+    for (question, pmid, doi) in [
+        (FOURTH, "104", "10.1234/conflicting"),
+        (SECOND, "102", "10.1234/original"),
+    ] {
+        let mut conflict = article(pmid, "Unverified text.");
+        conflict["identifiers"]["doi"] = doi.into();
+        let lookup = review.metadata(pmid, conflict);
+        let error = review.send(question, LAST, None).await.unwrap_err();
+        lookup.join().unwrap();
+        assert!(error.contains("冲突"), "{error}");
+        let after = store.load().await.unwrap().1;
+        assert_eq!(
+            after.literature_cursor(None),
+            before.literature_cursor(None)
+        );
+    }
+    let empty = review.metadata("104", article("104", "[Abstract not available]"));
+    let read = review.send(FOURTH, CONTINUE, None).await.unwrap();
+    empty.join().unwrap();
+    assert_read(&read, 4, "104", ResearchToolStatus::NoResults);
+    let reopened = store.load().await.unwrap().1;
+    let row = &reopened.literature_cursor(None).unwrap()["state"]["collected"]["evidence"][3];
+    assert_eq!(row["level"], "摘要");
+    assert_eq!(row["text"], "Original fourth abstract.");
+}
+
+#[tokio::test]
 async fn direct_pubmed_receipt_keeps_its_quote_heavy_abstract_through_two_readings() {
     let review = Review::first_page(10).await;
     let opening = "目的：比较两组终点。";

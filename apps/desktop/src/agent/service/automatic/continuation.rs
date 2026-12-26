@@ -79,22 +79,9 @@ pub(in crate::agent::service) fn include_numbered_abstract(
     if mapping.as_ref().and_then(|bib| bib.pmid(number)) != Some(article.id.as_str()) {
         return Err("保存的检索与当前文献编号不一致，请重新查询。".into());
     }
-    let row = &mut state.collected.evidence[number - 1];
-    row.bibliography.fill_missing(&article.bibliography);
-    row.record_provider("pubmed");
-    row.level = if article.text.is_some() {
-        "摘要"
-    } else {
-        "题录（未收录摘要）"
-    }
-    .into();
-    row.text.clone_from(&article.text);
-    for url in article.source_urls() {
-        if !row.urls.contains(&url) {
-            row.urls.push(url);
-        }
-    }
-    state.search.abstracts_attempted.insert(number);
+    state
+        .search
+        .include_abstract(&mut state.collected.evidence, number, article.clone())?;
     if article.text.is_some() {
         state.collected.kept_sources.retain(|&id| id != number);
         state.collected.kept_sources.insert(0, number);

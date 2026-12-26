@@ -1277,6 +1277,7 @@ impl Retrieved {
             source_ids.len() - batch.fetched,
             batch.fetched
         ));
+        let mut conflict = None;
         for (id, record) in source_ids.iter().zip(batch.records) {
             let record = match record {
                 Ok(record) => record,
@@ -1288,20 +1289,18 @@ impl Retrieved {
                     continue;
                 }
             };
-            let row = &mut self.evidence[id - 1];
-            row.record_provider("pubmed");
-            row.bibliography.fill_missing(&record.bibliography);
-            row.level = if record.text.is_some() {
-                "摘要"
-            } else {
-                "题录（未收录摘要）"
+            if let Err(error) = search.include_abstract(&mut self.evidence, *id, record) {
+                // The unverified response must not re-enter through the synthesis cache.
+                if let Some(pmid) = self.evidence[id - 1].pmid.as_deref() {
+                    pages.discard_abstract(pmid);
+                }
+                op.append(&error);
+                conflict = Some(error);
+                continue;
             }
-            .into();
-            row.text = record.text;
-            search.abstracts_attempted.insert(*id);
-            op.append(&row.console_output(*id));
+            op.append(&self.evidence[id - 1].console_output(*id));
         }
-        if let Some(error) = batch.lookup_error {
+        if let Some(error) = batch.lookup_error.or(conflict) {
             op.finish(Err(&error));
             return Err(error);
         }

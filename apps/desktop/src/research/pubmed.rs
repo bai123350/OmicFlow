@@ -49,7 +49,7 @@ pub(crate) fn followup_abstract(header: &str, text: &str) -> String {
     format!("{header}{}", abstract_within_bytes(text, available))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Evidence {
     pub id: String,
     pub title: String,
@@ -281,6 +281,12 @@ impl<'a> SearchPages<'a> {
             .is_some_and(|cache| !cache.contains_key(pmid))
     }
 
+    pub(crate) fn discard_abstract(&mut self, pmid: &str) {
+        if let Some(cache) = &mut self.abstracts {
+            cache.remove(pmid);
+        }
+    }
+
     pub(crate) async fn read_abstracts(&mut self, ids: &[&str]) -> Result<AbstractBatch, String> {
         let cache = self.abstracts.as_mut().ok_or("此检索未启用摘要阅读。")?;
         if ids.is_empty() || ids.len() > PAGE_SIZE || ids.iter().any(|id| !self.seen.contains(*id))
@@ -298,9 +304,9 @@ impl<'a> SearchPages<'a> {
             .iter()
             .map(|&id| {
                 if let Some(text) = cache.get(id) {
-                    return Ok(SelectedAbstract {
+                    return Ok(Evidence {
                         text: text.clone(),
-                        bibliography: BibliographicMetadata::default(),
+                        ..Evidence::from_article(id, None)
                     });
                 }
                 let row = metadata
@@ -312,9 +318,9 @@ impl<'a> SearchPages<'a> {
                 let text = abstract_text(row, MAX_EVIDENCE_ABSTRACT)
                     .map_err(|error| format!("PMID {id} · {error}"))?;
                 cache.insert(id.into(), text.clone());
-                Ok(SelectedAbstract {
+                Ok(Evidence {
                     text,
-                    bibliography: BibliographicMetadata::from_article(row),
+                    ..Evidence::from_article(id, Some(row))
                 })
             })
             .collect::<Vec<_>>();
@@ -497,14 +503,9 @@ fn groupable_topic(topic: &str) -> bool {
 }
 
 pub(crate) struct AbstractBatch {
-    pub records: Vec<Result<SelectedAbstract, String>>,
+    pub records: Vec<Result<Evidence, String>>,
     pub fetched: usize,
     pub lookup_error: Option<String>,
-}
-
-pub(crate) struct SelectedAbstract {
-    pub text: Option<String>,
-    pub bibliography: BibliographicMetadata,
 }
 
 async fn selected_metadata(ids: &[&str]) -> Result<Vec<Value>, String> {

@@ -3,6 +3,7 @@ use crate::{
     agent::service::DesktopAgent,
     research::{
         extensions::ExtensionPreferences,
+        pubmed,
         sources::{self, CitationBatch, CitationCheckReason, CitationDirection},
     },
     servers::local_console::{trace, Source},
@@ -112,6 +113,47 @@ impl LiteratureSearch {
         aliases: impl IntoIterator<Item = String>,
         limit: usize,
     ) -> Result<Option<usize>, Evidence> {
+        self.admit(evidence, row, aliases, limit, None)
+    }
+
+    /// A metadata read can reveal a DOI that was absent from the initial search.
+    /// Check all aliases against the requested source before changing any evidence.
+    pub(super) fn include_abstract(
+        &mut self,
+        evidence: &mut Vec<Evidence>,
+        id: usize,
+        article: pubmed::Evidence,
+    ) -> Result<(), String> {
+        let mut row = Evidence::from(article);
+        let text = row.text.take();
+        let limit = evidence.len();
+        if !matches!(self.admit(evidence, row, [], limit, Some(id)), Ok(Some(_))) {
+            return Err(format!(
+                "来源 [{id}] 的 PubMed 补读标识与已有书目冲突，未合并本次回执。"
+            ));
+        }
+        let saved = &mut evidence[id - 1];
+        if saved.level != "全文节选" {
+            if let Some(text) = text {
+                saved.level = "摘要".into();
+                saved.text = Some(text);
+            } else if saved.level != "摘要" {
+                saved.level = "题录（未收录摘要）".into();
+                saved.text = None;
+            }
+        }
+        self.abstracts_attempted.insert(id);
+        Ok(())
+    }
+
+    fn admit(
+        &mut self,
+        evidence: &mut Vec<Evidence>,
+        row: Evidence,
+        aliases: impl IntoIterator<Item = String>,
+        limit: usize,
+        expected: Option<usize>,
+    ) -> Result<Option<usize>, Evidence> {
         let keys: Vec<_> = std::iter::once(row.locator.clone())
             .chain(
                 row.urls
@@ -135,7 +177,9 @@ impl LiteratureSearch {
             .iter()
             .filter_map(|key| self.identities.get(key).copied());
         let existing = owners.next();
-        if owners.any(|owner| Some(owner) != existing) {
+        if expected.is_some_and(|id| existing != Some(id) || !(1..=evidence.len()).contains(&id))
+            || owners.any(|owner| Some(owner) != existing)
+        {
             return Ok(None);
         }
         // A matching DOI does not establish identity when the two records
