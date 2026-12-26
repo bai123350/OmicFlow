@@ -74,7 +74,29 @@ globalThis.OmicFlowPdfLayout = (() => {
     return false;
   }
 
+  function ocrLines(recognition,width,height,page) {
+    const {engine,language,words}=recognition;
+    // Work in pixels from the displayed, rotated page. Keep explicit word
+    // boundaries so two measurements never become one when their boxes touch.
+    const items=words.filter(w=>w.width>0&&w.height>0).map(w=>({
+      str:" "+w.text, width:w.width,
+      transform:[w.height,0,0,w.height,w.x,w.y+w.height],
+    }));
+    return lines(items,{width,height,scale:1},page,(_,m)=>m)
+      .map(row=>({...row,ocr:{engine,language}}));
+  }
+
+  function context(tables,line) {
+    // Equal values (and even identical captions) can occur in several tables.
+    // Use the actual block from this layout, never search backwards by text.
+    const t=tables.find(t=>t.header===line||t.caption===line||t.rows.includes(line)||
+      t.footnotes.includes(line)||t.repeated.includes(line));
+    return t?[t.caption,t.header,...t.footnotes].filter(item=>item&&item!==line):[];
+  }
+
   function tables(rows) {
+    // Re-run after the user recognizes a missing page.
+    for(const row of rows) row.kind="text";
     const result=[];
     let table, caption;
     const aligned=(a,b)=>a.columns.length>=2 && a.columns.length===b?.columns.length &&
@@ -111,5 +133,5 @@ globalThis.OmicFlowPdfLayout = (() => {
     }
     return result;
   }
-  return {lines,tables,supports};
+  return {lines,tables,supports,ocrLines,context};
 })();

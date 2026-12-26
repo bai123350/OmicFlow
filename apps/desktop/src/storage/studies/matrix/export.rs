@@ -58,7 +58,7 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
     let state = status(cell, blocked);
     row.push(state.into());
     let Some(c) = cell else {
-        row.resize(row.len() + 12 + usize::from(quotes), String::new());
+        row.resize(row.len() + 14 + usize::from(quotes), String::new());
         return;
     };
     let e = &c.entry;
@@ -85,9 +85,17 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
             pdf.sha256.clone(),
             pdf.page.to_string(),
             pdf.bounds.map(|n| n.to_string()).join(" "),
+            pdf.ocr
+                .as_ref()
+                .map(|o| o.engine.clone())
+                .unwrap_or_default(),
+            pdf.ocr
+                .as_ref()
+                .map(|o| o.language.clone())
+                .unwrap_or_default(),
         ]);
     } else {
-        row.resize(row.len() + 3, String::new());
+        row.resize(row.len() + 5, String::new());
     }
     if quotes {
         row.push(visible(&v.quote))
@@ -129,6 +137,8 @@ pub(super) fn render(
             "pdf_sha256",
             "pdf_page",
             "pdf_bounds_ppm",
+            "pdf_ocr_engine",
+            "pdf_ocr_language",
         ] {
             header.push(format!("{name}.{col}"));
         }

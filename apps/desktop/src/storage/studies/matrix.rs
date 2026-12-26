@@ -96,6 +96,29 @@ struct PdfRegion {
     page: u32,
     bounds: [u32; 4],
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ocr: Option<OcrSource>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OcrSource {
+    engine: String,
+    language: String,
+}
+
+impl OcrSource {
+    fn valid(&self) -> bool {
+        self.engine
+            .strip_prefix("Windows.Media.Ocr/")
+            .is_some_and(|v| v.parse::<u64>().is_ok())
+            && !self.language.is_empty()
+            && self.language.len() <= 64
+            && self
+                .language
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
 }
 
 impl PdfRegion {
@@ -112,6 +135,7 @@ impl PdfRegion {
             && right <= 1_000_000
             && bottom <= 1_000_000
             && bounded(&self.text, 1600, false)
+            && self.ocr.as_ref().is_none_or(OcrSource::valid)
             && text::supports(&self.text, &self.text, raw)
     }
 }

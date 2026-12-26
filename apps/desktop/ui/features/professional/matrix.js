@@ -370,7 +370,8 @@ window.OmicFlowLab.register({
           const stop=()=>controller.abort();
           signal.addEventListener("abort",stop,{once:true});
           stopPdf=()=>{signal.removeEventListener("abort",stop);stop();};
-          window.OmicFlowPdf.viewer(region,{tr,signal:controller.signal},pdf,readonly||pdf?null:{raw,apply:resetRegion});
+          if(pdf?.ocr) region.append(note("OCR · "+pdf.ocr.engine+" · "+pdf.ocr.language));
+          window.OmicFlowPdf.viewer(region,{tr,signal:controller.signal,invoke},pdf,readonly||pdf?null:{raw,apply:resetRegion});
         }
         openRegion();
         location.open=!!pdf;

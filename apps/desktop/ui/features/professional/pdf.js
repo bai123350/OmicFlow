@@ -13,28 +13,113 @@
     return b;
   }
 
-  function viewer(root,{tr,signal},saved=null,pin=null) {
+  function viewer(root,{tr,signal,invoke},saved=null,pin=null) {
     const file=el("input"), search=el("input"), page=el("input");
     file.type="file"; file.accept=".pdf"; file.name="pdf";
     search.type="search"; search.placeholder=tr("查找原文或数值","Find text or values");
     page.type="number";page.min=1;page.value=1;page.setAttribute("aria-label",tr("页码","Page"));
     const status=el("p","","lab-muted"), details=el("p","","lab-muted"), result=el("div","","pdf-results");
     const sheet=el("div"), count=el("span"), selected=el("p");
+    const related=el("div","","pdf-related");
+    const language=el("select"), review=el("input"), reviewLabel=el("label");
+    language.setAttribute("aria-label",tr("OCR 语言","OCR language"));
+    review.type="checkbox";
+    reviewLabel.append(review, tr("已对照页面核实 OCR 文字、正负号及单位","Checked OCR text, signs and units against the page"));
+    reviewLabel.hidden=true;
+    const ocrButton=button(tr("本机识别此页","Recognize page locally"),recognize);
+    ocrButton.dataset.action="ocr";
+    const ocrHelp=el("p","","lab-muted");
+    const ocr=group("lab-stack",group("lab-row",language,ocrButton),ocrHelp);
+    ocr.hidden=true;
     status.role="status";
     const layout=window.OmicFlowPdfLayout;
-    let job,doc,serial=0,rendering,draw=0,sha256,lines,tables,selection;
+    let job,doc,serial=0,rendering,draw=0,sha256,lines,tables,selection,languages;
+    const scanned=new Set();
     function stop() {
       serial++;draw++;
       rendering?.cancel();
       job?.destroy().catch(()=>{});
       job=doc=rendering=selection=null;
       attach.disabled=true;
+      scanned.clear();ocr.hidden=reviewLabel.hidden=true;related.replaceChildren();
     }
     signal.addEventListener("abort",stop,{once:true});
     function fail(e) {status.className="lab-error";status.textContent=String(e.message||e);}
+    function summary() {
+      status.className="lab-muted";
+      status.textContent=tr("可提取行数 ","Lines ")+lines.length+tr(" · 表格候选 "," · Table candidates ")+tables.length+
+        tr(" · 已识别页 "," · OCR pages ")+scanned.size;
+    }
+    function matches(l) {
+      return l.page===saved.page&&l.text===saved.text&&l.bounds.join()===saved.bounds.join()&&
+        l.ocr?.language===saved.ocr?.language&&l.ocr?.engine===saved.ocr?.engine;
+    }
+    async function offerOcr(n,id) {
+      if(!invoke||!scanned.has(n)&&lines.some(row=>row.page===n&&/[\p{L}\p{N}]/u.test(row.text))) return;
+      ocr.hidden=false;ocrButton.disabled=true;
+      ocrHelp.textContent=tr("正在检查本机 OCR 语言包…","Checking local OCR languages…");
+      try {
+        const installed=languages??await invoke("pdf_ocr_languages",{});
+        if(id!==draw) return;
+        languages=installed;
+        const preferred=(saved?.page===n&&saved.ocr?.language)||language.value;
+        language.replaceChildren(...installed.map(tag=>new Option(tag,tag)));
+        if(installed.includes(preferred)) language.value=preferred;
+        if(!installed.length) {
+          ocrHelp.textContent=tr("未安装可用的 Windows OCR 语言包。","No Windows OCR languages installed.");
+          return;
+        }
+        ocrHelp.textContent=tr("仅识别当前页，不上传文件。请核实文字与数值。","Only this page is processed on device. Verify text and numbers.");
+        ocrButton.disabled=false;
+      } catch(e) { if(id===draw) ocrHelp.textContent=String(e); }
+    }
+    async function recognize() {
+      const id=draw, n=page.valueAsNumber, canvas=sheet.querySelector("canvas");
+      if(!canvas||ocrButton.disabled||!language.value) return;
+      ocrButton.disabled=true;
+      ocrHelp.textContent=tr("正在本机识别…","Recognizing locally…");
+      try {
+        // Render a clean page on repeat recognition, never send a highlight.
+        const p=await doc.getPage(n);
+        if(id!==draw) return;
+        const copy=el("canvas");
+        const {width,height}=canvas;
+        copy.width=width;copy.height=height;
+        const ctx=copy.getContext("2d");
+        await p.render({canvasContext:ctx,viewport:viewport(p)}).promise;
+        if(id!==draw) return;
+        const rgba=ctx.getImageData(0,0,width,height).data;
+        const gray=new Uint8Array(width*height);
+        for(let i=0;i<gray.length;i++) gray[i]=(77*rgba[4*i]+150*rgba[4*i+1]+29*rgba[4*i+2])>>8;
+        let bytes="";
+        for(let i=0;i<gray.length;i+=16384) bytes+=String.fromCharCode(...gray.subarray(i,i+16384));
+        const reply=await invoke("pdf_recognize_page",{width,height,pixels:btoa(bytes),language:language.value});
+        if(id!==draw) return;
+        const rows=layout.ocrLines(reply,width,height,n);
+        if(!rows.length) throw Error(tr("没有识别出文字，请核对页面和语言。","No text found. Check the page and language."));
+        const next=lines.filter(l=>l.page!==n);
+        for(const r of rows) next.push(r);
+        if(next.length>250000||next.reduce((sum,r)=>sum+r.text.length,0)>3000000)
+          throw Error(tr("识别文字超限，请拆分 PDF。","Text limit reached. Split the PDF."));
+        lines=next.sort((a,b)=>a.page-b.page);
+        scanned.add(n);
+        tables=layout.tables(lines);
+        const restore=saved?.ocr&&saved.page===n;
+        const found=restore&&rows.find(matches);
+        summary();show(n,found);list();
+        if(restore&&!found) fail(tr("OCR 版本、语言或原文位置已变化，请重新核对。","OCR version, language or region changed. Recheck the source."));
+      } catch(e) {
+        if(id===draw) {ocrButton.disabled=false;ocrHelp.textContent=String(e.message||e);}
+      }
+    }
+    function viewport(p) {
+      const small=p.getViewport({scale:1});
+      return p.getViewport({scale:Math.min(3,1799.99/Math.max(small.width,small.height))});
+    }
     async function show(n,line) {
       if(!doc||!Number.isInteger(n)||n<1||n>doc.numPages) return;
       const id=++draw;
+      related.replaceChildren();ocr.hidden=reviewLabel.hidden=true;review.checked=false;
       rendering?.cancel();
       sheet.replaceChildren();
       page.value=n;
@@ -42,8 +127,7 @@
       try {
         const p=await doc.getPage(n);
         if(draw!==id) return;
-        const small=p.getViewport({scale:1});
-        const view=p.getViewport({scale:Math.min(2,1800/Math.max(small.width,small.height))});
+        const view=viewport(p);
         const canvas=el("canvas");
         canvas.width=Math.ceil(view.width);canvas.height=Math.ceil(view.height);
         const ctx=canvas.getContext("2d");
@@ -57,20 +141,32 @@
           ctx.fillRect(x,y,r-x,b-y);ctx.strokeRect(x,y,r-x,b-y);
           selected.textContent="p. "+n+" · "+line.text;
           selection={sha256,page:n,bounds:line.bounds,text:line.text};
+          if(line.ocr) {
+            selection.ocr=line.ocr;
+            selected.textContent+=" · "+line.ocr.engine+" · "+line.ocr.language;
+            reviewLabel.hidden=!pin;
+          }
+          for(const parent of layout.context(tables,line)) {
+            const b=button("p. "+parent.page+" · "+parent.text,()=>show(parent.page,parent));
+            b.dataset.kind=parent.kind;
+            related.append(b);
+          }
           syncPin();
         }
         sheet.append(canvas);
+        offerOcr(n,id);
         for(const item of result.children) item.setAttribute("aria-pressed",String(item.line===line));
       } catch(e) { if(draw===id) fail(e); }
     }
     function syncPin() {
-      attach.disabled=!pin||!selection||!layout.supports(selection.text,pin.raw.value);
+      attach.disabled=!pin||!selection||(selection.ocr&&!review.checked)||!layout.supports(selection.text,pin.raw.value);
     }
     const attach=button(tr("标记包含原值的行","Pin row containing raw value"),()=>{
       syncPin();
       if(!attach.disabled) pin.apply(selection);
     });
-    pin?.raw.addEventListener("input",syncPin,{signal});
+    review.onchange=syncPin;
+    pin?.raw.addEventListener("input",()=>{review.checked=false;syncPin();},{signal});
     attach.hidden=!pin;attach.disabled=true;
     const download=button(tr("导出内容块与表格 JSON","Save blocks and tables as JSON"),()=>{
       const data={format:"omicflow-pdf-v1",sha256,pages:doc.numPages,coordinates:"top-left xyxy ppm",lines,tables};
@@ -81,7 +177,7 @@
     });
     const only=el("input");only.type="checkbox";
     const tableLabel=el("label",tr("仅表格候选","Table candidates"));tableLabel.prepend(only);
-    const side=group("lab-stack",group("lab-row",page,count,tableLabel),search,result,selected,attach);
+    const side=group("lab-stack",group("lab-row",page,count,tableLabel),ocr,search,result,selected,related,reviewLabel,attach);
     const grid=group("pdf-grid",sheet,side);
     function list() {
       const q=search.value.trim().toLowerCase();
@@ -93,14 +189,14 @@
       function append() {
         more.remove();
         for(const line of matches.slice(index,index+60)) {
-          const b=button("p. "+line.page+" · "+line.columns.map(c=>c.text).join("  │  "),()=>show(line.page,line));
+          const b=button((line.ocr?"OCR · ":"")+"p. "+line.page+" · "+line.columns.map(c=>c.text).join("  │  "),()=>show(line.page,line));
           b.line=line;b.dataset.kind=line.kind;
           result.append(b); index++;
         }
         if(index<matches.length) result.append(more);
       }
       append();
-      if(!matches.length) result.append(el("p",tr("未找到可提取的文字。扫描页需另行 OCR。","No matching text. Scans require OCR.")));
+      if(!matches.length) result.append(el("p",tr("无匹配。没有文字层的页面可按页识别。","No matches. Pages without text can be recognized locally.")));
     }
     page.onchange=()=>{
       const n=Math.max(1,Math.min(doc.numPages,Math.floor(page.valueAsNumber||1)));
@@ -152,14 +248,15 @@
         }
         doc=current; lines=blocks;tables=layout.tables(lines);
         page.max=doc.numPages;count.textContent="/ "+doc.numPages;
-        const found=saved&&lines.find(l=>l.page===saved.page&&l.text===saved.text&&l.bounds.join()===saved.bounds.join());
-        if(saved&&!found) throw Error(tr("原定位无法复现，请重新核对。","The saved region could not be reproduced. Recheck it."));
-        status.textContent=tr("可提取行数 ","Lines ")+lines.length+tr(" · 表格候选 "," · Table candidates ")+tables.length;
+        const found=saved&&lines.find(matches);
+        if(saved&&!saved.ocr&&!found) throw Error(tr("原定位无法复现，请重新核对。","The saved region could not be reproduced. Recheck it."));
+        summary();
+        if(saved?.ocr) status.textContent=tr("请识别此页以重新核对定位。","Recognize this page to recheck the saved region.");
         grid.hidden=download.hidden=false;
-        show(found?.page||1,found);list();
+        show(saved?.page||1,found);list();
       } catch(e) { if(id===serial) { stop(); fail(e); } }
     };
-    root.append(el("p",tr("本地读取文字层，限 64 MiB、500 页。表格按列位置推断，请对照页面核实。","Local text layer only, up to 64 MiB and 500 pages. Verify inferred columns against the page."),"lab-muted"),
+    root.append(el("p",tr("本地读取文字层，扫描页可选 Windows OCR。限 64 MiB、500 页，表格和识别结果须人工核实。","Local text and optional Windows OCR for scans. Up to 64 MiB and 500 pages. Verify inferred columns and OCR."),"lab-muted"),
       group("lab-row",file,clear,download),status,details,grid);
     return stop;
   }

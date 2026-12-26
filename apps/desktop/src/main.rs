@@ -645,6 +645,8 @@ fn main() {
             projects::extensions::packages::promote_skill_package,
             projects::extensions::packages::remove_skill_package,
             research::extensions::read_extension_preferences,
+            research::pdf_ocr::pdf_ocr_languages,
+            research::pdf_ocr::pdf_recognize_page,
             research::extensions::set_extension_enabled,
             research::extensions::set_extensions_enabled,
             research::custom_mcp::list_custom_mcp,

@@ -85,7 +85,8 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
             "paper":paper["id"],"field":"Temperature","condition":"",
             "value":{"state":"reported","raw":delta,"unit":"°C","version":version,"locator":source["locator"],
             "quote":format!("Temperature: {delta} °C."),"confirmed":true,
-            "pdf":{"page":2,"bounds":[100,200,300,400],"sha256":"b".repeat(64),"text":format!("Site A {delta}")}}
+            "pdf":{"page":2,"bounds":[100,200,300,400],"sha256":"b".repeat(64),"text":format!("Site A {delta}"),
+                "ocr":{"engine":"Windows.Media.Ocr/123","language":"en-US"}}}
         }))?.0;
     }
     let export = |state: &Value| {
@@ -97,12 +98,14 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
     assert!(original.csv.contains("Temperature.pdf_sha256"));
     assert!(original.csv.contains(&"b".repeat(64)));
     assert!(original.csv.contains("100 200 300 400"));
+    assert!(original.csv.contains("Windows.Media.Ocr/123") && original.csv.contains("en-US"));
     assert!(!original.csv.contains("Site A 2.5"));
     let region = PdfRegion {
         sha256: "b".repeat(64),
         page: 1,
         bounds: [10, 20, 30, 40],
         text: "Site A -12.5".into(),
+        ocr: None,
     };
     assert!(!region.supports("2.5"));
     assert!(region.supports("-12.5"));

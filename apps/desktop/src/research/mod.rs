@@ -14,6 +14,7 @@ pub(crate) mod local;
 mod mcp_stdio;
 pub(crate) mod numbers;
 pub(crate) mod paper_skills;
+pub(crate) mod pdf_ocr;
 pub(crate) mod preferences;
 pub(crate) mod publication_years;
 pub(crate) mod pubmed;

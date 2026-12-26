@@ -60,3 +60,16 @@ test("data separated by a footer or a skipped page is not promoted to a header",
     assert.equal(result[0].rows.length,1);
   }
 });
+
+test("repeated values resolve context by original coordinates after OCR",()=>{
+  const layout=globalThis.OmicFlowPdfLayout;
+  const recognized=layout.ocrLines({language:"en-US",engine:"Windows.Media.Ocr/123",
+    words:[{text:"B",x:0,y:100,width:15,height:10},{text:"12",x:100,y:100,width:14,height:10}]},1000,500,2);
+  const lines=[row(1,"Table 1"),row(1,"Site","Mass [kg]"),row(1,"B","12"),
+    row(2,"Table 2"),row(2,"Site","Time [s]"),...recognized,row(2,"Note: mean")];
+  const data=tables(lines);
+  assert.equal(data.length,2);
+  assert.equal(recognized[0].text,"B 12");
+  assert.deepEqual(recognized[0].bounds,[0,200000,114000,220000]);
+  assert.deepEqual(layout.context(data,recognized[0]).map(r=>r.text),["Table 2","Site Time [s]","Note: mean"]);
+});

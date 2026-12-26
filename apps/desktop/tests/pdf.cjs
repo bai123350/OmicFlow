@@ -1,8 +1,12 @@
 module.exports = async function pdfEvidence(native=false) {
   const check=(value,error)=>{if(!value) throw Error(error);};
-  function sample(change="") {
+  function sample(change="",scan=false) {
     const page=n=>"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 5 0 R >> >> /Contents "+n+" 0 R >>";
     const content=(site,value)=>{
+      if(scan&&site==="B") {
+        const body="10 50 80 20 re f\n";
+        return "<< /Length "+body.length+" >>\nstream\n"+body+"endstream";
+      }
       const cell=(x,y,s)=>"BT /F1 12 Tf "+x+" "+y+" Td ("+s+") Tj ET\n";
       const body=(site==="A"?cell(20,340,"Table 1. Mass"):"")+cell(20,300,"Group")+cell(200,300,"Weight [kg]")+
         cell(20,270,site)+cell(200,270,value)+(site==="B"?cell(20,240,"Note: after treatment"):"");
@@ -42,6 +46,8 @@ module.exports = async function pdfEvidence(native=false) {
     check(row.line.kind==="row"&&row.line.page===2,"second page line missing");
     row.click();
     await wait(()=>row.getAttribute("aria-pressed")==="true",root);
+    check(root.querySelector(".pdf-related [data-kind=header]")?.textContent.includes("[kg]")&&
+      root.querySelector(".pdf-related [data-kind=footnote]")?.textContent.includes("after treatment"),"missing table context");
     let json;
     const create=URL.createObjectURL;
     URL.createObjectURL=blob=>{json=blob;return create(blob);};
@@ -64,6 +70,45 @@ module.exports = async function pdfEvidence(native=false) {
     await wait(()=>box.querySelector(".lab-error"),box);
     check(!box.querySelector("canvas")&&box.textContent.includes("指纹"),"changed document was still trusted");
     controller.abort();
+    const scanBox=document.createElement("div"),scanCtx=new AbortController(),scanRaw=document.createElement("input");
+    scanRaw.value="12";
+    let recognized=0,scanPin;
+    const invoke=async(name,args)=>{
+      if(name==="pdf_ocr_languages") return ["en-US"];
+      check(name==="pdf_recognize_page"&&args.language==="en-US"&&atob(args.pixels).length===args.width*args.height,
+        "bad OCR page transfer");
+      recognized++;
+      return {engine:"Windows.Media.Ocr/123",language:"en-US",words:[{text:"12",x:20,y:60,width:40,height:24}]};
+    };
+    const context={tr:zh=>zh,signal:scanCtx.signal,invoke};
+    window.OmicFlowPdf.viewer(scanBox,context,null,{raw:scanRaw,apply:x=>{scanPin=x;}});
+    load(scanBox,sample("",true));
+    await wait(()=>scanBox.querySelector("canvas"),scanBox);
+    const ocr=scanBox.querySelector("[data-action=ocr]");
+    check(ocr.closest(".lab-stack").hidden&&!recognized,"unexpected OCR on a text page");
+    const n=scanBox.querySelector('[type="number"]');
+    n.value=2;n.dispatchEvent(new Event("change"));
+    await wait(()=>!ocr.disabled&&scanBox.querySelector("canvas"),scanBox);
+    check(!recognized,"OCR requires explicit action");
+    ocr.click();
+    await wait(()=>scanBox.querySelector(".pdf-results button")?.line?.ocr,scanBox);
+    const hit=scanBox.querySelector(".pdf-results button");
+    hit.click();
+    await wait(()=>hit.getAttribute("aria-pressed")==="true",scanBox);
+    const attachScan=scanBox.querySelector(".pdf-grid .lab-stack > button");
+    check(attachScan.disabled,"unreviewed OCR can be pinned");
+    const confirm=scanBox.querySelector(".pdf-grid .lab-stack > label input");
+    confirm.checked=true;confirm.dispatchEvent(new Event("change"));
+    attachScan.click();
+    check(scanPin?.page===2&&scanPin.ocr.language==="en-US"&&recognized===1,"OCR locator not pinned");
+    const revisit=document.createElement("div");
+    window.OmicFlowPdf.viewer(revisit,context,scanPin);
+    load(revisit,sample("",true));
+    await wait(()=>revisit.querySelector("canvas")&&!revisit.querySelector("[data-action=ocr]").disabled,revisit);
+    check(recognized===1,"reopening performed OCR without consent");
+    revisit.querySelector("[data-action=ocr]").click();
+    await wait(()=>revisit.querySelector("[aria-pressed=true]"),revisit);
+    scanCtx.abort();
     const raw=document.createElement("input"), editor=document.createElement("div");
     const binding=new AbortController();
     let pinned;

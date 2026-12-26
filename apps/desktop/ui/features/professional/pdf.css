@@ -5,4 +5,8 @@
 .pdf-results button[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
 .pdf-grid input {width:100%}
 .pdf-grid .lab-row input {width:6em}
+.pdf-grid :where(label) input[type=checkbox] {width:auto}
+.pdf-related {display:grid;gap:5px;max-height:16vh;overflow:auto}
+.pdf-related:empty {display:none}
+.pdf-related button {text-align:left;overflow-wrap:anywhere}
 @media (max-width:780px) {.pdf-grid {grid-template-columns:minmax(0,1fr)} .pdf-grid canvas {max-height:38vh;object-fit:contain}}
