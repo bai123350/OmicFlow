@@ -95,6 +95,7 @@
   <script src="features/research-sidebar/research.js" defer></script>
   <script src="features/research-sidebar/research-context.js" defer></script>
   <script src="features/research-sidebar/experiment-packages.js" defer></script>
+  <script src="features/research-sidebar/experiment-diff.js" defer></script>
   <script src="features/research-sidebar/experiments.js" defer></script>
   <script src="features/research-sidebar/hypothesis-result.js" defer></script>
   <script src="features/research-sidebar/hypotheses.js" defer></script>
@@ -377,6 +378,7 @@
               <p id="experiment-baseline-note"></p>
             </div>
             <label><span data-en="Timeout (seconds)">本次超时（秒）</span><input id="experiment-timeout" type="number" min="1" required></label>
+            <div id="experiment-diff"></div>
             <button id="experiment-start" type="submit" data-en="Run on server">在服务器上运行</button>
           </fieldset>
         </form>

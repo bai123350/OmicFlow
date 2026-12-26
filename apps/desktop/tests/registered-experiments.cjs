@@ -26,6 +26,7 @@ module.exports = async function registeredExperiments() {
   let hold = false, finishList;
   const invoke = window.__TAURI__.core.invoke;
   window.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === "experiment_artifact" && args.action === "offline") throw Error("archive missing");
     if (cmd === "watch_resources" && args.host === "node-a") return 42;
     if (cmd === "experiment_recipes") return args.projectPath === project.path ? [...recipes] : [];
     if (cmd === "registered_experiment_runs") {
@@ -227,6 +228,11 @@ module.exports = async function registeredExperiments() {
     const param = get("experiment-parameters-run").querySelector("select");
     param.value = "paired";
     param.dispatchEvent(new Event("change",{bubbles:true}));
+    const diff = get("experiment-diff");
+    check(diff.querySelector('[data-difference="changed"]')?.textContent.includes("params.subset"),"parameter change not explained");
+    diff.querySelector("button").click();
+    await wait(() => diff.textContent.includes("archive missing"),"missing archive not identified");
+    check(diff.textContent.includes("不能复用") && starts.length === 2,"verification started a run or permitted reuse");
     get("experiment-start").click();
     await wait(() => history.querySelectorAll("article").length === 2, "new parameters create a separate run");
     const second = [...history.querySelectorAll("article")].find(el => el.dataset.runId === starts[2].requestId);

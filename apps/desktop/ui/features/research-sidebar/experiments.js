@@ -328,7 +328,22 @@
     updateBudget();
     active.baseline = previous?.receipt?.status === "succeeded" ? previous : null;
     showBaseline(true);
+    explainRerun(previous);
     status("run-status");
+  }
+  function explainRerun(prior = null) {
+    const view = active;
+    const recipe = view?.recipes.find(r => r.name === get("recipe").value);
+    if (!recipe) return;
+    const params = Object.fromEntries(Array.from(get("parameters-run").querySelectorAll("select"), el => [el.dataset.parameter, el.value]));
+    if (get("repetitions").checked) params.seed = selectedSeeds();
+    window.OmicFlowExperimentDiff.render(get("diff"), {
+      runs:view.runs, prior, tr, next:{recipe, input:get("input").value, params, seconds:get("timeout").valueAsNumber},
+      verify(run,file) {
+        if (!current(view)) throw Error(tr("会话已切换。","Conversation changed."));
+        return invoke("experiment_artifact",{...view.scope,requestId:run.run_id,name:file.name,action:"offline"});
+      },
+    });
   }
   function showBaseline(setDefault = false) {
     const base = active.baseline;
@@ -457,6 +472,7 @@
       return false;
     });
     view.runs = [...received.values(), ...others];
+    explainRerun();
     status("run-status", message);
     renderRuns(view);
     schedule(view);
@@ -798,6 +814,7 @@
       if (run.run_id !== id || run.project !== view.scope.projectPath || run.session_id !== view.scope.sessionId) throw Error(tr("实验回执与请求不符。","The receipt did not match the requested run."));
       view.errors.delete(id);
       view.runs = view.runs.map(item => item.run_id === id ? run : item);
+      explainRerun();
     } catch (error) {
       if (latest()) {
         const delay = Math.min((view.errors.get(id)?.delay || pollInterval) * 2, maxRetryDelay);
@@ -866,6 +883,10 @@
   get("repetitions").onchange = () => { updateBudget(); showBaseline(); };
   get("seeds").onchange = updateBudget;
   get("timeout").addEventListener("input", updateBudget);
+  get("timeout").addEventListener("input", () => explainRerun());
+  for (const id of ["input","parameters-run","seeds","repetitions"]) {
+    get(id).addEventListener("change", () => explainRerun());
+  }
   get("reload").onclick = () => { if (active) void load(active); };
   dialog.addEventListener("close", sync);
   for (const event of ["kagent:chat-session-changed","kagent:project-opened","kagent:workspace-left","kagent:chat-context-updated"]) {
