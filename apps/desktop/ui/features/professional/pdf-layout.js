@@ -5,8 +5,12 @@
 globalThis.OmicFlowPdfLayout = (() => {
   function lines(items, view, page, transform) {
     const fragments=[];
+    let space=false;
     for(const item of items) {
-      if(!item.str?.trim()) continue;
+      if(!item.str) continue;
+      if(!item.str.trim()) {space=true;continue;}
+      const leading=space||/^\s/.test(item.str);
+      space=false;
       const [a,b,c,d,x,y]=transform(view.transform,item.transform);
       const h=Math.hypot(c,d)||Math.hypot(a,b);
       const angle=Math.atan2(b,a);
@@ -15,7 +19,7 @@ globalThis.OmicFlowPdfLayout = (() => {
       const xs=[x,x+dx*w,x+dy*h,x+dx*w+dy*h];
       const ys=[y,y+dy*w,y-dx*h,y+dy*w-dx*h];
       if(![...xs,...ys].every(Number.isFinite)) continue;
-      fragments.push({text:item.str.trim(),x:Math.min(...xs),y:Math.min(...ys),
+      fragments.push({text:item.str.trim(),leading,trailing:/\s$/.test(item.str),x:Math.min(...xs),y:Math.min(...ys),
         right:Math.max(...xs),bottom:Math.max(...ys),base:y,h});
     }
     fragments.sort((a,b)=>a.base-b.base||a.x-b.x);
@@ -35,7 +39,12 @@ globalThis.OmicFlowPdfLayout = (() => {
         const prev=cells.at(-1),gap=f.x-prev?.right;
         if(!prev||gap>Math.max(6,row.h*.9)) cells.push({...f});
         else {
-          prev.text+=(gap>row.h*.12?" ":"")+f.text;
+          // PDF.js may return the space itself as a fragment. Preserve an
+          // explicit separator even when its advance is already in the width.
+          const signed=/[+−-]$/.test(prev.text)&&/^(?:\d|\.\d)/.test(f.text);
+          const separate=prev.trailing||f.leading||(gap>row.h*.12&&!signed);
+          prev.text+=(separate?" ":"")+f.text;
+          prev.trailing=f.trailing;
           prev.right=Math.max(prev.right,f.right);
           prev.y=Math.min(prev.y,f.y);
           prev.bottom=Math.max(prev.bottom,f.bottom);
@@ -51,6 +60,20 @@ globalThis.OmicFlowPdfLayout = (() => {
     });
   }
 
+  // Check both ends like quoted_value in research/numbers.rs. An isolated
+  // minus glyph followed by whitespace must not make a positive value pinnable.
+  function supports(text,raw) {
+    if(!raw.trim()||[...text].length>1600) return false;
+    const inside=new Set();
+    for(const match of text.matchAll(/(?:[+−-]\s*)?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+−-]?\d+)?/g)) {
+      for(let i=1;i<match[0].length;i++) inside.add(match.index+i);
+    }
+    for(let i=text.indexOf(raw);i>=0;i=text.indexOf(raw,i+1)) {
+      if(!inside.has(i)&&!inside.has(i+raw.length))return true;
+    }
+    return false;
+  }
+
   function tables(rows) {
     const result=[];
     let table, caption;
@@ -58,6 +81,12 @@ globalThis.OmicFlowPdfLayout = (() => {
       a.columns.every((c,i)=>Math.abs(c.bounds[0]-b.columns[i].bounds[0])<25000);
     const isCaption=s=>/^(?:table\s*[\dIVX]+|表\s*[\d一二三四五六七八九十]+)/i.test(s);
     const isFoot=s=>/^(?:notes?\b|sources?\s*:|注[：: ]|脚注|[*†‡])/i.test(s);
+    const value=c=>/^[≈≃<>≤≥~]?\s*[+−-]?\s*(?:\d|\.\d)/.test(c.text);
+    const hasValues=r=>r.columns.slice(1).some(value);
+    // A page can continue a table without repeating its header. Require the
+    // preceding physical row to be data with the same numeric columns.
+    const continues=(r,prev)=>prev?.kind==="row"&&aligned(r,prev)&&hasValues(r)&&
+      r.columns.every((c,i)=>!i||value(c)===value(prev.columns[i]));
     for(let i=0;i<rows.length;i++) {
       const r=rows[i], next=rows[i+1];
       if(isCaption(r.text)) {
@@ -65,13 +94,13 @@ globalThis.OmicFlowPdfLayout = (() => {
       } else if(table&&isFoot(r.text)) {
         r.kind="footnote";table.footnotes.push(r);
       } else if(table&&aligned(r,table.header)&&(r.page===table.lastPage||
-        r.page===table.lastPage+1&&r.text===table.header.text)) {
+        r.page===table.lastPage+1&&(r.text===table.header.text||continues(r,rows[i-1])))) {
         if(r.text===table.header.text) {r.kind="repeated_header"; table.repeated.push(r);}
         else {r.kind="row";table.rows.push(r);}
         table.lastPage=r.page;
       } else {
         table=null;
-        if(r.page===next?.page && aligned(r,next) &&
+        if(r.page===next?.page && aligned(r,next) && !hasValues(r) &&
           (caption||next.columns.slice(1).some(c=>/\d/.test(c.text)))) {
           r.kind="header";
           table={caption,header:r,rows:[],footnotes:[],repeated:[],lastPage:r.page};
@@ -82,5 +111,5 @@ globalThis.OmicFlowPdfLayout = (() => {
     }
     return result;
   }
-  return {lines,tables};
+  return {lines,tables,supports};
 })();

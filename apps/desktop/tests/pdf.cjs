@@ -62,6 +62,43 @@ module.exports = async function pdfEvidence() {
     await wait(()=>box.querySelector(".lab-error"),box);
     check(!box.querySelector("canvas")&&box.textContent.includes("指纹"),"changed document was still trusted");
     controller.abort();
+    const raw=document.createElement("input"), editor=document.createElement("div");
+    const binding=new AbortController();
+    let pinned;
+    window.OmicFlowPdf.viewer(editor,{signal:binding.signal,tr:zh=>zh},null,{raw,apply:x=>{pinned=x;}});
+    load(editor,sample());
+    await wait(()=>editor.querySelector("canvas"),editor);
+    const target=[...editor.querySelectorAll(".pdf-results button")].find(b=>b.line.kind==="row");
+    target.click();
+    await wait(()=>target.getAttribute("aria-pressed")==="true",editor);
+    const setRaw=value=>{raw.value=value;raw.dispatchEvent(new Event("input"));};
+    const pin=editor.querySelector(".pdf-grid .lab-stack > button");
+    check(pin.disabled,"empty raw value enabled a pin");
+    setRaw("12");
+    check(!pin.disabled,"typing after picking the row did not refresh the button");
+    setRaw("2");
+    check(pin.disabled,"a partial value was pinnable");
+    setRaw("12");
+    raw.value="2";
+    pin.click();
+    check(pin.disabled&&!pinned,"click did not recheck the current raw value");
+    setRaw("12");pin.click();
+    check(pinned?.page===1&&pinned.text==="A 12"&&pinned.sha256===sha256,"wrong source pinned");
+    editor.querySelector(".lab-row button").click();
+    setRaw("12");
+    check(pin.disabled&&!editor.querySelector("canvas"),"close retained an active line");
+    const layout=window.OmicFlowPdfLayout;
+    const originalLines=layout.lines;
+    try {
+      // Well below the fragment limit, but more arguments than push(...rows) accepts.
+      layout.lines=(_,view,n)=>n===1?Array(150000).fill({page:1,kind:"text",columns:[{text:"Dense"}],text:"Dense"}):[];
+      load(editor,sample());
+      await wait(()=>editor.querySelector("canvas")||editor.querySelector(".lab-error"),editor);
+      check(editor.querySelector("canvas")&&editor.textContent.includes("150000"),"dense pages overflowed the argument stack");
+    } finally {
+      layout.lines=originalLines;
+      binding.abort();
+    }
     await fetch("/report",{method:"POST",body:"ok"});
   } catch(e){await fetch("/report",{method:"POST",body:String(e.stack||e)});}
 };

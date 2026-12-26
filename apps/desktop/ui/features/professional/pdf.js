@@ -28,6 +28,7 @@
       rendering?.cancel();
       job?.destroy().catch(()=>{});
       job=doc=rendering=selection=null;
+      attach.disabled=true;
     }
     signal.addEventListener("abort",stop,{once:true});
     function fail(e) {status.className="lab-error";status.textContent=String(e.message||e);}
@@ -56,13 +57,20 @@
           ctx.fillRect(x,y,r-x,b-y);ctx.strokeRect(x,y,r-x,b-y);
           selected.textContent="p. "+n+" · "+line.text;
           selection={sha256,page:n,bounds:line.bounds,text:line.text};
-          attach.disabled=!line.text.includes(pin?.raw()||"")||!pin?.raw().trim()||line.text.length>1600;
+          syncPin();
         }
         sheet.append(canvas);
         for(const item of result.children) item.setAttribute("aria-pressed",String(item.line===line));
       } catch(e) { if(draw===id) fail(e); }
     }
-    const attach=button(tr("标记包含原值的行","Pin row containing raw value"),()=>{if(selection) pin.apply(selection);});
+    function syncPin() {
+      attach.disabled=!pin||!selection||!layout.supports(selection.text,pin.raw.value);
+    }
+    const attach=button(tr("标记包含原值的行","Pin row containing raw value"),()=>{
+      syncPin();
+      if(!attach.disabled) pin.apply(selection);
+    });
+    pin?.raw.addEventListener("input",syncPin,{signal});
     attach.hidden=!pin;attach.disabled=true;
     const download=button(tr("导出内容块与表格 JSON","Save blocks and tables as JSON"),()=>{
       const data={format:"omicflow-pdf-v1",sha256,pages:doc.numPages,coordinates:"top-left xyxy ppm",lines,tables};
@@ -139,7 +147,7 @@
           for(const item of items) size+=item.str?.length||0;
           fragments+=items.length;
           if(size>3000000||fragments>250000) throw Error(tr("文本过多，请拆分文件。","Too much text. Split the PDF."));
-          blocks.push(...layout.lines(items,p.getViewport({scale:1}),n,pdf.Util.transform));
+          for(const line of layout.lines(items,p.getViewport({scale:1}),n,pdf.Util.transform))blocks.push(line);
           p.cleanup();
         }
         doc=current; lines=blocks;tables=layout.tables(lines);

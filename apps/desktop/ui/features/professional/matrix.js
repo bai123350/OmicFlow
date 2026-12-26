@@ -345,7 +345,7 @@ window.OmicFlowLab.register({
             unit.value=item.unit;
             quote.value=item.quote;
             normalized.value=reason.value="";
-            changed();highlight();
+            raw.dispatchEvent(new Event("input"));highlight();
           });
           form.prepend(group("lab-panel lab-stack matrix-suggestions",
             label(tr("字段名匹配的候选摘录","Candidates matching the field name"),choices),preview,
@@ -370,7 +370,7 @@ window.OmicFlowLab.register({
           const stop=()=>controller.abort();
           signal.addEventListener("abort",stop,{once:true});
           stopPdf=()=>{signal.removeEventListener("abort",stop);stop();};
-          window.OmicFlowPdf.viewer(region,{tr,signal:controller.signal},pdf,readonly||pdf?null:{raw:()=>raw.value,apply:resetRegion});
+          window.OmicFlowPdf.viewer(region,{tr,signal:controller.signal},pdf,readonly||pdf?null:{raw,apply:resetRegion});
         }
         openRegion();
         location.open=!!pdf;
