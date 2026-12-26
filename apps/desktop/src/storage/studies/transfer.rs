@@ -185,6 +185,13 @@ fn add_review(c: &Connection, p: &str, r: &Review) -> Result<(), String> {
 }
 
 impl Payload {
+    fn inventory(&self) -> Result<Vec<artifacts::Item>, String> {
+        artifacts::manifest(
+            &self.records,
+            self.papers.iter().map(|p| (p.revision, &p.draft)),
+        )
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.format != FORMAT
             || self.records.len() > 2000
@@ -214,11 +221,12 @@ impl Payload {
         for review in &self.reviews {
             review.validate()?
         }
-        let expected = artifacts::manifest(
-            &self.records,
-            self.papers.iter().map(|p| (p.revision, &p.draft)),
-        )?;
-        if !self.artifacts.is_empty() && expected != self.artifacts {
+        // Legacy v1 packages had no manifest and could not contain binaries.
+        // Never allow an embedded original to disappear from the preview.
+        let expected = self.inventory()?;
+        let legacy =
+            self.artifacts.is_empty() && !self.records.iter().any(|r| r.kind == "artifact");
+        if !legacy && expected != self.artifacts {
             return Err("产物清单与稿件或分析回执不符。".into());
         }
         safe(self)
@@ -284,10 +292,7 @@ fn pack(
         payload.records = snapshots::collect(c, p, session, notebooks)?;
         payload.records.append(&mut attachments);
     }
-    payload.artifacts = artifacts::manifest(
-        &payload.records,
-        payload.papers.iter().map(|p| (p.revision, &p.draft)),
-    )?;
+    payload.artifacts = payload.inventory()?;
     payload.validate()?;
     Ok(Bundle {
         digest: hash(&encode(&payload)?),
@@ -368,8 +373,15 @@ fn execute(c: &Connection, p: &str, session: i64, request: Request) -> Result<Re
         Request::Inspect { file } => {
             let bundle = inspect(&file)?;
             let data = bundle.payload;
+            // Reconstruct legacy references for display only. The digest is
+            // still checked against the original payload on import.
+            let inventory = if data.artifacts.is_empty() {
+                data.inventory()?
+            } else {
+                data.artifacts
+            };
             return Ok(ResultData::View(
-                json!({"digest":bundle.digest,"papers":data.papers.len(),"artifacts":data.artifacts,
+                json!({"digest":bundle.digest,"papers":data.papers.len(),"artifacts":inventory,
                 "title":data.papers.last().map(|paper|&paper.draft.title),
                 "reviews":data.reviews.len(),"records":data.records.len(),
                 "names":data.records.iter().take(12).map(|r|&r.title).collect::<Vec<_>>() }),

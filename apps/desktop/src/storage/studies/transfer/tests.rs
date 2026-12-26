@@ -118,6 +118,57 @@ fn textual_attachments_are_explicit_and_cannot_change_the_package_scope() {
 }
 
 #[test]
+fn binaries_require_a_manifest_and_explicit_selection_on_each_export() {
+    let c = setup();
+    let original = || Record {
+        kind: "artifact".into(),
+        title: hash("abcd"),
+        content: "YWJjZA==".into(),
+    };
+    let receipt = Record {
+        kind: "study".into(),
+        title: "analysis".into(),
+        content: json!({
+            "version":3,"sha256":hash("receipt"),
+            "artifacts":[{"name":"winter.png","sha256":hash("abcd")}]
+        })
+        .to_string(),
+    };
+    put(&c, "P", "record", &receipt).unwrap();
+    let text = Record {
+        kind: "attachment".into(),
+        title: "note.txt".into(),
+        content: "Share with project".into(),
+    };
+    let mut package = pack(&c, "P", 1, false, Mode::Project, vec![text, original()]).unwrap();
+    let approved = inspect(&encode(&package).unwrap()).unwrap();
+    restore(&c, "Copy", &approved.payload).unwrap();
+    restore(&c, "Copy", &approved.payload).unwrap();
+    let copy = pack(&c, "Copy", 1, false, Mode::Project, vec![]).unwrap();
+    assert!(copy.payload.records.iter().any(|r| r.kind == "attachment"));
+    assert!(!copy.payload.records.iter().any(|r| r.kind == "artifact"));
+    assert_eq!(json!(copy.payload.artifacts)[0]["bytes"], Value::Null);
+    let explicit = pack(&c, "Copy", 1, false, Mode::Project, vec![original()]).unwrap();
+    assert_eq!(json!(explicit.payload.artifacts)[0]["bytes"], 4);
+
+    // Even a consistent outer checksum may not hide an attached original.
+    package.payload.artifacts.clear();
+    package.digest = hash(&encode(&package.payload).unwrap());
+    assert!(inspect(&encode(&package).unwrap()).is_err());
+
+    // A legacy package can still show references, without claiming to include bytes.
+    package.payload.records.retain(|r| r.kind != "artifact");
+    package.digest = hash(&encode(&package.payload).unwrap());
+    let file = encode(&package).unwrap();
+    let ResultData::View(info) = execute(&c, "Copy", 1, Request::Inspect { file }).unwrap() else {
+        panic!("missing preview");
+    };
+    assert_eq!(info["digest"], package.digest);
+    assert_eq!(info["artifacts"][0]["name"], "winter.png");
+    assert!(info["artifacts"][0]["bytes"].is_null());
+}
+
+#[test]
 fn review_return_requires_an_exact_revision_and_never_contains_the_paper() {
     let conn = setup();
     let payload = pack(&conn, "P", 1, false, Mode::Project, vec![])

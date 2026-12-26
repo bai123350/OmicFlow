@@ -28,6 +28,24 @@ pub(super) fn verify_files(
     records: &[Record],
     items: &[Item],
 ) -> Result<BTreeMap<String, usize>, String> {
+    verify_with_keys(records, items, &CredentialSnapshot::read())
+}
+
+fn verify_with_keys(
+    records: &[Record],
+    items: &[Item],
+    keys: &CredentialSnapshot,
+) -> Result<BTreeMap<String, usize>, String> {
+    // This also runs on an outer checksum failure, before safe(payload).
+    // Both the supplied manifest and reconstructed study labels are untrusted.
+    if items.iter().any(|item| {
+        keys.contains_key(&item.name)
+            || keys.contains_key(&item.source_digest)
+            || keys.contains_key(&item.sha256)
+            || item.sections.iter().any(|s| keys.contains_key(s))
+    }) {
+        return Err("产物清单包含已登记的密钥，已停止移交。".into());
+    }
     let mut sizes = BTreeMap::new();
     for file in records.iter().filter(|r| r.kind == "artifact") {
         let bytes = STANDARD
@@ -36,7 +54,7 @@ pub(super) fn verify_files(
         if bytes.len() > 8 * 1024 * 1024 || bytes.is_empty() || sizes.len() >= 128 {
             return Err("每份产物须为 1 字节至 8 MiB，每包至多 128 份。".into());
         }
-        if crate::models::contains_provider_key(&String::from_utf8_lossy(&bytes)) {
+        if keys.contains_key(&String::from_utf8_lossy(&bytes)) {
             return Err("产物包含已登记的密钥，已停止移交。".into());
         }
         let actual = format!("{:x}", Sha256::digest(&bytes));
@@ -142,6 +160,36 @@ pub(super) fn manifest<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatched_files_never_echo_credentials_from_untrusted_labels() {
+        let private = "private-fixture-credential";
+        let keys = CredentialSnapshot::new(private, "");
+        let file = Record {
+            kind: "artifact".into(),
+            title: hash("abcd"),
+            content: STANDARD.encode(b"abce"),
+        };
+        for (name, heading) in [(private, "North"), ("winter.png", private)] {
+            let item = Item {
+                name: name.into(),
+                version: 1,
+                source_digest: hash("receipt"),
+                sha256: file.title.clone(),
+                sections: BTreeSet::from([heading.to_string()]),
+                bytes: Some(4),
+            };
+            let error = verify_with_keys(std::slice::from_ref(&file), &[item], &keys).unwrap_err();
+            assert!(error.contains("密钥") && !error.contains(private));
+        }
+        let sensitive = Record {
+            kind: "artifact".into(),
+            title: hash(private),
+            content: STANDARD.encode(private),
+        };
+        let error = verify_with_keys(&[sensitive], &[], &keys).unwrap_err();
+        assert!(error.contains("密钥") && !error.contains(private));
+    }
 
     #[test]
     fn a_same_length_replacement_reports_just_the_affected_figure_and_section() {

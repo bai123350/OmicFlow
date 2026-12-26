@@ -108,7 +108,9 @@ pub(super) fn collect(
     notebooks: bool,
 ) -> Result<Vec<Record>, String> {
     let mut out = records(c, p)?;
-    out.retain(|r| notebooks || r.kind != "notebook");
+    // Importing a binary for inspection does not authorize redistributing it.
+    // Preserve its study references, but require a new selection for each export.
+    out.retain(|r| r.kind != "artifact" && (notebooks || r.kind != "notebook"));
     study_records(c, p, &mut out)?;
     if exists(c, "research_journal_entries")? {
         let mut stmt=c.prepare("SELECT created_at,body FROM research_journal_entries WHERE project=?1 ORDER BY rowid").map_err(db)?;
