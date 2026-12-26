@@ -93,7 +93,8 @@ impl PageCheckpoint<'_> {
         });
         partial.prepare_bibliography(search, self.project);
         if let Some(plan) = &progress.subquestions {
-            partial.append_note(&plan.summary(&partial));
+            super::capture_source_evidence(&mut partial, self.project);
+            plan.record(&mut partial, self.project);
         }
         if let Some(tool) = partial.research_tool.as_mut() {
             tool.can_continue = true;

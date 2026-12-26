@@ -444,6 +444,45 @@ impl Plan {
             .flatten()
     }
 
+    pub(super) fn record(&self, fetched: &mut Retrieved, project: Option<&str>) {
+        use kagent_core::agent::research_loop::{CitationEvidence, FacetCheck};
+        let summary = self.summary(fetched);
+        fetched.append_note(&summary);
+        if let Some(tool) = &mut fetched.research_tool {
+            let receipt = tool
+                .source_evidence
+                .get_or_insert_with(|| CitationEvidence {
+                    project: project.map(str::to_owned),
+                    sources: vec![],
+                    claims: vec![],
+                    facet_summary: None,
+                    facets: vec![],
+                });
+            receipt.facet_summary = Some(summary);
+            // A hit in one index does not clear an error in a second index.
+            receipt.facets = self
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let cells = self.cells[i..].iter().step_by(self.labels.len());
+                    FacetCheck {
+                        question: label.clone(),
+                        source_ids: self.view(i).0,
+                        failed_indexes: cells.clone().filter(|c| c.error.is_some()).count(),
+                        pending_indexes: cells
+                            .clone()
+                            .filter(|c| c.error.is_none() && c.cursor.next_page == 0)
+                            .count(),
+                        more_pages: cells
+                            .clone()
+                            .any(|c| c.error.is_none() && c.cursor.available()),
+                    }
+                })
+                .collect();
+        }
+    }
+
     pub(super) fn summary(&self, fetched: &Retrieved) -> String {
         let mut text = String::from("分题检索结果（编号对应各项检索命中的文献）");
         for (facet, label) in self.labels.iter().enumerate() {
@@ -518,7 +557,12 @@ pub(super) async fn collect(
     // Only a later turn may try that position again.
     let mut failed_this_turn = std::collections::HashSet::new();
     let initial_citation_pages = search.citation_pages();
-    progress.subquestions.as_mut().unwrap().remaining_reason = None;
+    let plan = progress.subquestions.as_mut().unwrap();
+    plan.remaining_reason = None;
+    // Freeze the scope before the first request. A successful retry clears its
+    // error; the rest of the turn must not fall through to unrelated pages,
+    // even when the retry added no new DOI or another index has a page ready.
+    let retry_only = plan.has_saved_page() && plan.cells.iter().any(|cell| cell.error.is_some());
     loop {
         let plan = progress.subquestions.as_mut().unwrap();
         let prefs = ExtensionPreferences::load(agent.store).await?;
@@ -528,10 +572,10 @@ pub(super) async fn collect(
         let check_secondary = full
             && plan.pending_secondary()
             && secondary.as_deref().is_some_and(|id| prefs.enabled(id));
-        if full {
+        if full && !retry_only {
             plan.pending_citations = false;
         }
-        if full && !check_secondary && !failed_first_page {
+        if full && !retry_only && !check_secondary && !failed_first_page {
             plan.remaining_reason = Some("已达到本次收录篇数上限".into());
             run.stop_reason = StopReason::Completed;
             break;
@@ -549,12 +593,17 @@ pub(super) async fn collect(
             .iter()
             .enumerate()
             .filter(|(i, cell)| {
-                cell.resumable(has_saved_page)
+                let in_scope = if retry_only {
+                    cell.error.is_some()
+                } else {
+                    !full
+                        || (check_secondary && plan.uses_secondary(*i))
+                        || cell.failed_first_page()
+                };
+                in_scope
+                    && cell.resumable(has_saved_page)
                     && !failed_this_turn.contains(i)
                     && prefs.enabled(source(*i))
-                    && (!full
-                        || (check_secondary && plan.uses_secondary(*i))
-                        || cell.failed_first_page())
             })
             .min_by_key(|(i, cell)| {
                 // Read each first page, then use records already fetched before requesting another page.
@@ -562,7 +611,10 @@ pub(super) async fn collect(
                     cell.cursor.next_page > 0 && cell.cursor.pending.is_empty();
                 (needs_another_page, cell.cursor.next_page, *i)
             });
-        let breadth_complete = choice.is_none_or(|(_, cell)| cell.cursor.next_page > 0);
+        // Citation chasing, quota-based stopping and duplicate-page limits
+        // belong to ordinary pagination, never a saved set of failed cells.
+        let breadth_complete =
+            !retry_only && choice.is_none_or(|(_, cell)| cell.cursor.next_page > 0);
         let page_limit_reached = run
             .max_search_pages
             .is_some_and(|limit| pages_used >= limit);
@@ -642,11 +694,11 @@ pub(super) async fn collect(
             break;
         }
         let Some((slot, cell)) = choice else {
-            let disabled_work = plan
-                .cells
-                .iter()
-                .enumerate()
-                .any(|(i, cell)| cell.resumable(has_saved_page) && !prefs.enabled(source(i)));
+            let disabled_work = plan.cells.iter().enumerate().any(|(i, cell)| {
+                (!retry_only || cell.error.is_some())
+                    && cell.resumable(has_saved_page)
+                    && !prefs.enabled(source(i))
+            });
             if fetched.evidence.is_empty() {
                 plan.pending_citations = false;
             }
@@ -656,6 +708,8 @@ pub(super) async fn collect(
             }
             run.stop_reason = if failed {
                 StopReason::ToolError
+            } else if retry_only {
+                StopReason::Completed
             } else {
                 StopReason::EvidenceExhausted
             };

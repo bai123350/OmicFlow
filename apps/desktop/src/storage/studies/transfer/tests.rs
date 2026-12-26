@@ -169,6 +169,46 @@ fn binaries_require_a_manifest_and_explicit_selection_on_each_export() {
 }
 
 #[test]
+fn handoff_keeps_the_entire_search_checklist_even_when_one_facet_has_no_hits() {
+    let c = setup();
+    let study = create(&c, "P", 1, "Survey").unwrap();
+    let facets = json!([
+        {"question":"A","source_ids":[1],"pending_indexes":0,"failed_indexes":0,"more_pages":false},
+        {"question":"B","source_ids":[],"pending_indexes":0,"failed_indexes":1,"more_pages":true},
+        {"question":"C","source_ids":[],"pending_indexes":0,"failed_indexes":0,"more_pages":false}
+    ]);
+    append_to(&c,study,Observation{project:"P",session:1,kind:"literature",origin:"review",title:"Example",legacy:false},
+        json!({"sources":[{"id":1,"title":"A","urls":["https://doi.org/10.1234/paper"]}],"evidence":{"facets":facets}})).unwrap();
+    let read =
+        |revision| serde_json::from_value(json!({"action":"read","revision":revision})).unwrap();
+    let source = manuscripts::execute(&c, "P", 1, read(1)).unwrap()["sources"][0].clone();
+    let save = serde_json::from_value(
+        json!({"action":"save","revision":1,"draft":{"title":"Survey","sections":[
+        {"heading":"Results","text":"Pilot","citations":[source],"displays":[]}]}}),
+    )
+    .unwrap();
+    manuscripts::execute(&c, "P", 1, save).unwrap();
+    for mode in [Mode::Manuscript, Mode::Project] {
+        let full = mode == Mode::Project;
+        let file = encode(&pack(&c, "P", 1, false, mode, vec![]).unwrap()).unwrap();
+        let payload = inspect(&file).unwrap().payload;
+        if full {
+            let record = payload.records.iter().find(|r| r.kind == "study").unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&record.content).unwrap()["facets"],
+                facets
+            );
+        }
+        restore(&c, "Copy", &payload).unwrap();
+        let restored = manuscripts::execute(&c, "Copy", 2, read(2)).unwrap();
+        assert_eq!(
+            restored["current"]["draft"]["checklists"][0]["facets"],
+            facets
+        );
+    }
+}
+
+#[test]
 fn review_return_requires_an_exact_revision_and_never_contains_the_paper() {
     let conn = setup();
     let payload = pack(&conn, "P", 1, false, Mode::Project, vec![])

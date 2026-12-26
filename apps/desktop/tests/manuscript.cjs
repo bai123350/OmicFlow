@@ -22,6 +22,10 @@ module.exports = async function manuscript() {
       const {action,revision,draft}=args.request;
       if (action === "save") {
         check(revision === snapshots.length,"stale base");
+        draft.checklists=[{version:23,facets:[
+          {question:"North",source_ids:[2],failed_indexes:0,pending_indexes:0,more_pages:true},
+          {question:"South",source_ids:[],failed_indexes:1,pending_indexes:0,more_pages:true},
+          {question:"West",source_ids:[],failed_indexes:0,pending_indexes:0,more_pages:false}]}];
         snapshots.push({revision:revision+1, draft:structuredClone(draft),created:"2026-03-11",digest:"a".repeat(64)});
       }
       if (action === "export") exports++;
@@ -49,6 +53,8 @@ module.exports = async function manuscript() {
     check(find("paper-audit").textContent.includes("1/2"),"missing artifact should count as a gap");
     find("paper-save").click();
     await wait(()=>snapshots.length===1 && !find("paper-save").disabled);
+    check(find("paper-facets").open&&find("paper-facets").textContent.includes("1/3")&&
+      find("paper-facets").querySelector(".lab-error").textContent.includes("South"),"missing facet or false negative");
     const section = snapshots[0].draft.sections[0];
     check(section.citations[0].version===23 && section.displays[0].kind==="figure","evidence and figure missing");
     fill("paper-text","Revised");

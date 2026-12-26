@@ -72,6 +72,10 @@ fn study_records(c: &Connection, p: &str, out: &mut Vec<Record>) -> Result<(), S
             }
         }
         if kind == "literature" {
+            if data["evidence"]["facets"].is_array() {
+                summary["facets"] = data["evidence"]["facets"].clone();
+                summary["version"] = json!(id);
+            }
             let items = data["sources"]
                 .as_array()
                 .or_else(|| data["evidence"]["sources"].as_array());

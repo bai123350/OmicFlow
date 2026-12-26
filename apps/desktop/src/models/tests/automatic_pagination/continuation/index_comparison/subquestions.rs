@@ -243,6 +243,99 @@ async fn reaching_the_source_target_keeps_a_failed_facet_first_page_for_the_next
 }
 
 #[tokio::test]
+async fn retrying_one_failed_index_keeps_other_facets_and_successful_pages_untouched() {
+    let review = configured(6).await;
+    let model = review.model(vec![
+        r#"{"action":"research","tool":{"name":"source_search","source":"crossref","query":"liver cancer"},"subquestions":["sensitivity","specificity","cost"]}"#,
+    ]);
+    let scenario = async {
+        let first = review.send("只从 Crossref 和 OpenAlex 检索 liver cancer 论文，至少9篇。分题综述：一问 sensitivity，二问 specificity，三问 cost。只列题录。", FIRST, None).await.unwrap();
+        assert_eq!(
+            first.agent_run.as_ref().unwrap().tool_calls,
+            6,
+            "{}",
+            first.answer
+        );
+        assert!(first.research_tool.as_ref().unwrap().can_continue);
+        let checks = &first
+            .research_tool
+            .as_ref()
+            .unwrap()
+            .source_evidence
+            .as_ref()
+            .unwrap()
+            .facets;
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks.iter().filter(|f| f.incomplete()).count(), 1);
+        assert_eq!(checks[0].failed_indexes, 1);
+        assert!(!checks[0].source_ids.is_empty());
+        let urls = first.source_urls;
+        assert_eq!(urls.len(), 2);
+        let next = review
+            .send_from("继续检索", NEXT_TURN, None, Some(FIRST))
+            .await
+            .unwrap();
+        assert_eq!(
+            next.agent_run.as_ref().unwrap().tool_calls,
+            1,
+            "{}",
+            next.answer
+        );
+        QUERIES.with(|log| assert_eq!(&log.borrow()[6..], ["crossref liver cancer sensitivity 0"]));
+        assert!(next
+            .research_tool
+            .as_ref()
+            .unwrap()
+            .source_evidence
+            .as_ref()
+            .unwrap()
+            .facets
+            .iter()
+            .all(|f| !f.incomplete()));
+        assert_eq!(next.source_urls, urls);
+        assert!(
+            next.answer.contains("sensitivity · [1] [2]"),
+            "{}",
+            next.answer
+        );
+        // The next ordinary continuation can still page through successful indices.
+        assert!(next.research_tool.as_ref().unwrap().can_continue);
+        let more = review
+            .send_from("下一页", LAST, None, Some(NEXT_TURN))
+            .await
+            .unwrap();
+        assert_eq!(more.agent_run.unwrap().tool_calls, 1);
+        QUERIES.with(|log| assert_eq!(&log.borrow()[7..], ["crossref liver cancer sensitivity 1"]));
+    };
+    fn pages(source: &str, args: &Value) -> Value {
+        let query = args["query"].as_str().unwrap();
+        let page = args["page_index"].as_u64().unwrap_or(0);
+        let n = QUERIES.with(|log| {
+            let mut log = log.borrow_mut();
+            log.push(format!("{source} {query} {page}"));
+            log.len()
+        });
+        if source == "crossref" && query.ends_with("sensitivity") && n == 1 && page == 0 {
+            return Value::Null;
+        }
+        let (id, url) = match source {
+            "crossref" => ("10.1234/facet", "https://doi.org/10.1234/facet"),
+            "openalex" => ("W123456789", "https://openalex.org/W123456789"),
+            _ => panic!("unexpected index {source}"),
+        };
+        json!({"records":[{"id":id,"title":source,"url":url,"detail":null}],"total":100,"has_more":true})
+    }
+    QUERIES
+        .scope(
+            RefCell::new(Vec::new()),
+            SEARCH_PAGE_FIXTURE.scope(pages, scenario),
+        )
+        .await;
+    model.join().unwrap();
+    assert_no_calls(&review.provider);
+}
+
+#[tokio::test]
 async fn routed_subquestions_keep_both_requested_indexes_and_publication_years() {
     let review = configured(4).await;
     let model = review.model(vec![

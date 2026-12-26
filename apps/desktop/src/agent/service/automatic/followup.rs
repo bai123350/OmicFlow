@@ -117,8 +117,9 @@ fn merge_numbered_reads(
         }
     }
     activity.source_evidence = citation_evidence::receipt(project, additions.into_values());
-    if let Some(receipt) = &mut activity.source_evidence {
-        receipt.facet_summary = previous.and_then(|r| r.facet_summary);
+    if let (Some(receipt), Some(previous)) = (&mut activity.source_evidence, previous) {
+        receipt.facet_summary = previous.facet_summary;
+        receipt.facets = previous.facets;
     }
 }
 

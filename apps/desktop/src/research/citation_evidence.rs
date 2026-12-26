@@ -81,6 +81,7 @@ pub(crate) fn receipt(
         project: project.map(str::to_owned),
         sources: saved,
         facet_summary: None,
+        facets: Vec::new(),
         claims: Vec::new(),
     })
 }

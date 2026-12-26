@@ -267,12 +267,32 @@ pub struct SourceEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FacetCheck {
+    pub question: String,
+    /// One-based IDs within this search receipt, independent of manuscript numbering.
+    pub source_ids: Vec<usize>,
+    pub failed_indexes: usize,
+    pub pending_indexes: usize,
+    pub more_pages: bool,
+}
+
+impl FacetCheck {
+    pub fn incomplete(&self) -> bool {
+        self.failed_indexes > 0
+            || self.pending_indexes > 0
+            || (self.source_ids.is_empty() && self.more_pages)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CitationEvidence {
     pub project: Option<String>,
     pub sources: Vec<SourceEvidence>,
     /// Exact host-generated suffix listing hits across the full bibliography.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facet_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facets: Vec<FacetCheck>,
     /// Interpretations from this answer, with quotes matched to the stored sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<ClaimReview>,

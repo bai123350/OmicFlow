@@ -52,6 +52,7 @@ window.OmicFlowLab.register({
     beforeLeave(confirmLeave);
     function change() {
       dirty=true;
+      get("facets").hidden=true;
       get("export").disabled=true;
       get("recheck").disabled=true;
       notice(tr("尚未保存。保存后创建新版本并核对本会话的出版通知。",
@@ -113,8 +114,39 @@ window.OmicFlowLab.register({
         button(tr("导出 Markdown","Export Markdown"),()=>sync({action:"export",revision:rev}),"export",!rev));
       notice(rev ? "v"+rev+" · SHA-256 "+data.current.digest : tr("每个项目保存一篇稿件。","One manuscript per project."));
       root.className="lab-page lab-stack";
-      root.replaceChildren(bar,status,node("details",null,"audit"),title,group("paper-grid"));
+      root.replaceChildren(bar,status,facetChecklist(),node("details",null,"audit"),title,group("paper-grid"));
       edit();
+    }
+    function facetChecklist() {
+      const box=node("details",null,"facets");
+      const reports=draft.checklists||[];
+      box.hidden=!reports.length;
+      if(!reports.length) return box;
+      const list=group("lab-stack");
+      let total=0,missing=0;
+      for(const {version,facets} of reports) {
+        list.append(node("strong",tr("检索档案 v","Search archive v")+version));
+        for(const f of facets) {
+          total++;
+          const n=f.source_ids.length;
+          const pending=f.failed_indexes||f.pending_indexes||(!n&&f.more_pages);
+          if(pending) missing++;
+          const state=pending?tr("待补查","Incomplete"):n?tr("已命中","Matched"):tr("未检出","No matches");
+          const text=[f.question,state,tr("命中 ","Hits ")+n,
+            f.failed_indexes?tr("失败库数 ","Failed indexes ")+f.failed_indexes:null,
+            f.pending_indexes?tr("待查库数 ","Pending indexes ")+f.pending_indexes:null,
+            f.more_pages?tr("尚有分页","More pages available"):null];
+          const row=node("p",text.filter(Boolean).join(" · "));
+          if(pending) row.className="lab-error";
+          list.append(row);
+        }
+      }
+      box.className="lab-panel";
+      box.open=missing>0;
+      box.append(node("summary",tr("分题检索清单 · 未完成 ","Search checklist · incomplete ")+missing+"/"+total),list);
+      if(missing) list.append(node("p",tr("在原检索回执继续检索，优先补查失败页。引用补查后的新版档案并另存稿件，旧版清单会保留。",
+        "Continue from the original search to retry failed pages. Cite the updated archive and save a revision to keep both snapshots.")));
+      return box;
     }
     function edit(){
       const s=draft.sections[at];

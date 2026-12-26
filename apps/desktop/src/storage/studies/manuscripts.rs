@@ -3,6 +3,7 @@
 use super::*;
 use crate::projects::evidence_package::FrozenReport;
 use std::collections::HashSet;
+mod checklist;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,8 @@ struct Section {
 pub(crate) struct Draft {
     pub(super) title: String,
     sections: Vec<Section>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checklists: Vec<checklist::Report>,
 }
 
 #[derive(Deserialize)]
@@ -353,6 +356,9 @@ impl Draft {
     fn markdown(&self, rev: i64, sources: &[Source]) -> String {
         let verified: HashSet<_> = sources.iter().collect();
         let mut md = format!("# {}\n\n稿件 v{rev}\n", plain(&self.title));
+        for report in &self.checklists {
+            report.write(&mut md, sources);
+        }
         let mut numbers = std::collections::HashMap::new();
         let mut refs = vec![];
         let mut figures = 0;
@@ -432,7 +438,7 @@ pub(super) fn load(
     Ok((draft, digest, created))
 }
 
-fn execute(
+pub(super) fn execute(
     conn: &Connection,
     project: &str,
     session: i64,
@@ -444,7 +450,13 @@ fn execute(
     let revision = match request {
         Request::Read { revision: None } => last,
         Request::Read { revision: Some(n) } | Request::Export { revision: n } if n > 0 => n,
-        Request::Save { revision, draft } if revision == last => {
+        Request::Save {
+            revision,
+            mut draft,
+        } if revision == last => {
+            draft.checklists.clear();
+            draft.encode()?;
+            draft.checklists = checklist::snapshot(conn, project, &draft, last)?;
             let body = draft.encode()?;
             conn.execute(
                 "INSERT INTO desktop_manuscripts(project,revision,digest,body) VALUES(?1,?2,?3,?4)",
