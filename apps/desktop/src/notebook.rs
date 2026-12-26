@@ -2,6 +2,7 @@
 //! to the model. A run identifies a saved source by scope, revision and cell id.
 mod dependencies;
 mod kernel;
+pub(crate) mod publication;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -35,7 +36,7 @@ const STALE: &str = "分析笔记或内核已变化，请重新打开后核对�
 const BUSY: &str = "内核正在执行，请等待该单元完成。";
 const SENSITIVE: &str = "分析内容包含已配置的 API 密钥，已阻止读取或写入。";
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 enum Language {
     Python,

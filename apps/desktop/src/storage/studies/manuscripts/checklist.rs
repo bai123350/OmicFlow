@@ -159,7 +159,17 @@ mod tests {
         );
         let mut draft = load(&c, "A", 1).unwrap().0;
         draft.checklists[0].facets[1].failed_indexes = 0;
-        let next = execute(&c, "A", 1, Request::Save { revision: 1, draft }).unwrap();
+        let next = execute(
+            &c,
+            "A",
+            1,
+            Request::Save {
+                revision: 1,
+                base: Some(1),
+                draft,
+            },
+        )
+        .unwrap();
         assert_eq!(&next["current"]["draft"]["checklists"][0], snapshot);
     }
 }

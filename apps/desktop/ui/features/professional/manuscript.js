@@ -106,7 +106,7 @@ window.OmicFlowLab.register({
         if (confirmLeave()) sync({action:"read",revision:Number(versions.value)});
         else versions.value=rev;
       };
-      const save=button(tr("保存新版本","Save revision"),()=>sync({action:"save",revision:data.versions[0]?.revision||0,draft}),"save");
+      const save=button(tr("保存新版本","Save revision"),()=>sync({action:"save",revision:data.versions[0]?.revision||0,base:rev||null,draft}),"save");
       save.className="lab-primary";
       const title=field(tr("论文标题","Paper title"),"title",draft.title,v=>draft.title=v);
       const bar=group("lab-row",versions,save,
@@ -116,6 +116,59 @@ window.OmicFlowLab.register({
       root.className="lab-page lab-stack";
       root.replaceChildren(bar,status,facetChecklist(),node("details",null,"audit"),title,group("paper-grid"));
       edit();
+    }
+    function outputName(s) {
+      return [s.language==="python"?"Python":"R","v"+s.revision,"["+s.count+"]",
+        s.part==="png"?tr("图片","Image"):tr("文本表","Text table"),s.cell_id.slice(0,8)].join(" · ");
+    }
+    function renderOutput({selection:s,content}) {
+      const box=group("lab-stack paper-output",node("small",outputName(s)+" · "+s.cell_id+" · SHA-256 "+s.sha256));
+      if(s.part==="png") {
+        const image=node("img");
+        image.alt=outputName(s);
+        image.loading="lazy";
+        image.src="data:image/png;base64,"+content;
+        box.append(image);
+      } else box.append(node("pre",content));
+      return box;
+    }
+    function notebookPicker(section) {
+      const panel=group("lab-stack");
+      const request=async (query,render)=>{
+        if(busy)return;
+        busy=root.inert=true;
+        try {
+          const result=await call(query);
+          if(active()&&panel.isConnected)render(result);
+        } catch(error) {
+          if(active()) notice(String(error),true);
+        } finally {
+          busy=root.inert=false;
+        }
+      };
+      const load=button(tr("从笔记选择输出","Choose notebook output"),()=>request({action:"notebook"},list=>{
+        if(!list.length) {
+          panel.replaceChildren(node("p",tr("本会话没有成功且未过期的输出。","No current successful results in this session.")));
+          return;
+        }
+        const choices=select("output",tr("笔记输出","Notebook output"),list.map((s,i)=>[i,outputName(s)]));
+        const preview=group("lab-stack");
+        choices.onchange=()=>preview.replaceChildren();
+        panel.replaceChildren(group("lab-row",choices,button(tr("预览输出","Preview output"),()=>
+          request({action:"preview_output",selection:list[choices.value]},output=>{
+            preview.replaceChildren(renderOutput(output),
+              node("small",tr("此输出会保存到项目稿件、导出文件及含稿件的移交包。请检查敏感内容。不会附带代码或其他输出。",
+                "Only this part is saved with the project manuscript, exports and transfers. Check for sensitive content.")),
+              field(tr("快照题注","Snapshot caption"),"output-caption"),
+              button(tr("引用此输出","Cite this output"),()=>{
+                const caption=get("output-caption").value.trim();
+                if(!caption) return notice(tr("请为输出填写题注。","Enter a caption for this output."),true);
+                section.displays.push({kind:output.selection.part==="png"?"figure":"table",caption,source:null,output});
+                change();edit();
+              },"cite-output"));
+          }),"preview-output")),preview);
+      }),"choose-output");
+      return group("lab-stack",load,panel);
     }
     function facetChecklist() {
       const box=node("details",null,"facets");
@@ -203,8 +256,11 @@ window.OmicFlowLab.register({
         });
         part.displays.forEach((item,i)=>{
           const label=(item.kind==="figure"?tr("图 ","Fig. ")+(++fig):tr("表 ","Table ")+(++tab))+
-            " · "+item.caption+(item.source?" "+ref(item.source):tr(" · 未关联产物"," · No artifact"));
-          if (part===s) figures.append(entry(label,part.displays,i));
+            " · "+item.caption+(item.output?" · "+tr("笔记快照","Notebook snapshot"):item.source?" "+ref(item.source):tr(" · 未关联产物"," · No artifact"));
+          if (part===s) {
+            figures.append(entry(label,part.displays,i));
+            if(item.output)figures.append(renderOutput(item.output));
+          }
         });
       }
       const choices=data.sources.map((r,i)=>[i,"v"+r.version+" · "+r.label+" "+(r.url||r.locator)]);
@@ -228,7 +284,7 @@ window.OmicFlowLab.register({
           s.displays.push({kind:kind.value,caption,source:data.sources[link.value]||null});
           change();edit();
         },"add-display"));
-      editor.append(refs,figures);
+      editor.append(refs,figures,notebookPicker(s));
       root.querySelector(".paper-grid").replaceChildren(outline,editor);
     }
     function auditSources(known){
@@ -237,8 +293,9 @@ window.OmicFlowLab.register({
       let total=0, located=0, alerted=0;
       draft.sections.forEach((part,i)=>{
         const issues=[];
-        const refs=[...part.citations,...part.displays.map(d=>d.source)];
-        total+=refs.length;
+        const refs=[...part.citations,...part.displays.filter(d=>!d.output).map(d=>d.source)];
+        located+=part.displays.filter(d=>d.output).length;
+        total+=part.citations.length+part.displays.length;
         if (!part.citations.length && part.text.trim()) issues.push(tr("正文无引用","Text uncited"));
         let manual=0, unmatched=0, unlinked=0;
         const alerts=new Set();
@@ -274,7 +331,7 @@ window.OmicFlowLab.register({
         summary.append(tr(" · 有出版通知的引用 "," · Citations with publication notices ")+alerted);
       }
       if (data.publication_notices===null || alerted) summary.className="lab-error";
-      const help=node("p",tr("按引用和图表出现次数统计。定位只核对档案，结论和手工书目仍需人工确认。",
+      const help=node("p",tr("按引用和图表出现次数统计。定位核对档案和笔记快照，结论和手工书目仍需人工确认。",
         "Counts citation and display occurrences. Check claims and manual references separately."));
       help.append(tr("出版通知仅来自本会话的本地订阅记录。请在「科研动态订阅」核对原始通知。",
         " Only locally saved notices from this session are checked. Verify them in Research subscriptions."));

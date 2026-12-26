@@ -8,8 +8,8 @@ use tokio::{
     process::{Child, ChildStdout},
 };
 
-const MAX_PNG: usize = 512 * 1024;
-const MAX_TEXT: usize = 64 * 1024;
+pub(super) const MAX_PNG: usize = 512 * 1024;
+pub(super) const MAX_TEXT: usize = 64 * 1024;
 const MAX_LINE: usize = 2 * (MAX_PNG + MAX_TEXT * 2) + 32;
 const BAD_FRAME: &str = "解释器返回格式错误或输出过大，已断开内核。";
 const DISCONNECTED: &str =

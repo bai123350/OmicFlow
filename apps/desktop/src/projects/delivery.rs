@@ -66,8 +66,26 @@ impl ProjectStore {
         project: String,
         report: FrozenReport,
     ) -> Result<ReportFile, String> {
+        self.deliver_with_outputs(project, report, vec![]).await
+    }
+
+    pub(crate) async fn deliver_with_outputs(
+        &self,
+        project: String,
+        report: FrozenReport,
+        outputs: Vec<crate::notebook::publication::Snapshot>,
+    ) -> Result<ReportFile, String> {
         self.run(move |store| {
             store.in_report_directory(&project, true, |directory| {
+                for snapshot in outputs {
+                    let (data, ext) = snapshot.file()?;
+                    let digest = format!("{:x}", Sha256::digest(&data));
+                    let name = format!("OmicFlow-output-{digest}.{ext}");
+                    if !report.markdown.contains(&format!("]({name})")) {
+                        return Err("静态输出与稿件链接不一致。".into());
+                    }
+                    publish(directory, &directory.join(name), &data, &digest)?;
+                }
                 // Publish evidence first so that a published Markdown link always has a target.
                 // Both files are content-addressed and a retry can safely finish either step.
                 let evidence_path = if let Some(html) = &report.package {
@@ -335,6 +353,50 @@ mod tests {
             .is_err());
         assert!(projects.verify_package(project, html).await.is_err());
         assert_eq!(fs::read_to_string(first_path).unwrap(), "人工修改");
+    }
+
+    #[tokio::test]
+    async fn manuscript_outputs_are_portable_repeatable_and_never_overwrite_edits() {
+        use crate::notebook::publication::Snapshot;
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = ProjectStore::new(tmp.path().join("app"));
+        let project = projects
+            .register(tmp.path().to_str().unwrap(), Some("Research"))
+            .unwrap()
+            .path;
+        let content = "sample\tscore\nA\t42";
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let output = || {
+            serde_json::from_value::<Snapshot>(serde_json::json!({
+            "selection":{"session":1,"revision":2,"cell_id":"59764af0-3cc2-4411-8863-39a934391922",
+                "count":3,"language":"r","part":"text","sha256":digest},"content":content}))
+            .unwrap()
+        };
+        let deliver = || {
+            projects.deliver_with_outputs(
+                project.clone(),
+                FrozenReport {
+                    markdown: output().markdown(),
+                    package: None,
+                },
+                vec![output()],
+            )
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.path, deliver().await.unwrap().path);
+        let name = format!("OmicFlow-output-{digest}.txt");
+        let dir = Path::new(&first.path).parent().unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir(&moved).unwrap();
+        fs::copy(&first.path, moved.join("report.md")).unwrap();
+        fs::copy(dir.join(&name), moved.join(&name)).unwrap();
+        assert!(fs::read_to_string(moved.join("report.md"))
+            .unwrap()
+            .contains(&format!("]({name})")));
+        assert_eq!(fs::read_to_string(moved.join(&name)).unwrap(), content);
+        fs::write(dir.join(&name), "edited").unwrap();
+        assert!(deliver().await.is_err());
+        assert_eq!(fs::read_to_string(dir.join(&name)).unwrap(), "edited");
     }
 
     #[tokio::test]

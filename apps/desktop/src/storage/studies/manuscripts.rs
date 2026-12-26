@@ -1,6 +1,7 @@
 //! A project has one append-only manuscript. A reference is a copy of a
 //! study locator, never authority to load a different project's evidence.
 use super::*;
+use crate::notebook::publication;
 use crate::projects::evidence_package::FrozenReport;
 use std::collections::HashSet;
 mod checklist;
@@ -22,6 +23,8 @@ struct DisplayItem {
     kind: String,
     caption: String,
     source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<publication::Snapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,9 +48,21 @@ pub(crate) struct Draft {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Read { revision: Option<i64> },
-    Save { revision: i64, draft: Draft },
-    Export { revision: i64 },
+    Read {
+        revision: Option<i64>,
+    },
+    Save {
+        revision: i64,
+        base: Option<i64>,
+        draft: Draft,
+    },
+    Export {
+        revision: i64,
+    },
+    Notebook,
+    PreviewOutput {
+        selection: publication::Selection,
+    },
 }
 
 pub(super) fn ensure(conn: &Connection) -> Result<(), String> {
@@ -244,7 +259,9 @@ pub(crate) fn coverage(c: &Connection, project: &str) -> Result<Value, String> {
         }
         for display in &s.displays {
             total += 1;
-            if display.source.as_ref().is_some_and(|r| sources.contains(r)) {
+            if display.output.is_some()
+                || display.source.as_ref().is_some_and(|r| sources.contains(r))
+            {
                 located += 1;
             }
             if display.source.as_ref().is_some_and(|r| r.kind == "manual") {
@@ -333,6 +350,14 @@ impl Draft {
             {
                 return Err("请检查章节名、图表标题和数量。".into());
             }
+            for item in &section.displays {
+                if let Some(output) = &item.output {
+                    if item.source.is_some() {
+                        return Err("请只关联一项图表来源。".into());
+                    }
+                    output.verify(&item.kind)?;
+                }
+            }
             for r in section
                 .citations
                 .iter()
@@ -351,6 +376,35 @@ impl Draft {
             return Err("稿件超过 2 MiB 或含已配置的密钥。".into());
         }
         Ok(body)
+    }
+
+    fn selected_outputs(&self) -> impl Iterator<Item = &publication::Selection> {
+        self.sections
+            .iter()
+            .flat_map(|s| &s.displays)
+            .filter_map(|item| item.output.as_ref().map(|o| &o.selection))
+    }
+
+    fn authorize_outputs(
+        &self,
+        conn: &Connection,
+        project: &str,
+        session: i64,
+        base: Option<i64>,
+    ) -> Result<(), String> {
+        let mut wanted: HashSet<_> = self.selected_outputs().cloned().collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        // Older revisions remain editable without opening or executing a notebook.
+        // encode() has already checked every payload against its selection digest.
+        if let Some(revision) = base {
+            let (base, _, _) = load(conn, project, revision)?;
+            for selection in base.selected_outputs() {
+                wanted.remove(selection);
+            }
+        }
+        publication::authorize(conn, project, session, wanted)
     }
 
     fn markdown(&self, rev: i64, sources: &[Source]) -> String {
@@ -402,6 +456,11 @@ impl Draft {
                     tables += 1;
                     format!("表 {tables}")
                 };
+                if let Some(output) = &item.output {
+                    md.push_str(&format!("\n**{label}**　{}\n", plain(&item.caption)));
+                    md.push_str(&output.markdown());
+                    continue;
+                }
                 md.push_str(&format!(
                     "\n**{label}**　{}{}\n",
                     plain(&item.caption),
@@ -448,14 +507,22 @@ pub(super) fn execute(
     let last = latest(conn, project)?;
     let export = matches!(request, Request::Export { .. });
     let revision = match request {
+        Request::Notebook => return Ok(json!(publication::choices(conn, project, session)?)),
+        Request::PreviewOutput { selection } => {
+            return Ok(json!(publication::preview(
+                conn, project, session, selection
+            )?))
+        }
         Request::Read { revision: None } => last,
         Request::Read { revision: Some(n) } | Request::Export { revision: n } if n > 0 => n,
         Request::Save {
             revision,
+            base,
             mut draft,
         } if revision == last => {
             draft.checklists.clear();
             draft.encode()?;
+            draft.authorize_outputs(conn, project, session, base)?;
             draft.checklists = checklist::snapshot(conn, project, &draft, last)?;
             let body = draft.encode()?;
             conn.execute(
@@ -514,13 +581,22 @@ pub(crate) async fn manuscript_workspace(
         })
         .await?;
     if let Some(markdown) = result["markdown"].take().as_str() {
+        let draft: Draft = serde_json::from_value(result["current"]["draft"].clone())
+            .map_err(|e| e.to_string())?;
+        let outputs = draft
+            .sections
+            .into_iter()
+            .flat_map(|s| s.displays)
+            .filter_map(|item| item.output)
+            .collect();
         let file = projects
-            .deliver_frozen(
+            .deliver_with_outputs(
                 project_path,
                 FrozenReport {
                     markdown: markdown.into(),
                     package: None,
                 },
+                outputs,
             )
             .await?;
         result["path"] = json!(file.path);
@@ -681,7 +757,17 @@ mod tests {
             json!({"heading":"Methods","text":"See study","citations":sources,"displays":[]});
         let draft: Draft =
             serde_json::from_value(json!({"title":"Paper","sections":[section]})).unwrap();
-        execute(&conn, "A", 1, Request::Save { revision: 0, draft }).unwrap();
+        execute(
+            &conn,
+            "A",
+            1,
+            Request::Save {
+                revision: 0,
+                base: None,
+                draft,
+            },
+        )
+        .unwrap();
         archive(
             "many",
             json!((1..=500)

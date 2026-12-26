@@ -14,12 +14,21 @@ module.exports = async function manuscript() {
     await window.KagentChat.selectSession(1, 1);
     const invoke = window.__TAURI__.core.invoke;
     const snapshots = [];
+    const selection={session:1,language:"python",revision:7,cell_id:"85cf2815-bec5-4310-b191-a0d73d81ed66",count:3,part:"text",sha256:"9".repeat(64)};
+    const output={selection,content:"metric\tvalue\n<img id=output-injection>\t42"};
+    let previews=0;
     const options = [{label:"River <img id=unsafe>",url:"https://doi.org/10.1234/river",version:23,digest:"e".repeat(64),kind:"literature",locator:"2"}];
     let exports=0, archived=false, withdrawn=false, rechecks=0;
     window.__TAURI__.core.invoke = async (cmd,args) => {
       if (cmd !== "manuscript_workspace") return invoke(cmd,args);
       check(args.projectPath === project.path && args.sessionId === 1, "wrong scope");
       const {action,revision,draft}=args.request;
+      if(action==="notebook")return [selection];
+      if(action==="preview_output"){
+        check(args.request.selection.cell_id===selection.cell_id,"unstable cell identity");
+        previews++;
+        return output;
+      }
       if (action === "save") {
         check(revision === snapshots.length,"stale base");
         draft.checklists=[{version:23,facets:[
@@ -81,6 +90,19 @@ module.exports = async function manuscript() {
     find("paper-export").click();
     await wait(()=>exports===1 && find("professional-lab").textContent.includes("paper.md"));
     check(find("paper-revision").value==="1","export switched to latest revision");
+    check(!previews,"opening a manuscript must not query result payloads");
+    find("paper-choose-output").click();
+    await wait(()=>find("paper-preview-output"));
+    find("paper-preview-output").click();
+    await wait(()=>find("paper-output-caption"));
+    check(document.querySelector(".paper-output pre").textContent===output.content&&!find("output-injection"),"output rendered as markup");
+    fill("paper-output-caption","Selected table");
+    find("paper-cite-output").click();
+    check(find("paper-audit").textContent.includes("1/3")&&find("paper-export").disabled,"output coverage or dirty state missing");
+    find("paper-save").click();
+    await wait(()=>snapshots.length===3&&!find("paper-save").disabled);
+    check(snapshots[2].draft.sections[0].displays[1].output.content===output.content,"snapshot missing from saved version");
+    check(previews===1&&document.querySelector(".paper-output small").textContent.includes(selection.sha256),"reloaded without pinned output");
     const dialog=find("professional-lab");
     check(dialog.scrollWidth<=dialog.clientWidth+1,"overflow on narrow screens");
     window.OmicFlowLab.update({projectPath:null,sessionId:null,turns:[]});

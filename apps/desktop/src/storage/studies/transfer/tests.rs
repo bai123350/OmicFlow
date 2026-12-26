@@ -1,5 +1,112 @@
 use super::*;
 
+#[test]
+fn manuscript_pins_only_selected_successful_results_and_transfers_without_code() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(include_str!("../../sql/studies.sql"))
+        .unwrap();
+    ensure(&c).unwrap();
+    c.execute_batch(
+        "CREATE TABLE desktop_chat_sessions(id INTEGER PRIMARY KEY,snapshot TEXT);
+        INSERT INTO desktop_chat_sessions VALUES(1,NULL),(2,NULL);",
+    )
+    .unwrap();
+    let run = |project: &str, session, request| {
+        manuscripts::execute(
+            &c,
+            project,
+            session,
+            serde_json::from_value(request).unwrap(),
+        )
+    };
+    assert_eq!(
+        run("P", 1, json!({"action":"notebook"})).unwrap(),
+        json!([])
+    );
+    let mut png = Vec::new();
+    {
+        let enc = png::Encoder::new(&mut png, 1, 1);
+        enc.write_header().unwrap().write_image_data(&[0]).unwrap();
+    }
+    let make = |id: &str, text: &str, ok, stale, image: Option<String>| {
+        json!({
+        "id":id,"code":"private_code()","stale":stale,"output":{
+            "epoch":"not-for-publication","count":1,"ok":ok,"text":text,"image":image}})
+    };
+    let table = make(
+        "495157f2-a31c-4206-8d9c-2745cc871139",
+        "name\tscore\nA\t42",
+        true,
+        false,
+        None,
+    );
+    let figure = make(
+        "3c7714ac-f5c3-4a59-a441-dab429ce616d",
+        "private_log",
+        true,
+        false,
+        Some(STANDARD.encode(&png)),
+    );
+    let book = json!({"host":"private-host","workdir":"/private","cells":[table,figure,
+        make("49a60ec5-baac-4706-98ec-f949205403c2","error",false,false,None),
+        make("6144115e-463e-49dd-a7a2-77c62adac50b","old",true,true,None)]});
+    c.execute(
+        "INSERT INTO desktop_notebooks VALUES('P',1,'python',7,?1)",
+        [book.to_string()],
+    )
+    .unwrap();
+    let options = run("P", 1, json!({"action":"notebook"})).unwrap();
+    assert_eq!(options.as_array().unwrap().len(), 3);
+    assert!(!options.to_string().contains("private"));
+    let pick = |i: usize| json!({"action":"preview_output","selection":options[i]});
+    assert!(run("P", 2, pick(0)).is_err());
+    assert!(run("Q", 1, pick(0)).is_err());
+    let text = run("P", 1, pick(0)).unwrap();
+    let image = run("P", 1, pick(2)).unwrap();
+    let draft = json!({"title":"Results","sections":[{"heading":"Analysis","text":"","citations":[],"displays":[
+        {"caption":"Table","kind":"table","output":text},{"caption":"Plot","kind":"figure","output":image}]}]});
+    let save = |revision, base: Option<i64>, draft: &Value| json!({"action":"save","revision":revision,"base":base,"draft":draft});
+    let mut forged = draft.clone();
+    forged["sections"][0]["displays"][0]["output"]["content"] = json!("tampered");
+    assert!(run("P", 1, save(0, None, &forged)).is_err());
+    assert!(run("P", 2, save(0, None, &draft)).is_err());
+    run("P", 1, save(0, None, &draft)).unwrap();
+    let mut changed = book;
+    changed["cells"].as_array_mut().unwrap().reverse();
+    changed["cells"][2]["output"]["image"] = Value::Null;
+    changed["cells"][3]["output"]["text"] = json!("rerun");
+    c.execute(
+        "UPDATE desktop_notebooks SET revision=8,body=?1",
+        [changed.to_string()],
+    )
+    .unwrap();
+    assert!(run("P", 1, pick(2)).is_err());
+    assert!(run("P", 1, save(1, None, &draft)).is_err());
+    run("P", 1, save(1, Some(1), &draft)).unwrap();
+    let file = encode(&pack(&c, "P", 1, false, Mode::Manuscript, vec![]).unwrap()).unwrap();
+    assert!(
+        !file.contains("private")
+            && !file.contains("rerun")
+            && !file.contains("not-for-publication")
+    );
+    restore(&c, "Copy", &inspect(&file).unwrap().payload).unwrap();
+    c.execute("DROP TABLE desktop_notebooks", []).unwrap();
+    let export = |project| {
+        run(project, 1, json!({"action":"export","revision":1})).unwrap()["markdown"].clone()
+    };
+    let md = export("P");
+    assert_eq!(md, export("Copy"));
+    let md = md.as_str().unwrap();
+    assert!(
+        md.contains("A\t42")
+            && md.contains("](OmicFlow-output-")
+            && md.contains(".png)")
+            && md.contains(".txt)")
+    );
+    assert_eq!(manuscripts::coverage(&c, "Copy").unwrap()["located"], 2);
+}
+
 fn setup() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../../sql/studies.sql"))
