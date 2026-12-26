@@ -1,19 +1,29 @@
-//! Reproducible offline checks and scoped observations. Only aggregates and
-//! synthetic cases are persisted. The UI never submits scores or evidence.
+//! Reproducible offline checks, scoped observations and human-approved cases.
+//! The UI never submits scores or observed tool calls.
 use super::*;
 use crate::storage::studies;
 use catalog::db;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use studies::regression;
 
 mod benchmark;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Read { before: Option<i64> },
-    Evaluate { study: Option<i64>, nonce: String },
+    Read {
+        before: Option<i64>,
+    },
+    Evaluate {
+        study: Option<i64>,
+        nonce: String,
+    },
+    SaveCase {
+        study: i64,
+        change: regression::Change,
+    },
 }
 
 fn stamp(
@@ -40,6 +50,13 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
     let current = studies::selected(c, project, session, false)?;
     let before = match request {
         Request::Read { before } => before,
+        Request::SaveCase { study, change } => {
+            if Some(study) != current {
+                return Err("课题已切换，请刷新后重试。".into());
+            }
+            regression::save(c, project, session, study, change)?;
+            None
+        }
         Request::Evaluate { study, nonce } => {
             records::check_id(&nonce)?;
             if study != current {
@@ -49,6 +66,7 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
             let body = json!({
                 "build":env!("CARGO_PKG_VERSION"),
                 "benchmark":benchmark::run()?,
+                "replay":regression::current(c,project,session,current)?.iter().map(regression::Case::report).collect::<Vec<_>>(),
                 "manuscript":studies::manuscripts::coverage(c,project)?,
                 "protocols":preregistration::audit(c,project,session)?,
                 "screening":studies::screening::audit(c,project,session)?,
@@ -96,7 +114,9 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
         entry["created"] = json!(created);
         history.push(entry);
     }
-    Ok(json!({"study":current,"history":history,"more":more}))
+    Ok(json!({"study":current,"history":history,"more":more,
+        "cases":regression::current(c,project,session,current)?,
+        "sources":regression::sources(c,project,session,current)?}))
 }
 
 #[tauri::command]

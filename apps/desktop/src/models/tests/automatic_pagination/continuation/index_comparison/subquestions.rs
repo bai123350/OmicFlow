@@ -282,6 +282,32 @@ async fn retrying_one_failed_index_keeps_other_facets_and_successful_pages_untou
             next.answer
         );
         QUERIES.with(|log| assert_eq!(&log.borrow()[6..], ["crossref liver cancer sensitivity 0"]));
+        let trace = next
+            .research_tool
+            .as_ref()
+            .unwrap()
+            .source_evidence
+            .as_ref()
+            .unwrap()
+            .facet_trace
+            .as_ref()
+            .unwrap();
+        assert!(trace.complete);
+        assert_eq!(trace.turns, 2);
+        assert_eq!(trace.calls.len(), 7);
+        assert!(trace.calls[0].failed);
+        assert!(trace.calls[..6].iter().all(|c| c.turn == 1));
+        let retry = &trace.calls[6];
+        assert_eq!(
+            (
+                retry.turn,
+                retry.tool.as_str(),
+                retry.facet,
+                retry.page,
+                retry.failed
+            ),
+            (2, "crossref", 1, 1, false)
+        );
         assert!(next
             .research_tool
             .as_ref()

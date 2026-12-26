@@ -5,6 +5,7 @@ use super::{
     synthesis_evidence::{promote_cached_abstract, Depth},
     *,
 };
+use kagent_core::agent::research_loop::{FacetCall, FacetTrace};
 use serde::{Deserialize, Serialize};
 
 /// Each cell owns a real upstream cursor. Cells in the first pass alternate
@@ -29,6 +30,9 @@ impl Cell {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Plan {
+    // Older checkpoints cannot provide a complete trace on resumption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace: Option<FacetTrace>,
     labels: Vec<String>,
     cells: Vec<Cell>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +282,12 @@ impl Plan {
             .map(|_| Cell::default())
             .collect();
         Some(Self {
+            trace: Some(FacetTrace {
+                lineage: uuid::Uuid::new_v4().to_string(),
+                turns: 0,
+                complete: true,
+                calls: Vec::new(),
+            }),
             labels,
             cells,
             remaining_reason: None,
@@ -457,7 +467,9 @@ impl Plan {
                     claims: vec![],
                     facet_summary: None,
                     facets: vec![],
+                    facet_trace: None,
                 });
+            receipt.facet_trace = self.trace.clone();
             receipt.facet_summary = Some(summary);
             // A hit in one index does not clear an error in a second index.
             receipt.facets = self
@@ -558,6 +570,9 @@ pub(super) async fn collect(
     let mut failed_this_turn = std::collections::HashSet::new();
     let initial_citation_pages = search.citation_pages();
     let plan = progress.subquestions.as_mut().unwrap();
+    if let Some(trace) = &mut plan.trace {
+        trace.turns = trace.turns.saturating_add(1);
+    }
     plan.remaining_reason = None;
     // Freeze the scope before the first request. A successful retry clears its
     // error; the rest of the turn must not fall through to unrelated pages,
@@ -804,11 +819,24 @@ pub(super) async fn collect(
             run.tool_calls += 1;
             pages += 1;
             agent.report_progress(run, Phase::Searching, Some(&command));
-            match cell
+            let result = cell
                 .cursor
                 .fetch(&mut call, count, |note| op.append(note))
-                .await
-            {
+                .await;
+            if let Some(trace) = &mut plan.trace {
+                if trace.calls.len() < 64 {
+                    trace.calls.push(FacetCall {
+                        turn: trace.turns,
+                        tool: db.to_owned(),
+                        facet: slot % plan.labels.len() + 1,
+                        page: cell.cursor.next_page.saturating_add(1),
+                        failed: result.is_err(),
+                    });
+                } else {
+                    trace.complete = false;
+                }
+            }
+            match result {
                 Ok(mut page) => {
                     if let Call::PubmedSearch(pages, _) = &call {
                         for record in &mut page.records {
@@ -910,6 +938,7 @@ mod tests {
     #[test]
     fn a_three_slot_window_keeps_a_pinned_id_and_readable_evidence_for_every_facet() {
         let plan = Plan {
+            trace: None,
             labels: ["精度", "验证", "成本"].map(str::to_owned).to_vec(),
             cells: [vec![1, 2, 3], vec![2, 4], vec![5, 6]]
                 .map(|ids| Cell {

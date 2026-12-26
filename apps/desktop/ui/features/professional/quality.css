@@ -2,3 +2,5 @@
 .quality-count {font-variant-numeric:tabular-nums;color:var(--accent);font-weight:600;font-size:17px;}
 .quality-case {padding:10px 0;border-bottom:1px solid var(--line);}
 .lab-page[data-page="quality"] summary {cursor:pointer;}
+.quality-trace {max-height:11rem;overflow:auto;margin:0;white-space:pre-wrap;}
+.lab-page[data-page="quality"] details :is(input:not([type=checkbox]),select,textarea) {width:100%;min-width:0;box-sizing:border-box;}

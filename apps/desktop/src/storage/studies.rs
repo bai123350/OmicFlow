@@ -45,6 +45,7 @@ pub(crate) fn fixture_comparison(
 }
 mod validation;
 pub(crate) use validation::citable;
+pub(crate) use validation::regression;
 pub(crate) mod worker;
 pub(crate) use comparison::valid_comparison;
 
@@ -344,10 +345,18 @@ fn record_turn(
                     .as_array()
                     .is_some_and(|rows| !rows.is_empty())
             {
-                let data = json!({"question":title, "sources":projected["desk_literature"]["sources"],
+                let mut data = json!({"question":title, "sources":projected["desk_literature"]["sources"],
                     "evidence":tool["source_evidence"], "assessment":projected["claim_assessment"],
                     "searches":tool["database_searches"],"status":tool["status"],
                     "pubmed_read":tool["pubmed_read"],"pubmed_bibliography":tool["pubmed_bibliography"]});
+                if turn
+                    .execution_trace
+                    .as_ref()
+                    .is_some_and(|t| t.omitted_steps > 0)
+                    && data["evidence"]["facet_trace"].is_object()
+                {
+                    data["evidence"]["facet_trace"]["complete"] = json!(false);
+                }
                 append(
                     conn,
                     Observation {

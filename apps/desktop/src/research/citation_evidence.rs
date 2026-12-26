@@ -82,6 +82,7 @@ pub(crate) fn receipt(
         sources: saved,
         facet_summary: None,
         facets: Vec::new(),
+        facet_trace: None,
         claims: Vec::new(),
     })
 }

@@ -19,11 +19,84 @@ window.OmicFlowLab.register({
     const older=button("older",tr("更早记录","Older"),()=>load({action:"read",before:page.history.at(-1).id}));
     picker.setAttribute("aria-label",tr("评估记录","Evaluation"));
     const tools=group("lab-row",picker,latest,older);
+    const editor=el("details","","lab-panel");
     root.append(group("lab-stack",group("lab-row",el("h3",tr("科研质量评估","Research quality")),start),scope,
-      note(tr("运行固定样例，同时核对本机稿件、筛选和预登记记录。仅保存样例结果及统计，不会调用模型或启动远端实验。",
-        "Check fixed cases, manuscript, screening and protocols. Saves only case results and counts. No models or remote experiments.")),tools,error,body));
+      note(tr("在本机运行固定样例和已核准的项目样例，核对稿件、筛选和预登记记录。不会调用模型或远端服务。",
+        "Run fixed and approved project cases and check local records. No models or remote services.")),editor,tools,error,body));
     const titles={citation:tr("引用识别","Citations"),evidence:tr("证据判定","Evidence"),replication:tr("复算核验","Repeat checks")};
     const yes=b=>b?tr("接受","Accept"):tr("拒绝","Reject");
+    const line=c=>[c.turn,c.tool,c.facet,c.page,c.failed?"fail":"ok"].join(" ");
+    const formatCalls=rows=>rows.map(line).join("\n");
+    function caseEditor(){
+      const cases=page.cases||[],sources=new Map(cases.map(c=>[c.source.id,c.source]));
+      for(const source of page.sources||[])sources.set(source.id,source);
+      editor.replaceChildren(el("summary",tr("项目回归样例","Project regression cases")+" · "+cases.length+" / 50"));
+      if(!sources.size){
+        editor.append(note(tr("当前课题最近 60 条记录中没有退回、补证或检索失败的回执。","No returns, requests for evidence or failed searches among the last 60 records.")));
+        return;
+      }
+      const pick=el("select"),form=group("lab-stack");
+      const field=(caption,input)=>{const label=el("label",caption,"lab-stack");label.append(input);return label;};
+      const decision={reject:tr("退回","Rejected"),needs_evidence:tr("补证","Needs evidence"),failure:tr("曾失败","Had failures")};
+      for(const s of sources.values()){
+        const item=cases.find(c=>c.source.id===s.id);
+        pick.add(new Option("#"+s.id+" · "+decision[s.decision]+" → #"+s.target+(item?" · v"+item.revision+" "+item.spec.label:""),s.id));
+      }
+      editor.append(field(tr("本会话的复核或失败回执","Review or failed receipt in this session"),pick),form);
+      pick.onchange=()=>{
+        const source=sources.get(Number(pick.value)),item=cases.find(c=>c.source.id===source.id),spec=item?.spec;
+        const text=(name,max)=>{const e=el("input");e.name=name;e.maxLength=max;e.value=spec?.[name]||"";return e;};
+        const select=(name,choices,value)=>{const e=el("select");e.name=name;for(const [k,t] of Object.entries(choices))e.add(new Option(t,k));if(value!=null)e.value=value;return e;};
+        const label=text("label",80),required=text("require",160),avoid=text("avoid",160),confirmed=el("input");
+        const split=select("split",{holdout:tr("留出评估","Holdout"),train:tr("训练","Training")},spec?.split);
+        split.disabled=!!item;
+        const role=select("role",{support:tr("支持","Support"),counter:tr("反证","Counterevidence"),condition:tr("适用条件","Conditions")},spec?.role);
+        const outcome=select("result",{ok:tr("成功","Success"),fail:tr("失败","Failure")},spec?.failed?"fail":"ok");
+        const calls=el("textarea");
+        calls.name="calls";calls.rows=6;calls.maxLength=4000;calls.value=formatCalls(spec?.expected||source.observed);
+        confirmed.type="checkbox";
+        function submit(archive){
+          const expected=[];
+          if(!archive&&calls.value.trim()){
+            for(const row of calls.value.trim().split(/\r?\n/)){
+              const match=/^(\d+)\s+([\w-]+)\s+(\d+)\s+(\d+)\s+(ok|fail)$/.exec(row.trim());
+              if(!match){error.textContent=tr("请按示例核对每行的五项内容。","Check the five fields on each line.");return;}
+              expected.push({turn:Number(match[1]),tool:match[2],facet:Number(match[3]),page:Number(match[4]),failed:match[5]==="fail"});
+            }
+          }
+          load({action:"save_case",study:page.study,change:{source:source.id,digest:source.digest,revision:item?.revision||0,
+            confirmed:confirmed.checked,spec:archive?null:{label:label.value.trim(),split:split.value,role:role.value,require:required.value.trim(),
+              avoid:avoid.value.trim(),expected,failed:outcome.value==="fail"}}});
+        }
+        const save=button("save-case",tr("核准并保存新版本","Approve new version"),()=>submit(false),true);
+        const archive=button("archive-case",tr("归档样例","Archive case"),()=>submit(true));
+        save.disabled=archive.disabled=true;archive.hidden=!item;
+        confirmed.onchange=()=>{save.disabled=archive.disabled=!confirmed.checked;};
+        const confirmLabel=el("label","","lab-row");confirmLabel.append(confirmed,tr("我已核对预期和分组，并移除个人信息、路径及凭据。","I verified expectations and split and removed identifiers, paths and secrets."));
+        form.replaceChildren(note(tr("仅记录分题分页请求。每行一次，依次为轮次、数据库、分题、页码、结果。编号从 1 开始，例如 2 crossref 1 1 ok。","Only facet page requests. One per line, using one-based turn, database, facet, page and status. Example 2 crossref 1 1 ok.")),
+          el("strong",tr("原始调用（脱敏）","Observed calls (redacted)")),el("pre",formatCalls(source.observed)||"—","quality-trace"));
+        if(!source.complete)form.append(note(tr("轨迹不全，回放将显示无法判断。","Incomplete trace. Replay will be inconclusive.")));
+        form.append(field(tr("脱敏标签","Redacted label"),label),grid(field(tr("固定分组","Fixed split"),split),field(tr("证据类型","Evidence role"),role)),
+          field(tr("预期调用顺序及次数","Expected calls in order"),calls),field(tr("预期最终检索结果","Expected final search result"),outcome),
+          note(tr("可选的技能检查短语。训练组中要求出现的短语可用于生成技能草稿，留出组仅用于对照。","Optional skill checks. Training requirements can seed drafts. Holdout checks are reserved for comparison.")),
+          grid(field(tr("必须出现","Required phrase"),required),field(tr("不得出现","Forbidden phrase"),avoid)),confirmLabel,group("lab-row",save,archive));
+        form.oninput=e=>{if(e.target!==confirmed){confirmed.checked=false;confirmed.onchange();}};
+      };
+      pick.onchange();
+    }
+    function showReplay(cases){
+      if(!cases?.length)return;
+      const labels={duplicate:tr("多调","Duplicate"),extra:tr("额外调用","Unexpected"),early:tr("早调","Early"),late:tr("晚调","Late"),
+        wrong_page:tr("错页","Wrong page"),status:tr("调用结果不同","Call status"),order:tr("乱序","Out of order"),missing:tr("漏调","Missing"),result:tr("最终结果不同","Final outcome")};
+      body.append(el("h4",tr("项目样例回放","Project replay")));
+      for(const c of cases){
+        const status=c.pass==null?tr("轨迹不全，无法判断","Incomplete trace, unknown"):c.pass?tr("通过","Pass"):tr("偏差","Mismatch");
+        const card=group("quality-case",el("strong",c.label+" · #"+c.source+" v"+c.revision+" · "+status,c.pass===false?"lab-error":""),
+          note(tr("调用次数，预期 / 实际 ","Calls, expected / observed ")+c.expected+" / "+c.actual+" · "+c.hash.slice(0,12)));
+        for(const err of c.errors)card.append(note(labels[err.kind]+(err.call?" #"+err.index+" · "+line(err.call):"")));
+        body.append(card);
+      }
+    }
     function show(){
       const i=picker.selectedIndex;
       const r=page.history[i];
@@ -33,6 +106,7 @@ window.OmicFlowLab.register({
       const {benchmark:b,manuscript:m,screening:s,protocols:p}=r;
       const previous=page.history[i+1]?.benchmark;
       const compare=previous?.version===b.version;
+      showReplay(r.replay);
       body.append(el("h4",tr("固定样例 · ","Fixed cases · ")+b.version+" · "+r.build+" · "+b.elapsed_ms.toFixed(2)+" ms"),
         note(tr("百分比为与预设答案一致的用例占比，包含应拒绝的反例。原句能定位，结论方向仍需人工核查。",
           "Agreement with reference decisions includes negative tests. Locating the quote does not establish its meaning.")));
@@ -90,6 +164,7 @@ window.OmicFlowLab.register({
     async function load(request={action:"read"}){
       const n=++epoch;
       start.disabled=latest.disabled=older.disabled=picker.disabled=true;error.textContent="";
+      editor.inert=true;
       try{
         const data=await invoke("research_quality",{projectPath,sessionId,request});
         if(!active()||n!==epoch)return;
@@ -98,12 +173,12 @@ window.OmicFlowLab.register({
         picker.replaceChildren();
         for(const item of page.history)picker.add(new Option("#"+item.id+" · "+(item.created||"—"),item.id));
         picker.hidden=!page.history.length;older.hidden=!page.more;
-        show();
+        caseEditor();show();
       }catch(e){if(active()&&n===epoch)error.textContent=String(e);}
-      finally{if(active()&&n===epoch){start.disabled=!page;latest.disabled=picker.disabled=false;older.disabled=!page?.more;}}
+      finally{if(active()&&n===epoch){editor.inert=false;start.disabled=!page;latest.disabled=picker.disabled=false;older.disabled=!page?.more;}}
     }
     picker.onchange=show;
-    document.addEventListener("kagent:study-changed",()=>{page=null;body.replaceChildren();picker.replaceChildren();scope.textContent="";load();},{signal});
+    document.addEventListener("kagent:study-changed",()=>{page=null;editor.replaceChildren();body.replaceChildren();picker.replaceChildren();scope.textContent="";load();},{signal});
     return load();
   }
 });

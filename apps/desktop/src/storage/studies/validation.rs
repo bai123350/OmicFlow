@@ -7,6 +7,7 @@ mod identity;
 mod observations;
 mod peer_review;
 mod plans;
+pub(crate) mod regression;
 pub(super) use peer_review::PeerReviews;
 pub(super) use plans::{analysis_ready, metric_text};
 

@@ -284,6 +284,25 @@ impl FacetCheck {
     }
 }
 
+/// A host-observed page request. One-based positions, no query text or URLs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FacetCall {
+    pub turn: u32,
+    pub tool: String,
+    pub facet: usize,
+    pub page: u32,
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FacetTrace {
+    pub lineage: String,
+    pub turns: u32,
+    pub complete: bool,
+    pub calls: Vec<FacetCall>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CitationEvidence {
     pub project: Option<String>,
@@ -293,6 +312,8 @@ pub struct CitationEvidence {
     pub facet_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<FacetCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_trace: Option<FacetTrace>,
     /// Interpretations from this answer, with quotes matched to the stored sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<ClaimReview>,
