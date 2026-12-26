@@ -1,5 +1,6 @@
 //! Explicit, desktop-only interactive analysis. No notebook action is exposed
 //! to the model. A run identifies a saved source by scope, revision and cell id.
+mod dependencies;
 mod kernel;
 #[cfg(test)]
 mod tests;
@@ -95,6 +96,8 @@ struct Cell {
     id: String,
     code: String,
     output: Option<Output>,
+    #[serde(default)]
+    stale: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +142,13 @@ impl Book {
             .collect()
     }
 
-    fn edit(&mut self, host: String, workdir: String, cells: Vec<Input>) -> Result<(), String> {
+    fn edit(
+        &mut self,
+        language: Language,
+        host: String,
+        workdir: String,
+        cells: Vec<Input>,
+    ) -> Result<(), String> {
         if !host.is_empty() {
             ssh::validate_host(&host)?;
         }
@@ -164,26 +173,71 @@ impl Book {
                 "请保留 1 到 32 个有效单元，每个最多 32 KiB，代码总计最多 256 KiB。".into(),
             );
         }
-        // An edit can invalidate the entire suffix. Never accept output from
-        // the webview, even for a cell with an unchanged id.
-        let mut same = self.host == host && self.workdir == workdir;
-        let mut previous = self.cells.drain(..);
-        let updated = cells
+        let moved_target = self.host != host || self.workdir != workdir;
+        let mut changed: HashSet<String> = self
+            .cells
+            .iter()
+            .filter(|cell| !ids.contains(&cell.id))
+            .map(|cell| cell.id.clone())
+            .collect();
+        let mut previous = std::mem::take(&mut self.cells);
+        let mut last = None;
+        // Outputs can only come from the saved record. Match by id so an
+        // insertion or deletion does not shift unrelated results.
+        let mut reorder = false;
+        let updated: Vec<Cell> = cells
             .into_iter()
             .map(|Input { id, code }| {
-                let old = previous.next();
-                same &= old.as_ref().is_some_and(|c| c.id == id && c.code == code);
-                let output = old.filter(|_| same).and_then(|c| c.output);
-                Cell { id, code, output }
+                if let Some((i, old)) = previous.iter_mut().enumerate().find(|(_, c)| c.id == id) {
+                    reorder |= last.is_some_and(|n| n > i);
+                    last = Some(i);
+                    if moved_target || old.code != code {
+                        changed.insert(id.clone());
+                    }
+                    Cell {
+                        id,
+                        code,
+                        output: old.output.take(),
+                        stale: old.stale,
+                    }
+                } else {
+                    changed.insert(id.clone());
+                    Cell {
+                        id,
+                        code,
+                        output: None,
+                        stale: false,
+                    }
+                }
             })
             .collect();
-        drop(previous);
+        if reorder {
+            changed.extend(updated.iter().map(|cell| cell.id.clone()));
+        }
+        dependencies::propagate(language, &previous, &mut changed);
+        dependencies::propagate(language, &updated, &mut changed);
         *self = Self {
             host,
             workdir,
             cells: updated,
         };
+        self.invalidate(&changed);
         Ok(())
+    }
+
+    fn invalidate(&mut self, changed: &HashSet<String>) {
+        for cell in &mut self.cells {
+            if changed.contains(&cell.id) {
+                cell.stale =
+                    (cell.output.take().is_some() || cell.stale) && !cell.code.trim().is_empty();
+            }
+        }
+    }
+
+    fn running(&mut self, language: Language, id: String) {
+        let mut changed = HashSet::from([id]);
+        dependencies::propagate(language, &self.cells, &mut changed);
+        self.invalidate(&changed);
     }
 
     fn check_keys(&self, keys: &models::CredentialSnapshot) -> Result<(), String> {
@@ -235,6 +289,7 @@ fn load(db: &Connection, scope: &Key) -> Result<Record, String> {
                     id: Uuid::new_v4().to_string(),
                     code: String::new(),
                     output: None,
+                    stale: false,
                 }],
             },
         });
@@ -304,6 +359,7 @@ pub(crate) struct View {
     record: Record,
     live: Option<StateView>,
     warning: Option<String>,
+    dependencies: Vec<dependencies::Dependencies>,
 }
 
 type Slot = Arc<tokio::sync::Mutex<Option<Live>>>;
@@ -389,7 +445,7 @@ pub(crate) async fn interactive_notebook(
             ..
         } => {
             let changed = record.book.host != host || record.book.workdir != workdir;
-            record.book.edit(host, workdir, cells)?;
+            record.book.edit(scope.language, host, workdir, cells)?;
             record.book.check_keys(&keys)?;
             record = record.write(&store, &scope).await?;
             if changed {
@@ -409,8 +465,10 @@ pub(crate) async fn interactive_notebook(
                 .iter()
                 .position(|c| c.id == id && !c.code.trim().is_empty())
                 .ok_or("请选择有代码的已保存单元。")?;
+            dependencies::ready(scope.language, &record.book.cells, index, epoch.as_deref())?;
             // Claim the revision before sending code. Failed/unknown runs are
             // never retried automatically, even if result persistence fails.
+            record.book.running(scope.language, id);
             record = record.write(&store, &scope).await?;
             let mut current = match live.take() {
                 Some(current) => current,
@@ -419,6 +477,10 @@ pub(crate) async fn interactive_notebook(
                         Ok(process) => process,
                         Err(message) => {
                             return Ok(View {
+                                dependencies: dependencies::graph(
+                                    scope.language,
+                                    &record.book.cells,
+                                ),
                                 record,
                                 live: None,
                                 warning: Some(message),
@@ -440,11 +502,9 @@ pub(crate) async fn interactive_notebook(
                     warning = Some(SENSITIVE.into());
                 }
                 Ok(frame) => {
-                    for cell in &mut record.book.cells[index + 1..] {
-                        cell.output = None;
-                    }
                     current.state.variables = frame.variables;
                     current.state.count += 1;
+                    record.book.cells[index].stale = !frame.ok;
                     record.book.cells[index].output = Some(Output {
                         epoch: current.state.epoch.clone(),
                         count: current.state.count,
@@ -465,6 +525,7 @@ pub(crate) async fn interactive_notebook(
         live.revision = record.revision;
     }
     Ok(View {
+        dependencies: dependencies::graph(scope.language, &record.book.cells),
         record,
         live: live.as_ref().map(|k| k.state.clone()),
         warning,

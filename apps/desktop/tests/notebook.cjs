@@ -31,14 +31,22 @@ module.exports = async function notebook() {
       calls.push(action.kind);
       if (action.kind !== "load") check(action.revision === data.revision++, "wrong revision");
       if (action.kind === "save") {
-        check(!action.cells.some(cell => "output" in cell), "webview supplied output");
+        check(!action.cells.some(cell => "output" in cell || "stale" in cell), "webview supplied output");
+        const first = data.book.cells[0];
         data.book = {host:action.host,workdir:action.workdir,cells:structuredClone(action.cells)};
+        if (first.code === action.cells[0].code) data.book.cells[0].output = first.output;
+        data.dependencies = [{upstream:[],conservative:false},{upstream:[1],conservative:false}];
       }
       if (action.kind === "run") {
         check(data.book.host === "research" && data.book.workdir === "/tmp" &&
           action.epoch === (data.live?.epoch || null), "wrong execution context");
         const cell = data.book.cells.find(c => c.id === action.id);
         check(!!cell?.code && !action.code, "run must refer to saved source");
+        if (cell === data.book.cells[0] && data.book.cells[1].output) {
+          data.book.cells[1].stale = true;
+          data.book.cells[1].output = null;
+        }
+        cell.stale = false;
         data.live = {epoch:"kernel",count:(data.live?.count || 0)+1,variables:"x · int   42"};
         cell.output = {ok:true,epoch:"kernel",count:data.live.count,
           text:"<img id=unsafe-notebook> 42",image:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8cAAAAASUVORK5CYII="};
@@ -59,18 +67,27 @@ module.exports = async function notebook() {
     find("#nb-save").click();
     await wait(() => calls.length === 2 && find(".nb-run:enabled"));
     check(calls.join() === "load,save" && books.python.book.cells.length === 2, "save ran code");
+    check(find(".nb-cell:last-child .nb-run").disabled && find(".nb-cell:last-child .nb-dependencies").textContent.includes("1"),
+      "missing prerequisite in a stopped kernel");
     find(".nb-run").click();
     await wait(() => find(".nb-plot"));
     check(find("#nb-variables").textContent.includes("x · int") && !find("#unsafe-notebook") &&
       find(".nb-output").textContent.includes("<img") && find(".nb-plot").src.startsWith("data:image/png;base64,"),
       "variable or plot preview missing, or embedded untrusted HTML");
     fill(".nb-cell:last-child .nb-source","x + 1");
+    check(find(".nb-cell:first-child .nb-output") && !find(".nb-cell:first-child .nb-dependencies").hidden,
+      "editing hid unrelated results or failed to label the saved snapshot");
     find(".nb-cell:last-child .nb-run").click();
     await wait(() => find(".nb-cell:last-child .nb-plot"));
     check(calls.join() === "load,save,run,save,run", "unexpected replay");
+    find(".nb-run").click();
+    await wait(() => find(".nb-cell:last-child .nb-run:enabled") && !find(".nb-cell:last-child .nb-plot"));
+    check(/重算|Recompute/.test(find(".nb-cell:last-child .nb-run").textContent) && books.python.live.count === 3,
+      "rerunning upstream should mark the dependent cell without running it");
     window.confirm = () => true;
     find("#nb-reset").click();
     await wait(() => calls.at(-1) === "reset" && !find("#nb-variables").textContent.includes("x · int"));
+    check(find(".nb-cell:last-child .nb-run").disabled, "historical output was treated as live");
     fill("#nb-language", "r");
     await wait(() => find(".nb-source:enabled")?.value === "");
     check(calls.at(-1) === "load" && !find(".nb-plot"), "R inherited Python output");

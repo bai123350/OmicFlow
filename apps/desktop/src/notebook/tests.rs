@@ -9,14 +9,19 @@ fn key() -> Key {
 }
 
 fn example() -> Book {
+    notebook(&["x = 3", "x + 5"])
+}
+
+fn notebook(sources: &[&str]) -> Book {
     Book {
         host: "research".into(),
         workdir: "/tmp/work's dir".into(),
-        cells: ["x = 3", "x + 5"]
-            .into_iter()
+        cells: sources
+            .iter()
             .map(|code| Cell {
                 id: uuid::Uuid::new_v4().to_string(),
                 code: code.to_string(),
+                stale: false,
                 output: Some(Output {
                     epoch: "old".into(),
                     count: 1,
@@ -29,17 +34,113 @@ fn example() -> Book {
     }
 }
 
+fn save(book: &mut Book, language: Language, edits: Vec<Input>) {
+    book.edit(language, book.host.clone(), book.workdir.clone(), edits)
+        .unwrap();
+}
+
+#[test]
+fn edits_and_runs_propagate_transitively_without_losing_independent_results() {
+    let mut db = crate::storage::test_connection();
+    let mut record = load(&db, &key()).unwrap();
+    record.book = notebook(&["a = 1", "b = 2", "c = a + 1", "c * 2", "b + 1"]);
+    let mut edits = record.book.inputs();
+    edits[0].code = "a = 5".into();
+    save(&mut record.book, Language::Python, edits);
+    persist(&mut db, &key(), &mut record).unwrap();
+    let book = load(&db, &key()).unwrap().book;
+    let expected = [true, false, true, true, false];
+    assert_eq!(
+        book.cells.iter().map(|c| c.stale).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        book.cells
+            .iter()
+            .map(|c| c.output.is_none())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(dependencies::ready(Language::Python, &book.cells, 2, Some("old")).is_err());
+    assert!(dependencies::ready(Language::Python, &book.cells, 4, Some("old")).is_ok());
+    assert!(dependencies::ready(Language::Python, &book.cells, 4, Some("new")).is_err());
+    assert!(dependencies::ready(Language::Python, &book.cells, 4, None).is_err());
+
+    let mut r = notebook(&["a <- 1", "b = 2", "c <- a + 1", "c * 2", "b + 1"]);
+    r.running(Language::R, r.cells[0].id.clone());
+    assert_eq!(
+        r.cells.iter().map(|c| c.stale).collect::<Vec<_>>(),
+        expected
+    );
+    r.cells[1].output.as_mut().unwrap().ok = false;
+    assert!(dependencies::ready(Language::R, &r.cells, 4, Some("old")).is_err());
+}
+
+#[test]
+fn changing_or_removing_a_definition_keeps_old_readers_stale() {
+    for delete in [true, false] {
+        let mut book = notebook(&["x = 2", "y = 10", "x + 1"]);
+        let mut edits = book.inputs();
+        if delete {
+            edits.remove(0);
+        } else {
+            edits[0].code = "z = 2".into();
+        }
+        save(&mut book, Language::Python, edits);
+        assert!(book
+            .cells
+            .iter()
+            .find(|c| c.code == "y = 10")
+            .unwrap()
+            .output
+            .is_some());
+        assert!(book.cells.last().unwrap().stale);
+    }
+}
+
+#[test]
+fn dynamic_sources_redefinitions_and_mutations_invalidate_the_suffix() {
+    for (language, code) in [
+        (Language::Python, "eval(source)"),
+        (Language::Python, "b = unresolved"),
+        (Language::Python, "a = 20"),
+        (Language::Python, "a[0] = 1"),
+        (Language::Python, "a += 1"),
+        (Language::R, "assign('b', 1)"),
+        (Language::R, "a <<- 10"),
+    ] {
+        let mut book = notebook(&["a = 1", "b = 2", code, "c = 3"]);
+        let deps = dependencies::graph(language, &book.cells);
+        assert!(deps[2].conservative && deps[3].conservative, "{code}");
+        book.running(language, book.cells[0].id.clone());
+        assert_eq!(
+            book.cells.iter().map(|c| c.stale).collect::<Vec<_>>(),
+            [true, false, true, true]
+        );
+    }
+}
+
+#[test]
+fn legacy_cells_can_still_be_reopened() {
+    let cell: Cell = serde_json::from_str(r#"{"id":"a","code":"x = 1","output":null}"#).unwrap();
+    assert!(!cell.stale);
+}
+
 #[test]
 fn editing_previous_cell_or_switching_host_drops_affected_outputs() {
     let mut book = example();
     let mut edits = book.inputs();
     edits[1].code = "x + 7".into();
-    book.edit(book.host.clone(), book.workdir.clone(), edits)
-        .unwrap();
+    save(&mut book, Language::Python, edits);
     assert!(book.cells[0].output.is_some());
     assert!(book.cells[1].output.is_none());
-    book.edit("new-host".into(), "/home/user".into(), book.inputs())
-        .unwrap();
+    book.edit(
+        Language::Python,
+        "new-host".into(),
+        "/home/user".into(),
+        book.inputs(),
+    )
+    .unwrap();
     assert!(book.cells.iter().all(|cell| cell.output.is_none()));
 }
 
@@ -66,15 +167,21 @@ fn malformed_cells_and_targets_are_rejected() {
     let mut book = example();
     let mut edits = book.inputs();
     edits[0].id = edits[1].id.clone();
-    assert!(book.edit("host".into(), "/tmp".into(), edits).is_err());
+    assert!(book
+        .edit(Language::Python, "host".into(), "/tmp".into(), edits)
+        .is_err());
     for (host, path) in [
         ("-option", "/tmp"),
         ("host", "relative"),
         ("host", "/tmp\npwd"),
     ] {
-        assert!(book.edit(host.into(), path.into(), book.inputs()).is_err());
+        assert!(book
+            .edit(Language::Python, host.into(), path.into(), book.inputs())
+            .is_err());
     }
-    assert!(book.edit("host".into(), "/tmp".into(), Vec::new()).is_err());
+    assert!(book
+        .edit(Language::Python, "host".into(), "/tmp".into(), Vec::new())
+        .is_err());
     assert!(serde_json::from_str::<Input>(r#"{"id":"abc","code":"x","output":{}}"#).is_err());
 }
 

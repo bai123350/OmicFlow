@@ -53,7 +53,7 @@
     const list = el("div","","lab-stack");
     const add = button(tr("＋ 添加单元","＋ Add cell"), () => {
       view.book.cells.push({id:crypto.randomUUID(), code:""});
-      changed(view.book.cells.length - 1);
+      changed();
       renderCells();
       list.lastElementChild.querySelector(".nb-source").focus();
     }, "nb-add");
@@ -71,15 +71,11 @@
     const canLeave = () => !(busy && view) && (!dirty || window.confirm(tr("放弃尚未保存的分析代码？","Discard unsaved edits?")));
     ctx.beforeLeave(canLeave);
     language.onchange = () => load(language.value);
-    host.onchange = dir.oninput = () => changed(0);
+    host.onchange = dir.oninput = () => changed();
 
-    function changed(index) {
+    function changed() {
       dirty = true;
       message.hidden = true;
-      for (let i = index; i < view.book.cells.length; i++) {
-        view.book.cells[i].output = null;
-        list.children[i]?.querySelector(".nb-result")?.remove();
-      }
       controls();
     }
     function controls() {
@@ -92,18 +88,34 @@
       columns.hidden = !view;
       if (!busy && view) {
         status.textContent = [
-          dirty ? tr("尚未保存","Unsaved") : view.revision ? tr("已保存","Saved") : tr("新笔记","New notebook"),
+          dirty ? tr("尚未保存 · 保存后更新依赖","Unsaved · save to update dependencies") : view.revision ? tr("已保存","Saved") : tr("新笔记","New notebook"),
           view.live ? tr("内核已运行 ","Executed ") + view.live.count + tr(" 次"," cells") : tr("内核未启动","Kernel stopped"),
         ].join(" · ");
       }
       const ready = host.value && dir.value.startsWith("/") && !host.selectedOptions[0]?.disabled;
       [...list.children].forEach((panel, index) => {
+        const cell = view.book.cells[index];
+        if (!cell) return;
         const input = panel.querySelector(".nb-source");
         input.disabled = locked;
         panel.querySelector(".nb-remove").disabled = locked || list.childElementCount < 2;
         const run = panel.querySelector(".nb-run");
-        run.disabled = locked || !ready || !input.value.trim();
-        run.textContent = dirty ? tr("保存并运行","Save & run") : tr("运行单元","Run cell");
+        const deps = !dirty && view.dependencies?.[index];
+        const missing = deps?.upstream?.filter(n => {
+          const parent = view.book.cells[n-1];
+          return parent.stale || !parent.output?.ok || parent.output.epoch !== view.live?.epoch;
+        });
+        const notes = [];
+        if (dirty && cell.output) notes.push(tr("上次保存的输出，可能已过期","Last saved output may be stale"));
+        if (!dirty && cell.stale) notes.push(tr("待重算","Needs recomputation"));
+        if (deps?.conservative) notes.push(tr("依赖不确定，请手动核对执行顺序","Dependencies uncertain. Check execution order."));
+        if (deps?.upstream?.length) notes.push(tr("依赖单元 ","Depends on ") + deps.upstream.join(", "));
+        if (missing?.length) notes.push(tr("请在当前内核先运行单元 ","First run in this kernel: ") + missing.join(", "));
+        const note = panel.querySelector(".nb-dependencies");
+        note.hidden = !notes.length;
+        note.textContent = notes.join(" · ");
+        run.disabled = locked || !ready || !input.value.trim() || !!missing?.length;
+        run.textContent = dirty ? tr("保存并运行","Save & run") : cell.stale ? tr("重算单元","Recompute") : tr("运行单元","Run cell");
         run.title = ready ? tr("运行第 ","Run cell ") + (index+1) : tr("请先选择服务器并填写远端绝对路径","Select a server and an absolute remote path first");
       });
     }
@@ -116,9 +128,9 @@
         const title = tr("单元 ","Cell ") + (index+1);
         const run = button("", () => perform("run",cell.id), null, "lab-primary nb-run");
         const remove = button(tr("删除","Delete"), () => {
-          if (cell.code && !window.confirm(tr("删除这个单元及后续输出？","Delete this cell and clear subsequent outputs?"))) return;
+          if (cell.code && !window.confirm(tr("删除这个单元？保存后会清除受影响的输出。","Delete this cell? Saving clears affected outputs."))) return;
           view.book.cells.splice(index,1);
-          changed(index);
+          changed();
           renderCells();
         }, null, "nb-remove");
         header.append(el("strong",title),run,remove);
@@ -128,8 +140,8 @@
         input.rows = Math.min(12,Math.max(3,cell.code.split("\n").length));
         input.placeholder = selected === "python" ? "values = [2, 5, 8]\nsum(values) / len(values)" : "values <- c(2, 5, 8)\nmean(values)";
         input.setAttribute("aria-label",title);
-        input.oninput = () => { cell.code = input.value; changed(index); };
-        card.append(header,input);
+        input.oninput = () => { cell.code = input.value; changed(); };
+        card.append(header,el("div","","nb-dependencies lab-muted"),input);
         const output = cell.output;
         if (output) {
           const result = el("div","","nb-result");
