@@ -1,0 +1,2 @@
+*.js -text -diff linguist-vendored
+LICENSE -text

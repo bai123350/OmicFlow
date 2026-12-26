@@ -2,7 +2,7 @@
 
 window.OmicFlowLab.register({
   id:"matrix", title:["证据表","Evidence table"],
-  mount(root,{tr,invoke,active,projectPath,sessionId,options,beforeLeave}) {
+  mount(root,{tr,invoke,active,projectPath,sessionId,options,beforeLeave,signal}) {
     const states={
       reported:tr("已报告","Reported"), not_reported:tr("材料未报告","Not reported in source"),
       unread:tr("未读到","Unread"), conflict:tr("提取冲突","Conflicting extractions"),
@@ -56,6 +56,7 @@ window.OmicFlowLab.register({
     root.append(status,panel);
     let data, papers, busy=false, page=0, search="", visibleFields;
     const size=12;
+    let stopPdf;
     const edits=new Set();
     const discard=()=>window.confirm(tr("放弃尚未保存的修改？","Discard unsaved edits?"));
     beforeLeave(()=>!busy&&(!edits.size||discard()));
@@ -94,6 +95,7 @@ window.OmicFlowLab.register({
         }
         const offset=panel.querySelector(".matrix-sheet")?.scrollLeft||0;
         edits.clear();
+        stopPdf?.();
         data=result;
         papers=new Map(data.papers.map(p=>[p.id,p]));
         render();
@@ -255,6 +257,7 @@ window.OmicFlowLab.register({
       const close=button("close",tr("关闭单元格","Close cell"),()=>{
         if(edits.has("cell")&&!discard()) return;
         edits.delete("cell");
+        stopPdf?.();
         editor.hidden=true;editor.replaceChildren();
       });
       const head=row(title,close);
@@ -265,6 +268,8 @@ window.OmicFlowLab.register({
       editor.hidden=false;
       if(data.history.length) head.append(history);
       function selectVersion(cell) {
+        stopPdf?.();
+        let pdf=cell?.pdf||null;
         const archived=!!cell&&cell!==data.history[0];
         const readonly=archived||record.blocked;
         const readable=s=>["abstract","full_text"].includes(s?.level)&&!!s.text.trim();
@@ -309,6 +314,7 @@ window.OmicFlowLab.register({
           const measured=state.value==="reported";
           const s=linked();
           send({action:"cell",paper,field,condition,value:{
+            ...(measured&&pdf?{pdf}:{}),
             state:state.value,raw:measured?raw.value:"",normalized:measured?normalized.value:"",
             unit:measured?unit.value:"",quote:state.value!=="unread"?quote.value:"",
             confirmed:confirmed.input.checked,note:reason.value,version:s?.version??null,locator:s?.locator||""
@@ -332,6 +338,7 @@ window.OmicFlowLab.register({
           useCandidate=button("use-candidate",tr("填入草稿","Use as draft"),()=>{
             if(edits.has("cell")) return;
             const {item,index}=candidates[choices.value];
+            if(pdf) resetRegion();
             source.value=index;
             state.value="reported";
             raw.value=item.raw;
@@ -345,7 +352,29 @@ window.OmicFlowLab.register({
             note(tr("请核对观测条件。填入后须另行确认和保存。","Check the observation conditions. Confirm and save separately.")),useCandidate));
         }
         const split=group("matrix-split",context,form);
-        body.replaceChildren(split);
+        const region=group("lab-stack");
+        const location=details(tr("PDF 原文定位","PDF source region"),region);
+        function resetRegion(next=null) {
+          pdf=next;
+          changed();
+          openRegion();
+        }
+        function openRegion() {
+          stopPdf?.();
+          region.replaceChildren(note(tr("辅助定位只记录指纹、页码、区域和所在行。仍需核对归档原句。","Pins the fingerprint, page, bounds and line. Check the archived quotation separately.")));
+          if(pdf) {
+            region.append(note("p. "+pdf.page+" · "+pdf.text+" · SHA-256 "+pdf.sha256));
+            if(!readonly) region.append(button("remove-pdf",tr("移除定位","Remove locator"),()=>resetRegion()));
+          }
+          const controller=new AbortController();
+          const stop=()=>controller.abort();
+          signal.addEventListener("abort",stop,{once:true});
+          stopPdf=()=>{signal.removeEventListener("abort",stop);stop();};
+          window.OmicFlowPdf.viewer(region,{tr,signal:controller.signal},pdf,readonly||pdf?null:{raw:()=>raw.value,apply:resetRegion});
+        }
+        openRegion();
+        location.open=!!pdf;
+        body.replaceChildren(split,location);
         if(cell?.stale||record.blocked) body.prepend(el("p",tr("来源变更或无法定位，导出时会留空。","Source unavailable or changed. This cell will be blank on export."),"lab-error"));
         if(cell?.version) body.prepend(note(tr("记录所用版本 ","Saved source ")+"v"+cell.version+" · "+cell.locator+
           (cell.page==null?"":" · "+tr("页 ","p. ")+cell.page)+" · SHA-256 "+cell.digest));
@@ -385,6 +414,7 @@ window.OmicFlowLab.register({
         for(const control of [raw,normalized,unit,quote,reason]) control.oninput=changed;
         quote.onchange=highlight;
         source.onchange=()=>{
+          if(pdf) resetRegion();
           if(!readable(linked())) state.value="unread";
           changed();highlight();
         };

@@ -67,6 +67,8 @@ enum Status {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pdf: Option<PdfRegion>,
     state: Status,
     #[serde(default)]
     raw: String,
@@ -83,6 +85,35 @@ struct Input {
     confirmed: bool,
     #[serde(default)]
     note: String,
+}
+
+// A user-selected visual locator, never a replacement for the archived source.
+// Coordinates are millionths of the rotated page, measured from the top left.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfRegion {
+    sha256: String,
+    page: u32,
+    bounds: [u32; 4],
+    text: String,
+}
+
+impl PdfRegion {
+    fn supports(&self, raw: &str) -> bool {
+        let [left, top, right, bottom] = self.bounds;
+        self.sha256.len() == 64
+            && self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && (1..=500).contains(&self.page)
+            && left < right
+            && top < bottom
+            && right <= 1_000_000
+            && bottom <= 1_000_000
+            && bounded(&self.text, 1600, false)
+            && text::supports(&self.text, &self.text, raw)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,6 +152,13 @@ impl Input {
             .find(|s| Some(s.version) == self.version && s.locator == self.locator)
     }
     fn pin(self, paper: &Paper) -> Result<Entry, String> {
+        if self
+            .pdf
+            .as_ref()
+            .is_some_and(|region| self.state != Status::Reported || !region.supports(&self.raw))
+        {
+            return Err("请为已报告的原值选择包含完整数值的 PDF 行，或移除定位。".into());
+        }
         if !bounded(&self.raw, 360, false)
             || !bounded(&self.normalized, 360, false)
             || !bounded(&self.unit, 80, false)

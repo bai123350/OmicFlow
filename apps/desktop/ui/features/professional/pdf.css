@@ -1,0 +1,8 @@
+.pdf-grid {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:start;gap:12px}
+.pdf-grid canvas {width:100%;border:1px solid var(--line);border-radius:4px}
+.pdf-results {max-height:48vh;overflow:auto;display:grid;gap:6px;min-width:0}
+.pdf-results button {text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+.pdf-results button[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
+.pdf-grid input {width:100%}
+.pdf-grid .lab-row input {width:6em}
+@media (max-width:780px) {.pdf-grid {grid-template-columns:minmax(0,1fr)} .pdf-grid canvas {max-height:38vh;object-fit:contain}}

@@ -55,7 +55,7 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
     let state = status(cell, blocked);
     row.push(state.into());
     let Some(c) = cell else {
-        row.resize(row.len() + 9 + usize::from(quotes), String::new());
+        row.resize(row.len() + 12 + usize::from(quotes), String::new());
         return;
     };
     let e = &c.entry;
@@ -77,6 +77,15 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
         },
         e.page.map(|n| n.to_string()).unwrap_or_default(),
     ]);
+    if let Some(pdf) = v.pdf.as_ref().filter(|_| active) {
+        row.extend([
+            pdf.sha256.clone(),
+            pdf.page.to_string(),
+            pdf.bounds.map(|n| n.to_string()).join(" "),
+        ]);
+    } else {
+        row.resize(row.len() + 3, String::new());
+    }
     if quotes {
         row.push(visible(&v.quote))
     }
@@ -114,6 +123,9 @@ pub(super) fn render(
             "digest",
             "locator",
             "page",
+            "pdf_sha256",
+            "pdf_page",
+            "pdf_bounds_ppm",
         ] {
             header.push(format!("{name}.{col}"));
         }

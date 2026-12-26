@@ -84,7 +84,8 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
             "action":"cell","study":study,"round":1,"revision":state["revision"],
             "paper":paper["id"],"field":"Temperature","condition":"",
             "value":{"state":"reported","raw":delta,"unit":"°C","version":version,"locator":source["locator"],
-            "quote":format!("Temperature: {delta} °C."),"confirmed":true}
+            "quote":format!("Temperature: {delta} °C."),"confirmed":true,
+            "pdf":{"page":2,"bounds":[100,200,300,400],"sha256":"b".repeat(64),"text":format!("Site A {delta}")}}
         }))?.0;
     }
     let export = |state: &Value| {
@@ -93,6 +94,23 @@ fn joint_receipt_to_public_matrix_rechecks_only_the_corrected_paper() -> Result<
         )
     };
     let original = export(&state)?.1.unwrap();
+    assert!(original.csv.contains("Temperature.pdf_sha256"));
+    assert!(original.csv.contains(&"b".repeat(64)));
+    assert!(original.csv.contains("100 200 300 400"));
+    assert!(!original.csv.contains("Site A 2.5"));
+    let region = PdfRegion {
+        sha256: "b".repeat(64),
+        page: 1,
+        bounds: [10, 20, 30, 40],
+        text: "Site A -12.5".into(),
+    };
+    assert!(!region.supports("2.5"));
+    assert!(region.supports("-12.5"));
+    assert!(!PdfRegion {
+        bounds: [30, 20, 10, 40],
+        ..region
+    }
+    .supports("-12.5"));
     let audit = coverage(&c, "A", 1)?;
     assert_eq!(audit["total"], 4);
     assert_eq!(audit["counts"]["confirmed"], 2);
