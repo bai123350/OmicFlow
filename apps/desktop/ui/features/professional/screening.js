@@ -41,7 +41,7 @@ window.OmicFlowLab.register({
     root.classList.add("lab-stack");
     root.append(status,panel);
     let data, busy=false, pinned=options?.version, criteriaChanged=false, decisionChanged=false;
-    let page=0, search="", filter="all", suggestion="all";
+    let page=0, search="", filter="all", suggestion="all", order="original";
     const overwrite=(keep="")=>((!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")) ||
       window.confirm(tr("放弃未保存的筛选修改？","Discard unsaved screening edits?"));
     beforeLeave(()=>!busy&&overwrite());
@@ -68,8 +68,8 @@ window.OmicFlowLab.register({
           throw Error(tr("课题已切换，请重新读取当前课题。","Study changed. Reload the current study."));
         if(action==="export") {report(tr("已导出 ","Exported ")+result.path);return;}
         if(data?.current?.round!==result.current?.round||data?.study!==result.study) {
-          filter=suggestion="all"; search=""; page=0;
-        }
+          filter=suggestion="all"; search=""; order="original"; page=0;
+        } else if(order==="priority"&&action==="decide") page=0;
         criteriaChanged=decisionChanged=false;
         data=result;
         report("");
@@ -195,9 +195,45 @@ window.OmicFlowLab.register({
       }
       return item;
     }
+    function replay(priority) {
+      const box=el("details","","lab-panel");
+      box.classList.add("screen-replay");
+      const total=priority.included+priority.excluded;
+      box.append(el("summary",tr("离线回放 · 比较前 50 篇的纳入数","Offline replay · inclusions in the first 50")));
+      box.append(note(tr(
+        `仅用本轮来源有效、已人工纳入（${priority.included}）或排除（${priority.excluded}）的论文。每读一篇才揭示其最终决定。样本少或仅有一类时，结果参考价值有限。`,
+        `Uses only valid records with final human decisions (${priority.included} included, ${priority.excluded} excluded). Reveals one decision per step. Small or single-class samples are inconclusive.`)));
+      const result=group("lab-stack");
+      box.append(result);
+      box.ontoggle=()=>{
+        if(!box.open||result.childElementCount) return;
+        if(total<2) {
+          result.append(note(tr("至少需两篇已纳入或排除的论文。","At least two final decisions required.")));
+          return;
+        }
+        const limit=Math.min(50,total);
+        const cuts=new Set([Math.floor(limit/2),10,25,limit]);
+        for(const {read,baseline,found} of priority.replay()) if(cuts.has(read)) {
+          const point=row(el("strong",tr(`读完 ${read} 篇`,`After ${read}`)),
+            el("span",tr("原顺序 ","Original ")+baseline),el("span",tr("主动学习 ","Active learning ")+found));
+          point.dataset.read=read;
+          result.append(point);
+        }
+      };
+      return box;
+    }
     function queue(current,editable) {
       const selected=new Set();
       const list=group("lab-stack screen-list");
+      const priority=window.OmicFlowScreeningPriority(current.rows);
+      const sort=menu("order",tr("待筛顺序","Pending order"),[["original",tr("原顺序","Original order")],
+        ["priority",tr("优先看哪些 · 主动学习","Active learning · prioritize pending")]]);
+      sort.value=order;
+      const help=note(priority.included+priority.excluded?tr(
+        "按与已纳入及排除论文的文本相似度重排待筛项。来源失效或有冲突的论文保留原位。低分不会自动排除。",
+        "Reorders pending papers by text similarity to included and excluded papers. Flagged papers stay in place. No automatic exclusions."):
+        tr("本轮尚无可用的纳入或排除决定，保留原顺序。","Original order until a valid inclusion or exclusion is recorded."));
+      let ranked;
       const decision=menu("decision",tr("人工决定","Decision"),[["all",tr("全部决定","All decisions")],...Object.entries(labels)]);
       const suggested=menu("suggestion",tr("筛选建议","Suggestion"),[["all",tr("全部建议","All suggestions")],
         ...["include","exclude","review"].map(key=>[key,tr("建议 ","Suggested ")+labels[key]])]);
@@ -255,15 +291,18 @@ window.OmicFlowLab.register({
       function apply() {
         selected.clear();
         const term=search.trim().toLowerCase();
-        visible=current.rows.filter(p=>(filter==="all"||filter===p.decision)&&(suggestion==="all"||p.suggestion===suggestion)&&
+        help.hidden=order!=="priority";
+        const rows=order==="priority"?(ranked??=priority.rank()):current.rows;
+        visible=rows.filter(p=>(filter==="all"||filter===p.decision)&&(suggestion==="all"||p.suggestion===suggestion)&&
           (!term||[p.title,...p.urls].some(v=>v.toLowerCase().includes(term))));
         paint();
       }
       input.oninput=()=>{search=input.value;page=0;apply();};
       decision.onchange=()=>{filter=decision.value;page=0;apply();};
       suggested.onchange=()=>{suggestion=suggested.value;page=0;apply();};
+      sort.onchange=()=>{order=sort.value;page=0;apply();};
       apply();
-      return group("lab-stack",row(input,decision,suggested),batch,pages,list);
+      return group("lab-stack",row(input,decision,suggested,sort),help,replay(priority),batch,pages,list);
     }
     function render() {
       const {rounds,current}=data;
