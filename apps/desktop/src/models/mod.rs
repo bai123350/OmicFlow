@@ -814,6 +814,10 @@ pub(crate) async fn read_paper(
 }
 
 pub(crate) fn contains_paper_quote(material: &str, quote: &str) -> bool {
+    // The UI marks the first occurrence, even when another copy follows a gap.
+    if !crate::research::numbers::quoted_value(material, quote, quote) {
+        return false;
+    }
     let marker = crate::research::pubmed::ABSTRACT_GAP.trim();
     let mut start = 0;
     let mut offset = 0;

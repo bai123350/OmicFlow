@@ -1,58 +1,6 @@
 //! Text transformations within an evidence cell.
 
-// Recognize a complete measurement before searching the chosen quotation.
-// An exponent, decimal, grouping separator or sign is part of the number.
-fn number(s: &str) -> Option<&str> {
-    let unsigned = s.strip_prefix(['+', '-', '−']).unwrap_or(s);
-    let digits = |c: char| c.is_ascii_digit();
-    let mut rest = unsigned.trim_start_matches(digits);
-    let has_digits = rest.len() < unsigned.len();
-    while let Some(more) = rest.strip_prefix(['.', ',']) {
-        if !more.starts_with(digits) || (!has_digits && rest.starts_with(',')) {
-            break;
-        }
-        rest = more.trim_start_matches(digits);
-    }
-    if rest.len() == unsigned.len() {
-        return None;
-    }
-    if let Some(e) = rest.strip_prefix(['e', 'E']) {
-        let exponent = e.strip_prefix(['+', '-', '−']).unwrap_or(e);
-        if exponent.starts_with(digits) {
-            rest = exponent.trim_start_matches(digits)
-        }
-    }
-    Some(&s[..s.len() - rest.len()])
-}
-
-pub(in crate::storage::studies) fn supports(text: &str, quote: &str, raw: &str) -> bool {
-    if quote.trim().is_empty() || raw.trim().is_empty() {
-        return false;
-    }
-    // The UI highlights the first matching quotation, so use the same anchor.
-    let Some(start) = text.find(quote) else {
-        return false;
-    };
-    let mut cursor = 0;
-    for (offset, _) in quote.match_indices(raw) {
-        let left = start + offset;
-        let right = left + raw.len();
-        for boundary in [left, right] {
-            while cursor < boundary {
-                let rest = &text[cursor..];
-                cursor +=
-                    number(rest).map_or_else(|| rest.chars().next().unwrap().len_utf8(), str::len);
-            }
-            if cursor != boundary {
-                break;
-            }
-            if boundary == right {
-                return true;
-            }
-        }
-    }
-    false
-}
+pub(super) use crate::research::numbers::quoted_value as supports;
 
 // Labelled, single-value lines only. Preserve the exact original string;
 // neither convert the unit nor combine observations.
@@ -62,7 +10,7 @@ pub(super) fn candidate<'a>(label: &str, line: &'a str) -> Option<(&'a str, &'a 
         return None;
     }
     let value = body.trim();
-    let raw = number(value)?;
+    let raw = crate::research::numbers::measurement_prefix(value)?;
     let unit = value[raw.len()..]
         .trim()
         .trim_end_matches(['。', '.', ';', '；'])

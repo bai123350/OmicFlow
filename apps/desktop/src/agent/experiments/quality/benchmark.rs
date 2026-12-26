@@ -199,6 +199,29 @@ pub(super) fn run() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_evidence_requires_the_entire_measurement() -> Result<(), String> {
+        for (source, quote, expected) in [
+            ("夜间温差 12 °C。", "2 °C", false),
+            ("夜间温差 −1.2 °C。", "1.2 °C", false),
+            ("夜间温差 1.2 °C。", "夜间温差 1", false),
+            ("夜间温差 1.2e-3 °C。", "1.2", false),
+            ("夜间温差 1.2e-3 °C。", "1.2e-3 °C", true),
+            ("夜间温差 −1.2 °C。", "−1.2 °C", true),
+            ("A 区 12 °C，B 区 2 °C。", "2 °C", false),
+            ("A 区 12 °C，B 区 2 °C。", "B 区 2 °C", true),
+        ] {
+            let answer = format!("观测值为 {quote} [1]。");
+            assert_eq!(
+                evidence(&answer, &answer, Some(source), quote, false, false)?,
+                expected,
+                "{source} => {quote}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn observations_are_repeatable_and_independent_of_labels() {
         let result = run().unwrap();

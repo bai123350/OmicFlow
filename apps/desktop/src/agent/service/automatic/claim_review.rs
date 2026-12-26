@@ -168,6 +168,37 @@ mod tests {
     }
 
     #[test]
+    fn measurements_must_be_complete_in_both_windows() {
+        let text = "温差为 2 °C [1]。";
+        let response = ResearchAnswer {
+            answer: text.into(),
+            claims: json!([{"text":text,"evidence":[
+                {"source_id":1,"relation":"supports","quote":"2 °C","condition":"0 days"}
+            ]}]),
+        };
+        for (saved, visible, accepted) in [
+            ("12 °C", "2 °C", false),
+            ("2 °C", "12 °C", false),
+            ("2 °C", "2 °C", true),
+        ] {
+            let receipt = serde_json::from_value(json!({"project":"A","sources":[
+                {"id":1,"level":"abstract","title":"One","text":format!("10 days, {saved}")}
+            ]}))
+            .unwrap();
+            let window = json!([{"id":1,"level":"摘要","text":format!("10 days, {visible}")}]);
+            let reviews = verify(&response, &window, &receipt);
+            assert_eq!(reviews.len(), 1);
+            if accepted {
+                assert_eq!(reviews[0].evidence[0].condition, "");
+                assert!(reviews[0].missing_source_ids.is_empty());
+            } else {
+                assert!(reviews[0].evidence.is_empty());
+                assert_eq!(reviews[0].missing_source_ids, [1]);
+            }
+        }
+    }
+
+    #[test]
     fn checks_each_passage_and_condition_against_both_windows() {
         let receipt = serde_json::from_value(json!({"project":"A","sources":[
             {"id":1,"level":"abstract","title":"One","text":"Under A: scores rise. Saved only."},

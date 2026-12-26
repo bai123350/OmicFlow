@@ -95,3 +95,59 @@ pub(crate) fn source_number(token: &str) -> Option<usize> {
         _ => None,
     }
 }
+
+// Recognize a complete measurement before searching the chosen quotation.
+// An exponent, decimal, grouping separator or sign is part of the number.
+pub(crate) fn measurement_prefix(s: &str) -> Option<&str> {
+    let unsigned = s.strip_prefix(['+', '-', '−']).unwrap_or(s);
+    let digits = |c: char| c.is_ascii_digit();
+    let mut rest = unsigned.trim_start_matches(digits);
+    let has_digits = rest.len() < unsigned.len();
+    while let Some(more) = rest.strip_prefix(['.', ',']) {
+        if !more.starts_with(digits) || (!has_digits && rest.starts_with(',')) {
+            break;
+        }
+        rest = more.trim_start_matches(digits);
+    }
+    if rest.len() == unsigned.len() {
+        return None;
+    }
+    if let Some(e) = rest.strip_prefix(['e', 'E']) {
+        let exponent = e.strip_prefix(['+', '-', '−']).unwrap_or(e);
+        if exponent.starts_with(digits) {
+            rest = exponent.trim_start_matches(digits)
+        }
+    }
+    Some(&s[..s.len() - rest.len()])
+}
+
+/// Match the raw value in the selected quotation without splitting a numeric
+/// token. Pass the quotation itself as the value to check its two endpoints.
+pub(crate) fn quoted_value(text: &str, quote: &str, raw: &str) -> bool {
+    if quote.trim().is_empty() || raw.trim().is_empty() {
+        return false;
+    }
+    // The UI highlights the first matching quotation, so use the same anchor.
+    let Some(start) = text.find(quote) else {
+        return false;
+    };
+    let mut cursor = 0;
+    for (offset, _) in quote.match_indices(raw) {
+        let left = start + offset;
+        let right = left + raw.len();
+        for boundary in [left, right] {
+            while cursor < boundary {
+                let rest = &text[cursor..];
+                cursor += measurement_prefix(rest)
+                    .map_or_else(|| rest.chars().next().unwrap().len_utf8(), str::len);
+            }
+            if cursor != boundary {
+                break;
+            }
+            if boundary == right {
+                return true;
+            }
+        }
+    }
+    false
+}

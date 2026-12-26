@@ -81,9 +81,7 @@ impl Library {
 }
 
 pub(super) fn matches_quote(text: &str, quote: &str) -> bool {
-    quote.chars().any(char::is_alphanumeric)
-        && models::contains_paper_quote(text, quote)
-        && matrix::text::supports(text, quote, quote)
+    quote.chars().any(char::is_alphanumeric) && models::contains_paper_quote(text, quote)
 }
 
 pub(super) fn clip(text: &str, max: usize) -> (String, bool) {
@@ -91,7 +89,7 @@ pub(super) fn clip(text: &str, max: usize) -> (String, bool) {
     let clipped = part.len() < text.len();
     // A clipped measurement could otherwise be validated as a smaller number
     // by every subsequent reviewer, including the model.
-    if clipped && !matrix::text::supports(text, &part, &part) {
+    if clipped && !crate::research::numbers::quoted_value(text, &part, &part) {
         let n = part
             .trim_end_matches(|c: char| c.is_ascii_digit() || "+-−.,eE".contains(c))
             .len();
