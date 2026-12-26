@@ -27,6 +27,7 @@ module.exports = async function manuscript() {
       if (action === "export") exports++;
       if (action==="read" && revision) rechecks++;
       return {sources:archived?[]:options, additional_sources:archived&&!withdrawn?options:[],
+        publication_notices:archived&&!withdrawn?{[options[0].url]:["retraction"]}:{},
         versions:snapshots.toReversed().map(({revision,created})=>({revision,created})),
         current:action!=="save" && revision?snapshots[revision-1]:snapshots.at(-1),path:action==="export"?"reports/paper.md":null};
     };
@@ -59,14 +60,18 @@ module.exports = async function manuscript() {
     await wait(()=>find("paper-text")?.value==="Findings from a pilot");
     check(find("paper-source").options.length===0 && find("paper-audit").textContent.includes("1/2"),
       "older cited version must stay matched without expanding the picker");
+    check(/撤稿通知|Retraction notice/.test(find("paper-audit").textContent) &&
+      /撤稿通知|Retraction notice/.test(document.querySelector(".paper-grid").textContent),
+      "local notice missing from checklist or citation");
     find("paper-audit").open=true;
     document.querySelector("#paper-audit [data-section='1']").click();
-    check(document.activeElement===find("paper-link"),"jump did not focus artifact picker");
+    check(document.activeElement===find("paper-source"),"jump did not focus flagged references");
     withdrawn=true;
     find("paper-recheck").click();
     await wait(()=>rechecks===2 && find("paper-audit").textContent.includes("0/2"));
     check(find("paper-revision").value==="1" && snapshots.length===2,"rechecking changed revision");
     check(/档案待核对|Unmatched records/.test(find("paper-audit").textContent),"withdrawn source stayed verified");
+    check(!/撤稿通知|Retraction notice/.test(find("paper-audit").textContent),"stale subscription warning");
     find("paper-export").click();
     await wait(()=>exports===1 && find("professional-lab").textContent.includes("paper.md"));
     check(find("paper-revision").value==="1","export switched to latest revision");

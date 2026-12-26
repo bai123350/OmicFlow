@@ -13,6 +13,7 @@ mod ledger;
 #[cfg(test)]
 use fetch::{crossref, openalex};
 use ledger::finish;
+pub(super) use ledger::publication_notices;
 
 #[cfg(test)]
 mod tests;

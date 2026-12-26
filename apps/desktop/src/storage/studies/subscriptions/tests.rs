@@ -151,6 +151,23 @@ async fn poll_preserves_baseline_on_error_and_only_flags_matching_archive_versio
             assert_eq!(history.updates[0].revision, Some(1));
             assert_eq!(history.updates[0].sections, [2,3]);
             assert!(read_many(&tx, "B", 1)?.is_empty());
+            // The warning follows exact identifiers in a different revision.
+            // The old positions, a title match and the notice DOI do not count.
+            let cites = ["10.1234/Example","10.9999/notice","Rainfall","10.1234/example2"].map(|label|json!({
+                "label":label,"url":"","version":0,"kind":"manual","digest":"","locator":""
+            }));
+            let revised: manuscripts::Draft = serde_json::from_value(json!({
+                "title":"Revised","sections":[{"heading":"New","text":"","displays":[],
+                    "citations":cites}]
+            })).unwrap();
+            let notices = |p, session| publication_notices(&tx, p, session, &revised);
+            assert_eq!(json!(notices("A", 1)?),json!({"10.1234/Example":["retraction"]}));
+            assert!(notices("B", 1)?.is_empty());
+            assert!(notices("A", 2)?.is_empty());
+            finish(&tx, &manual()?, Err("network error".into()))?;
+            assert_eq!(notices("A", 1)?.len(),1);
+            finish(&tx, &manual()?, Ok(vec![crossref(&paper(), None)?]))?;
+            assert!(notices("A", 1)?.is_empty());
             tx.commit().map_err(db)
         })
         .await

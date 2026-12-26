@@ -1,8 +1,10 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+const NOTICE_TYPES: [&str; 4] = ["retraction", "concern", "correction", "notice"];
 
 fn reason(p: &Paper, first: bool, known: bool) -> &'static str {
-    for kind in ["retraction", "concern", "correction", "notice"] {
+    for kind in NOTICE_TYPES {
         if p.notices.iter().any(|n| n.kind == kind) {
             return kind;
         }
@@ -16,12 +18,16 @@ fn reason(p: &Paper, first: bool, known: bool) -> &'static str {
     }
 }
 
-fn affected(paper: &Paper, index: &validation::ArticleKeys) -> Vec<Impact> {
+fn article_keys(paper: &Paper) -> impl Iterator<Item = String> + '_ {
     paper
         .doi
         .iter()
-        .map(|v| format!("doi:{v}"))
+        .map(|v| format!("doi:{}", v.to_ascii_lowercase()))
         .chain(paper.pmid.iter().map(|v| format!("pmid:{v}")))
+}
+
+fn affected(paper: &Paper, index: &validation::ArticleKeys) -> Vec<Impact> {
+    article_keys(paper)
         .flat_map(|key| index.get(&key).into_iter().flatten().copied())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -29,24 +35,70 @@ fn affected(paper: &Paper, index: &validation::ArticleKeys) -> Vec<Impact> {
         .collect()
 }
 
+fn citation_key(url: &str) -> Option<String> {
+    if let Some(id) = crate::research::pubmed::id_from_url(url) {
+        return Some(format!("pmid:{id}"));
+    }
+    let doi = url.strip_prefix("https://doi.org/").unwrap_or(url);
+    doi.starts_with("10.")
+        .then(|| format!("doi:{}", doi.to_ascii_lowercase()))
+}
+
 fn cited(draft: &manuscripts::Draft, paper: &Paper) -> Vec<usize> {
+    let ids = article_keys(paper).collect::<BTreeSet<_>>();
     draft
         .citation_urls()
-        .filter_map(|(section, url)| {
-            let doi = url.strip_prefix("https://doi.org/").unwrap_or(url);
-            let matched = paper
-                .doi
-                .as_ref()
-                .is_some_and(|id| doi.eq_ignore_ascii_case(id))
-                || paper
-                    .pmid
-                    .as_deref()
-                    .is_some_and(|id| crate::research::pubmed::id_from_url(url) == Some(id));
-            matched.then_some(section)
-        })
+        .filter_map(|(section, url)| ids.contains(&citation_key(url)?).then_some(section))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+// A citation may be added long after a notice arrived. Rejoin the selected
+// revision against local snapshots, never against their old section numbers.
+// Only matched URLs and notice categories leave storage, not search terms.
+type Notices = BTreeMap<String, BTreeSet<&'static str>>;
+
+pub(in crate::storage::studies) fn publication_notices(
+    c: &Connection,
+    project: &str,
+    session: i64,
+    draft: &manuscripts::Draft,
+) -> Result<Notices, String> {
+    let mut index = Notices::new();
+    if !exists(c, "desktop_research_subscriptions")? {
+        return Ok(index);
+    }
+    for sub in read_many(c, project, session)? {
+        let mut seen = BTreeSet::new();
+        // Newest first, with the same article identity as the poll ledger.
+        // A newer clean snapshot also supersedes an earlier notice.
+        for update in sub.updates {
+            let paper = update.paper;
+            let id = paper
+                .pmid
+                .as_ref()
+                .or(paper.doi.as_ref())
+                .ok_or("订阅记录缺少标识。")?;
+            if !seen.insert(id.clone()) || paper.notices.is_empty() {
+                continue;
+            }
+            for key in article_keys(&paper) {
+                index.entry(key).or_default().extend(
+                    NOTICE_TYPES
+                        .into_iter()
+                        .filter(|kind| paper.notices.iter().any(|n| n.kind == *kind)),
+                );
+            }
+        }
+    }
+    Ok(draft
+        .citation_urls()
+        .filter_map(|(_, url)| {
+            let notices = index.get(&citation_key(url)?)?;
+            Some((url.to_owned(), notices.clone()))
+        })
+        .collect())
 }
 
 pub(super) fn finish(

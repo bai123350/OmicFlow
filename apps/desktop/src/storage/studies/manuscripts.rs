@@ -409,7 +409,12 @@ pub(super) fn load(
     Ok((draft, digest, created))
 }
 
-fn execute(conn: &Connection, project: &str, request: Request) -> Result<Value, String> {
+fn execute(
+    conn: &Connection,
+    project: &str,
+    session: i64,
+    request: Request,
+) -> Result<Value, String> {
     ensure(conn)?;
     let last = latest(conn, project)?;
     let export = matches!(request, Request::Export { .. });
@@ -432,6 +437,10 @@ fn execute(conn: &Connection, project: &str, request: Request) -> Result<Value, 
     if revision > 0 {
         let (draft, digest, created) = load(conn, project, revision)?;
         let extra = additional_sources(conn, project, &draft, &sources)?;
+        // Advisory only. An unreadable subscription must not prevent saving
+        // or exporting a paper. Null tells the UI the check was unavailable.
+        result["publication_notices"] =
+            json!(subscriptions::publication_notices(conn, project, session, &draft).ok());
         if export {
             let resolved: Vec<_> = sources.iter().chain(&extra).cloned().collect();
             result["markdown"] = json!(draft.markdown(revision, &resolved))
@@ -464,7 +473,7 @@ pub(crate) async fn manuscript_workspace(
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
             report_exports::active_session(&tx, Some(session_id))?;
-            let result = execute(&tx, &project, request)?;
+            let result = execute(&tx, &project, session_id, request)?;
             tx.commit().map_err(db)?;
             Ok(result)
         })
@@ -501,20 +510,20 @@ mod tests {
         let read = |revision| {
             serde_json::from_value(json!({"action":"read","revision":revision})).unwrap()
         };
-        assert!(execute(&conn, "A", save(0)).is_ok());
-        assert!(execute(&conn, "A", save(0)).is_err());
-        assert!(execute(&conn, "A", save(1)).is_ok());
+        assert!(execute(&conn, "A", 1, save(0)).is_ok());
+        assert!(execute(&conn, "A", 1, save(0)).is_err());
+        assert!(execute(&conn, "A", 1, save(1)).is_ok());
         assert_eq!(
-            execute(&conn, "A", read(1)).unwrap()["current"]["revision"],
+            execute(&conn, "A", 1, read(1)).unwrap()["current"]["revision"],
             1
         );
-        assert!(execute(&conn, "B", read(1)).is_err());
+        assert!(execute(&conn, "B", 1, read(1)).is_err());
         conn.execute(
             "UPDATE desktop_manuscripts SET body=replace(body,'First','Second')",
             [],
         )
         .unwrap();
-        assert!(execute(&conn, "A", read(1)).is_err());
+        assert!(execute(&conn, "A", 1, read(1)).is_err());
     }
 
     #[test]
@@ -637,14 +646,14 @@ mod tests {
             json!({"heading":"Methods","text":"See study","citations":sources,"displays":[]});
         let draft: Draft =
             serde_json::from_value(json!({"title":"Paper","sections":[section]})).unwrap();
-        execute(&conn, "A", Request::Save { revision: 0, draft }).unwrap();
+        execute(&conn, "A", 1, Request::Save { revision: 0, draft }).unwrap();
         archive(
             "many",
             json!((1..=500)
                 .map(|id| json!({"id":id,"title":"New"}))
                 .collect::<Vec<_>>()),
         );
-        let export = || execute(&conn, "A", Request::Export { revision: 1 }).unwrap();
+        let export = || execute(&conn, "A", 1, Request::Export { revision: 1 }).unwrap();
         let read = export();
         assert_eq!(read["sources"].as_array().unwrap().len(), 500);
         assert_eq!(read["additional_sources"], json!(sources));

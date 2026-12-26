@@ -54,7 +54,8 @@ window.OmicFlowLab.register({
       dirty=true;
       get("export").disabled=true;
       get("recheck").disabled=true;
-      notice(tr("尚未保存。保存将创建新版本。","Unsaved. Saving creates a new revision."));
+      notice(tr("尚未保存。保存后创建新版本并核对本会话的出版通知。",
+        "Unsaved. Save a revision to check this session’s publication notices."));
     }
     async function sync(request) {
       if (busy) return;
@@ -80,6 +81,17 @@ window.OmicFlowLab.register({
       }
     }
     const key = s => JSON.stringify([s.kind,s.version,s.digest,s.locator,s.label,s.url]);
+    const noticeLabels={
+      retraction:tr("撤稿通知","Retraction notice"),
+      concern:tr("关注声明","Expression of concern"),
+      correction:tr("更正通知","Correction"),
+      notice:tr("出版变更","Publication update")
+    };
+    function publicationFlags(r){
+      const url=r.url || (r.kind==="manual"?r.label.trim():"");
+      const kinds=data.publication_notices?.[url];
+      return Array.isArray(kinds)?kinds.map(k=>noticeLabels[k]).filter(Boolean):[];
+    }
     function show(){
       dirty=false;
       draft=structuredClone(data.current?.draft) || {title:"",sections:[
@@ -145,7 +157,7 @@ window.OmicFlowLab.register({
         if (!numbers.has(key(r))) numbers.set(key(r),numbers.size+1);
         const flag=r.kind==="manual" ? tr("手工录入","Manual") :
           known.has(key(r)) ? "v"+r.version : tr("待核对","Unmatched");
-        return "["+numbers.get(key(r))+"] "+r.label+" · "+flag+" "+(r.url||r.locator);
+        return ["["+numbers.get(key(r))+"] "+r.label,flag+" "+(r.url||r.locator),...publicationFlags(r)].join(" · ");
       };
       const refs=group("lab-stack",node("h4",tr("章节引用","Section citations")));
       const figures=group("lab-stack",node("h4",tr("图表题注","Captions")));
@@ -190,19 +202,24 @@ window.OmicFlowLab.register({
     function auditSources(known){
       const audit=get("audit");
       const gaps=group("lab-stack");
-      let total=0, located=0;
+      let total=0, located=0, alerted=0;
       draft.sections.forEach((part,i)=>{
         const issues=[];
         const refs=[...part.citations,...part.displays.map(d=>d.source)];
         total+=refs.length;
         if (!part.citations.length && part.text.trim()) issues.push(tr("正文无引用","Text uncited"));
         let manual=0, unmatched=0, unlinked=0;
+        const alerts=new Set();
         for (const r of refs) {
+          const flags=r?publicationFlags(r):[];
+          if (flags.length) alerted++;
+          flags.forEach(flag=>alerts.add(flag));
           if (!r) unlinked++;
           else if (r.kind==="manual") manual++;
           else if (!known.has(key(r))) unmatched++;
           else located++;
         }
+        issues.push(...alerts);
         if (manual) issues.push(tr("手工引用 ","Manual citations ")+manual);
         if (unmatched) issues.push(tr("档案待核对 ","Unmatched records ")+unmatched);
         if (unlinked) issues.push(tr("图表未关联产物 ","Missing artifacts ")+unlinked);
@@ -210,7 +227,7 @@ window.OmicFlowLab.register({
         const jump=button(tr("第 ","§ ")+(i+1)+tr(" 章 · "," · ")+issues.join(" · "),()=>{
           at=i;
           edit();
-          const target=get(!part.citations.length && part.text.trim()?"text":unmatched||manual?"source":"link");
+          const target=get(!part.citations.length && part.text.trim()?"text":unmatched||manual||alerts.size?"source":"link");
           target.focus();
           target.scrollIntoView({block:"nearest"});
         });
@@ -219,8 +236,16 @@ window.OmicFlowLab.register({
       });
       const summary=node("summary",tr("定稿检查 · 来源已定位 ","Preflight · Located ")+located+"/"+total+
         tr(" · 待核对章节 "," · Sections to review ")+gaps.childElementCount);
+      if (data.publication_notices===null) {
+        summary.append(tr(" · 出版通知暂不可用"," · Publication notices unavailable"));
+      } else if (alerted) {
+        summary.append(tr(" · 有出版通知的引用 "," · Citations with publication notices ")+alerted);
+      }
+      if (data.publication_notices===null || alerted) summary.className="lab-error";
       const help=node("p",tr("按引用和图表出现次数统计。定位只核对档案，结论和手工书目仍需人工确认。",
         "Counts citation and display occurrences. Check claims and manual references separately."));
+      help.append(tr("出版通知仅来自本会话的本地订阅记录。请在「科研动态订阅」核对原始通知。",
+        " Only locally saved notices from this session are checked. Verify them in Research subscriptions."));
       help.className="lab-muted";
       audit.replaceChildren(summary,help,gaps);
     }
