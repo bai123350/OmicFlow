@@ -10,7 +10,7 @@ window.OmicFlowLab.register({
     }
     const note=t=>el("p",t,"lab-muted");
     const states={
-      review:tr("关联来源已变更，已停止追加","Evidence changed, expansion stopped"),
+      review:tr("依据或差异判断需要复核，已停止追加","Evidence or difference needs review, expansion stopped"),
       waiting:tr("等待回执或下一轮检查","Awaiting receipt or next check"),paused:tr("已暂停","Paused"),
       no_gain:tr("初始路线未超过改善阈值","No initial improvement beyond threshold"),
       stalled:tr("连续两次未刷新最佳结果","No new best in two steps"),
@@ -67,7 +67,7 @@ window.OmicFlowLab.register({
         const changes=Object.keys(item.params).filter(k=>item.params[k]!==parent.params[k])
           .map(k=>k+" "+parent.params[k]+" → "+item.params[k]).join(" · ");
         const line=group("tree-node",el("strong",parent.name+" → "+name+" · "+states[item.verdict]+
-          (item.score==null?"":" · "+item.score+" (Δ "+item.delta+")")),el("div",changes),note(item.id));
+          (item.score==null?"":" · "+item.score+" (Δ "+(item.delta??tr("超出范围","out of range"))+")")),el("div",changes),note(item.id));
         line.style.marginInlineStart=Math.min(parent.level,6)*12+"px";
         if(item.error)line.append(el("p",item.error,"lab-error"));
         rows.append(line);index.set(item.id,{name,level:parent.level+1,params:item.params});

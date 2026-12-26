@@ -30,6 +30,18 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use tauri::State;
 
+/// All experiment gates use the same inclusive absolute tolerance. Subtracting
+/// decimal inputs inherits rounding from both operands, not just their small
+/// difference. Keep zero and sub-ULP checks strict and reject overflow.
+fn within_tolerance(value: f64, target: f64, tolerance: f64) -> bool {
+    let delta = (value - target).abs();
+    if !delta.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {
+        return false;
+    }
+    let rounding = f64::EPSILON * value.abs().max(target.abs()).max(delta);
+    delta <= tolerance || (tolerance >= rounding && delta - tolerance <= rounding)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choice {

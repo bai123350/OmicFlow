@@ -2,6 +2,17 @@ use super::*;
 mod dataset;
 mod dataset_baseline;
 
+#[test]
+fn metric_boundaries_preserve_exact_checks_and_reject_overflow() {
+    assert!(within_tolerance(f64::MAX, f64::MAX, 0.0));
+    assert!(!within_tolerance(1.0 + f64::EPSILON, 1.0, 0.0));
+    assert!(!within_tolerance(f64::from_bits(1), 0.0, 0.0));
+    assert!(!within_tolerance(f64::MAX, -f64::MAX, f64::MAX));
+    assert!(!within_tolerance(f64::INFINITY, 0.0, 1.0));
+    assert!(!within_tolerance(1.0, f64::NAN, 1.0));
+    assert!(!within_tolerance(1.0, 1.0, f64::INFINITY));
+}
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires KAGENT_TEST_WSL_DISTRO with Python 3.8+"]

@@ -175,13 +175,7 @@ pub(super) fn assess(
         let Some(value) = receipt["metrics"][&a.name].as_f64() else {
             return "incomplete";
         };
-        let delta = (value - a.target).abs();
-        // Subtraction inherits rounding from both operands, not just their
-        // (often much smaller) difference. Keep zero and sub-ULP checks strict.
-        let rounding = f64::EPSILON * value.abs().max(a.target.abs()).max(delta);
-        if !delta.is_finite()
-            || (delta > a.tolerance && (a.tolerance < rounding || delta - a.tolerance > rounding))
-        {
+        if !super::super::within_tolerance(value, a.target, a.tolerance) {
             mismatch = true;
         }
     }

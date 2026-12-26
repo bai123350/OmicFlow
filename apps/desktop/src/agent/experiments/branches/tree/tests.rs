@@ -25,14 +25,89 @@ fn loss_of_route_or_evidence_blocks_automatic_expansion() {
 }
 
 #[test]
-fn decimal_boundary_is_a_tie() {
+fn decimal_boundaries_cannot_spend_the_expansion_budget() {
+    for (base, edge, minimize) in [(-1.3, -1.2, false), (0.8, 0.7, true), (-0.8, -0.7, false)] {
+        let (c, mut g) = pair();
+        g.plan.threshold = 0.1;
+        g.plan.minimize = minimize;
+        g.base.receipt.as_mut().unwrap()["metrics"]["score"] = json!(base);
+        finish(&c, &g.ids[0], "succeeded", edge);
+        finish(&c, &g.ids[1], "succeeded", base);
+        assert_eq!(
+            g.results(&c).unwrap()[0]["verdict"],
+            "within",
+            "base {base}"
+        );
+        let mut tree = Tree::new(1).unwrap();
+        assert_eq!(tree.step(&c, &g).unwrap(), "no_gain");
+        assert!(tree.nodes.is_empty());
+        let queued: i64 = c
+            .query_row(
+                "SELECT count(*) FROM desktop_experiment_dispatch",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0);
+    }
+}
+
+#[test]
+fn strict_improvements_can_still_authorize_a_neighbor() {
+    for (base, value, threshold, minimize) in [
+        (0.8, 0.69999, 0.1, true),
+        (1., 1. + f64::EPSILON, 0., false),
+    ] {
+        let (c, mut g) = pair();
+        g.plan.threshold = threshold;
+        g.plan.minimize = minimize;
+        g.base.receipt.as_mut().unwrap()["metrics"]["score"] = json!(base);
+        finish(&c, &g.ids[0], "succeeded", value);
+        finish(&c, &g.ids[1], "succeeded", base);
+        assert_eq!(g.results(&c).unwrap()[0]["verdict"], "better");
+        let mut tree = Tree::new(1).unwrap();
+        assert_eq!(tree.step(&c, &g).unwrap(), "waiting");
+        assert_eq!(tree.nodes.len(), 1);
+        assert_eq!(tree.nodes[0].parent, g.ids[0]);
+    }
+}
+
+#[test]
+fn previous_edge_verdict_is_readable_but_cannot_authorize_more_work() {
     let (c, mut g) = pair();
     g.plan.threshold = 0.1;
-    g.base.receipt.as_mut().unwrap()["metrics"]["score"] = json!(-1.3);
-    finish(&c, &g.ids[0], "succeeded", -1.2);
-    finish(&c, &g.ids[1], "succeeded", -1.6);
-    assert_eq!(Tree::new(1).unwrap().step(&c, &g).unwrap(), "no_gain");
+    g.plan.minimize = true;
+    g.base.receipt.as_mut().unwrap()["metrics"]["score"] = json!(0.8);
+    finish(&c, &g.ids[0], "succeeded", 0.7);
+    finish(&c, &g.ids[1], "succeeded", 0.5);
+    let mut tree = Tree::new(2).unwrap();
+    tree.step(&c, &g).unwrap();
+    let mut prior = g.results(&c).unwrap();
+    prior[0]["verdict"] = json!("better");
+    tree.nodes[0].evidence = digest(&prior);
+    finish(&c, &tree.nodes[0].id, "succeeded", 0.4);
+    tree.save(&c, &g).unwrap();
+    let saved = view(&c, &g).unwrap();
+    assert_eq!(saved["tree"]["state"], "review");
+    assert_eq!(saved["results"][0]["verdict"], "within");
+    assert_eq!(tree.step(&c, &g).unwrap(), "review");
+    assert_eq!(tree.nodes.len(), 1);
+    // Even a change with the same legacy verdict must still fail the digest.
+    finish(&c, &g.ids[1], "succeeded", 0.51);
+    assert!(view(&c, &g).is_err());
 }
+
+#[test]
+fn overflowing_difference_cannot_authorize_a_neighbor() {
+    let (c, mut g) = pair();
+    g.base.receipt.as_mut().unwrap()["metrics"]["score"] = json!(-1.0e308);
+    finish(&c, &g.ids[0], "succeeded", 1.0e308);
+    finish(&c, &g.ids[1], "failed", 0.);
+    let mut tree = Tree::new(1).unwrap();
+    assert_eq!(tree.step(&c, &g).unwrap(), "review");
+    assert!(tree.nodes.is_empty());
+}
+
 fn pair() -> (Connection, Group) {
     let (c, r) = example();
     let p = draft(&c, &r);

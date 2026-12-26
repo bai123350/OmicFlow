@@ -56,7 +56,7 @@ window.OmicFlowLab.register({
         const grid=group("branch-grid");
         g.results.forEach((r,i)=>{
           const result=labels[r.verdict]||r.state;
-          const title=(i?"B":"A")+" · "+result+(r.score==null?"":" · "+r.score+" (Δ "+r.delta+")");
+          const title=(i?"B":"A")+" · "+result+(r.score==null?"":" · "+r.score+" (Δ "+(r.delta??tr("超出范围","out of range"))+")");
           const box=group("lab-stack",el("strong",title),el("div",diff(g.params,r.params)),note(r.id));
           if(r.state==="succeeded")box.append(note(Object.entries(r.metrics).map(([k,v])=>k+" = "+v).join(" · ")));
           if(r.error) box.append(el("p",r.error,"lab-error"));

@@ -161,6 +161,14 @@ fn child(base: &Run, p: &Plan, settings: &Settings, id: String) -> Result<Run, S
     Ok(r)
 }
 
+fn direction(value: f64, initial: f64, minimize: bool) -> &'static str {
+    if (value < initial) == minimize {
+        "better"
+    } else {
+        "worse"
+    }
+}
+
 fn outcome(
     c: &Connection,
     base: &Run,
@@ -176,23 +184,10 @@ fn outcome(
     }
     let state = receipt["status"].as_str().unwrap_or("queued");
     let initial = metric(base, &p.metric).ok_or(CHANGED)?;
-    let delta = score.map(|s| s - initial);
+    let delta = score.map(|s| s - initial).filter(|d| d.is_finite());
     let verdict = match score {
-        Some(v) if v > initial + p.threshold => {
-            if p.minimize {
-                "worse"
-            } else {
-                "better"
-            }
-        }
-        Some(v) if v < initial - p.threshold => {
-            if p.minimize {
-                "better"
-            } else {
-                "worse"
-            }
-        }
-        Some(_) => "within",
+        Some(v) if within_tolerance(v, initial, p.threshold) => "within",
+        Some(v) => direction(v, initial, p.minimize),
         None if state == "succeeded" => "missing",
         None => state,
     };

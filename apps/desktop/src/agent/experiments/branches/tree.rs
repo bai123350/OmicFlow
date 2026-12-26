@@ -71,6 +71,25 @@ fn load(c: &Connection, g: &Group) -> Result<Option<Tree>, String> {
         .map_err(|_| CHANGED.into())
 }
 
+// Older decisions hashed the entire displayed result, including the verdict
+// computed from rounded endpoints. Only that field may differ on replay.
+fn legacy_digest(g: &Group, prior: &[Value]) -> Result<String, String> {
+    let initial = metric(&g.base, &g.plan.metric).ok_or(CHANGED)?;
+    let mut previous = prior.to_vec();
+    for item in &mut previous {
+        if let Some(v) = item["score"].as_f64() {
+            item["verdict"] = json!(if v > initial + g.plan.threshold
+                || v < initial - g.plan.threshold
+            {
+                direction(v, initial, g.plan.minimize)
+            } else {
+                "within"
+            });
+        }
+    }
+    Ok(digest(previous))
+}
+
 impl Tree {
     fn new(limit: usize) -> Result<Self, String> {
         if !(1..=12).contains(&limit) {
@@ -95,21 +114,32 @@ impl Tree {
         .map_err(db)?;
         Ok(())
     }
-    fn results(&self, c: &Connection, g: &Group) -> Result<Vec<Value>, String> {
+    fn results(&self, c: &Connection, g: &Group) -> Result<(Vec<Value>, bool), String> {
         let mut prior = g.results(c)?;
+        let mut needs_review = false;
         for node in &self.nodes {
             if digest(&prior) != node.evidence {
-                return Err(CHANGED.into());
+                if legacy_digest(g, &prior)? != node.evidence {
+                    return Err(CHANGED.into());
+                }
+                needs_review = true;
             }
             prior.push(outcome(c, &g.base, &g.plan, &node.params, &node.id)?);
         }
-        Ok(prior)
+        // Finite scores of opposite signs can still overflow on subtraction.
+        needs_review |= prior
+            .iter()
+            .any(|v| v["score"].is_number() && v["delta"].is_null());
+        Ok((prior, needs_review))
     }
     fn step(&mut self, c: &Connection, g: &Group) -> Result<&'static str, String> {
         if self.state != "waiting" {
             return Ok("paused");
         }
-        let results = self.results(c, g)?;
+        let (results, needs_review) = self.results(c, g)?;
+        if needs_review {
+            return Ok("review");
+        }
         if results
             .iter()
             .any(|v| matches!(v["state"].as_str(), Some("queued" | "running")))
@@ -173,9 +203,15 @@ impl Tree {
 }
 
 fn view(c: &Connection, g: &Group) -> Result<Value, String> {
-    let tree = load(c, g)?;
-    let results = match &tree {
-        Some(t) => t.results(c, g)?,
+    let mut tree = load(c, g)?;
+    let results = match &mut tree {
+        Some(t) => {
+            let (results, needs_review) = t.results(c, g)?;
+            if needs_review {
+                t.state = "review".into();
+            }
+            results
+        }
         None => g.results(c)?,
     };
     Ok(

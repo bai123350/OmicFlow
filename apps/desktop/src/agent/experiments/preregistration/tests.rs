@@ -212,4 +212,8 @@ fn secondary_omissions_and_roundoff_are_explicit() {
     assert_eq!(p.evaluate(&[Some(0.3), None]), "partial");
     assert_eq!(p.evaluate(&[None, Some(20.0)]), "incomplete");
     assert_eq!(p.evaluate(&[Some(0.31), Some(20.0)]), "outside");
+    p.metrics[0].target = 0.8;
+    p.metrics[0].tolerance = 0.1;
+    assert_eq!(p.evaluate(&[Some(0.7), Some(20.0)]), "within");
+    assert_eq!(p.evaluate(&[Some(0.69999), Some(20.0)]), "outside");
 }

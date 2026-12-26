@@ -115,9 +115,12 @@ impl Protocol {
         let missing = values.iter().any(Option::is_none);
         if values[0].is_none() || (missing && self.missing == Missing::RequireAll) {
             "incomplete"
-        } else if self.metrics.iter().zip(values).any(|(m, v)| {
-            v.is_some_and(|v| v < m.target - m.tolerance || v > m.target + m.tolerance)
-        }) {
+        } else if self
+            .metrics
+            .iter()
+            .zip(values)
+            .any(|(m, v)| v.is_some_and(|v| !super::within_tolerance(v, m.target, m.tolerance)))
+        {
             "outside"
         } else if missing {
             "partial"
