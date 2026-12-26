@@ -1,5 +1,6 @@
 use super::*;
 use crate::storage::test_connection;
+mod scoped;
 
 fn add(c: &Connection, study: i64, kind: &str, origin: &str, data: Value) -> Result<Value, String> {
     append_to(

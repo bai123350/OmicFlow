@@ -28,11 +28,25 @@ module.exports = async function graph(){
     d:item("experiment","Earlier analysis","failed",2,"Needs review")
   };
   const links=[{from:"a",to:"b",kind:"supports",detail:"Darker places were cooler."}];
-  let rev=7, study=2, hold, release, count=0;
+  let rev=7, study=2, hold, release, count=0, releaseAnswer;
   window.__TAURI__.core.invoke=async(cmd,args)=>{
     if(cmd!=="research_graph")return invoke(cmd,args);
     check(args.projectPath===project.path && args.sessionId===1,"scope");
     const r=args.request;
+    if(r.action==="scope") {
+      check(r.study===2&&r.round===4,"wrong screening scope");
+      return {study,rounds:[4],round:4,title:"Graph "+study,revision:"included-v1",included:1,readable:1,blocked:1,
+        nodes:{paper:records.a,passage:item("passage","Checked source","Shade in parks.",3)},
+        edges:[{from:"paper",to:"passage",kind:"contains",detail:""}],hidden:0,unresolved:0,outside:[]};
+    }
+    if(r.action==="ask") {
+      check(r.study===2&&r.round===4&&r.revision==="included-v1","unbound question");
+      const result={study,round:4,revision:r.revision,total:1,answers:[
+        {paper:"paper",source:"passage",quote:"Shade <img id=quote-hack> in parks.",version:3,locator:"sources[3]",page:7,digest:"f".repeat(64)}]};
+      if(r.question==="slow")return new Promise(ok=>{releaseAnswer=()=>ok(result);});
+      if(r.question==="changed")return {...result,revision:"included-v2"};
+      return result;
+    }
     if(r.action!=="read") {
       check(r.study===study&&r.revision==="r"+rev,"wrong revision");
       check(r.from==="a"&&r.to==="c","wrong link");
@@ -45,7 +59,7 @@ module.exports = async function graph(){
     }
     count++;
     const result=structuredClone({
-      study,revision:"r"+rev,title:"Graph "+study,
+      study,revision:"r"+rev,title:"Graph "+study,rounds:[4],
       nodes:study===2?records:{z:item("method","New study","x",9)},
       edges:study===2?(r.before===4?[...links,{from:"a",to:"c",kind:"manual",detail:"Earlier note"}]:links):[],
       before:r.before??null,hidden:0,unresolved:0,outside:study===2&&rev===9&&!r.before?[[3,1]]:[]
@@ -83,6 +97,33 @@ module.exports = async function graph(){
     action("locate").click();
     await wait(()=>action("latest")&&action("unlink"));
     check(center().dataset.id==="a"&&find(".graph-focus").textContent.includes("Earlier note"),"manual link displaced by archive pagination");
+    const setScope=value=>{
+      field("scope").value=value;
+      field("scope").dispatchEvent(new Event("change"));
+    };
+    setScope("4");
+    await wait(()=>node("paper")&&action("ask"));
+    check(!node("c")&&!action("pin")&&!action("neighbor").textContent.includes("analysis"),"scope exposes unrelated nodes");
+    const ask=value=>{
+      field("question").value=value;
+      field("question").dispatchEvent(new Event("input"));
+      action("ask").click();
+    };
+    ask("Shade");
+    await wait(()=>action("source"));
+    check(!document.getElementById("quote-hack")&&find(".graph-answers").textContent.includes("p. 7")&&rootFits(),"safe scoped citation");
+    action("source").click();
+    check(center().dataset.id==="passage","locate checked source");
+    ask("changed");
+    await wait(()=>find(".graph-answers .lab-error"));
+    check(!action("source"),"old scope answered after revision changed");
+    ask("slow");
+    await wait(()=>releaseAnswer);
+    setScope("");
+    await wait(()=>node("a"));
+    releaseAnswer();
+    await new Promise(ok=>setTimeout(ok,40));
+    check(!field("question")&&!action("source"),"answer appeared outside its round");
     hold=true;
     action("refresh").click();
     await wait(()=>release);

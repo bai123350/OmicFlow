@@ -8,14 +8,15 @@ window.OmicFlowLab.register({
       experiment:tr("实验","Experiment"), metric:tr("指标","Metric"), search:tr("检索","Search"),
       claim:tr("文献解读","Interpretation"), hypothesis:tr("假设","Hypothesis"),
       prediction:tr("预测","Prediction"), plan:tr("验证计划","Plan"), finding:tr("观测结论","Finding"),
-      notice:tr("变更","Notice")
+      notice:tr("变更","Notice"), passage:tr("论文来源","Paper source")
     };
     const verbs={
       supports:tr("支持引文","Supporting quote"), contradicts:tr("相反引文","Contrary quote"),
       lists:tr("收录","Lists"), measured:tr("测得","Measured"), uses:tr("使用","Uses"),
       proposes:tr("提出","Proposes"), interprets:tr("解读","Interprets"), identifier:tr("同一标识","Shared ID"),
       basis:tr("依据","Based on"), flags:tr("涉及","Affects"), manual:tr("人工关联","Manual"),
-      repository:tr("仓储关联","Repository link"), declared:tr("本地声明","Local declaration")
+      repository:tr("仓储关联","Repository link"), declared:tr("本地声明","Local declaration"),
+      contains:tr("归档来源","Archived source")
     };
     const el=(tag,text="",className="")=>Object.assign(document.createElement(tag),{textContent:text,className});
     const note=text=>el("p",text,"lab-muted");
@@ -36,7 +37,7 @@ window.OmicFlowLab.register({
     status.setAttribute("role","status");
     root.classList.add("lab-stack");
     root.append(status,panel);
-    const reload=btn("refresh",tr("刷新","Refresh"),()=>read());
+    const reload=btn("refresh",tr("刷新","Refresh"),()=>data?.round?scope(data.round):read());
     const query=el("input");
     query.name="search";
     query.type="search";
@@ -187,11 +188,88 @@ window.OmicFlowLab.register({
       card.append(source);
       const controls=row(note(tr("直接关联 ","Neighbors ")+adjacent.length));
       if(trail.length)controls.append(btn("back",tr("返回上个节点","Back to previous"),()=>select(trail.at(-1),true)));
-      focus.append(card,annotate(n),controls);
+      focus.append(card);
+      if(!data.round)focus.append(annotate(n));
+      focus.append(controls);
       if(!adjacent.length)focus.append(note(tr("本页没有直接关联。","No links on this page.")));
       linksPage=Math.min(linksPage,Math.max(0,Math.ceil(adjacent.length/per)-1));
       for(const e of adjacent.slice(linksPage*per,(linksPage+1)*per)) focus.append(edgeCard(e));
       if(adjacent.length>per)focus.append(pager(linksPage,per,adjacent.length,i=>{linksPage=i;detail();}));
+    }
+    function scope(round) {
+      if(!writing && leave())send(round?{action:"scope",study:data.study,round}:{action:"read"});
+    }
+    function questions() {
+      const picker=el("select");
+      picker.name="scope";
+      picker.setAttribute("aria-label",tr("图谱范围","Graph scope"));
+      picker.add(new Option(tr("全部课题节点","All study nodes"),""));
+      for(const n of data.rounds||[])picker.add(new Option(tr("第 "+n+" 轮 · 纳入论文","Included papers · round "+n),n));
+      picker.value=data.round||"";
+      picker.onchange=()=>{
+        const next=Number(picker.value);
+        picker.value=data.round||"";
+        scope(next);
+      };
+      const box=group("lab-panel lab-stack graph-questions",row(el("strong",tr("图谱问答","Ask the graph")),picker));
+      if(!data.round) {
+        box.append(note(data.rounds?.length?tr("选择一轮纳入论文，查看论文与来源并在原文中提问。","Choose a screening round to ask about its included papers and sources."):
+          tr("请先在文献筛选中纳入论文，再刷新图谱。","Include papers in a screening round first, then refresh.")));
+        return box;
+      }
+      box.append(note(tr("可用论文 "+data.included+" 篇 · 可读来源 "+data.readable+" 份 · 已跳过 "+data.blocked+" 篇待核论文",
+        data.included+" eligible papers · "+data.readable+" readable sources · "+data.blocked+" papers withheld")));
+      const question=el("input"), answers=group("lab-stack graph-answers");
+      question.name="question";
+      question.maxLength=240;
+      question.placeholder=tr("输入问题或原文关键词","Question or keywords from the papers");
+      question.setAttribute("aria-label",question.placeholder);
+      const ask=btn("ask",tr("查找原文回答","Find answers"),submit);
+      answers.setAttribute("aria-live","polite");
+      let ticket=0;
+      function reset() {
+        ticket++;
+        answers.replaceChildren();
+        ask.disabled=!data.readable||!question.value.trim();
+      }
+      question.oninput=reset;
+      question.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)ask.click();};
+      reset();
+      async function submit() {
+        const token=++ticket, version=generation;
+        const current=()=>active()&&version===generation&&token===ticket;
+        const request={action:"ask",study:data.study,round:data.round,revision:data.revision,question:question.value.trim()};
+        ask.disabled=true;
+        answers.replaceChildren(note(tr("复核范围与原文中…","Checking scope and sources…")));
+        try {
+          const result=await invoke("research_graph",{projectPath,sessionId,request});
+          if(!current())return;
+          if(result.study!==data.study||result.round!==data.round||result.revision!==data.revision) {
+            throw Error(tr("范围已变化，请刷新。","The scope has changed. Refresh and retry."));
+          }
+          answers.replaceChildren(note(result.total?
+            tr("命中 "+result.total+" 篇，展示 "+result.answers.length+" 条原文摘录。请核对上下文。",result.total+" papers matched. Showing "+result.answers.length+" extracts. Check the context."):
+            tr("纳入范围内没有匹配的原文。","No matching text in the included sources.")));
+          for(const hit of result.answers) {
+            const source=data.nodes[hit.source], paper=data.nodes[hit.paper];
+            if(!paper||!source||source.digest!==hit.digest||source.version!==hit.version||source.locator!==hit.locator) {
+              throw Error(tr("来源已变化，请刷新。","The source changed. Refresh and retry."));
+            }
+            const go=btn("source",tr("查看来源","View source"),()=>select(hit.source));
+            const page=hit.page?" · p. "+hit.page:"";
+            answers.append(group("lab-panel lab-stack",el("strong",paper.title),el("blockquote",hit.quote),
+              row(go,note("v"+hit.version+" · "+hit.locator+page)),el("code","SHA-256 "+hit.digest)));
+          }
+        } catch(error) {
+          if(current())answers.replaceChildren(el("p",String(error),"lab-error"));
+        } finally {
+          if(current())ask.disabled=false;
+        }
+      }
+      box.append(note(tr("离线匹配摘要和原文片段，每篇最多一条，最多展示六篇。题录不作证据。",
+        "Offline matching of abstracts and excerpts, one passage per paper, up to six papers. Metadata alone is not evidence.")),
+        row(question,ask),answers);
+      return box;
     }
     function render() {
       const header=row(el("h3",tr("知识图谱","Knowledge graph")),reload);
@@ -201,6 +279,7 @@ window.OmicFlowLab.register({
         return;
       }
       header.append(note(data.title+" · "+entries.length+tr(" 个节点"," nodes")+" · "+data.edges.length+tr(" 条关系"," edges")));
+      panel.append(questions());
       if(data.next)header.append(btn("older",tr("更早版本","Older records"),()=>read(data.next)));
       if(data.before)header.append(btn("latest",tr("回到最新","Latest"),()=>read()));
       if(data.outside?.length) {
@@ -229,15 +308,17 @@ window.OmicFlowLab.register({
     async function send(request,pair) {
       if(!active()||writing)return;
       const token=++generation;
-      writing=request.action!=="read";
+      writing=request.action==="link"||request.action==="unlink";
       if(writing)Object.assign(request,{study:data.study,revision:data.revision,before:data.before});
+      const switching=request.action==="scope"||data?.round;
+      if(switching)panel.replaceChildren();
       panel.inert=true;
       status.className="lab-muted";
       status.textContent=tr("核对归档中…","Checking archived records…");
       try {
         const result=await invoke("research_graph",{projectPath,sessionId,request});
         if(!active()||token!==generation)return;
-        if(data?.study!==result.study||data?.before!==result.before) {
+        if(data?.study!==result.study||data?.before!==result.before||data?.round!==result.round) {
           selected=null; resetFilters();
         }
         trail=[]; anchor=null; reason.value=""; linksPage=0;
@@ -257,7 +338,9 @@ window.OmicFlowLab.register({
         if(!active()||token!==generation)return;
         status.className="lab-error";
         status.textContent=String(error);
-        if(!data)panel.replaceChildren(reload);
+        if(switching)panel.replaceChildren(btn("retry-scope",tr("重试","Retry"),()=>send(request)),
+          btn("exit-scope",tr("查看全部课题节点","All study nodes"),()=>read()));
+        else if(!data)panel.replaceChildren(reload);
       } finally {
         if(active()&&token===generation)panel.inert=writing=false;
       }

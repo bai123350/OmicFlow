@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod links;
 mod projection;
+mod questions;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,16 @@ const STALE: &str = "课题、归档或关联已更改，请刷新后再编辑�
 pub(crate) enum Request {
     Read {
         before: Option<i64>,
+    },
+    Scope {
+        study: i64,
+        round: i64,
+    },
+    Ask {
+        study: i64,
+        round: i64,
+        revision: String,
+        question: String,
     },
     Link {
         before: Option<i64>,
@@ -121,45 +132,61 @@ fn build(
 }
 
 fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<Value, String> {
-    let before = match &request {
-        Request::Read { before }
-        | Request::Link { before, .. }
-        | Request::Unlink { before, .. } => *before,
-    };
-    let mut graph = build(c, project, session, before)?;
-    match request {
-        Request::Read { .. } => (),
+    let mut value = match request {
+        Request::Scope { study, round } => {
+            questions::Scope::load(c, project, session, study, round)?.graph()
+        }
+        Request::Ask {
+            study,
+            round,
+            revision,
+            question,
+        } => {
+            questions::Scope::load(c, project, session, study, round)?.ask(&revision, &question)?
+        }
+        Request::Read { before } => graph_value(&build(c, project, session, before)?)?,
         Request::Link {
+            before,
             study,
             revision,
             from,
             to,
             note,
-            ..
         } => {
+            let mut graph = build(c, project, session, before)?;
             if graph.study != Some(study) || fingerprint(&graph)? != revision {
                 return Err(STALE.into());
             }
             links::change(c, project, &mut graph, from, to, Some(note))?;
+            graph_value(&graph)?
         }
         Request::Unlink {
+            before,
             study,
             revision,
             from,
             to,
-            ..
         } => {
+            let mut graph = build(c, project, session, before)?;
             if graph.study != Some(study) || fingerprint(&graph)? != revision {
                 return Err(STALE.into());
             }
             links::change(c, project, &mut graph, from, to, None)?;
+            graph_value(&graph)?
         }
+    };
+    if value.get("nodes").is_some() {
+        value["rounds"] = json!(screening::rounds(c, project, session)?.1);
     }
-    let mut value = json!(&graph);
-    value["revision"] = json!(fingerprint(&graph)?);
     if secret(&value, &CredentialSnapshot::read()) {
         return Err("图谱内容可能包含凭据，无法显示。".into());
     }
+    Ok(value)
+}
+
+fn graph_value(graph: &Graph) -> Result<Value, String> {
+    let mut value = json!(graph);
+    value["revision"] = json!(fingerprint(graph)?);
     Ok(value)
 }
 
@@ -185,11 +212,13 @@ pub(crate) async fn research_graph(
     store
         .run(move |mut conn| {
             let tx = conn
-                .transaction_with_behavior(if matches!(request, Request::Read { .. }) {
-                    TransactionBehavior::Deferred
-                } else {
-                    TransactionBehavior::Immediate
-                })
+                .transaction_with_behavior(
+                    if matches!(request, Request::Link { .. } | Request::Unlink { .. }) {
+                        TransactionBehavior::Immediate
+                    } else {
+                        TransactionBehavior::Deferred
+                    },
+                )
                 .map_err(db)?;
             report_exports::active_session(&tx, Some(session_id))?;
             let response = match request {
