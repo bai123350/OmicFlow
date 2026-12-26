@@ -749,6 +749,7 @@ fn main() {
             agent::experiments::packages::experiment_packages,
             agent::experiments::preregistration::register_research_protocol,
             agent::experiments::preregistration::research_protocols,
+            agent::experiments::preregistration::research_sample_overlap,
             agent::experiments::hypotheses::generate_hypothesis_plan,
             agent::experiments::hypotheses::hypothesis_plan_history,
             agent::experiments::inspect_experiment_script,

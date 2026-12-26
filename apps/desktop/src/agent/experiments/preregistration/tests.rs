@@ -125,7 +125,7 @@ async fn result(store: &ChatStore, item: &Entry, data: &str, metrics: Value) {
     .await
     .unwrap();
     let receipt = json!({"run_id":run.run_id,"status":"succeeded",
-        "script_sha256":run.recipe.script_sha256,"input_sha256":data.repeat(64),
+        "script_sha256":run.recipe.script_sha256,"input_sha256":if data.len()==64 {data.to_owned()}else{data.repeat(64)},
         "run_dir":format!("/lab/.omicflow-runs/{}",run.run_id),"metrics":metrics,
         "artifacts":[{"name":"metrics.csv","sha256":"c".repeat(64)}],
         "stdout_tail":"","stderr_tail":""});
@@ -216,4 +216,146 @@ fn secondary_omissions_and_roundoff_are_explicit() {
     p.metrics[0].tolerance = 0.1;
     assert_eq!(p.evaluate(&[Some(0.7), Some(20.0)]), "within");
     assert_eq!(p.evaluate(&[Some(0.69999), Some(20.0)]), "outside");
+}
+
+#[tokio::test]
+async fn sample_overlap_rechecks_receipts_without_revealing_subjects() {
+    use samples::Request;
+    let (_dir, store) = setup().await;
+    let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+    let roster = |text: &str, ns: &str, purpose: &str| {
+        serde_json::from_value::<samples::Declaration>(json!({"content":text,"labels":{
+            "source":"primary","column":"subject_id","version":"v1","namespace":ns,"purpose":purpose
+        }}))
+        .unwrap()
+    };
+    let baseline = "\u{feff}subject_id,y\r\npersonA,1\r\npersonB,2\r\npersonC,3\r\n";
+    let first = lock(&store, "A".into(), 1, plan()).await.unwrap();
+    result(
+        &store,
+        &first,
+        &hash(baseline),
+        json!({"difference":0.0,"n":20}),
+    )
+    .await;
+    let initial = samples::run(
+        &store,
+        "A".into(),
+        1,
+        Request::Record {
+            run_id: first.run_id.clone(),
+            declaration: roster(baseline, "study", "train"),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!serde_json::to_string(&initial).unwrap().contains("person"));
+    let preview = |text: &str, ns: &str| Request::Preview {
+        baseline_id: first.run_id.clone(),
+        input: "heldout".into(),
+        declaration: roster(text, ns, "validation"),
+    };
+    let fresh = "subject_id,y\npersonD,4\npersonE,5\npersonF,6\n";
+    for (text, ns, count) in [
+        (
+            "subject_id,y\npersonC,3\npersonA,1\npersonB,2\n",
+            "study",
+            Some(3),
+        ),
+        (
+            "subject_id,y\npersonA,1\npersonA,1\npersonD,4\npersonE,5\n",
+            "study",
+            Some(1),
+        ),
+        (fresh, "study", Some(0)),
+        (fresh, "other", None),
+        (fresh, "", None),
+        ("subject_id,y\n,1\npersonD,4\n", "study", None),
+        ("id,y\npersonA,1\n", "study", None),
+    ] {
+        let report = json!(samples::run(&store, "A".into(), 1, preview(text, ns))
+            .await
+            .unwrap());
+        assert_eq!(report["comparisons"][0]["overlap"], json!(count));
+        assert_eq!(
+            report["comparisons"][0]["dataset"]["manifest"]["labels"]["purpose"],
+            "train"
+        );
+        assert_eq!(report["disjoint"], usize::from(count == Some(0)));
+        assert_eq!(report["unknown"], usize::from(count.is_none()));
+        assert!(!report.to_string().contains("person"));
+    }
+    assert!(samples::run(&store, "B".into(), 1, preview(fresh, "study"))
+        .await
+        .is_err());
+    assert!(samples::run(&store, "A".into(), 2, preview(fresh, "study"))
+        .await
+        .is_err());
+    assert!(samples::run(
+        &store,
+        "A".into(),
+        1,
+        Request::Record {
+            run_id: first.run_id.clone(),
+            declaration: roster(fresh, "study", "train")
+        }
+    )
+    .await
+    .is_err());
+
+    let validation = Protocol {
+        kind: Kind::Independent,
+        baseline_id: Some(first.run_id.clone()),
+        input: "heldout".into(),
+        ..plan()
+    };
+    let candidate = lock_with_samples(
+        &store,
+        "A".into(),
+        1,
+        validation,
+        Some(roster(fresh, "study", "validation")),
+    )
+    .await
+    .unwrap();
+    let run_id = candidate.run_id.clone();
+    let lookup = || Request::Read {
+        run_id: run_id.clone(),
+    };
+    assert!(samples::run(&store, "A".into(), 1, lookup()).await.is_err());
+    result(
+        &store,
+        &candidate,
+        &hash(fresh),
+        json!({"difference":0.0,"n":20}),
+    )
+    .await;
+    let checked = json!(samples::run(&store, "A".into(), 1, lookup()).await.unwrap());
+    assert_eq!(checked["disjoint"], 1);
+    assert_eq!(checked["comparisons"][0]["baseline"], true);
+    store.run(move|c|{
+        let stored:i64=c.query_row("SELECT count(*) FROM desktop_experiment_samples
+            WHERE manifest LIKE '%person%' OR instr(keys,'person')>0",[],|r|r.get(0)).map_err(db)?;
+        assert_eq!(stored,0);
+        c.execute("UPDATE desktop_experiment_runs SET receipt=json_set(receipt,'$.input_sha256',?1) WHERE run_id=?2",
+            params!["d".repeat(64),first.run_id]).map_err(db)?;
+        Ok(())
+    }).await.unwrap();
+    let changed = json!(samples::run(&store, "A".into(), 1, lookup()).await.unwrap());
+    assert_eq!(changed["unknown"], 1);
+    assert_eq!(changed["disjoint"], 0);
+    store
+        .run(move |mut c| {
+            let tx = c.transaction().map_err(db)?;
+            records::clear_finished(&tx)?;
+            let remaining: i64 = tx
+                .query_row("SELECT count(*) FROM desktop_experiment_samples", [], |r| {
+                    r.get(0)
+                })
+                .map_err(db)?;
+            assert_eq!(remaining, 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }

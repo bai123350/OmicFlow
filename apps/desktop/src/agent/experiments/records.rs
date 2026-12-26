@@ -69,6 +69,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
 
 pub(crate) fn clear_finished(transaction: &rusqlite::Transaction<'_>) -> Result<(), String> {
     initialize(transaction)?;
+    super::preregistration::clear_samples(transaction)?;
     // A cleared ID can never authorize another execution. Keep the UUID alone:
     // questions, project paths, immutable recipes, hashes, and logs are removed.
     transaction

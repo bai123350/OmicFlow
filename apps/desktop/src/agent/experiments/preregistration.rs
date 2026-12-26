@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tauri::State;
 
+mod samples;
 #[cfg(test)]
 mod tests;
 
@@ -255,11 +256,22 @@ impl Entry {
     }
 }
 
+#[cfg(test)]
 async fn lock(
     store: &ChatStore,
     project: String,
     session: i64,
     body: Protocol,
+) -> Result<Entry, String> {
+    lock_with_samples(store, project, session, body, None).await
+}
+
+async fn lock_with_samples(
+    store: &ChatStore,
+    project: String,
+    session: i64,
+    body: Protocol,
+    samples: Option<samples::Declaration>,
 ) -> Result<Entry, String> {
     body.validate()?;
     let encoded = serde_json::to_string(&body).map_err(|e| e.to_string())?;
@@ -291,6 +303,9 @@ async fn lock(
              VALUES(?1,?2,?3,?4,?5,?6)",params![project,session,run_id,created,encoded,digest]
         ).map_err(db)?;
             let sequence = tx.last_insert_rowid();
+            if let Some(data) = samples {
+                samples::bind(&tx, &project, session, &run_id, &body, data)?;
+            }
             tx.commit().map_err(db)?;
             Ok(Entry {
                 sequence,
@@ -373,11 +388,24 @@ pub(crate) async fn register_research_protocol(
     project_path: String,
     session_id: i64,
     body: Protocol,
+    samples: Option<samples::Declaration>,
     projects: State<'_, ProjectStore>,
     store: State<'_, ChatStore>,
 ) -> Result<Entry, String> {
     projects.registered_name(project_path.clone()).await?;
-    lock(&store, project_path, session_id, body).await
+    lock_with_samples(&store, project_path, session_id, body, samples).await
+}
+
+#[tauri::command]
+pub(crate) async fn research_sample_overlap(
+    project_path: String,
+    session_id: i64,
+    request: samples::Request,
+    projects: State<'_, ProjectStore>,
+    store: State<'_, ChatStore>,
+) -> Result<samples::Report, String> {
+    projects.registered_name(project_path.clone()).await?;
+    samples::run(&store, project_path, session_id, request).await
 }
 
 #[tauri::command]
@@ -390,4 +418,10 @@ pub(crate) async fn research_protocols(
 ) -> Result<Vec<Entry>, String> {
     projects.registered_name(project_path.clone()).await?;
     list(&store, project_path, session_id, before).await
+}
+
+pub(super) fn clear_samples(tx: &Connection) -> Result<(), String> {
+    samples::ensure(tx)?;
+    tx.execute("DELETE FROM desktop_experiment_samples WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)",[]).map_err(db)?;
+    Ok(())
 }

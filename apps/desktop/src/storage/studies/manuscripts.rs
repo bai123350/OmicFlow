@@ -5,6 +5,8 @@ use crate::notebook::publication;
 use crate::projects::evidence_package::FrozenReport;
 use std::collections::HashSet;
 mod checklist;
+mod run_usage;
+pub(crate) use run_usage::sample_references;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]

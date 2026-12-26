@@ -12,11 +12,11 @@ window.OmicFlowLab.register({
     const panel=()=>el("article","","lab-panel lab-stack");
     const error=el("p","","lab-error");
     error.role="alert";
-    const create=panel(), history=el("div","","lab-stack");
+    const create=panel(), history=el("div","","lab-stack"), usages=panel();
     root.classList.add("lab-stack");
     root.append(note(tr("先锁定方案，再单独授权远端运行。每次登记保留原件，不能追认已完成的实验。",
       "Lock a plan before authorizing a remote run. Plans are permanent and cannot be attached to past runs.")),
-      create, error, history);
+      create, usages, error, history);
     let busy=false;
     async function handle(fn) {
       if (busy || !active()) return;
@@ -63,8 +63,103 @@ window.OmicFlowLab.register({
       if (type==="number") box.step="any";
       return field(parent,text,box);
     }
-    async function register(body) {
-      await invoke("register_research_protocol",{...scope,body});
+    const purposes={analysis:tr("分析","Analysis"),train:tr("训练","Training"),tune:tr("调参","Tuning"),
+      validation:tr("验证","Validation"),test:tr("测试","Testing")};
+    const overlap=request=>invoke("research_sample_overlap",{...scope,request});
+    function sampleForm(parent,recipe,validation=false) {
+      const fields=row();
+      const choices=[["primary",tr("主输入","Primary input")]];
+      if(recipe.companions?.samples) choices.push(["samples",tr("样本附表","Sample companion")]);
+      const source=select(fields,tr("清单来源","Roster source"),choices);
+      const file=input(fields,tr("选择与运行输入完全相同的本地文件","Select an exact local copy"),"roster","file");
+      file.accept=".csv,.tsv";
+      const column=input(fields,tr("个体标识列","Subject ID column"),"subject-column");
+      column.value="subject_id";
+      const namespace=input(fields,tr("命名空间（留空按未知处理）","Namespace (blank means unknown)"),"namespace");
+      namespace.required=false;
+      const version=input(fields,tr("数据版本","Dataset version"),"data-version");
+      const purpose=select(fields,tr("用途","Purpose"),Object.entries(purposes));
+      if(validation) purpose.value="validation";
+      parent.append(note(tr("仅限 4 MiB 内的 UTF-8 CSV/TSV。仅在本机解析，登记后在本会话保存带随机盐的标识摘要。仅在同一命名空间内比较。不要将个体信息填入版本或命名空间。",
+        "UTF-8 CSV/TSV up to 4 MiB. Processing stays local. Registration saves salted ID hashes in this chat. Only matching namespaces are compared. Keep IDs out of labels.")),fields);
+      return async optional=>{
+        const selected=file.files[0];
+        if (!selected&&optional) return null;
+        for(const box of [file,column,version]) if(!box.reportValidity()) throw Error(tr("请选择文件并填写标识列和版本。","Choose a file, ID column and version."));
+        if(selected.size>4*1024*1024) throw Error(tr("本地清单超过 4 MiB。","Roster exceeds 4 MiB."));
+        const labels={column:column.value.trim(),namespace:namespace.value.trim(),version:version.value.trim(),purpose:purpose.value,source:source.value};
+        const content=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await selected.arrayBuffer());
+        return {labels,content};
+      };
+    }
+    function showReport(target,report) {
+      target.dataset.sampleReport="true";
+      const describe=usage=>{
+        const m=usage.manifest;
+        const text=[usage.input,usage.run_id];
+        if(m) text.push(purposes[m.labels.purpose],m.labels.version,m.labels.namespace||tr("无命名空间","No namespace"),
+          m.subjects==null?tr("标识不完整","Incomplete IDs"):tr(`${m.subjects} 个个体`,`${m.subjects} subjects`),m.labels.column,m.labels.source,
+          tr("清单 SHA-256 ","Roster SHA-256 ")+m.sha256);
+        else text.push(tr("缺少对应输入的样本记录","No matching roster"));
+        if(usage.input_sha256&&usage.input_sha256!==m?.sha256) text.push(tr("输入 SHA-256 ","Input SHA-256 ")+usage.input_sha256);
+        for(const ref of usage.references) text.push(tr("稿件 ","Manuscript ")+ref);
+        return note(text.filter(Boolean).join(" · "));
+      };
+      target.replaceChildren(el("strong",tr(`运行对照 · 重叠 ${report.overlap} · 已核对无交集 ${report.disjoint} · 未知 ${report.unknown}`,
+        `Runs · Overlap ${report.overlap} · Checked disjoint ${report.disjoint} · Unknown ${report.unknown}`)),describe(report.dataset));
+      if(!report.dataset.input_sha256) target.append(note(tr("预览使用本地副本。运行结束后须再次核对远端输入摘要。",
+        "Preview uses a local copy. Recheck the measured digest after the run.")));
+      if(!report.manuscript_available) target.append(note(tr("当前稿件引用不可核验。","Current manuscript references unavailable.")));
+      for(const pair of report.comparisons){
+        const label=pair.baseline?tr("首跑 · ","Initial · "):"";
+        const count=pair.overlap===null?tr("未知","Unknown"):tr(`重叠 ${pair.overlap} 个个体`,`${pair.overlap} shared subjects`);
+        target.append(el("p",label+count),describe(pair.dataset));
+      }
+      target.append(note(tr("仅比较已登记用途且可核验的成功运行及指定首跑。标识缺失或命名空间不同按未知计。无交集时仍需核对重复测量、同一实体多种标识及其他相关性。",
+        "Checks cover the initial run and registered successful runs. Missing IDs or different namespaces are unknown. Even with zero overlap, verify repeated measures, alternate IDs and other dependencies.")));
+    }
+    async function selectRun() {
+      const runs=(await invoke("registered_experiment_runs",scope)).filter(run=>run.project===projectPath&&
+        run.session_id===sessionId&&run.receipt?.status==="succeeded");
+      if(!active()) return;
+      const body=el("div","","lab-stack");
+      usages.querySelector(".lab-stack")?.remove();
+      usages.append(body);
+      if(!runs.length){body.append(note(tr("当前会话尚无成功运行。","No successful runs in this chat.")));return;}
+      const server=select(body,tr("历史运行","Run"),runs.map(run=>[run.run_id,[run.recipe.name,run.input,run.run_id].join(" · ")]));
+      const area=el("div","","lab-stack");
+      body.append(area);
+      server.onchange=()=>{
+        const run=runs[server.selectedIndex];
+        const result=el("div","","lab-stack");
+        area.replaceChildren();
+        const data=sampleForm(area,run.recipe);
+        const actions=row();
+        actions.append(button(tr("登记或更新用途与样本","Record or update dataset"),"record-roster",async()=>{
+          const declaration=await data(false);
+          if(!active()) return;
+          const report=await overlap({action:"record",run_id:run.run_id,declaration});
+          if(!active()) return;
+          for(const view of root.querySelectorAll("[data-sample-report]")) {
+            if(view.childElementCount) view.replaceChildren(note(tr("样本登记有更新，请重新核对。","A dataset changed. Please recheck.")));
+          }
+          showReport(result,report);
+        }),button(tr("读取已登记对照","Read comparisons"),"read-roster",async()=>{
+          const report=await overlap({action:"read",run_id:run.run_id});
+          if(active()) showReport(result,report);
+        }));
+        area.oninput=()=>result.replaceChildren();
+        area.append(actions,result);
+      };
+      server.onchange();
+    }
+    usages.append(el("h3",tr("跨实验样本与用途","Samples and dataset purposes")),
+      note(tr("先为首跑、训练和调参运行登记数据用途，再预览验证输入。更正用途会重新计算对照，原始运行回执保持不变。",
+        "Register the initial, training and tuning runs before checking a validation input. Updating a declaration recalculates comparisons and preserves receipts.")),
+      button(tr("选择成功运行","Select successful run"),"choose-roster",selectRun));
+    async function register(body,samples=null) {
+      if(!active()) return;
+      await invoke("register_research_protocol",{...scope,body,samples});
       if (active()) await load();
       if (active()) history.scrollIntoView({block:"start"});
     }
@@ -168,13 +263,37 @@ window.OmicFlowLab.register({
       };
       if (state==="reserved") a.append(button(tr("提交远端运行","Start remote run"),"start",()=>dispatch(true),true));
       if (["running","pending"].includes(state)) a.append(button(tr("核对回执","Check receipt"),"refresh",()=>dispatch(false)));
+      if (item.input_sha256) {
+        const result=el("div","","lab-stack");
+        c.append(result);
+        a.append(button(tr("核对样本重叠","Check sample overlap"),"samples",async()=>{
+          const report=await overlap({action:"read",run_id:requestId});
+          if(active()) showReport(result,report);
+        }));
+      }
       if (p.kind==="initial" && item.input_sha256) {
         const compare=(kind,input)=>register({...p,kind,input,baseline_id:requestId});
         a.append(button(tr("登记同输入复算","Register repeat"),"repeat",()=>compare("repeat",p.input)));
         const alternatives=Object.keys(p.recipe.inputs).filter(name=>name!==p.input);
         if (alternatives.length) {
           const alternative=select(a,tr("另选输入","Other input"),alternatives);
-          a.append(button(tr("登记独立验证","Register validation"),"independent",()=>compare("independent",alternative.value)));
+          const preview=el("details"), result=el("div","","lab-stack");
+          preview.append(el("summary",tr("登记前核对验证输入（可选）","Check validation input before registration (optional)")));
+          const sample=sampleForm(preview,p.recipe,true);
+          preview.append(button(tr("预览与首跑及历史运行的重叠","Preview overlap with initial and historical runs"),"preview-overlap",async()=>{
+            const declaration=await sample(false);
+            if(!active()) return;
+            const report=await overlap({action:"preview",baseline_id:requestId,input:alternative.value,declaration});
+            if(active()) showReport(result,report);
+          }),result);
+          alternative.onchange=()=>{
+            preview.querySelector('[name="roster"]').value="";
+            result.replaceChildren();
+          };
+          preview.oninput=()=>result.replaceChildren();
+          c.append(preview);
+          a.append(button(tr("登记独立验证","Register validation"),"independent",async()=>register(
+            {...p,kind:"independent",input:alternative.value,baseline_id:requestId},await sample(true))));
         }
       }
       if (!a.childElementCount) a.remove();
