@@ -281,6 +281,23 @@ pub(crate) async fn execute(
             research_tool: None,
         },
     );
-    agent.store.save(revision, chat).await?;
+    if let Some(project) = agent.console.project.filter(|_| {
+        run.stop_reason == StopReason::Completed && outputs.len() == template.steps.len()
+    }) {
+        let source = super::skill::Source::capture(&template, &execution.experts, request)?;
+        let project = project.to_owned();
+        crate::servers::local_console::trace::attach(&mut chat);
+        agent
+            .store
+            .run(move |mut conn| {
+                let tx = conn.transaction().map_err(|e| e.to_string())?;
+                crate::storage::chat::save_snapshot(&tx, revision, &mut chat)?;
+                source.record(&tx, &project, session)?;
+                tx.commit().map_err(|e| e.to_string())
+            })
+            .await?;
+    } else {
+        agent.store.save(revision, chat).await?;
+    }
     Ok(turn)
 }

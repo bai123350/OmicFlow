@@ -602,6 +602,7 @@ fn main() {
             agent::acp::delete_acp_agent,
             agent::acp::test_acp_agent,
             agent::templates::list_workflow_templates,
+            agent::templates::skill::workflow_skill,
             agent::templates::save_workflow_template,
             agent::templates::delete_workflow_template,
             agent::quick_actions::quick_action_save,

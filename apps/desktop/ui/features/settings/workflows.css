@@ -1,3 +1,17 @@
+#workflow-skill {
+  margin-bottom: 14px; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--settings-edge); overflow-wrap: anywhere;
+}
+#workflow-skill summary { cursor: pointer; color: var(--accent); }
+#workflow-skill fieldset { padding: 0; margin: 8px 0; border: 0; min-inline-size: 0; }
+#workflow-skill :is(select, textarea) { width: 100%; max-width: 100%; }
+#workflow-skill :is(label, p, h4) { display: block; margin: 10px 0; font-size: 13px; }
+#workflow-skill p { color: var(--dim); }
+#workflow-skill pre {
+  white-space: pre-wrap; max-height: 36vh; overflow: auto; padding: 8px;
+  background: var(--settings-card); line-height: 1.6;
+}
+
 .wf-layout {
   display: grid;
   grid-template-columns: clamp(174px, 25%, 240px) minmax(0, 1fr);

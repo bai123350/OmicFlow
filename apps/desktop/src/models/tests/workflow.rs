@@ -286,5 +286,12 @@ async fn workflow_uses_only_declared_inputs_and_replays_its_partial_receipt() {
     let run = synthesis.agent_run.unwrap();
     assert_eq!(run.stop_reason, StopReason::Completed);
     assert_eq!(run.iterations, 6);
+    reopened.run(|conn| {
+        let receipts:String = conn.query_row(
+            "SELECT group_concat(receipt,',') FROM (SELECT receipt FROM workflow_skill_proposals ORDER BY id)",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(receipts, "00000000-0000-4000-8000-000000000046,00000000-0000-4000-8000-000000000049");
+        Ok(())
+    }).await.unwrap();
     witness.join().unwrap();
 }

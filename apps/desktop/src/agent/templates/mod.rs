@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod runtime;
+pub(crate) mod skill;
 pub(crate) use runtime::execute;
 
 const SECTION: &str = "workflow_templates";

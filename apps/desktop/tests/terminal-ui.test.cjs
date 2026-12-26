@@ -4039,6 +4039,8 @@ test("workflow editor saves and runs a specialist graph copied from a built-in t
   runConsoleRegression("900,760", checkWorkflowEditor));
 test("shipped advanced workflows preview their purpose and graph and can be used or copied", () =>
   runConsoleRegression("560,720", require("./workflow-catalogue.cjs")));
+test("workflow skill approval is tied to the reviewed draft", () =>
+  runConsoleRegression("560,720", require("./workflow-skill.cjs")));
 for (const size of ["560,720","1280,820"]) {
   test("all settings pages fit the active theme and viewport at " + size, () =>
     runConsoleRegression(size, require("./settings-layout.cjs")));

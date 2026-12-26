@@ -31,7 +31,7 @@ fn db(e: rusqlite::Error) -> String {
     format!("读写报告导出记录失败：{e}")
 }
 
-pub(super) fn active_session(conn: &Connection, expected: Option<i64>) -> Result<i64, String> {
+pub(crate) fn active_session(conn: &Connection, expected: Option<i64>) -> Result<i64, String> {
     let id = conn
         .query_row(
             "SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL",

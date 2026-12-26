@@ -126,6 +126,27 @@ fn store_override(
     conn.execute("INSERT INTO skill_project_overrides(project,package,enabled) VALUES(?1,?2,?3) ON CONFLICT(project,package) DO UPDATE SET enabled=excluded.enabled",params![project,key,enabled])
         .map(|_|()).map_err(|e|e.to_string())
 }
+pub(super) fn install_project(
+    tx: &rusqlite::Transaction<'_>,
+    p: &Package,
+    project: &str,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    if project_digest(tx, Some(project), &p.key)?.as_deref() != previous {
+        return Err(STALE.into());
+    }
+    let body = serde_json::to_string(p).map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO project_skill_copies(project,package,digest,body) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(project,package) DO UPDATE SET digest=excluded.digest,body=excluded.body",
+        params![project, p.key, p.sha256, body],
+    )
+    .map_err(|e| e.to_string())?;
+    if previous.is_none() {
+        store_override(tx, project, &p.key, true)?;
+    }
+    Ok(())
+}
 pub(super) fn install(
     conn: &mut Connection,
     p: &Package,
@@ -141,22 +162,7 @@ pub(super) fn install(
         .map_err(|e| e.to_string())?;
     schema(&tx)?;
     match scope {
-        Scope::Project => {
-            let project = path(project)?;
-            if project_digest(&tx, Some(project), &p.key)?.as_deref() != previous {
-                return Err(STALE.into());
-            }
-            let body = serde_json::to_string(p).map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT INTO project_skill_copies(project,package,digest,body) VALUES(?1,?2,?3,?4)
-              ON CONFLICT(project,package) DO UPDATE SET digest=excluded.digest,body=excluded.body",
-                params![project, p.key, p.sha256, body],
-            )
-            .map_err(|e| e.to_string())?;
-            if previous.is_none() {
-                store_override(&tx, project, &p.key, true)?;
-            }
-        }
+        Scope::Project => install_project(&tx, p, path(project)?, previous)?,
         Scope::Library | Scope::Global => {
             write_shared(&tx, p, previous)?;
             if scope == Scope::Global {

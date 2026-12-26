@@ -66,6 +66,30 @@ pub(crate) struct Preview {
 fn schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())
 }
+
+// Generated skills get exactly the same validation and opt-in policy as a
+// standalone import. Never replace an existing project or shared package.
+pub(crate) fn workflow_package(
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    markdown: &str,
+    approved: Option<&str>,
+) -> Result<String, String> {
+    let package = archive::parse("SKILL.md", markdown.as_bytes())?;
+    schema(tx)?;
+    if digest(tx, &package.key)?.is_some()
+        || scopes::project_digest(tx, Some(project), &package.key)?.is_some()
+    {
+        return Err("已存在同名技能。请先在技能设置中核对并移除旧版。".into());
+    }
+    if let Some(expected) = approved {
+        if package.sha256 != expected {
+            return Err("技能内容已变化，请重新预览。".into());
+        }
+        scopes::install_project(tx, &package, project, None)?;
+    }
+    Ok(package.sha256)
+}
 fn digest(conn: &Connection, key: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT digest FROM skill_packages WHERE key=?1",

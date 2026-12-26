@@ -320,6 +320,7 @@ impl ChatStore {
             )
             .map_err(|e| e.to_string())?;
             super::claim_checks::clear_active(&tx)?;
+            crate::agent::templates::skill::clear(&tx, session)?;
             if clear_journal {
                 tx.execute(
                     "DELETE FROM research_journal_entries WHERE session_id=?1",
