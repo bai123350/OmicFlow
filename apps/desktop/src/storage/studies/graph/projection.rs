@@ -321,33 +321,19 @@ impl Graph {
         let method = self.node(v, "recipe", "method", string(&recipe["script"]), script);
         self.edge(root, &method, "uses", "");
         self.identify(&method, format!("SHA-256 {script}"));
-        let lock = &recipe["environment_lock"];
-        if r["status"] != "succeeded"
-            || sha(&r["script_sha256"]) != Some(script)
-            || sha(&r["input_sha256"]).is_none()
-            || (!lock.is_null()
-                && (sha(&lock["sha256"]).is_none() || lock["sha256"] != r["environment"]["sha256"]))
-        {
+        if !validation::analysis_ready(d) {
             return;
         }
         for (name, value) in r["metrics"].as_object().into_iter().flatten() {
             if !value.is_number() {
                 continue;
             }
-            let unit = r["units"][name]
-                .as_str()
-                .or_else(|| {
-                    (name == "effect")
-                        .then(|| r["comparison"]["unit"].as_str())
-                        .flatten()
-                })
-                .unwrap_or_else(|| string(&r["unit"]));
             let id = self.node(
                 v,
                 &format!("receipt.metrics.{name}"),
                 "metric",
                 name,
-                &format!("{value} {unit}"),
+                &validation::metric_text(r, name, value),
             );
             self.edge(root, &id, "measured", "");
         }

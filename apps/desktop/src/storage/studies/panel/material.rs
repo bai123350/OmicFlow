@@ -215,11 +215,20 @@ pub(super) fn library(c: &Connection, project: &str, study: i64) -> Result<Libra
                     }
                 }
             }
-            "analysis" if data["receipt"]["status"] == "succeeded" => {
-                if let Some(metrics) = data["receipt"]["metrics"].as_object() {
+            "analysis" if validation::analysis_ready(&data) => {
+                let receipt = &data["receipt"];
+                if let Some(metrics) = receipt["metrics"].as_object() {
                     for (i, (name, n)) in metrics.iter().enumerate() {
                         if n.is_number() && name.len() <= 160 {
-                            add(None, i + 1, name, &format!("{name} = {n}"), "metric", false);
+                            let value = validation::metric_text(receipt, name, n);
+                            add(
+                                None,
+                                i + 1,
+                                name,
+                                &format!("{name} = {value}"),
+                                "metric",
+                                false,
+                            );
                         }
                     }
                 }

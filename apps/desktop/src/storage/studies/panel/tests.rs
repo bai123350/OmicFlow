@@ -35,6 +35,84 @@ fn target() -> Target {
 }
 
 #[test]
+fn panel_and_graph_share_receipt_checks_and_recorded_units() -> Result<(), String> {
+    let c = crate::storage::test_connection();
+    let project = "private-project";
+    let study = create(&c, project, 1, "Temperature")?;
+    let mut data = json!({
+        "recipe":{"script_sha256":"a".repeat(64)},
+        "receipt":{"status":"succeeded","script_sha256":"a".repeat(64),
+            "input_sha256":"b".repeat(64),"metrics":{"effect":12}}
+    });
+    let save = |origin: &str, body: &Value| {
+        append_to(
+            &c,
+            study,
+            Observation {
+                project,
+                session: 1,
+                kind: "analysis",
+                origin,
+                title: "Temperature",
+                legacy: false,
+            },
+            body.clone(),
+        )
+    };
+    // Older runs need no unit, environment lock or pre-declared input hash.
+    save("legacy", &data)?;
+    data["expected_input_sha256"] = json!("b".repeat(64));
+    data["recipe"]["environment_lock"] = json!({"sha256":"c".repeat(64)});
+    data["receipt"]["environment"] = json!({"sha256":"c".repeat(64)});
+    data["receipt"]["unit"] = json!("K");
+    save("global", &data)?;
+    data["receipt"]["comparison"] = json!({"unit":"°C"});
+    save("comparison", &data)?;
+    data["receipt"]["units"] = json!({"effect":"°F"});
+    save("specific", &data)?;
+    for (key, value) in [
+        ("status", json!("failed")),
+        ("input_sha256", Value::Null),
+        ("script_sha256", json!("d".repeat(64))),
+        ("environment", json!({"sha256":"d".repeat(64)})),
+    ] {
+        let mut bad = data.clone();
+        bad["receipt"][key] = value;
+        save(key, &bad)?;
+    }
+    data["expected_input_sha256"] = json!("d".repeat(64));
+    save("input_changed", &data)?;
+
+    let desk = Desk::load(&c, project, 1, None)?.unwrap();
+    let graph = graph::snapshot(&c, project, 1, None)?;
+    for (index, expected) in ["12", "12 K", "12 °C", "12 °F"].into_iter().enumerate() {
+        let id = index + 1;
+        let packet = desk.library.packet(Target {
+            claim: "Temperature".into(),
+            chapter: None,
+            evidence: vec![format!("v{id}.0.1")],
+        })?;
+        assert_eq!(packet.evidence[0].text, format!("effect = {expected}"));
+        assert_eq!(
+            graph["nodes"][format!("v{id}:receipt.metrics.effect")]["detail"],
+            expected
+        );
+    }
+    for id in 5..=9 {
+        assert!(desk
+            .library
+            .packet(Target {
+                claim: "Temperature".into(),
+                chapter: None,
+                evidence: vec![format!("v{id}.0.1")],
+            })
+            .is_err());
+        assert!(graph["nodes"][format!("v{id}:receipt.metrics.effect")].is_null());
+    }
+    Ok(())
+}
+
+#[test]
 fn archived_truncation_and_measurement_boundaries_survive_panel_clipping() -> Result<(), String> {
     let c = crate::storage::test_connection();
     let study = seed(&c)?;

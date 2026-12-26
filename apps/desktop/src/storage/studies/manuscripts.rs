@@ -106,7 +106,7 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
         }
         let analysis = kind == "analysis";
         let items = if analysis {
-            if data["receipt"]["status"] != "succeeded" {
+            if !validation::analysis_ready(&data) {
                 continue;
             }
             &data["receipt"]["artifacts"]
@@ -120,7 +120,10 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
                 continue;
             };
             let (locator, url) = if analysis {
-                let Some(sha) = item["sha256"].as_str() else {
+                let Some(sha) = item["sha256"]
+                    .as_str()
+                    .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                else {
                     continue;
                 };
                 (format!("{origin}/{label} SHA-256 {sha}"), String::new())
@@ -512,6 +515,40 @@ mod tests {
         let sources = library(&conn, "A").unwrap();
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].label, "Unaffected");
+    }
+
+    #[test]
+    fn figures_require_a_verified_analysis_and_an_artifact_digest() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../sql/studies.sql"))
+            .unwrap();
+        let study = create(&conn, "A", 1, "Study").unwrap();
+        for (origin, script) in [("old", "b"), ("valid", "a")] {
+            append_to(
+                &conn,
+                study,
+                Observation {
+                    project: "A",
+                    session: 1,
+                    kind: "analysis",
+                    origin,
+                    title: "",
+                    legacy: false,
+                },
+                json!({
+                    "recipe":{"script_sha256":"a".repeat(64)},
+                    "receipt":{"status":"succeeded", "input_sha256":"d".repeat(64),
+                        "script_sha256":script.repeat(64), "artifacts":[
+                            {"name":origin,"sha256":"c".repeat(64)},
+                            {"name":"undigested","sha256":"pending"}
+                        ]}
+                }),
+            )
+            .unwrap();
+        }
+        let sources = library(&conn, "A").unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].label, "valid");
     }
 
     #[test]

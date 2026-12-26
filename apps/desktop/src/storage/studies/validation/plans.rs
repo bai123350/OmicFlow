@@ -1,7 +1,7 @@
 //! Freeze prospective comparisons before collecting a later measurement.
 use super::*;
 
-pub(super) fn unit<'a>(receipt: &'a Value, metric: &str) -> &'a str {
+fn recorded_unit<'a>(receipt: &'a Value, metric: &str) -> Option<&'a str> {
     receipt
         .get("units")
         .and_then(|map| map.get(metric))
@@ -13,7 +13,21 @@ pub(super) fn unit<'a>(receipt: &'a Value, metric: &str) -> &'a str {
         })
         .or_else(|| receipt["unit"].as_str())
         .filter(|s| field(s, 128))
-        .unwrap_or("原始数值")
+}
+
+pub(super) fn unit<'a>(receipt: &'a Value, metric: &str) -> &'a str {
+    recorded_unit(receipt, metric).unwrap_or("原始数值")
+}
+
+pub(in crate::storage::studies) fn metric_text(
+    receipt: &Value,
+    metric: &str,
+    value: &Value,
+) -> String {
+    match recorded_unit(receipt, metric) {
+        Some(unit) => format!("{value} {unit}"),
+        None => value.to_string(),
+    }
 }
 
 fn numeric(receipt: &Value, key: &str) -> Option<f64> {
@@ -23,11 +37,15 @@ fn numeric(receipt: &Value, key: &str) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
-pub(super) fn analysis_ready(d: &Value) -> bool {
+/// Validate the archived run itself. Callers still check archive integrity,
+/// notices and superseding versions before offering it as current evidence.
+pub(in crate::storage::studies) fn analysis_ready(d: &Value) -> bool {
     let r = &d["receipt"];
     let lock = &d["recipe"]["environment_lock"];
-    r["status"] == "succeeded"
+    d["pending"] != true
+        && r["status"] == "succeeded"
         && fingerprint(&r["input_sha256"]).is_some()
+        && (d["expected_input_sha256"].is_null() || r["input_sha256"] == d["expected_input_sha256"])
         && fingerprint(&r["script_sha256"]).is_some()
         && r["script_sha256"] == d["recipe"]["script_sha256"]
         && (lock.is_null()

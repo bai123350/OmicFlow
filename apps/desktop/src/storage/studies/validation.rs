@@ -8,6 +8,7 @@ mod observations;
 mod peer_review;
 mod plans;
 pub(super) use peer_review::PeerReviews;
+pub(super) use plans::{analysis_ready, metric_text};
 
 /// Return eligibility in the same order as the library candidates. Load
 /// notices once per study and verify each group of archived sources once.
