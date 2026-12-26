@@ -53,6 +53,7 @@ window.OmicFlowLab.register({
     function change() {
       dirty=true;
       get("export").disabled=true;
+      get("recheck").disabled=true;
       notice(tr("尚未保存。保存将创建新版本。","Unsaved. Saving creates a new revision."));
     }
     async function sync(request) {
@@ -63,12 +64,10 @@ window.OmicFlowLab.register({
       try {
         const result=await call(request);
         if (!active()) return;
+        if (request.action==="read" && request.revision!==data.current?.revision) at=0;
+        data=result;
+        show();
         if (request.action==="export") notice(tr("导出至 ","Exported to ")+result.path);
-        else {
-          data=result;
-          if (request.action==="read") at=0;
-          show();
-        }
       } catch(error) {
         if (active()) {
           notice(String(error),true);
@@ -98,10 +97,11 @@ window.OmicFlowLab.register({
       save.className="lab-primary";
       const title=field(tr("论文标题","Paper title"),"title",draft.title,v=>draft.title=v);
       const bar=group("lab-row",versions,save,
+        button(tr("重新核对来源","Recheck sources"),()=>sync({action:"read",revision:rev}),"recheck",!rev),
         button(tr("导出 Markdown","Export Markdown"),()=>sync({action:"export",revision:rev}),"export",!rev));
       notice(rev ? "v"+rev+" · SHA-256 "+data.current.digest : tr("每个项目保存一篇稿件。","One manuscript per project."));
       root.className="lab-page lab-stack";
-      root.replaceChildren(bar,status,node("p","","audit"),title,group("paper-grid"));
+      root.replaceChildren(bar,status,node("details",null,"audit"),title,group("paper-grid"));
       edit();
     }
     function edit(){
@@ -139,7 +139,7 @@ window.OmicFlowLab.register({
           if (changed) auditSources(known);
         },"textarea"));
       editor.querySelector("textarea").rows=9;
-      const numbers=new Map(), known=new Set(data.sources.map(key));
+      const numbers=new Map(), known=new Set([...data.sources,...(data.additional_sources||[])].map(key));
       auditSources(known);
       const ref=r=>{
         if (!numbers.has(key(r))) numbers.set(key(r),numbers.size+1);
@@ -159,7 +159,7 @@ window.OmicFlowLab.register({
         });
         part.displays.forEach((item,i)=>{
           const label=(item.kind==="figure"?tr("图 ","Fig. ")+(++fig):tr("表 ","Table ")+(++tab))+
-            " · "+item.caption+(item.source?" "+ref(item.source):"");
+            " · "+item.caption+(item.source?" "+ref(item.source):tr(" · 未关联产物"," · No artifact"));
           if (part===s) figures.append(entry(label,part.displays,i));
         });
       }
@@ -189,15 +189,40 @@ window.OmicFlowLab.register({
     }
     function auditSources(known){
       const audit=get("audit");
-      const gaps=draft.sections.flatMap((part,i)=>{
-        const linked=[...part.citations,...part.displays.map(d=>d.source)];
-        const pending=linked.filter(r=>!r || !known.has(key(r))).length;
-        if (!linked.length && part.text.trim()) return [tr("第 ","§ ")+(i+1)+tr(" 章无引用"," uncited")];
-        return pending ? [tr("第 ","§ ")+(i+1)+tr(" 章待核对 "," to review ")+pending] : [];
+      const gaps=group("lab-stack");
+      let total=0, located=0;
+      draft.sections.forEach((part,i)=>{
+        const issues=[];
+        const refs=[...part.citations,...part.displays.map(d=>d.source)];
+        total+=refs.length;
+        if (!part.citations.length && part.text.trim()) issues.push(tr("正文无引用","Text uncited"));
+        let manual=0, unmatched=0, unlinked=0;
+        for (const r of refs) {
+          if (!r) unlinked++;
+          else if (r.kind==="manual") manual++;
+          else if (!known.has(key(r))) unmatched++;
+          else located++;
+        }
+        if (manual) issues.push(tr("手工引用 ","Manual citations ")+manual);
+        if (unmatched) issues.push(tr("档案待核对 ","Unmatched records ")+unmatched);
+        if (unlinked) issues.push(tr("图表未关联产物 ","Missing artifacts ")+unlinked);
+        if (!issues.length) return;
+        const jump=button(tr("第 ","§ ")+(i+1)+tr(" 章 · "," · ")+issues.join(" · "),()=>{
+          at=i;
+          edit();
+          const target=get(!part.citations.length && part.text.trim()?"text":unmatched||manual?"source":"link");
+          target.focus();
+          target.scrollIntoView({block:"nearest"});
+        });
+        jump.dataset.section=i+1;
+        gaps.append(jump);
       });
-      audit.className="lab-muted";
-      audit.textContent=tr("引用库最多显示近期 500 项。匹配档案只核对来源标识。","Up to 500 recent sources. Matching checks identity only.")+
-        (gaps.length ? "  "+gaps.join(" · ") : "");
+      const summary=node("summary",tr("定稿检查 · 来源已定位 ","Preflight · Located ")+located+"/"+total+
+        tr(" · 待核对章节 "," · Sections to review ")+gaps.childElementCount);
+      const help=node("p",tr("按引用和图表出现次数统计。定位只核对档案，结论和手工书目仍需人工确认。",
+        "Counts citation and display occurrences. Check claims and manual references separately."));
+      help.className="lab-muted";
+      audit.replaceChildren(summary,help,gaps);
     }
     show();
   },

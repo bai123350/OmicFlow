@@ -4,6 +4,10 @@
 .paper-grid button[aria-pressed=true] {border-color:var(--accent); color:var(--accent);}
 .paper-grid h4 {border-top:1px solid var(--line); padding-top:12px;}
 .paper-grid .lab-row > :is(span,select,label) {flex:1 1 180px;}
+#paper-audit {border:1px solid var(--line); border-radius:8px; padding:10px 12px;}
+#paper-audit summary {cursor:pointer; font-weight:600; overflow-wrap:anywhere;}
+#paper-audit .lab-stack {max-height:12rem; overflow:auto; gap:5px;}
+#paper-audit button {white-space:normal; text-align:start; overflow-wrap:anywhere; height:auto;}
 @media (max-width:660px) {
   .paper-grid {grid-template-columns:minmax(0,1fr);}
   .paper-grid > :first-child {display:flex; flex-wrap:wrap; align-items:center;}

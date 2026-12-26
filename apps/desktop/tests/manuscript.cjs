@@ -15,7 +15,7 @@ module.exports = async function manuscript() {
     const invoke = window.__TAURI__.core.invoke;
     const snapshots = [];
     const options = [{label:"River <img id=unsafe>",url:"https://doi.org/10.1234/river",version:23,digest:"e".repeat(64),kind:"literature",locator:"2"}];
-    let exports=0;
+    let exports=0, archived=false, withdrawn=false, rechecks=0;
     window.__TAURI__.core.invoke = async (cmd,args) => {
       if (cmd !== "manuscript_workspace") return invoke(cmd,args);
       check(args.projectPath === project.path && args.sessionId === 1, "wrong scope");
@@ -25,8 +25,10 @@ module.exports = async function manuscript() {
         snapshots.push({revision:revision+1, draft:structuredClone(draft),created:"2026-03-11",digest:"a".repeat(64)});
       }
       if (action === "export") exports++;
-      return {sources:options, versions:snapshots.toReversed().map(({revision,created})=>({revision,created})),
-        current:action==="read" && revision?snapshots[revision-1]:snapshots.at(-1),path:action==="export"?"reports/paper.md":null};
+      if (action==="read" && revision) rechecks++;
+      return {sources:archived?[]:options, additional_sources:archived&&!withdrawn?options:[],
+        versions:snapshots.toReversed().map(({revision,created})=>({revision,created})),
+        current:action!=="save" && revision?snapshots[revision-1]:snapshots.at(-1),path:action==="export"?"reports/paper.md":null};
     };
     const find = id => document.getElementById(id);
     const fill = (id, value) => {find(id).value=value; find(id).dispatchEvent(new Event("input",{bubbles:true}));};
@@ -42,6 +44,8 @@ module.exports = async function manuscript() {
     fill("paper-caption","Sites");
     find("paper-add-display").click();
     check(!find("unsafe"),"rendered source as HTML");
+    check(find("paper-recheck").disabled,"rechecking could discard edits");
+    check(find("paper-audit").textContent.includes("1/2"),"missing artifact should count as a gap");
     find("paper-save").click();
     await wait(()=>snapshots.length===1 && !find("paper-save").disabled);
     const section = snapshots[0].draft.sections[0];
@@ -49,11 +53,23 @@ module.exports = async function manuscript() {
     fill("paper-text","Revised");
     find("paper-save").click();
     await wait(()=>snapshots.length===2 && !find("paper-save").disabled);
+    archived=true;
     find("paper-revision").value="1";
     find("paper-revision").dispatchEvent(new Event("change"));
     await wait(()=>find("paper-text")?.value==="Findings from a pilot");
+    check(find("paper-source").options.length===0 && find("paper-audit").textContent.includes("1/2"),
+      "older cited version must stay matched without expanding the picker");
+    find("paper-audit").open=true;
+    document.querySelector("#paper-audit [data-section='1']").click();
+    check(document.activeElement===find("paper-link"),"jump did not focus artifact picker");
+    withdrawn=true;
+    find("paper-recheck").click();
+    await wait(()=>rechecks===2 && find("paper-audit").textContent.includes("0/2"));
+    check(find("paper-revision").value==="1" && snapshots.length===2,"rechecking changed revision");
+    check(/档案待核对|Unmatched records/.test(find("paper-audit").textContent),"withdrawn source stayed verified");
     find("paper-export").click();
     await wait(()=>exports===1 && find("professional-lab").textContent.includes("paper.md"));
+    check(find("paper-revision").value==="1","export switched to latest revision");
     const dialog=find("professional-lab");
     check(dialog.scrollWidth<=dialog.clientWidth+1,"overflow on narrow screens");
     window.OmicFlowLab.update({projectPath:null,sessionId:null,turns:[]});

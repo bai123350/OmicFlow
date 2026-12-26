@@ -2,6 +2,7 @@
 //! study locator, never authority to load a different project's evidence.
 use super::*;
 use crate::projects::evidence_package::FrozenReport;
+use std::collections::HashSet;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
@@ -66,13 +67,56 @@ pub(super) fn hash(body: &str) -> String {
 }
 
 fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id,study,session,kind,origin,digest,body FROM desktop_study_versions
-        WHERE project=?1 AND kind IN ('literature','analysis') ORDER BY id DESC LIMIT 250",
-        )
-        .map_err(db)?;
-    let mut rows = stmt.query([project]).map_err(db)?;
+    read_sources(conn, project, None)
+}
+
+// The picker is a recency window, not a citation expiry policy. Give already
+// cited versions a separate read budget, and return only exact matches from
+// those versions. Never trust a locator or digest from the draft on its own.
+fn additional_sources(
+    conn: &Connection,
+    project: &str,
+    draft: &Draft,
+    recent: &[Source],
+) -> Result<Vec<Source>, String> {
+    let known: HashSet<_> = recent.iter().collect();
+    let wanted: HashSet<_> = draft
+        .sections
+        .iter()
+        .flat_map(|s| {
+            s.citations
+                .iter()
+                .chain(s.displays.iter().filter_map(|d| d.source.as_ref()))
+        })
+        .filter(|r| r.kind != "manual" && r.version > 0 && !known.contains(r))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(vec![]);
+    }
+    read_sources(conn, project, Some(&wanted))
+}
+
+fn read_sources(
+    conn: &Connection,
+    project: &str,
+    wanted: Option<&HashSet<&Source>>,
+) -> Result<Vec<Source>, String> {
+    let query = if wanted.is_some() {
+        "SELECT id,study,session,kind,origin,digest,body FROM desktop_study_versions
+         WHERE project=?1 AND kind IN ('literature','analysis')
+         AND id IN (SELECT value FROM json_each(?2)) ORDER BY id DESC LIMIT 500"
+    } else {
+        "SELECT id,study,session,kind,origin,digest,body FROM desktop_study_versions
+         WHERE project=?1 AND kind IN ('literature','analysis') ORDER BY id DESC LIMIT 250"
+    };
+    let mut stmt = conn.prepare(query).map_err(db)?;
+    let mut rows = if let Some(wanted) = wanted {
+        let ids = wanted.iter().map(|r| r.version).collect::<HashSet<_>>();
+        stmt.query(params![project, json!(ids).to_string()])
+    } else {
+        stmt.query([project])
+    }
+    .map_err(db)?;
     let mut out = Vec::new();
     let mut candidates = Vec::new();
     let mut size = 0;
@@ -143,15 +187,19 @@ fn library(conn: &Connection, project: &str) -> Result<Vec<Source>, String> {
                 } else {
                     item["id"].as_u64().and_then(|v| usize::try_from(v).ok())
                 };
-                candidates.push((row.get(1).map_err(db)?, version, source));
-                out.push(Source {
+                let entry = Source {
                     label: label.to_owned(),
                     url,
                     version,
                     digest: fingerprint.clone(),
                     kind: kind.clone(),
                     locator,
-                });
+                };
+                if wanted.is_some_and(|set| !set.contains(&entry)) {
+                    continue;
+                }
+                candidates.push((row.get(1).map_err(db)?, version, source));
+                out.push(entry);
             }
             if out.len() >= 500 {
                 break;
@@ -175,9 +223,9 @@ pub(crate) fn coverage(c: &Connection, project: &str) -> Result<Value, String> {
         return Ok(Value::Null);
     }
     let (draft, _, _) = load(c, project, revision)?;
-    let sources = library(c, project)?
-        .into_iter()
-        .collect::<std::collections::HashSet<_>>();
+    let recent = library(c, project)?;
+    let extra = additional_sources(c, project, &draft, &recent)?;
+    let sources: HashSet<_> = recent.into_iter().chain(extra).collect();
     let mut missing = vec![];
     let (mut total, mut located, mut manual) = (0, 0, 0);
     for (i, s) in draft.sections.iter().enumerate() {
@@ -280,6 +328,7 @@ impl Draft {
     }
 
     fn markdown(&self, rev: i64, sources: &[Source]) -> String {
+        let verified: HashSet<_> = sources.iter().collect();
         let mut md = format!("# {}\n\n稿件 v{rev}\n", plain(&self.title));
         let mut numbers = std::collections::HashMap::new();
         let mut refs = vec![];
@@ -296,10 +345,10 @@ impl Draft {
                 let number = numbers.entry(r.clone()).or_insert_with(|| {
                     let detail = if r.kind == "manual" {
                         "手工录入".into()
-                    } else if sources.contains(r) {
+                    } else if verified.contains(r) {
                         format!("档案 v{} · {} · SHA-256 {}", r.version, r.locator, r.digest)
                     } else {
-                        "待核对，当前项目引用库未匹配".into()
+                        "待核对，未能核实当前项目的档案来源".into()
                     };
                     refs.push(format!(
                         "{}. {} {} （{}）",
@@ -327,7 +376,10 @@ impl Draft {
                 md.push_str(&format!(
                     "\n**{label}**　{}{}\n",
                     plain(&item.caption),
-                    item.source.as_ref().map(&mut cite).unwrap_or_default()
+                    item.source
+                        .as_ref()
+                        .map(&mut cite)
+                        .unwrap_or_else(|| " （未关联实验产物）".into())
                 ));
             }
         }
@@ -376,12 +428,15 @@ fn execute(conn: &Connection, project: &str, request: Request) -> Result<Value, 
         _ => return Err("版本已变化，请保留修改并刷新稿件。".into()),
     };
     let sources = library(conn, project)?;
-    let mut result = json!({"current":null});
+    let mut result = json!({"current":null,"additional_sources":[]});
     if revision > 0 {
         let (draft, digest, created) = load(conn, project, revision)?;
+        let extra = additional_sources(conn, project, &draft, &sources)?;
         if export {
-            result["markdown"] = json!(draft.markdown(revision, &sources))
+            let resolved: Vec<_> = sources.iter().chain(&extra).cloned().collect();
+            result["markdown"] = json!(draft.markdown(revision, &resolved))
         }
+        result["additional_sources"] = json!(extra);
         result["current"] =
             json!({"draft":draft,"revision":revision,"created":created,"digest":digest});
     }
@@ -552,6 +607,78 @@ mod tests {
     }
 
     #[test]
+    fn saved_citations_are_rechecked_outside_the_picker_without_reviving_withdrawals() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../sql/studies.sql"))
+            .unwrap();
+        let study = create(&conn, "A", 1, "Study").unwrap();
+        let archive = |origin, sources| {
+            append_to(
+                &conn,
+                study,
+                Observation {
+                    project: "A",
+                    session: 1,
+                    kind: "literature",
+                    origin,
+                    title: "",
+                    legacy: false,
+                },
+                json!({"sources":sources}),
+            )
+            .unwrap()
+        };
+        archive(
+            "original",
+            json!([{"id":41, "title":"Old", "urls":["https://doi.org/10.1234/old"]}]),
+        );
+        let sources = library(&conn, "A").unwrap();
+        let section =
+            json!({"heading":"Methods","text":"See study","citations":sources,"displays":[]});
+        let draft: Draft =
+            serde_json::from_value(json!({"title":"Paper","sections":[section]})).unwrap();
+        execute(&conn, "A", Request::Save { revision: 0, draft }).unwrap();
+        archive(
+            "many",
+            json!((1..=500)
+                .map(|id| json!({"id":id,"title":"New"}))
+                .collect::<Vec<_>>()),
+        );
+        let export = || execute(&conn, "A", Request::Export { revision: 1 }).unwrap();
+        let read = export();
+        assert_eq!(read["sources"].as_array().unwrap().len(), 500);
+        assert_eq!(read["additional_sources"], json!(sources));
+        assert!(read["markdown"].as_str().unwrap().contains("档案 v1"));
+        assert_eq!(coverage(&conn, "A").unwrap()["located"], 1);
+        let (mut draft, _, _) = load(&conn, "A", 1).unwrap();
+        assert!(additional_sources(&conn, "B", &draft, &[])
+            .unwrap()
+            .is_empty());
+        draft.sections[0].citations[0].locator = "42".into();
+        assert!(additional_sources(&conn, "A", &draft, &[])
+            .unwrap()
+            .is_empty());
+        validation::apply(
+            &conn,
+            "A",
+            1,
+            study,
+            validation::Action::Notice {
+                target: 1,
+                source_id: Some(41),
+                state: "withdrawn".into(),
+                reason: "withdrawn".into(),
+                source: "Publisher".into(),
+            },
+        )
+        .unwrap();
+        let updated = export();
+        assert_eq!(updated["additional_sources"], json!([]));
+        assert!(updated["markdown"].as_str().unwrap().contains("待核对"));
+        assert_eq!(coverage(&conn, "A").unwrap()["located"], 0);
+    }
+
+    #[test]
     fn paper_numbers_in_outline_order_and_marks_missing_provenance() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("../sql/studies.sql"))
@@ -580,6 +707,7 @@ mod tests {
         let md = draft.markdown(1, &sources);
         assert!(md.contains("图 2") && md.contains("表 2") && !md.contains("<img>"));
         assert_eq!(md.matches("Pilot").count(), 1);
+        assert_eq!(md.matches("未关联实验产物").count(), 4);
         assert!(!md.contains("待核对"));
         assert!(draft.markdown(1, &[]).contains("待核对"));
         conn.execute("UPDATE desktop_study_versions SET digest='broken'", [])
