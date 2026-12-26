@@ -1,3 +1,10 @@
 .branch-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:16px;}
 .lab-page[data-page="branches"] input {width:9em;}
 .lab-page[data-page="branches"] .lab-row label {max-width:100%;}
+.pareto-panel summary {cursor:pointer;font-weight:600;}
+.pareto-panel > div {margin-top:12px;}
+.pareto-panel .lab-row label {display:flex;align-items:center;gap:6px;min-width:min(12em,100%);}
+.pareto-panel input[type=number] {width:10em;}
+.pareto-panel [data-tradeoff] {border-left:3px solid var(--line);padding-left:10px;}
+.pareto-panel [data-tradeoff=frontier] {border-color:var(--accent);}
+.pareto-panel [data-tradeoff=frontier] strong {color:var(--accent);}

@@ -63,6 +63,7 @@ window.OmicFlowLab.register({
           grid.append(box);
         });
         block.append(grid);
+        if(g.comparison) block.append(window.OmicFlowPareto.panel(g,tr));
         if(window.OmicFlowLab.has("tree"))block.append(row(btn("tree",tr("查看自动实验树","Open experiment tree"),()=>window.OmicFlowLab.open("tree",{id:p.id}))));
         history.append(block);
       }

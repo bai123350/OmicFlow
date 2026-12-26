@@ -110,6 +110,10 @@ fn checked(
 }
 
 fn eligible(c: &Connection, base: &Run, study: i64, ids: &[&str]) -> Result<bool, String> {
+    Ok(eligibility(c, base, study, ids)?.into_iter().all(|ok| ok))
+}
+
+fn eligibility(c: &Connection, base: &Run, study: i64, ids: &[&str]) -> Result<Vec<bool>, String> {
     let mut query = c
         .prepare(
             "SELECT id FROM desktop_study_versions WHERE project=?1 AND session=?2
@@ -125,9 +129,7 @@ fn eligible(c: &Connection, base: &Run, study: i64, ids: &[&str]) -> Result<bool
             .map_err(db)?;
         candidates.push((study, version, None));
     }
-    Ok(studies::citable(c, &base.project, &candidates)?
-        .into_iter()
-        .all(|ok| ok))
+    studies::citable(c, &base.project, &candidates)
 }
 
 fn metric(r: &Run, name: &str) -> Option<f64> {
@@ -252,10 +254,23 @@ impl Group {
             .map(|(s, id)| outcome(c, &self.base, &self.plan, s, id))
             .collect()
     }
+    // Keep the read-only comparison separate from the immutable decision
+    // history. A later notice must not rewrite an earlier tree node's digest.
+    fn comparison(&self, c: &Connection, results: &[Value]) -> Result<Value, String> {
+        let ids = results
+            .iter()
+            .map(|r| r["id"].as_str().ok_or(CHANGED))
+            .collect::<Result<Vec<_>, _>>()?;
+        let allowed = eligibility(c, &self.base, self.plan.study, &ids)?;
+        let receipt = self.base.receipt.as_ref().ok_or(CHANGED)?;
+        Ok(json!({"baseline":receipt["metrics"],"allowed":allowed,
+            "locked":receipt["environment"]["sha256"].is_string()}))
+    }
     fn view(&self, c: &Connection) -> Result<Value, String> {
         let results = self.results(c)?;
         Ok(
             json!({"plan":self.plan,"created":self.created,"base":metric(&self.base,&self.plan.metric),
+            "comparison":self.comparison(c,&results)?,
             "params":self.base.params,"name":self.base.recipe.name,"results":results}),
         )
     }

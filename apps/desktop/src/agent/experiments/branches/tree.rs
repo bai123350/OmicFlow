@@ -216,6 +216,7 @@ fn view(c: &Connection, g: &Group) -> Result<Value, String> {
     };
     Ok(
         json!({"revision":digest((&g.plan,&g.ids,&g.base,&tree,&results)),
+        "comparison":g.comparison(c,&results)?,
         "plan":g.plan,"tree":tree,"results":results,"params":g.base.params,
         "score":metric(&g.base,&g.plan.metric),"host":g.base.recipe.host,
         "script":g.base.recipe.script,"options":g.base.recipe.parameters}),

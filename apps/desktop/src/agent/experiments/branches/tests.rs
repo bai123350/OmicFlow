@@ -117,6 +117,9 @@ fn preview_never_dispatches_and_replays_preserve_every_outcome() {
     finish(&c, first[0]["id"].as_str().unwrap(), "failed", 100.);
     finish(&c, first[1]["id"].as_str().unwrap(), "succeeded", 4.);
     let again = request(Some(token)).unwrap();
+    let comparison = &again["groups"][0]["comparison"];
+    assert_eq!(comparison["baseline"]["score"], 5.);
+    assert_eq!(comparison["allowed"].as_array().unwrap().len(), 3);
     let res = &again["groups"][0]["results"];
     assert_eq!(res[0]["state"], "failed");
     assert!(res[0]["delta"].is_null());

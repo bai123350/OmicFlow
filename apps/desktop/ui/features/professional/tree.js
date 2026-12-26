@@ -52,7 +52,8 @@ window.OmicFlowLab.register({
       }catch(e){if(active()&&generation===n)error.textContent=String(e);}
       finally{if(active()&&generation===n)view.inert=false;}
     }
-    function render({plan,tree,revision,results,score,params,host,script,options:choices}){
+    let comparisonState={};
+    function render({plan,tree,revision,results,score,params,host,script,options:choices,comparison}){
       const title=el("strong",host+" · "+script+" · "+plan.metric+(plan.minimize?" ↓ ":" ↑ ")+" ± "+plan.threshold);
       const info=note(tr("初始两次运行不计入追加预算。仅从超过基线改善阈值的当前最佳结果出发，按登记顺序改动一个参数，跳过已试组合。无改善起点、连续两次未刷新最佳结果、无新组合或预算用完时停止。",
         "The original two runs are excluded. Change one registered factor from the best improved result, skipping tried settings. Stop without initial gain, after two steps without a new best, or at exhaustion or budget."));
@@ -96,6 +97,8 @@ window.OmicFlowLab.register({
           }));
         }
       }
+      if(comparisonState.id!==plan.id)comparisonState={id:plan.id};
+      if(comparison)rows.append(window.OmicFlowPareto.panel({plan,results,comparison},tr,comparisonState));
       view.replaceChildren(title,rows,info,limits,
         note(tr("桌面程序运行且对应会话和课题处于选中状态时自动追加。请保持原主机在线。暂停追加不撤销已排队的远端动作。探索结果需另行验证。",
           "Keep the app open, session and study selected, and host connected. Pausing does not cancel queued work. Validate exploratory findings separately.")),controls);
