@@ -45,10 +45,16 @@ module.exports = async function screening() {
       }
       revision++;
       if(r.action==="create"){
-        rounds.unshift({...r,round:rounds.length+1,created,paused:false,rows:structuredClone(rows)});
+        const all={records:2,reports:2,studies:2};
+        rounds.unshift({...r,round:rounds.length+1,created,paused:false,rows:structuredClone(rows),
+          identity:{pins:{a:"left",b:"right"},candidates:[{ids:["a","b"],score:75}],all,included:all,history:[]}});
       } else {
         check(r.round===rounds[0].round,"read-only round was mutated");
-        if(r.action==="zotero"){
+        if(r.action==="identity"){
+          check(r.pair.pins.join()==="left,right"&&r.pair.relation==="same_study","lost pair version");
+          rounds[0].identity.history.push({...r.pair,latest:true});
+          rounds[0].identity.candidates=[];
+        } else if(r.action==="zotero"){
           check(r.selected.join(",")==="0","unconfirmed mapping applied");
           rounds[0].rows[0].zotero_key=r.entries[0].key;
         } else if(r.action==="unlink") {
@@ -96,6 +102,10 @@ module.exports = async function screening() {
     action("include").click();
     await wait(()=>find('[data-count="include"]')?.textContent.includes("2"));
     check(calls.at(-1).ids.join(",")==="a,b"&&find('[data-paper="a"]').textContent.includes("Check sites"),"missing batch history");
+    input('[name="relation"]',"same_study");
+    input('[name="identityReason"]',"Trial registration matches");
+    action("identity").click();
+    await wait(()=>find('[name="pairs"]').closest("details").textContent.includes("Trial registration matches"));
     input('[name="decision"]',"pending");
     check(!find('[data-paper="a"]')&&find('[data-paper="c"]'),"filter did not hide decided papers");
     input('[name="decision"]',"all");

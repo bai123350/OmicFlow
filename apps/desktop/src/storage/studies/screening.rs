@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod candidates;
 pub(super) mod export;
+mod identity;
 mod ledger;
 #[cfg(test)]
 mod tests;
@@ -53,6 +54,7 @@ struct History {
 
 #[derive(Serialize)]
 struct Row {
+    profile: identity::Profile,
     #[serde(flatten)]
     paper: Paper,
     blocked: bool,
@@ -95,6 +97,12 @@ pub(crate) enum Request {
         ids: Vec<String>,
         decision: Decision,
         reason: String,
+    },
+    Identity {
+        study: i64,
+        revision: i64,
+        round: i64,
+        pair: identity::Pair,
     },
     Export {
         study: i64,
@@ -252,6 +260,12 @@ pub(super) fn run(
                     round,
                     ..
                 }
+                | Request::Identity {
+                    study,
+                    revision,
+                    round,
+                    ..
+                }
                 | Request::Pause {
                     study,
                     revision,
@@ -282,6 +296,10 @@ pub(super) fn run(
                 Request::Pause { paused, .. } => cycle.paused = paused,
                 _ if cycle.paused => return Err("请先恢复本轮筛选。".into()),
                 Request::Extend { versions, .. } => cycle.extend(c, p, versions)?,
+                Request::Identity { pair, .. } => {
+                    let papers = rows(c, p, &cycle)?;
+                    identity::record(&mut cycle, &papers, pair)?;
+                }
                 Request::Zotero {
                     entries, selected, ..
                 } => {
@@ -313,6 +331,7 @@ pub(super) fn run(
         Some(round) => {
             let papers = rows(c, p, &round)?;
             json!({"round":round.round,"include":round.include,"exclude":round.exclude,"paused":round.paused,
+                "identity":identity::view(&round,&papers)?,
                 "versions":round.pins.iter().map(|pin|pin.version).collect::<Vec<_>>(),"rows":papers})
         }
         None => Value::Null,

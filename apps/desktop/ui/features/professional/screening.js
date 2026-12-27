@@ -42,7 +42,8 @@ window.OmicFlowLab.register({
     root.append(status,panel);
     let data, busy=false, pinned=options?.version, criteriaChanged=false, decisionChanged=false;
     let page=0, search="", filter="all", suggestion="all", order="original";
-    const overwrite=(keep="")=>((!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")) ||
+    let identityOpen=false, identityChanged=false;
+    const overwrite=(keep="")=>((!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")&&(!identityChanged||keep==="identity")) ||
       window.confirm(tr("放弃未保存的筛选修改？","Discard unsaved screening edits?"));
     beforeLeave(()=>!busy&&overwrite());
     const read=(round,study)=>run({action:"read",...(round?{round}:{})},study);
@@ -56,7 +57,7 @@ window.OmicFlowLab.register({
       const {action}=request;
       const preview=action==="zotero"&&!request.selected;
       const exporting=action==="export"||action==="export_csl";
-      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":"")) return;
+      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":action)) return;
       if(action!=="read") {
         Object.assign(request,{study:data.study,revision:data.revision});
         if(action!=="create") request.round=data.current.round;
@@ -73,7 +74,7 @@ window.OmicFlowLab.register({
         if(data?.current?.round!==result.current?.round||data?.study!==result.study) {
           filter=suggestion="all"; search=""; order="original"; page=0;
         } else if(order==="priority"&&action==="decide") page=0;
-        criteriaChanged=decisionChanged=false;
+        criteriaChanged=decisionChanged=identityChanged=false;
         data=result;
         report("");
         render();
@@ -398,6 +399,65 @@ window.OmicFlowLab.register({
       apply();
       return group("lab-stack",row(input,decision,suggested,sort),help,replay(priority),batch,pages,list);
     }
+    function identities({rows,identity},editable) {
+      const {pins,candidates,history}=identity;
+      const byId=new Map(rows.map((r,i)=>[r.id,{r,n:i+1}]));
+      const labels={same_report:tr("重复条目","Duplicate report"),same_study:tr("同研究的不同报告","Different reports of one study"),
+        different:tr("不同研究","Distinct studies"),defer:tr("暂缓","Defer")};
+      const box=el("details","","lab-panel");
+      box.open=identityOpen;
+      box.ontoggle=()=>{if(box.isConnected) identityOpen=box.open;};
+      const counts=c=>c.records+tr(" 条 · "," records · ")+c.reports+tr(" 份报告 · "," reports · ")+c.studies+tr(" 项研究"," studies");
+      box.append(el("summary",tr("相似文献复核 · ","Compare reports · ")+candidates.length),
+        note(tr("有效来源　","Eligible　")+counts(identity.all)),note(tr("已纳入　","Included　")+counts(identity.included)),
+        note(tr("相似分仅供排序。归组仅影响以上统计，保留原来源、引文键和纳排决定。","Scores only rank pairs. Grouping affects these counts only. Sources, citation keys and decisions are unchanged.")));
+      const num=id=>"#"+(byId.get(id)?.n||id.slice(0,8));
+      const past=el("details");
+      past.append(el("summary",tr("复核记录 ","History ")+history.length));
+      for(const h of history) past.append(note(h.ids.map(num).join(" / ")+" · "+labels[h.relation]+
+        (!h.latest?tr("（历史）"," (superseded)"):h.stale?tr("（来源已变，需复核）"," (changed, review again)"):"")+" · "+h.reason));
+      if(history.length) box.append(past);
+      const available=rows.filter(r=>pins[r.id]).map(r=>[r.id,num(r.id)+" "+r.title.slice(0,65)]);
+      if(available.length<2) return box;
+      const entries=[...candidates,...history.filter(h=>h.latest&&h.ids.every(id=>pins[id]))];
+      const pairs=menu("pairs",tr("候选组合","Pairs"),[["",tr("手动选择两条记录","Select two records")],
+        ...entries.map(({ids,score,relation,stale},i)=>[i,ids.map(num).join(" / ")+" · "+
+          (stale?tr("来源已变","Changed"):labels[relation]||score+" / 100")])]);
+      const left=menu("left",tr("条目一","First record"),available),right=menu("right",tr("条目二","Second record"),available);
+      const relation=menu("relation",tr("归组决定","Relationship"),[["",tr("选择归组决定","Choose relationship")],...Object.entries(labels)]);
+      const reason=el("textarea");
+      reason.name="identityReason"; reason.rows=2; reason.maxLength=1000;
+      const ids=()=>[left.value,right.value];
+      const save=button("identity",tr("记录复核","Record ruling"),()=>run({action:"identity",pair:{
+        ids:ids(),pins:ids().map(id=>pins[id]),relation:relation.value,reason:reason.value.trim()}}),true);
+      const compare=group("lab-stack");
+      function sync() {
+        identityChanged=!!(reason.value||relation.value);
+        save.disabled=!editable||left.value===right.value||!relation.value||!reason.value.trim();
+      }
+      function show() {
+        compare.replaceChildren(...ids().map(id=>{
+          const {r}=byId.get(id),meta=r.profile||{};
+          return group("lab-panel",el("strong",num(id)+" "+r.title),note([meta.author||"—",meta.year||"—",meta.detail,...r.urls].filter(Boolean).join(" · ")),
+            ...r.sources.map(s=>note("v"+s.version+" ["+s.locator+"] "+s.database+(s.blocked?tr(" · 已失效"," · blocked"):""))));
+        }));
+        relation.value=reason.value="";
+        sync();
+      }
+      function choose() {
+        if(pairs.value!=="") [left.value,right.value]=entries[Number(pairs.value)].ids;
+        show();
+      }
+      left.onchange=right.onchange=()=>{pairs.value="";show();};
+      pairs.onchange=choose;
+      reason.oninput=relation.onchange=sync;
+      right.selectedIndex=1;
+      if(entries.length) pairs.selectedIndex=1;
+      choose();
+      box.append(group("lab-stack",pairs,left,right,compare));
+      if(editable) box.append(group("lab-stack",relation,field(tr("复核依据","Rationale"),reason),row(save)));
+      return box;
+    }
     function render() {
       const {rounds,current}=data;
       const reload=button("reload",tr("刷新","Refresh"),()=>read());
@@ -434,6 +494,7 @@ window.OmicFlowLab.register({
       if(latest) panel.append(setup(current));
       else panel.append(note(tr("检索版本 ","Snapshots ")+current.versions.map(v=>"v"+v).join(", ")));
       pinned=null;
+      if(current.identity) panel.append(identities(current,latest&&!current.paused));
       panel.append(zotero(current,latest&&!current.paused),queue(current,latest&&!current.paused));
     }
     return read(options?.round,options?.study);

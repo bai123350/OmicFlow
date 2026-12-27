@@ -198,6 +198,7 @@ impl Snapshot {
                 zotero_key: None,
             };
             result.push(Entry {
+                profile: identity::Profile::from(item),
                 paper,
                 identities,
                 source_id: id,
@@ -247,6 +248,7 @@ fn link(raw: &str) -> Option<String> {
 }
 
 struct Entry {
+    profile: identity::Profile,
     paper: Paper,
     identities: BTreeSet<String>,
     source_id: usize,
@@ -360,6 +362,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
     // Each identifier indexes a single group. A bridge can join two
     // existing groups, but it must never reassign a previous human decision.
     let mut groups = std::collections::BTreeMap::<usize, Paper>::new();
+    let mut profiles = HashMap::new();
     let mut owners = HashMap::<String, usize>::new();
     for (n, (entry, eligible)) in entries.into_iter().zip(allowed).enumerate() {
         let mut paper = entry.paper;
@@ -372,6 +375,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
             .filter_map(|id| owners.get(id).copied())
             .collect();
         let Some(&first) = hits.first() else {
+            profiles.insert(n, entry.profile);
             for id in entry.identities {
                 owners.insert(id, n);
             }
@@ -401,7 +405,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
     }
     let mut result = vec![];
     let mut index = HashMap::new();
-    for mut paper in groups.into_values() {
+    for (n, mut paper) in groups {
         paper.urls.sort();
         paper.urls.dedup();
         paper.sources.sort_by_key(|s| s.version);
@@ -416,6 +420,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
             .any(|prefix| paper.urls.iter().filter(|u| u.starts_with(prefix)).count() > 1);
         let (suggestion, reason, quote) = suggestion(round, &paper, blocked);
         result.push(Row {
+            profile: profiles.remove(&n).unwrap_or_default(),
             paper,
             blocked,
             suggestion,

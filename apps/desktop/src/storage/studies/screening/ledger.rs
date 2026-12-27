@@ -27,6 +27,8 @@ pub(super) struct Round {
     pub exclude: String,
     pub paused: bool,
     pub pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<identity::Pair>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub zotero: std::collections::BTreeMap<String, String>,
 }
@@ -47,7 +49,7 @@ fn terms(text: &str) -> Result<String, String> {
     Ok(cleaned.join("\n"))
 }
 
-fn stamp(value: impl Serialize) -> String {
+pub(super) fn stamp(value: impl Serialize) -> String {
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&value).expect("screening scalars"))
@@ -68,6 +70,7 @@ impl Round {
             exclude,
             paused: false,
             pins: vec![],
+            identities: vec![],
             zotero: Default::default(),
         })
     }

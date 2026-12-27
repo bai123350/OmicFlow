@@ -54,6 +54,69 @@ fn cycle(s: i64, revision: i64, v: i64) -> Value {
 }
 
 #[test]
+fn duplicate_reports_and_shared_studies_are_explicit_versioned_rulings() {
+    let c = db_for_tests();
+    let s = create(&c, "A", 1, "Study").unwrap();
+    let v = add(
+        &c,
+        s,
+        "literature",
+        "papers",
+        json!({"sources":[
+        {"id":1,"title":"A matched study","authors":["Li"],"year":2024,"urls":["https://pubmed.ncbi.nlm.nih.gov/12345/"]},
+        {"id":2,"title":"A matched study!","authors":["Li"],"year":2024},
+        {"id":3,"title":"A matched study","authors":["Lee"],"year":2023},
+        {"id":4,"title":"A matched study preprint"}]}),
+    );
+    let page = read(&c, cycle(s, 0, v)).unwrap();
+    let first = &page["current"];
+    assert_eq!(first["identity"]["all"]["reports"], 4);
+    assert_eq!(first["identity"]["candidates"][0]["score"], 100);
+    let request = |i: usize, j: usize, relation: &str, revision: i64| {
+        let ids = [i, j].map(|i| first["rows"][i]["id"].as_str().unwrap());
+        let pins = ids.map(|id| &first["identity"]["pins"][id]);
+        json!({"action":"identity","study":s,"revision":revision,"round":1,
+            "pair":{"ids":ids,"pins":pins,"relation":relation,"reason":"inspected sources"}})
+    };
+    read(&c, request(0, 1, "same_report", 1)).unwrap();
+    read(&c, request(2, 1, "different", 2)).unwrap();
+    let page = read(&c, request(0, 3, "same_study", 3)).unwrap();
+    assert_eq!(
+        page["current"]["identity"]["all"],
+        json!({"records":4,"reports":3,"studies":2})
+    );
+    assert!(read(&c, request(2, 3, "same_study", 4)).is_err());
+    let mut stale = request(3, 0, "defer", 4);
+    stale["pair"]["pins"][0] = json!("changed");
+    assert!(read(&c, stale).is_err());
+    let page = read(&c, request(3, 0, "defer", 4)).unwrap();
+    assert_eq!(page["current"]["identity"]["all"]["studies"], 3);
+    assert_eq!(
+        page["current"]["identity"]["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(marked(&c, "A", 1, s, 1).unwrap().is_empty());
+    let next = add(
+        &c,
+        s,
+        "literature",
+        "supplement",
+        json!({"sources":[
+        {"id":1,"title":"Supplement","urls":["https://pubmed.ncbi.nlm.nih.gov/12345/"]}]}),
+    );
+    let page = read(
+        &c,
+        json!({"action":"extend","versions":[next],"study":s,"revision":5,"round":1}),
+    )
+    .unwrap();
+    assert_eq!(page["current"]["identity"]["history"][3]["stale"], true);
+    assert_eq!(page["current"]["identity"]["all"]["reports"], 4);
+}
+
+#[test]
 fn incremental_reopen_preserves_sources_decisions_and_earlier_criteria() {
     let mut c = db_for_tests();
     let (s, r) = fixture(&c);
