@@ -4094,6 +4094,8 @@ test("model API route recovers from conflicts and keeps endpoint reads isolated"
   runConsoleRegression("680,720", require("./model-api-route.cjs")));
 test("professional experiment archive verifies live and frozen results", () =>
   runConsoleRegression("760,820", require("./experiment-archive.cjs")));
+test("paired prediction audit", () => runConsoleRegression("800,800", require("./paired.cjs")));
+
 test("professional workflow checkpoints review and resume", () => runConsoleRegression("800,800", require("./workflow-checkpoints.cjs")));
 
 test("professional preregistration locks the protocol before running", () =>

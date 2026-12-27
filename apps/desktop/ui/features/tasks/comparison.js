@@ -118,11 +118,15 @@
     const metrics = plan.comparisons ?? [];
     const multipleNodes = plan.steps?.filter(step => step.kind === "metrics").length >= 2;
     panel.hidden = !metrics.length && !multipleNodes;
-    const key = JSON.stringify(metrics);
+    const key = JSON.stringify([plan.project,window.KagentChat.sessionId,metrics]);
     if (snapshot === key) return;
     snapshot = key;
-    const opened = new Set(Array.from(items.querySelectorAll("details[open]"), d => d.parentNode.dataset.metric));
-    items.replaceChildren(...metrics.map(metric => card(metric, opened.has(metric.metric))));
+    const opened = new Set(Array.from(items.querySelectorAll("details[open]:not(.pair-audit)"), d => d.parentNode.dataset.metric));
+    items.replaceChildren(...metrics.map(metric => {
+      const node=card(metric, opened.has(metric.metric));
+      if (metric.metric==="accuracy") node.append(window.OmicFlowPaired.panel(plan,metric));
+      return node;
+    }));
     if (!metrics.length && multipleNodes) {
       items.append(element("p", "此计划未指定对照指标。各节点的观测值可在下方步骤中查看。"));
     }

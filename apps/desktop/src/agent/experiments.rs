@@ -13,6 +13,7 @@ pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
 pub(crate) mod hypothesis_run;
 pub(crate) mod packages;
+pub(crate) mod paired;
 pub(crate) mod preregistration;
 mod records;
 pub(crate) mod replication;

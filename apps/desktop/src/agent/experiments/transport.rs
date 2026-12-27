@@ -29,7 +29,7 @@ pub(super) fn command(
     ssh::validate_host(host)?;
     ssh::validate_helper(helper)?;
     let data = URL_SAFE_NO_PAD.encode(serde_json::to_vec(packet).map_err(|e| e.to_string())?);
-    let isolate = if matches!(action, "capture" | "rebuild") {
+    let isolate = if matches!(action, "capture" | "rebuild" | "paired") {
         " -I -S"
     } else {
         ""

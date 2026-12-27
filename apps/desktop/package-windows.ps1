@@ -47,7 +47,7 @@ foreach ($guide in 'branches','tree','methods','panel','graph','quality','graph-
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {
     $files["extensions/.agents/skills/$($skill.Name)/SKILL.md"] = Join-Path $skill.FullName 'SKILL.md'
 }
-foreach ($scriptName in 'kagent_tmux.py','kagent_follow.py','kagent_metrics.py','kagent_terminal.py','kagent_experiment.py','kagent_environment.py','kagent_comparison.py','kagent_packages.py') {
+foreach ($scriptName in 'kagent_tmux.py','kagent_follow.py','kagent_metrics.py','kagent_pairing.py','kagent_terminal.py','kagent_experiment.py','kagent_environment.py','kagent_comparison.py','kagent_packages.py') {
     $files["remote/$scriptName"] = Join-Path $repo "remote/$scriptName"
 }
 foreach ($sample in 'station.py','observations.csv') {
