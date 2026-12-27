@@ -1,5 +1,7 @@
 # OmicFlow 科研工作台
 
+[20 个开源项目与 16 项设计建议](architecture/reviews/8adc8da/README.md) · [配对比较演示](architecture/reviews/8adc8da/paired.html)
+
 [11 项科研功能与验收](architecture/reviews/5b5e5ec/README.md) · [上一轮九项功能](architecture/reviews/c8eabe0/README.md) · [PDF 精读](apps/desktop/PDF.md) · [交互分析与笔记助手](apps/desktop/NOTEBOOK.md) · [项目移交与原件核对](apps/desktop/HANDOFF.md)
 
 OmicFlow 是一个 Rust 桌面科研 Agent。打开项目，在 **课题工作台** 查看自动归档的文献、分析回执、假设和 Agent 协作记录。换会话后仍能回查同一课题的原句、缺口和历史版本。课题日志和团队复核单可按需使用。
