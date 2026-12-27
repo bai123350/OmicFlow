@@ -16,6 +16,16 @@ struct Cell {
     cursor: IndexCursor,
     ids: Vec<usize>,
     error: Option<String>,
+    // The cursor holds the page number. Older checkpoints have no gain history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_page: Option<PageGain>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PageGain {
+    index: String,
+    papers: usize,
+    links: usize,
 }
 
 impl Cell {
@@ -103,7 +113,7 @@ fn requests_citation_search(question: &str) -> bool {
 
 /// Split an explicit list of dimensions. A comparison between the entities in
 /// the routed topic is one question and stays on the ordinary retrieval path.
-fn dimensions(question: &str, topic: &str, proposed: &[String]) -> Option<Vec<String>> {
+pub(super) fn dimensions(question: &str, topic: &str, proposed: &[String]) -> Option<Vec<String>> {
     let lower = question.to_ascii_lowercase();
     let topic = topic.to_ascii_lowercase();
     let valid = |labels: &[String]| {
@@ -541,6 +551,25 @@ impl Plan {
                 text.push_str(&format!("（{reason}）"));
             }
         }
+        for (slot, cell) in self.cells.iter().enumerate() {
+            if let Some(gain) = &cell.last_page {
+                let index = comparison::index_label(&gain.index);
+                let label = &self.labels[slot % self.labels.len()];
+                text.push_str(&format!("\n{label} · {index} · "));
+                if !cell.cursor.pending.is_empty() {
+                    text.push_str(&format!("第 {} 页有待处理记录，", cell.cursor.next_page));
+                } else if cell.cursor.available() {
+                    text.push_str(&format!(
+                        "下一页 {}，",
+                        cell.cursor.next_page.saturating_add(1)
+                    ));
+                }
+                text.push_str(&format!(
+                    "第 {} 页新增 {} 篇、{} 条分题关联",
+                    cell.cursor.next_page, gain.papers, gain.links
+                ));
+            }
+        }
         text
     }
 }
@@ -564,7 +593,9 @@ pub(super) async fn collect(
     let secondary = progress.comparison.as_ref().map(|c| c.index().to_owned());
     let maximum = requested.max_sources.unwrap_or(usize::MAX);
     let mut pages = 0u32;
-    let mut empty = 0;
+    // Each still eligible cursor must have had a chance since the last gain.
+    // Never inherit this early-stop condition on explicit continuation.
+    let mut unchanged = std::collections::HashSet::new();
     // A failed request keeps its last committed cursor and error in the receipt.
     // Only a later turn may try that position again.
     let mut failed_this_turn = std::collections::HashSet::new();
@@ -723,6 +754,8 @@ pub(super) async fn collect(
             }
             run.stop_reason = if failed {
                 StopReason::ToolError
+            } else if disabled_work {
+                StopReason::InsufficientEvidence
             } else if retry_only {
                 StopReason::Completed
             } else {
@@ -745,14 +778,35 @@ pub(super) async fn collect(
         let db = source(slot);
         let label = &plan.labels[slot % plan.labels.len()];
         let buffered = !cell.cursor.pending.is_empty();
-        if !buffered && empty >= 3 && breadth_complete {
-            run.stop_reason = StopReason::EvidenceExhausted;
-            break;
-        }
         if !buffered && page_limit_reached {
             run.stop_reason = StopReason::SearchPageLimit;
             plan.remaining_reason = Some("已达到本次检索页数上限".into());
-            fetched.append_note("已达到本次检索页数上限，可从回执继续剩余分题检索。");
+            fetched.append_note(&format!(
+                "已达到本次检索页数上限，下次从 {label} 的 {} 第 {} 页继续",
+                comparison::index_label(db),
+                cell.cursor.next_page.saturating_add(1)
+            ));
+            break;
+        }
+        if !buffered
+            && breadth_complete
+            && !unchanged.is_empty()
+            && pages_used >= requested.min_pages
+            && plan.cells.iter().enumerate().all(|(i, c)| {
+                unchanged.contains(&i)
+                    || !c.resumable(has_saved_page)
+                    || failed_this_turn.contains(&i)
+                    || !prefs.enabled(source(i))
+            })
+        {
+            let message = "本轮未发现新证据或新分题关联，仍可从回执继续。";
+            plan.remaining_reason = Some(message.into());
+            fetched.append_note(message);
+            run.stop_reason = if failed_this_turn.is_empty() {
+                StopReason::InsufficientEvidence
+            } else {
+                StopReason::ToolError
+            };
             break;
         }
         let query = format!("{topic} {label}");
@@ -864,6 +918,7 @@ pub(super) async fn collect(
             }
         }
         let previous = fetched.evidence.len();
+        let linked = cell.ids.len();
         for id in cell
             .cursor
             .take_records(&mut fetched.evidence, search, admission_limit)
@@ -885,12 +940,28 @@ pub(super) async fn collect(
             }
         }
         let added = fetched.evidence.len() - previous;
+        let links = cell.ids.len() - linked;
+        if !buffered || cell.last_page.is_none() {
+            cell.last_page = Some(PageGain {
+                index: db.to_owned(),
+                papers: 0,
+                links: 0,
+            });
+        }
+        if let Some(gain) = &mut cell.last_page {
+            gain.papers += added;
+            gain.links += links;
+        }
         fetched.admit_topic(&call, &cell.cursor, buffered, added);
         op.finish(Ok(&format!(
             "本批新增 {added} 条，累计收录 {} 条。",
             fetched.evidence.len()
         )));
-        empty = if added == 0 { empty + 1 } else { 0 };
+        if added > 0 || links > 0 {
+            unchanged.clear();
+        } else if !buffered {
+            unchanged.insert(slot);
+        }
         saved
             .save(fetched, progress, search, run, Stage::Retrieval)
             .await?;
