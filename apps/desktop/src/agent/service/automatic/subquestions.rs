@@ -19,6 +19,10 @@ struct Cell {
     // The cursor holds the page number. Older checkpoints have no gain history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_page: Option<PageGain>,
+    // A failed concurrent batch has an explicit paid slot even when neither
+    // response succeeded. Plain sequential starts keep their old semantics.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dispatched: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,9 +32,69 @@ struct PageGain {
     links: usize,
 }
 
+mod dispatch;
+
 impl Cell {
-    fn resumable(&self, has_saved_page: bool) -> bool {
-        self.cursor.available() && (self.error.is_none() || has_saved_page)
+    fn receive(&mut self, fetched: &mut Retrieved, call: &Call<'_>, mut page: Page) {
+        if let Call::PubmedSearch(pages, _) = call {
+            for record in &mut page.records {
+                promote_cached_abstract(pages, record);
+            }
+        }
+        if let Some(row) = fetched.topic_search(call.topic_database()) {
+            row.page(page.records.len());
+        }
+        self.cursor.accept(fetched.collect_passages(page), call);
+        self.error = None;
+    }
+
+    fn admit(
+        &mut self,
+        fetched: &mut Retrieved,
+        search: &mut LiteratureSearch,
+        call: &Call<'_>,
+        admission_limit: usize,
+        buffered: bool,
+        depth: Depth,
+    ) -> (usize, usize) {
+        let (db, _) = call.topic_database().expect("validated facet index");
+        let previous = fetched.evidence.len();
+        let linked = self.ids.len();
+        for id in self
+            .cursor
+            .take_records(&mut fetched.evidence, search, admission_limit)
+        {
+            if let Call::PubmedSearch(pages, _) = call {
+                if depth != Depth::Bibliography
+                    && fetched.evidence[id - 1]
+                        .pmid
+                        .as_deref()
+                        .is_some_and(|pmid| {
+                            pages.has_seen(pmid) && !pages.needs_abstract_lookup(pmid)
+                        })
+                {
+                    search.abstracts_attempted.insert(id);
+                }
+            }
+            if !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        }
+        let added = fetched.evidence.len() - previous;
+        let links = self.ids.len() - linked;
+        if !buffered || self.last_page.is_none() {
+            self.last_page = Some(PageGain {
+                index: db.to_owned(),
+                papers: 0,
+                links: 0,
+            });
+        }
+        if let Some(gain) = &mut self.last_page {
+            gain.papers += added;
+            gain.links += links;
+        }
+        fetched.admit_topic(call, &self.cursor, buffered, added);
+        (added, links)
     }
 
     fn failed_first_page(&self) -> bool {
@@ -277,6 +341,22 @@ fn listed_dimensions(question: &str, lower: &str, topic: &str) -> Option<Vec<Str
 }
 
 impl Plan {
+    fn record_call(&mut self, slot: usize, db: &str, failed: bool) {
+        if let Some(trace) = &mut self.trace {
+            if trace.calls.len() < 64 {
+                trace.calls.push(FacetCall {
+                    turn: trace.turns,
+                    tool: db.to_owned(),
+                    facet: slot % self.labels.len() + 1,
+                    page: self.cells[slot].cursor.next_page.saturating_add(1),
+                    failed,
+                });
+            } else {
+                trace.complete = false;
+            }
+        }
+    }
+
     pub(super) fn new(
         question: &str,
         primary: &Call<'_>,
@@ -326,12 +406,14 @@ impl Plan {
             .any(|cell| cell.cursor.next_page > 0 || cell.error.is_some())
     }
 
-    fn has_saved_page(&self) -> bool {
-        self.cells.iter().any(|cell| cell.cursor.next_page > 0)
+    fn has_retry_anchor(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|c| c.cursor.next_page > 0 || c.dispatched)
     }
 
     pub(super) fn needs_first_page_retry(&self) -> bool {
-        self.has_saved_page() && self.cells.iter().any(Cell::failed_first_page)
+        self.has_retry_anchor() && self.cells.iter().any(Cell::failed_first_page)
     }
 
     pub(super) fn has_pending_requests(&self) -> bool {
@@ -366,10 +448,11 @@ impl Plan {
     }
 
     pub(super) fn available(&self, secondary: Option<bool>) -> bool {
-        let has_saved_page = self.has_saved_page();
+        let retry = self.has_retry_anchor();
         self.cells.iter().enumerate().any(|(slot, cell)| {
             secondary.is_none_or(|value| self.uses_secondary(slot) == value)
-                && cell.resumable(has_saved_page)
+                && cell.cursor.available()
+                && (cell.error.is_none() || retry)
         })
     }
 
@@ -592,6 +675,10 @@ pub(super) async fn collect(
         .ok_or("分题检索需要文献索引。")?;
     let secondary = progress.comparison.as_ref().map(|c| c.index().to_owned());
     let maximum = requested.max_sources.unwrap_or(usize::MAX);
+    let allow_pairs = requested.max_sources.is_none()
+        && secondary.is_some()
+        && coverage::requested_source_pair(question).is_some()
+        && dispatch::requested(question);
     let mut pages = 0u32;
     // Each still eligible cursor must have had a chance since the last gain.
     // Never inherit this early-stop condition on explicit continuation.
@@ -608,13 +695,13 @@ pub(super) async fn collect(
     // Freeze the scope before the first request. A successful retry clears its
     // error; the rest of the turn must not fall through to unrelated pages,
     // even when the retry added no new DOI or another index has a page ready.
-    let retry_only = plan.has_saved_page() && plan.cells.iter().any(|cell| cell.error.is_some());
+    let retry_only = plan.has_retry_anchor() && plan.cells.iter().any(|cell| cell.error.is_some());
     loop {
         let plan = progress.subquestions.as_mut().unwrap();
         let prefs = ExtensionPreferences::load(agent.store).await?;
         let full = fetched.evidence.len() >= maximum;
-        let has_saved_page = plan.has_saved_page();
-        let failed_first_page = has_saved_page && plan.cells.iter().any(Cell::failed_first_page);
+        let can_retry = plan.has_retry_anchor();
+        let failed_first_page = plan.needs_first_page_retry();
         let check_secondary = full
             && plan.pending_secondary()
             && secondary.as_deref().is_some_and(|id| prefs.enabled(id));
@@ -647,7 +734,8 @@ pub(super) async fn collect(
                         || cell.failed_first_page()
                 };
                 in_scope
-                    && cell.resumable(has_saved_page)
+                    && cell.cursor.available()
+                    && (cell.error.is_none() || can_retry)
                     && !failed_this_turn.contains(i)
                     && prefs.enabled(source(*i))
             })
@@ -742,7 +830,7 @@ pub(super) async fn collect(
         let Some((slot, cell)) = choice else {
             let disabled_work = plan.cells.iter().enumerate().any(|(i, cell)| {
                 (!retry_only || cell.error.is_some())
-                    && cell.resumable(has_saved_page)
+                    && cell.cursor.available()
                     && !prefs.enabled(source(i))
             });
             if fetched.evidence.is_empty() {
@@ -793,8 +881,8 @@ pub(super) async fn collect(
             && !unchanged.is_empty()
             && pages_used >= requested.min_pages
             && plan.cells.iter().enumerate().all(|(i, c)| {
-                unchanged.contains(&i)
-                    || !c.resumable(has_saved_page)
+                (unchanged.contains(&i) && c.cursor.next_page == cell.cursor.next_page)
+                    || !c.cursor.available()
                     || failed_this_turn.contains(&i)
                     || !prefs.enabled(source(i))
             })
@@ -808,6 +896,38 @@ pub(super) async fn collect(
                 StopReason::ToolError
             };
             break;
+        }
+        if allow_pairs
+            && !buffered
+            && !retry_only
+            && !page_limit_reached
+            && run
+                .max_search_pages
+                .is_none_or(|max| max.saturating_sub(pages_used) >= 2)
+            && slot + 1 < plan.cells.len()
+        {
+            let other = source(slot + 1);
+            if dispatch::can_pair(plan, slot, db, other, &prefs) {
+                Box::pin(dispatch::pair(
+                    agent,
+                    model,
+                    run,
+                    plan,
+                    slot,
+                    &topic,
+                    primary.publication_years(),
+                    [db, other],
+                    fetched,
+                    search,
+                    &mut failed_this_turn,
+                ))
+                .await?;
+                pages += 2;
+                saved
+                    .save(fetched, progress, search, run, Stage::Retrieval)
+                    .await?;
+                continue;
+            }
         }
         let query = format!("{topic} {label}");
         let db_label = comparison::index_label(db);
@@ -873,36 +993,16 @@ pub(super) async fn collect(
             run.tool_calls += 1;
             pages += 1;
             agent.report_progress(run, Phase::Searching, Some(&command));
-            let result = cell
-                .cursor
-                .fetch(&mut call, count, |note| op.append(note))
+            let ticket = dispatch::Ticket::new(slot, cell, db);
+            let reply = ticket
+                .read(&cell.cursor, &mut call, count, |note| op.append(note))
                 .await;
-            if let Some(trace) = &mut plan.trace {
-                if trace.calls.len() < 64 {
-                    trace.calls.push(FacetCall {
-                        turn: trace.turns,
-                        tool: db.to_owned(),
-                        facet: slot % plan.labels.len() + 1,
-                        page: cell.cursor.next_page.saturating_add(1),
-                        failed: result.is_err(),
-                    });
-                } else {
-                    trace.complete = false;
-                }
-            }
+            let enabled = ExtensionPreferences::load(agent.store).await?.enabled(db);
+            let result = ticket.verify(reply, enabled);
+            plan.record_call(slot, db, result.is_err());
+            let cell = &mut plan.cells[slot];
             match result {
-                Ok(mut page) => {
-                    if let Call::PubmedSearch(pages, _) = &call {
-                        for record in &mut page.records {
-                            promote_cached_abstract(pages, record);
-                        }
-                    }
-                    if let Some(row) = fetched.topic_search(Some((db, db_label))) {
-                        row.page(page.records.len());
-                    }
-                    cell.cursor.accept(fetched.collect_passages(page), &call);
-                    cell.error = None;
-                }
+                Ok(page) => cell.receive(fetched, &call, page),
                 Err(error) => {
                     if let Some(row) = fetched.topic_search(Some((db, db_label))) {
                         row.stop(SearchStatus::Failed, &error);
@@ -917,42 +1017,8 @@ pub(super) async fn collect(
                 }
             }
         }
-        let previous = fetched.evidence.len();
-        let linked = cell.ids.len();
-        for id in cell
-            .cursor
-            .take_records(&mut fetched.evidence, search, admission_limit)
-        {
-            if let Call::PubmedSearch(pages, _) = &call {
-                if depth != Depth::Bibliography
-                    && fetched.evidence[id - 1]
-                        .pmid
-                        .as_deref()
-                        .is_some_and(|pmid| {
-                            pages.has_seen(pmid) && !pages.needs_abstract_lookup(pmid)
-                        })
-                {
-                    search.abstracts_attempted.insert(id);
-                }
-            }
-            if !cell.ids.contains(&id) {
-                cell.ids.push(id);
-            }
-        }
-        let added = fetched.evidence.len() - previous;
-        let links = cell.ids.len() - linked;
-        if !buffered || cell.last_page.is_none() {
-            cell.last_page = Some(PageGain {
-                index: db.to_owned(),
-                papers: 0,
-                links: 0,
-            });
-        }
-        if let Some(gain) = &mut cell.last_page {
-            gain.papers += added;
-            gain.links += links;
-        }
-        fetched.admit_topic(&call, &cell.cursor, buffered, added);
+        let (added, links) =
+            plan.cells[slot].admit(fetched, search, &call, admission_limit, buffered, depth);
         op.finish(Ok(&format!(
             "本批新增 {added} 条，累计收录 {} 条。",
             fetched.evidence.len()

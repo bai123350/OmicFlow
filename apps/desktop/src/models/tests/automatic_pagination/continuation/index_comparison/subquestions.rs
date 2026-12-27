@@ -1,6 +1,7 @@
 use super::*;
 mod buffered;
 mod coverage;
+mod dispatch;
 mod evidence_actions;
 
 #[tokio::test]
