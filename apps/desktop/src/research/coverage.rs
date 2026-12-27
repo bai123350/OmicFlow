@@ -14,29 +14,36 @@ pub(super) const FIRST_PAGE_CONTROLS: &[&str] = &[
 pub(crate) fn first_page_only(question: &str) -> bool {
     let text = question.to_lowercase();
     FIRST_PAGE_CONTROLS.iter().any(|phrase| {
-        text.match_indices(phrase).any(|(start, _)| {
-            let before = text[..start].trim_end();
-            ![
-                "不",
-                "不要",
-                "别",
-                "不能",
-                "无需",
-                "不必",
-                "并非",
-                "不限于",
-                "not",
-                "don't",
-                "do not",
-                "instead of",
-            ]
-            .iter()
-            .any(|negation| before.ends_with(negation))
-        })
+        text.match_indices(phrase)
+            .any(|(start, _)| !negates_limit(&text[..start]))
     })
 }
 
-fn source_mentions(text: &str) -> Vec<(usize, usize, &'static str)> {
+fn negates_limit(prefix: &str) -> bool {
+    ends_with(
+        prefix.trim_end(),
+        &[
+            "不",
+            "不要",
+            "别",
+            "不能",
+            "无需",
+            "不必",
+            "并非",
+            "不限于",
+            "not",
+            "don't",
+            "don’t",
+            "cannot",
+            "instead of",
+            "without",
+        ],
+    )
+}
+
+type Mention = (usize, usize, &'static str);
+
+fn source_mentions(text: &str) -> Vec<Mention> {
     let names = [("pubmed", "PubMed"), ("wisp-study", "WispStudy")]
         .into_iter()
         .chain(super::sources::all().map(|s| (s.id, s.title)));
@@ -75,6 +82,13 @@ pub(crate) fn requested_source_pair(question: &str) -> Option<[&'static str; 2]>
 }
 
 pub(crate) fn allows_openalex_citations(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    let mentions = source_mentions(&lower);
+    if source_groups(&lower, &mentions)
+        .any(|group| group.iter().any(|m| m.2 == "openalex") && excluded(&lower[..group[0].0]))
+    {
+        return false;
+    }
     if let Some(pair) = search_pair(question) {
         return !pair.exclusive || pair.indexes.contains(&"openalex");
     }
@@ -97,60 +111,114 @@ fn search_pair(question: &str) -> Option<SearchPair> {
     })
 }
 
-/// A single affirmative list. Do not count a comparison of databases, an
-/// alternative, or a separate negative clause as instructions to search them.
+// Keep each list together, including an Oxford comma. A subsequent mention in
+// a citation request must not erase the scope of an earlier search instruction.
+fn source_groups<'a>(
+    text: &'a str,
+    mentions: &'a [Mention],
+) -> impl Iterator<Item = &'a [Mention]> {
+    mentions.chunk_by(move |a, b| {
+        text.get(a.1..b.0).is_some_and(|gap| {
+            matches!(
+                gap.trim(),
+                "和" | "与" | "及" | "以及" | "、" | "，" | "," | "and" | ", and" | "&" | "+"
+            )
+        })
+    })
+}
+
+fn excluded(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    if ends_with(
+        prefix,
+        &[
+            "不要排除",
+            "不排除",
+            "not exclude",
+            "don't exclude",
+            "not excluding",
+        ],
+    ) {
+        return false;
+    }
+    let predicate = [
+        "使用",
+        "检索",
+        "搜索",
+        "查询",
+        "查",
+        "用",
+        "从",
+        "在",
+        "use",
+        "search",
+        "search in",
+        "search across",
+        "query",
+    ]
+    .iter()
+    .find_map(|verb| prefix.strip_suffix(verb))
+    .unwrap_or(prefix)
+    .trim_end();
+    let instruction = predicate
+        .rsplit(['，', ',', '。', '；', ';', '\n'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    prefix.ends_with("禁用")
+        || matches!(instruction, "别" | "请别" | "也别" | "还是别")
+        || ends_with(
+            predicate,
+            &[
+                "不",
+                "不要",
+                "不能",
+                "禁止",
+                "排除",
+                "不含",
+                "不包括",
+                "without",
+                "exclude",
+                "excluding",
+                "not",
+                "no",
+                "don't",
+                "don’t",
+                "skip",
+                "avoid",
+            ],
+        )
+}
+
+/// Combine affirmative lists only. Negative scopes, alternatives and mere
+/// comparisons do not add a database to the requested search.
 pub(crate) fn search_list(question: &str) -> Option<(Vec<&'static str>, bool)> {
     let text = question.to_ascii_lowercase();
-    let mentions: Vec<_> = source_mentions(&text)
-        .into_iter()
-        .filter(|(start, _, _)| {
-            let prefix = text[..*start]
-                .rsplit(['，', ',', '。', '；', ';', '\n'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            ![
-                "排除",
-                "不用",
-                "不查",
-                "不要",
-                "不含",
-                "不在",
-                "不从",
-                "不使用",
-                "exclude ",
-                "excluding ",
-                "without ",
-                "do not ",
-                "not ",
-            ]
-            .iter()
-            .any(|p| prefix.starts_with(p))
-        })
-        .collect();
-    if mentions.len() < 2
-        || !mentions.windows(2).all(|pair| {
-            text.get(pair[0].1..pair[1].0).is_some_and(|gap| {
-                matches!(
-                    gap.trim(),
-                    "和" | "与" | "及" | "以及" | "、" | "，" | "," | "and" | ", and" | "&" | "+"
-                )
-            })
-        })
-    {
-        return None;
-    }
-    let start = mentions.first()?.0;
-    let end = mentions.last()?.1;
+    let mentions = source_mentions(&text);
+    let mut excluded_ids = Vec::new();
     let mut ids = Vec::new();
-    for (_, _, id) in mentions {
-        if !ids.contains(&id) {
-            ids.push(id);
+    let mut exclusive = false;
+    for group in source_groups(&text, &mentions) {
+        if excluded(&text[..group[0].0]) {
+            excluded_ids.extend(group.iter().map(|m| m.2));
+        } else if group.len() >= 2 {
+            if let Some(restricted) = search_clause(&text, group) {
+                exclusive |= restricted;
+                for &(_, _, id) in group {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
         }
     }
-    if ids.len() < 2 {
-        return None;
-    }
+    ids.retain(|id| !excluded_ids.contains(id));
+    (ids.len() >= 2).then_some((ids, exclusive))
+}
+
+fn search_clause(text: &str, mentions: &[Mention]) -> Option<bool> {
+    let start = mentions.first()?.0;
+    let end = mentions.last()?.1;
     let mut lead = text[..start]
         .rsplit(['，', ',', '。', '；', ';', '：', ':', '\n'])
         .next()?
@@ -166,7 +234,7 @@ pub(crate) fn search_list(question: &str) -> Option<(Vec<&'static str>, bool)> {
     let lead = lead.strip_suffix(" both").or(only).unwrap_or(lead);
     let tail = text[end..]
         .trim_start()
-        .lines()
+        .split(['，', ',', '。', '；', ';', '\n'])
         .next()
         .unwrap_or_default()
         .trim_end();
@@ -177,6 +245,12 @@ pub(crate) fn search_list(question: &str) -> Option<(Vec<&'static str>, bool)> {
         .any(|verb| search.starts_with(verb));
     let end_of_clause = tail.trim_end_matches(['。', '.', '！', '!']).trim_end();
     let complete = end_of_clause.is_empty() || end_of_clause == "only";
+    if ["任选", "任意一个", "其中一个", "either "]
+        .iter()
+        .any(|s| tail.contains(s))
+    {
+        return None;
+    }
     let positive = match lead {
         "" | "从" | "在" | "用" | "使用" | "限" | "限于" => {
             search_follows || (!lead.is_empty() && complete)
@@ -185,19 +259,18 @@ pub(crate) fn search_list(question: &str) -> Option<(Vec<&'static str>, bool)> {
         | "use" => {
             complete
                 || search_follows
-                || ["for ", "to search ", "to find ", "中的文献", "中的论文"]
+                || ["for ", "to search ", "to find ", "中的", "的"]
                     .iter()
                     .any(|rest| tail.starts_with(rest))
         }
         _ => false,
     };
-    positive.then_some((
-        ids,
+    positive.then_some(
         restricted.is_some()
             || only.is_some()
             || end_of_clause == "only"
             || matches!(lead, "限" | "限于"),
-    ))
+    )
 }
 
 pub(crate) fn requested_page_cap(question: &str) -> Option<u32> {
@@ -213,11 +286,12 @@ pub(crate) fn requested_page_cap(question: &str) -> Option<u32> {
             if !(after.starts_with('页') || after.starts_with("page")) {
                 return None;
             }
-            let cue = [
+            let prefix = [
                 "最多",
                 "上限",
                 "上限为",
                 "不超过",
+                "不要超过",
                 "只查",
                 "只检索",
                 "限",
@@ -230,8 +304,11 @@ pub(crate) fn requested_page_cap(question: &str) -> Option<u32> {
                 "limit of",
             ]
             .iter()
-            .any(|cue| before.ends_with(cue));
-            (cue && n > 0).then(|| u32::try_from(n).ok()).flatten()
+            .find_map(|cue| before.strip_suffix(cue))?;
+            if n == 0 || negates_limit(prefix) || rejects_count_limit(before) {
+                return None;
+            }
+            u32::try_from(n).ok()
         })
         .min()
 }
@@ -825,6 +902,43 @@ mod tests {
     }
 
     #[test]
+    fn negated_page_caps_do_not_reappear_during_numeric_parsing() {
+        for question in [
+            "不要只查一页",
+            "这轮不限 4 页",
+            "不能只检索三页",
+            "not at most 4 pages",
+            "not only the first page",
+        ] {
+            assert_eq!(requested_page_cap(question), None, "{question}");
+        }
+        assert_eq!(requested_page_cap("不要只查一页，最多 5 页"), Some(5));
+        assert_eq!(requested_page_cap("不要超过四页"), Some(4));
+        assert_eq!(requested_page_cap("不要超过五页，预算为 3 页"), Some(3));
+    }
+
+    #[test]
+    fn later_mentions_do_not_erase_search_scope_or_override_exclusions() {
+        for request in [
+            "请检索 PubMed、Crossref 和 OpenAlex 的城市能源论文，最多 4 页",
+            "请检索 PubMed、Crossref 和 OpenAlex 中的城市能源论文，再用 OpenAlex 追踪引文",
+            "Search PubMed, Crossref, and OpenAlex for studies, then trace citations in OpenAlex",
+        ] {
+            assert_eq!(
+                search_list(request).unwrap().0,
+                ["pubmed", "crossref", "openalex"],
+                "{request}"
+            );
+        }
+        assert_eq!(
+            requested_source_pair("从 PubMed、Crossref 和 OpenAlex 检索论文，排除 OpenAlex"),
+            Some(["pubmed", "crossref"])
+        );
+        assert!(search_list("请检索 PubMed 和 OpenAlex 中的任意一个").is_none());
+        assert!(search_list("请排除 PubMed、Crossref 和 OpenAlex，比较两种方法").is_none());
+    }
+
+    #[test]
     fn explicitly_requested_search_pair_preserves_the_named_order() {
         for request in [
             "请分别从 PubMed 和 OpenAlex 检索肝癌文献",
@@ -870,6 +984,17 @@ mod tests {
                 false,
             ),
             ("从 PubMed 和 Crossref 检索肝癌", true),
+            (
+                "从 PubMed 和 Crossref 检索论文，不用 OpenAlex，比较 A 和 B，追踪引文",
+                false,
+            ),
+            (
+                "Search PubMed and Crossref for papers, excluding OpenAlex. Follow citations.",
+                false,
+            ),
+            ("检索论文，不要使用 Crossref、OpenAlex 追踪引文", false),
+            ("From PubMed, do not search in OpenAlex", false),
+            ("从 PubMed 和 Crossref 检索论文，不要排除 OpenAlex", true),
             ("不要只用 PubMed 和 Crossref 检索肝癌", true),
             ("Do not only search PubMed and Crossref", true),
             ("仅用 OpenAlex 和 PubMed 调研肝癌", true),

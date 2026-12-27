@@ -168,6 +168,18 @@ async fn three_named_indexes_show_capacity_and_page_deficit_before_any_search() 
 }
 
 #[tokio::test]
+async fn genitive_source_lists_are_checked_before_repeated_citation_mentions() {
+    let review = configured(4).await;
+    assert_preflight(
+        &review,
+        "请检索 PubMed、Crossref 和 OpenAlex 的肝癌论文，再用 OpenAlex 追踪引文。比较 accuracy 和 costs。只列题录。",
+        SELECT,
+        &["3 库 × 2 题", "还缺 2 页"],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn explicit_cap_never_expands_to_cover_both_indexes() {
     let review = configured(6).await;
     assert_preflight(
