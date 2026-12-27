@@ -8,6 +8,7 @@ use crate::{
 };
 use kagent_core::{agent::research_loop::StopReason, monitor::FleetMonitor};
 
+mod checkpoints;
 mod scheduling;
 
 #[tokio::test]

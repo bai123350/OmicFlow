@@ -1,4 +1,7 @@
-use super::{find, valid_id, Step, WorkflowTemplate};
+use super::{
+    checkpoint::{self, Handle, Plan},
+    find, valid_id, Step, WorkflowTemplate,
+};
 use crate::agent::{service::DesktopAgent, specialists};
 use crate::models::{self, catalog::ModelProvider, ModelSelection};
 use kagent_core::chat::trace::{AgentDispatch, StepInput, WorkflowAssignment};
@@ -114,6 +117,8 @@ pub(crate) async fn execute(
         .session_id
         .filter(|id| *id > 0)
         .ok_or("请先打开科研会话再运行工作流。")?;
+    let route = template_id;
+    let (template_id, resume) = checkpoint::route(route)?;
     if !valid_id(template_id)
         || question.trim().is_empty()
         || question.len() > MAX_PAPER_MATERIAL_BYTES
@@ -131,7 +136,7 @@ pub(crate) async fn execute(
     let selected = agent.store.model_for_turn(agent.model_selection).await?;
     let binding = json!([
         "workflow",
-        template_id,
+        route,
         agent.console.project,
         session,
         &selected,
@@ -148,11 +153,28 @@ pub(crate) async fn execute(
     }
     models::validate_selection(&selected)?;
     let id = template_id.to_owned();
-    let (template, experts) = agent
+    let resume = resume.map(|(root, hash)| (root.to_owned(), hash.to_owned()));
+    let model = selected.clone();
+    let material = question.to_owned();
+    let owner = request.to_owned();
+    let project = agent.console.project.map(str::to_owned);
+    let store = agent.store.clone();
+    let settings = agent.run_settings().await?;
+    let max_iterations = settings.max_iterations;
+    let (template, experts, checkpoint) = agent
         .store
         .run(move |mut conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
             let template = find(&tx, &id)?;
+            if template.steps.len() > max_iterations as usize {
+                return Err(format!(
+                    "此工作流需要 {} 轮模型调用，当前上限为 {}。可调高本次轮数后再发送。",
+                    template.steps.len(),
+                    max_iterations
+                ));
+            }
             let mut experts = BTreeMap::new();
             for id in template
                 .steps
@@ -163,18 +185,25 @@ pub(crate) async fn execute(
                     experts.insert(id.clone(), specialists::find(&tx, id)?);
                 }
             }
-            Ok((template, experts))
+            let checkpoint = Handle::begin(
+                &tx,
+                &store,
+                project.as_deref(),
+                session,
+                &owner,
+                resume
+                    .as_ref()
+                    .map(|(root, hash)| (root.as_str(), hash.as_str())),
+                &template,
+                &experts,
+                &model,
+                &material,
+            )?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((template, experts, checkpoint))
         })
         .await?;
     let layers = template.layers()?;
-    let settings = agent.run_settings().await?;
-    if template.steps.len() > settings.max_iterations as usize {
-        return Err(format!(
-            "此工作流需要 {} 轮模型调用，当前上限为 {}。可调高本次轮数后再发送。",
-            template.steps.len(),
-            settings.max_iterations
-        ));
-    }
     let mut run = AgentRun {
         iterations: 0,
         ..AgentRun::single_decision(settings)
@@ -199,20 +228,52 @@ pub(crate) async fn execute(
                 .iter()
                 .all(|id| outputs.contains_key(id))
         });
+        let mut ready = Vec::new();
+        let mut cached = Vec::new();
+        for index in layer {
+            let step = &template.steps[index];
+            let plan = if let Some(handle) = &checkpoint {
+                handle.plan(agent.store, &template, step, &outputs).await?
+            } else {
+                Plan::Send
+            };
+            match plan {
+                Plan::Reuse(answer) => cached.push((index, Some(Ok(answer)))),
+                Plan::Wait => {
+                    sections.push((
+                        index,
+                        "等待人工审阅前置结果。请在工作流恢复页批准后继续。".into(),
+                    ));
+                    if run.stop_reason == StopReason::Completed {
+                        run.stop_reason = StopReason::Checkpoint;
+                    }
+                }
+                Plan::Send => ready.push(index),
+            }
+        }
         let next = AtomicUsize::new(0);
         let worker = || async {
             let mut results = Vec::new();
             while !*stop.borrow() {
-                let Some(&index) = layer.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                let Some(&index) = ready.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
                 };
+                let step = &template.steps[index];
+                if let Some(handle) = &checkpoint {
+                    handle.intent(agent.store, step, &outputs).await?;
+                }
                 let answer = execution.call(index, &outputs, stop.clone()).await;
+                if let Some(handle) = &checkpoint {
+                    handle.finish(agent.store, step, &outputs, &answer).await?;
+                }
                 results.push((index, answer));
             }
-            results
+            Ok::<_, String>(results)
         };
-        let (mut results, other) = tokio::join!(worker(), worker());
-        results.extend(other);
+        let (one, other) = tokio::join!(worker(), worker());
+        let mut results = one?;
+        results.extend(other?);
+        results.extend(cached);
         // Keep report sections in the template's stage order regardless of response timing.
         results.sort_unstable_by_key(|(index, _)| *index);
         for (index, result) in results {
@@ -240,6 +301,7 @@ pub(crate) async fn execute(
     }
     run.iterations = execution.calls.load(Ordering::Relaxed);
     let state = match run.stop_reason {
+        StopReason::Checkpoint => "等待审阅",
         StopReason::UserStopped => "已停止",
         StopReason::ModelError => "执行中断",
         _ => "已完成",
@@ -293,6 +355,9 @@ pub(crate) async fn execute(
                 let tx = conn.transaction().map_err(|e| e.to_string())?;
                 crate::storage::chat::save_snapshot(&tx, revision, &mut chat)?;
                 source.record(&tx, &project, session)?;
+                if let Some(handle) = checkpoint {
+                    handle.complete(&tx)?;
+                }
                 tx.commit().map_err(|e| e.to_string())
             })
             .await?;

@@ -6,6 +6,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod checkpoint;
 mod runtime;
 pub(crate) mod skill;
 pub(crate) use runtime::execute;
