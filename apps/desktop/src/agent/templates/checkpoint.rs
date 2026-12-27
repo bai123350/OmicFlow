@@ -50,6 +50,16 @@ fn digest(data: impl Serialize) -> String {
     )
 }
 
+// The provider may receive both values for a workflow step. Capture the turn's
+// frozen context before entering ChatStore::run, whose worker has no task locals.
+pub(super) fn background() -> Result<String, String> {
+    let keys = crate::models::CredentialSnapshot::read();
+    let mut fields = json!({});
+    crate::project_context::attach(&mut fields, &keys)?;
+    let habits = crate::user_habits::for_request(|text| keys.contains_key(text));
+    Ok(digest((fields, habits)))
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Status {
@@ -186,6 +196,7 @@ impl Handle {
         experts: &BTreeMap<String, specialists::Specialist>,
         model: &ModelSelection,
         material: &str,
+        context: &str,
     ) -> Result<Option<Self>, String> {
         let Some(project) = project else {
             return if resume.is_some() {
@@ -201,12 +212,12 @@ impl Handle {
             session,
             id: resume.map_or(request, |r| r.0).to_owned(),
         };
-        let binding = digest((project, session, &template.id, model, material));
+        let binding = digest((project, session, &template.id, model, material, context));
         let policy = retention(c, project, session)?;
         let mut initial = if let Some((_, hash)) = resume {
             let old = key.read(c, Some(hash))?;
             if old.binding != binding || old.template != template.id {
-                return Err("请使用原项目、会话、模型配置、模板和完整原始材料恢复。".into());
+                return Err("请核对原项目、会话、模型配置、模板、完整材料、项目指令和全局习惯。上下文已改变时请新建工作流。".into());
             }
             if store.review_is_active(&old.attempt) || old.attempt == request || key.id == request {
                 return Err(STALE.into());

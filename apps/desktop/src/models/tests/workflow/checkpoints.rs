@@ -123,6 +123,49 @@ async fn checkpoint_reuses_only_verified_steps_and_requires_fresh_review() {
         .to_owned();
     let ready = approve(hash.clone()).await.unwrap();
     assert!(approve(hash).await.is_err());
+    // A fresh approval cannot authorize a changed provider context. Both snapshots
+    // are task-local, and a rejected attempt must leave the original version intact.
+    let resume = ready["items"][0]["resume"].as_str().unwrap();
+    reopened
+        .write_research_setting(
+            "global_user_habits",
+            json!({
+                "revision":1,"enabled":true,"entries":[{"id":"habit","text":"仅采用国际单位制"}]
+            }),
+        )
+        .await
+        .unwrap();
+    let changed_habits = crate::user_habits::scope(
+        &reopened,
+        Box::pin(templates::execute(&agent, resume, "材料", Some(&id(3)))),
+    )
+    .await
+    .unwrap_err();
+    assert!(changed_habits.contains("全局习惯"));
+    crate::project_context::scope(&reopened, Some(&project), Some(1), async { Ok(()) })
+        .await
+        .unwrap();
+    reopened
+        .run(|c| {
+            c.execute(
+                "UPDATE desktop_session_instructions SET text='核实实验条件' WHERE session_id=1",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let changed_context = crate::project_context::scope(
+        &reopened,
+        Some(&project),
+        Some(1),
+        Box::pin(templates::execute(&agent, resume, "材料", Some(&id(3)))),
+    )
+    .await
+    .unwrap_err();
+    assert!(changed_context.contains("项目指令"));
+    assert_eq!(list().await.unwrap()["items"][0]["resume"], resume);
     reopened
         .write_research_setting("workflow_templates", template("改为整理独立观察"))
         .await

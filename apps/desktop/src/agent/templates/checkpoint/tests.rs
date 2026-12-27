@@ -21,6 +21,7 @@ async fn interrupted_intent_requires_manual_reconciliation_and_no_consent_keeps_
                 &BTreeMap::new(),
                 &ModelSelection::local(),
                 "secret-material",
+                "original-context",
             )?
             .unwrap();
             Ok((handle, template))
@@ -55,6 +56,7 @@ async fn interrupted_intent_requires_manual_reconciliation_and_no_consent_keeps_
                     &BTreeMap::new(),
                     &ModelSelection::local(),
                     "secret-material",
+                    "original-context",
                 )
             };
             assert!(resume(hash).is_err());

@@ -158,6 +158,7 @@ pub(crate) async fn execute(
     let material = question.to_owned();
     let owner = request.to_owned();
     let project = agent.console.project.map(str::to_owned);
+    let context = checkpoint::background()?;
     let store = agent.store.clone();
     let settings = agent.run_settings().await?;
     let max_iterations = settings.max_iterations;
@@ -198,6 +199,7 @@ pub(crate) async fn execute(
                 &experts,
                 &model,
                 &material,
+                &context,
             )?;
             tx.commit().map_err(|e| e.to_string())?;
             Ok((template, experts, checkpoint))
