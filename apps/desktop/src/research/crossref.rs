@@ -501,7 +501,7 @@ mod tests {
             }
             write!(
                 stream,
-                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Test\r\nRetry-After: 60\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -559,6 +559,35 @@ mod tests {
             assert_eq!(params["query.bibliographic"], "liver cancer");
             assert!(!params.contains_key("select"));
         }
+    }
+
+    #[tokio::test]
+    async fn rate_limited_index_is_not_contacted_again_and_another_origin_can_continue() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state.sqlite");
+        let client = client_builder().no_proxy().build().unwrap();
+        let settings = LiteratureSettings::default();
+        let (blocked, first) = mock(429, "hidden".into());
+        let (available, second) = mock(200, works(json!([])).to_string());
+        for attempt in 0..2 {
+            let reason = super::super::cooldown::TEST_FILE
+                .scope(
+                    file.clone(),
+                    search_at(&client, &blocked, "archives", &settings),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                reason.contains("429") && reason.contains("最早") && !reason.contains("hidden"),
+                "{attempt}: {reason}"
+            );
+        }
+        first.join().unwrap();
+        super::super::cooldown::TEST_FILE
+            .scope(file, search_at(&client, &available, "archives", &settings))
+            .await
+            .unwrap();
+        second.join().unwrap();
     }
 
     #[tokio::test]

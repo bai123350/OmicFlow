@@ -10,6 +10,16 @@ use std::{
 };
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(test)]
+tokio::task_local! { pub(super) static TEST_FILE: PathBuf; }
+
+fn database() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Ok(file) = TEST_FILE.try_with(Clone::clone) {
+        return Some(file);
+    }
+    FILE.get().cloned()
+}
 const DB: &str = "无法核对检索限流记录，未继续请求。";
 pub(crate) fn configure(directory: &Path) {
     let _ = FILE.set(directory.join("literature-cooldown.sqlite3"));
@@ -100,8 +110,8 @@ impl Ticket {
     pub(super) fn begin(endpoint: &str) -> Result<Self, String> {
         let url = Url::parse(endpoint).map_err(|_| "文献库地址无效。")?;
         let scope = format!("{:x}", Sha256::digest(url.origin().ascii_serialization()));
-        let token = match FILE.get() {
-            Some(path) => reserve(&mut open(path)?, &scope, Utc::now().timestamp_millis())?,
+        let token = match database() {
+            Some(path) => reserve(&mut open(&path)?, &scope, Utc::now().timestamp_millis())?,
             None => 0,
         };
         Ok(Self { scope, token })
@@ -111,11 +121,11 @@ impl Ticket {
         if self.token == 0 && !matches!(status, 429 | 503) {
             return Ok(());
         }
-        let Some(path) = FILE.get() else {
+        let Some(path) = database() else {
             return Ok(());
         };
         finish(
-            &open(path)?,
+            &open(&path)?,
             &self.scope,
             self.token,
             status,
