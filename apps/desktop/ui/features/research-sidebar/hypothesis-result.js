@@ -104,7 +104,19 @@
     return {state:matched.length ? "matched" : "unmatched", measured:selected.metric + " = " + value, message:matched.length
       ? tr("本次观测与" + matched.join("、") + " 的预测相符。两种机制仍可能并存。",
         "This observation is consistent with the prediction of " + matched.join(" and ") + ". Both mechanisms may still coexist.")
-      : tr("两项预测均未匹配。","Neither prediction matched.")};
+      : tr("两项预测均未匹配。请复核测量质量和单位，保留原预测并考虑其他解释。","Neither prediction matched. Check quality and units, retain both predictions and consider another explanation.")};
+  }
+  function readingSummary(reading) {
+    if (!reading) return tr("未登记读数精度","Reading precision not recorded");
+    const labels = {
+      unknown:["精度未知，需人工核对","Unknown precision, review manually"],
+      distinct:["舍入后仍可区分","Distinct after rounding"],
+      overlap:["舍入后读数可能重叠","Readings may overlap after rounding"],
+      unreliable:["超出可靠的步长比较范围","Outside the reliable comparison range"],
+    };
+    const label = tr(...(labels[reading.resolution] || labels.unknown));
+    return (reading.step ? tr("步长 ","Step ") + reading.step + " · " : "") + label +
+      (reading.over_budget ? tr(" · 超过时限上限"," · Over the time cap") : "");
   }
   function selectedExperiment(plan, runs, handlers) {
     const selected = plan.selected, recipe = selected.recipe;
@@ -123,6 +135,8 @@
     for (const [key,value] of Object.entries(selected.params)) field(data,key,value);
     field(data,tr("运行时限","Time limit"),selected.timeout_seconds + tr(" 秒"," s"));
     field(data,tr("指标","Metric"),selected.metric);
+    const option = plan.alternatives?.find(item => item.name === selected.recipe.name);
+    field(data,tr("读数检查","Reading check"),readingSummary(option?.reading));
     if (selected.baseline_id) field(data,tr("绑定基线","Bound baseline"),selected.baseline_id);
     box.append(data);
     const controls = el("div");
@@ -193,11 +207,15 @@
       const details = el("details");
       details.className = "hypothesis-alternatives";
       details.append(el("summary",tr("对比已登记实验","Compare registered experiments")));
+      if (plan.limits?.max_seconds) details.append(el("p",tr("时限上限 ","Time cap ") + plan.limits.max_seconds + tr(" 秒"," s")));
+      if (plan.limits?.instrument) details.append(literal("p",plan.limits.instrument.metric + tr(" · 步长 "," · Step ") + plan.limits.instrument.step));
+      details.append(el("p",tr("先检查时限和读数能否区分预测，再比较登记时限。读数检查不评估统计功效。","Screen by time cap and reading precision, then rank by time limit. This does not assess statistical power.")));
       const list = el("ol");
       for (const option of plan.alternatives) {
         const row = el("li");
-        row.append(literal("strong",option.name), el("p",(option.eligible ? tr("可区分","Eligible") : tr("不适用","Ineligible")) +
+        row.append(literal("strong",option.name), el("p",(option.eligible ? tr("可选","Eligible") : tr("不适用","Ineligible")) +
           " · " + tr("登记时限 ","Registered time limit ") + option.max_seconds + tr(" 秒"," s")), literal("p",option.reason));
+        if (option.reading) row.append(literal("p",option.reading.predictions.join(" / ")),el("strong",readingSummary(option.reading)));
         list.append(row);
       }
       details.append(list);

@@ -86,6 +86,11 @@
       baseline.add(new Option(run.recipe.name + " · " + run.run_id,run.run_id));
     }
     if ([...baseline.options].some(item => item.value === choice)) baseline.value = choice;
+    const metric = get("metric"), previous = metric.value;
+    const names = new Set(available.flatMap(run => Object.keys(run.receipt.metrics || {})));
+    metric.replaceChildren(new Option(tr("未指定","Unspecified"),""));
+    for (const name of [...names].sort()) metric.add(new Option(name,name));
+    if (names.has(previous)) metric.value = previous;
   }
   async function load(view) {
     busy(view,true);
@@ -122,15 +127,26 @@
       get("observation").focus();
       return;
     }
-    const key = JSON.stringify([phenomenon,baselineId]);
+    const metric = get("metric").value, step = get("step").valueAsNumber;
+    const seconds = get("seconds").valueAsNumber;
+    if ((metric || get("step").value) && (!metric || !Number.isFinite(step) || step <= 0)) {
+      get("limits").open = true;
+      status(tr("请选择实测指标并填写大于零的读数步长。","Choose a metric and enter a positive reading step."),true);
+      get(metric ? "step" : "metric").focus();
+      return;
+    }
+    const limits = {instrument:metric ? {metric,step} : null,max_seconds:Number.isFinite(seconds) ? seconds : null};
+    const key = JSON.stringify([phenomenon,baselineId,limits]);
     if (view.draft?.key !== key) view.draft = {key,requestId:crypto.randomUUID()};
     const {requestId} = view.draft;
     busy(view,true);
     status(tr("正在比较解释与可观测预测…","Comparing explanations and observable predictions…"));
     try {
-      const plan = await invoke("generate_hypothesis_plan",{...view.scope,requestId,phenomenon,baselineId});
+      const plan = await invoke("generate_hypothesis_plan",{...view.scope,requestId,phenomenon,baselineId,limits});
       if (!current(view)) return;
-      if (!scoped(plan,view) || plan.plan_id !== requestId || plan.phenomenon !== phenomenon || (plan.baseline_id ?? null) !== baselineId) {
+      if (!scoped(plan,view) || plan.plan_id !== requestId || plan.phenomenon !== phenomenon || (plan.baseline_id ?? null) !== baselineId ||
+          (plan.limits?.max_seconds ?? null) !== limits.max_seconds || plan.limits?.instrument?.metric !== limits.instrument?.metric ||
+          plan.limits?.instrument?.step !== limits.instrument?.step) {
         throw Error(tr("收到的方案与请求不符。","The returned plan did not match the request."));
       }
       view.plans = [plan,...view.plans.filter(item => item.plan_id !== requestId)];
@@ -183,6 +199,7 @@
     const here = scope();
     if (entry.hidden || (expected && !sameScope(expected,here))) return;
     active = {scope:here,plans:[],runs:[],selectedId:id,busy:true};
+    get("limits").open = false;
     get("result").replaceChildren();
     get("result").hidden = true;
     get("form").reset();

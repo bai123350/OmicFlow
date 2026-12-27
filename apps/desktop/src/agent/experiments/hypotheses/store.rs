@@ -5,10 +5,19 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 fn initialize(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_hypothesis_plans(
         id TEXT PRIMARY KEY,project TEXT,session_id INTEGER,phenomenon TEXT,requested_base TEXT,bound_base TEXT,body TEXT);
-        CREATE INDEX IF NOT EXISTS desktop_hypothesis_scope ON desktop_hypothesis_plans(project,session_id);").map_err(db)
+        CREATE INDEX IF NOT EXISTS desktop_hypothesis_scope ON desktop_hypothesis_plans(project,session_id);
+        CREATE TABLE IF NOT EXISTS desktop_hypothesis_limits(
+            id TEXT PRIMARY KEY REFERENCES desktop_hypothesis_plans(id) ON DELETE CASCADE, settings TEXT NOT NULL
+        );").map_err(db)
 }
 pub(crate) fn clear_active(conn: &Connection) -> Result<(), String> {
     initialize(conn)?;
+    conn.execute(
+        "DELETE FROM desktop_hypothesis_limits WHERE id IN (SELECT id FROM desktop_hypothesis_plans
+        WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL))",
+        [],
+    )
+    .map_err(db)?;
     conn.execute("UPDATE desktop_hypothesis_plans SET project=NULL,session_id=NULL,phenomenon=NULL,requested_base=NULL,bound_base=NULL,body=NULL
         WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)",[]).map_err(db)?;
     Ok(())
@@ -27,7 +36,9 @@ pub(super) async fn reserve(
     id: &str,
     phenomenon: &str,
     baseline: Option<&str>,
+    limits: &Limits,
 ) -> Result<Bound, String> {
+    let settings = limits.binding()?;
     let project = catalog::project_key(project)?;
     records::check_id(id)?;
     if let Some(base) = baseline.filter(|b| *b != "latest") {
@@ -43,14 +54,15 @@ pub(super) async fn reserve(
         initialize(&tx)?;
         records::check_active(&tx, session)?;
         let previous = tx.query_row(
-            "SELECT project IS ?2 AND session_id IS ?3 AND phenomenon IS ?4 AND requested_base IS ?5, bound_base, body
+            "SELECT project IS ?2 AND session_id IS ?3 AND phenomenon IS ?4 AND requested_base IS ?5
+                 AND (SELECT settings FROM desktop_hypothesis_limits WHERE id=?1) IS ?6, bound_base, body
              FROM desktop_hypothesis_plans WHERE id=?1",
-            params![id, project, session, phenomenon, baseline],
+            params![id, project, session, phenomenon, baseline, settings],
             |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
         ).optional().map_err(db)?;
         if let Some((same, base, body)) = previous {
             if !same {
-                return Err("该编号不能用于当前项目、会话或不同的现象与基线。".into());
+                return Err("该编号不能用于当前项目、会话或不同的现象、基线和测量约束。".into());
             }
             return match body {
                 Some(json) => Ok(Bound::Completed(Box::new(decode(json)?))),
@@ -80,6 +92,9 @@ pub(super) async fn reserve(
              VALUES(?1,?2,?3,?4,?5,?6)",
             params![id, project, session, phenomenon, baseline, base],
         ).map_err(db)?;
+        if let Some(settings) = settings {
+            tx.execute("INSERT INTO desktop_hypothesis_limits(id,settings) VALUES(?1,?2)",params![id,settings]).map_err(db)?;
+        }
         // Record ownership before the model call. A task may finish after the
         // researcher has selected another study in this same project and chat.
         crate::storage::studies::pin_hypothesis(&tx, &project, session, &id, &phenomenon)?;
@@ -149,7 +164,7 @@ async fn pending_hypothesis_keeps_its_original_study_when_selection_changes() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatStore::new(dir.path().into());
     let id = uuid::Uuid::new_v4().to_string();
-    reserve(&store, "P", 1, &id, "Observation", None)
+    reserve(&store, "P", 1, &id, "Observation", None, &Limits::default())
         .await
         .unwrap();
     let original = store.run(|conn| {
@@ -174,6 +189,7 @@ async fn pending_hypothesis_keeps_its_original_study_when_selection_changes() {
             alternatives: vec![],
             missing: vec!["No data".into()],
             literature: None,
+            limits: Limits::default(),
         },
     )
     .await

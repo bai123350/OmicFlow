@@ -81,8 +81,17 @@ fn summary(plan: &Plan, baseline_request: Option<&str>) -> String {
             "\n**建议的区分实验**　{}\n\n输入：{}，登记时限：{} 秒。\n\n观测指标：{}。{}\n",
             test.recipe.name, test.input, test.timeout_seconds, test.metric, test.reason
         );
-        if plan.alternatives.iter().filter(|a| a.eligible).count() > 1 {
-            text.push_str("\n在能区分两种预测的已登记方案中，此方案的运行时限最低。\n");
+        if let Some(reading) = plan
+            .alternatives
+            .iter()
+            .find(|a| a.name == test.recipe.name)
+            .and_then(|a| a.reading.as_ref())
+        {
+            let _ = writeln!(
+                text,
+                "\n{}。同等条件下优先选登记时限较短的方案。",
+                reading.description()
+            );
         }
         for (key, value) in &test.params {
             let _ = writeln!(text, "\n参数 {key} = {value}");
@@ -138,6 +147,7 @@ pub(super) async fn try_plan(
         phenomenon,
         base,
         agent.model_selection,
+        hypotheses::Limits::default(),
     )
     .await?;
     if let Some(turn) = cached {

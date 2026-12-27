@@ -169,6 +169,7 @@ pub(super) fn build(
     let mut names = HashSet::new();
     let mut selected: Option<Selection> = None;
     let mut alternatives = Vec::new();
+    let mut selected_unknown = true;
     for a in response.assessments {
         let recipe = m
             .recipes
@@ -178,15 +179,24 @@ pub(super) fn build(
         if !names.insert(a.name.clone()) || !text(&a.reason) {
             return Err("候选计算重复或理由缺失。".into());
         }
-        let eligible = a.test.is_some();
+        let mut reading = None;
+        let mut eligible = false;
         if let Some(test) = a.test {
             if explanations.len() != 2 {
                 return Err("缺少两种具体预测，不能选择区分实验。".into());
             }
             let choice = select(recipe, test, &a.reason, m)?;
-            if selected.as_ref().is_none_or(|s| {
-                (choice.timeout_seconds, &choice.recipe.name) < (s.timeout_seconds, &s.recipe.name)
-            }) {
+            let evaluation = m.limits.assess(&choice);
+            eligible = evaluation.eligible();
+            let unknown = evaluation.resolution == measurement::Resolution::Unknown;
+            reading = Some(evaluation);
+            if eligible
+                && selected.as_ref().is_none_or(|s| {
+                    (unknown, choice.timeout_seconds, &choice.recipe.name)
+                        < (selected_unknown, s.timeout_seconds, &s.recipe.name)
+                })
+            {
+                selected_unknown = unknown;
                 selected = Some(choice);
             }
         }
@@ -195,12 +205,28 @@ pub(super) fn build(
             max_seconds: recipe.max_seconds,
             reason: a.reason,
             eligible,
+            reading,
         });
     }
-    if selected.is_none() && response.missing.is_empty() {
+    let mut missing = response.missing;
+    if selected.is_none() && alternatives.iter().any(|a| a.reading.is_some()) {
+        missing.push(
+            "已有预测的实验均未通过步长或时限检查。请核对读数精度、另选可行方案或补充观测。".into(),
+        );
+    }
+    if selected.is_none() && missing.is_empty() {
         return Err("没有能区分预测的计算，应说明缺少的观测或计算。".into());
     }
-    alternatives.sort_by(|a, b| (a.max_seconds, &a.name).cmp(&(b.max_seconds, &b.name)));
+    alternatives.sort_by_key(|a| {
+        (
+            !a.eligible,
+            a.reading
+                .as_ref()
+                .is_none_or(|r| r.resolution != measurement::Resolution::Distinct),
+            a.max_seconds,
+            a.name.clone(),
+        )
+    });
     Ok(Plan {
         plan_id: id.into(),
         project: project.into(),
@@ -210,7 +236,8 @@ pub(super) fn build(
         explanations,
         selected,
         alternatives,
-        missing: response.missing,
+        missing,
+        limits: m.limits.clone(),
         literature: Some(
             m.sources
                 .iter()

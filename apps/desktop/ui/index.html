@@ -307,6 +307,19 @@
             <span class="hypothesis-baseline-label"><span data-en="Baseline experiment">基线实验</span><small data-en="Optional">可选</small></span>
             <span class="hypothesis-select"><select id="hypothesis-baseline"></select></span>
           </label>
+          <details id="hypothesis-limits">
+            <summary data-en="Reading precision and time budget (optional)">读数精度与实验时限（可选）</summary>
+            <p data-en="Choose one metric shared on the same scale. Local checks assume nearest-step rounding from zero. Leave blank if unknown.">同名指标须使用相同单位和量程。本机按从零起算的步长就近舍入，精度未知请留空。</p>
+            <label class="hypothesis-baseline-field"><span data-en="Measured metric">实测指标</span>
+              <span class="hypothesis-select"><select id="hypothesis-metric"></select></span>
+            </label>
+            <label class="hypothesis-baseline-field"><span data-en="Reading step">读数步长</span>
+              <input id="hypothesis-step" type="number" min="0" step="any" placeholder="0.10" inputmode="decimal">
+            </label>
+            <label class="hypothesis-baseline-field"><span data-en="Time cap (seconds)">时限上限（秒）</span>
+              <input id="hypothesis-seconds" type="number" min="1" max="4294967295" step="1" inputmode="numeric">
+            </label>
+          </details>
         </fieldset>
       </form>
       <p id="hypothesis-status" role="status"></p>

@@ -43,7 +43,12 @@ module.exports = async function hypothesisPlans() {
       activeId = args.requestId;
       const plan = {plan_id:activeId,project:project.path,session_id:1,phenomenon:observation,baseline_id:args.baselineId,explanations,
         literature:[{role:"counterexample",reference:"check:abc/1",label:"反向读数",quote:"气温没有上升。"}],
-        selected,missing:[],alternatives:[{name:recipe.name,max_seconds:60,reason:"校正后误差可区分预测",eligible:true}]};
+        limits:args.limits,selected,missing:[],alternatives:[
+          {name:recipe.name,max_seconds:60,reason:"校正后误差可区分预测",eligible:true,
+            reading:{resolution:"distinct",step:0.1,metric:"gap",predictions:selected.expectations}},
+          {name:"短时实验",max_seconds:30,reason:"边界过近",eligible:false,
+            reading:{resolution:"overlap",step:0.1,metric:"gap",predictions:["gap ≤ 1","gap ≥ 1.02"]}},
+        ]};
       plans.unshift(plan);
       return plan;
     }
@@ -88,10 +93,21 @@ module.exports = async function hypothesisPlans() {
     $("baseline").focus();
     check(!$("baseline").disabled && document.activeElement === $("baseline"),"a verified baseline is keyboard reachable");
     choose("baseline",base.run_id);
+    $("limits").open = true;
+    choose("metric","gap");
+    $("step").value = "0";
+    $("generate").click();
+    check(!generates.length && $("status").textContent.includes("步长"),"invalid resolution blocked locally");
+    $("step").value = "0.10";
+    $("seconds").value = "60";
     $("generate").click();
     await wait(() => $("status").innerText.includes("选择已配置的模型"),"model selection error can be retried");
     $("generate").click();
     await wait(() => $("start") && !$("start").disabled,"generated plan is ready for confirmation");
+    const {instrument,max_seconds} = generates[1].limits;
+    check(instrument.metric === "gap" && instrument.step === 0.1 && max_seconds === 60,"local instrument scale and time cap reach the bound request");
+    check(result().includes("舍入后仍可区分") && $("result").textContent.includes("舍入后读数可能重叠"),
+      "the selected and rejected options retain their precision checks");
     check(generates.length === 2 && generates[0].requestId === generates[1].requestId && generates[1].baselineId === base.run_id &&
       !starts.length && generates[1].sessionId === 1 && generates[1].projectPath === project.path,"generating a plan never runs code and binds the requested baseline");
     const cards = [...$("result").querySelectorAll(".hypothesis-explanation")];
@@ -117,7 +133,7 @@ module.exports = async function hypothesisPlans() {
     await wait(() => get("registered-experiments").open && document.activeElement?.dataset.runId === activeId,"open the exact registered run");
     get("experiment-close").click();
     for (const [receipt,expected] of [
-      [{metrics:{gap:4}},"假设 2 的预测相符"],[{metrics:{gap:2}},"两项预测均未匹配"],[{metrics:{other:7}},"缺少实测指标"],
+      [{metrics:{gap:4}},"假设 2 的预测相符"],[{metrics:{gap:2}},"复核测量质量和单位"],[{metrics:{other:7}},"缺少实测指标"],
       [{input_sha256:"c".repeat(64)},"基线"],[{script_sha256:"f".repeat(64)},"无法判别"],[{status:"failed",error:"CSV missing"},"CSV missing"],
     ]) {
       run.receipt = {...base.receipt,...receipt};

@@ -74,7 +74,7 @@
   pointer-events: none;
 }
 .hypothesis-select:has(select:disabled)::after { display: none; }
-#hypothesis-plans :is(select, textarea) {
+#hypothesis-plans :is(select, textarea, input) {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--line);
@@ -92,7 +92,11 @@
 }
 #hypothesis-plans select:disabled { opacity: 1; color: var(--dim); cursor: default; }
 #hypothesis-plans select option { background: var(--panel); color: var(--text); }
-#hypothesis-plans :is(select, textarea):focus-visible {
+#hypothesis-limits summary { cursor: pointer; font-weight: 550; }
+#hypothesis-limits p { color: var(--dim); font-size: 12px; line-height: 1.5; }
+#hypothesis-limits label { margin-block-start: 9px; }
+#hypothesis-limits input { min-height: 34px; box-sizing: border-box; padding: 5px 11px; }
+#hypothesis-plans :is(select, textarea, input):focus-visible {
   outline: 2px solid transparent;
   outline-offset: 0;
   border-color: var(--accent);

@@ -83,7 +83,10 @@ fn compare(p: &Value, value: &Value) -> (&'static str, &'static str) {
             } else if included(1) {
                 ("second", "落入第二种预测区间，不符合第一种预测。")
             } else {
-                ("neither", "不在任一预测区间内。")
+                (
+                    "neither",
+                    "不在任一预测区间内。请复核测量质量和单位，保留原预测并考虑其他解释。",
+                )
             }
         }
         _ => ("inconclusive", "没有可核对的预设条件。"),

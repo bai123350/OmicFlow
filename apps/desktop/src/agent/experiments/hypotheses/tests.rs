@@ -43,6 +43,7 @@ fn fixture() -> (Material, Value) {
             {"name":"small","reason":"same contrast on the existing summary","test":test}],"missing":[]});
     (
         Material {
+            limits: Limits::default(),
             sources: vec![source],
             recipes,
             metrics,
@@ -270,6 +271,103 @@ fn compares_all_eligible_budgets_and_binds_evidence_and_ranges() {
     );
 }
 #[test]
+fn compare_rounded_predictions_before_timeouts_with_a_hard_budget() {
+    use measurement::Resolution;
+    let (mut m, mut response) = fixture();
+    m.recipes[0].max_seconds = 60;
+    m.recipes[1].max_seconds = 30;
+    for (i, min) in [1.40, 1.02].into_iter().enumerate() {
+        response["assessments"][i]["test"]["ranges"] =
+            json!([{"min":0,"max":1.00},{"min":min,"max":2}]);
+    }
+    let body = response.to_string();
+    let build = |m: &Material| validate::build("p", 1, "id", "phenomenon", m, &body).unwrap();
+    let legacy = build(&m);
+    assert_eq!(legacy.selected.unwrap().recipe.name, "small");
+    assert_eq!(
+        legacy.alternatives[0].reading.as_ref().unwrap().resolution,
+        Resolution::Unknown
+    );
+    m.limits = serde_json::from_value(
+        json!({"instrument":{"metric":"delta","step":0.1},"max_seconds":60}),
+    )
+    .unwrap();
+    let plan = build(&m);
+    assert_eq!(plan.selected.as_ref().unwrap().recipe.name, "large");
+    assert_eq!(
+        plan.alternatives[0].reading.as_ref().unwrap().resolution,
+        Resolution::Distinct
+    );
+    assert_eq!(
+        plan.alternatives[1].reading.as_ref().unwrap().resolution,
+        Resolution::Overlap
+    );
+    assert!(!plan.alternatives[1].eligible);
+    assert_eq!(
+        plan.alternatives[1].reading.as_ref().unwrap().predictions[1],
+        "1.02 ≤ delta ≤ 2"
+    );
+    assert_eq!(plan.limits, m.limits);
+    assert!(!m.fields().to_string().contains("instrument"));
+    m.limits.max_seconds = Some(30);
+    let blocked = build(&m);
+    assert!(blocked.selected.is_none() && !blocked.missing.is_empty());
+    assert!(blocked.alternatives.iter().all(|a| !a.eligible));
+    assert!(blocked
+        .alternatives
+        .iter()
+        .any(|a| a.reading.as_ref().unwrap().over_budget));
+    let mut old = serde_json::to_value(legacy.alternatives).unwrap();
+    old[0].as_object_mut().unwrap().remove("reading");
+    assert!(serde_json::from_value::<Vec<Alternative>>(old).unwrap()[0]
+        .reading
+        .is_none());
+}
+
+#[tokio::test]
+async fn limits_belong_to_the_request_and_must_reference_an_observed_metric() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(temp.path().into());
+    let id = uuid::Uuid::new_v4().to_string();
+    let (m, _) = fixture();
+    let input = |metric: &str, step: f64| {
+        serde_json::from_value::<Limits>(json!({"instrument":{"metric":metric,"step":step}}))
+            .unwrap()
+    };
+    for step in [0.0, -0.01] {
+        assert!(input("delta", step).binding().is_err());
+    }
+    assert!(input("unobserved", 0.1).validate(&m).is_err());
+    for step in [0.1, 0.1, 0.5] {
+        assert_eq!(
+            store::reserve(&store, "p", 1, &id, "question", None, &input("delta", step))
+                .await
+                .is_ok(),
+            step == 0.1
+        );
+    }
+    assert!(
+        store::reserve(&store, "p", 1, &id, "question", None, &Limits::default())
+            .await
+            .is_err()
+    );
+    store.clear().await.unwrap();
+    store
+        .run(|conn| {
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM desktop_hypothesis_limits", [], |r| {
+                    r.get::<_, usize>(0)
+                })
+                .unwrap(),
+                0
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
 fn rejects_invented_anchors_choices_metrics_and_overlapping_ranges() {
     let (m, response) = fixture();
     for (pointer, value) in [
@@ -319,7 +417,7 @@ async fn latest_baseline_keeps_the_last_measured_run_after_a_dataset_only_run() 
     }).await.unwrap();
     let plan_id = uuid::Uuid::new_v4().to_string();
     assert!(matches!(
-        store::reserve(&db, "project", 1, &plan_id, "question", Some("latest")).await.unwrap(),
+        store::reserve(&db, "project", 1, &plan_id, "question", Some("latest"), &Limits::default()).await.unwrap(),
         store::Bound::Pending(Some(id)) if id == ids[0]
     ));
 }
@@ -334,14 +432,30 @@ async fn scoped_plans_survive_reopen_and_clear_retires_late_requests() {
     let raw = r#"{"explanations":[],"assessments":[],"missing":["Need a comparable paired observation."]}"#;
     let build = || validate::build("project", 1, &id, "question", &material, raw).unwrap();
     assert!(matches!(
-        store::reserve(&store, "project", 1, &id, "question", None)
-            .await
-            .unwrap(),
+        store::reserve(
+            &store,
+            "project",
+            1,
+            &id,
+            "question",
+            None,
+            &Limits::default()
+        )
+        .await
+        .unwrap(),
         store::Bound::Pending(None)
     ));
-    assert!(store::reserve(&store, "project", 1, &id, "changed", None)
-        .await
-        .is_err());
+    assert!(store::reserve(
+        &store,
+        "project",
+        1,
+        &id,
+        "changed",
+        None,
+        &Limits::default()
+    )
+    .await
+    .is_err());
     assert!(store::get(&store, "other", 1, &id).await.is_err());
     store::finish(&store, build()).await.unwrap();
     let reopened = ChatStore::new(temp.path().into());
@@ -351,15 +465,31 @@ async fn scoped_plans_survive_reopen_and_clear_retires_late_requests() {
     );
     assert!(store::history(&reopened, "project", 2).await.is_err());
     assert!(matches!(
-        store::reserve(&reopened, "project", 1, &id, "question", None)
-            .await
-            .unwrap(),
+        store::reserve(
+            &reopened,
+            "project",
+            1,
+            &id,
+            "question",
+            None,
+            &Limits::default()
+        )
+        .await
+        .unwrap(),
         store::Bound::Completed(_)
     ));
     reopened.clear().await.unwrap();
     assert!(store::get(&store, "project", 1, &id).await.is_err());
-    assert!(store::reserve(&store, "project", 1, &id, "question", None)
-        .await
-        .is_err());
+    assert!(store::reserve(
+        &store,
+        "project",
+        1,
+        &id,
+        "question",
+        None,
+        &Limits::default()
+    )
+    .await
+    .is_err());
     assert!(store::finish(&store, build()).await.is_err());
 }

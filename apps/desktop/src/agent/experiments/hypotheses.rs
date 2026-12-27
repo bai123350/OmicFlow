@@ -1,5 +1,7 @@
 //! Derive two testable explanations from scoped observations. Generating a plan never starts a run.
 mod literature;
+mod measurement;
+pub(crate) use measurement::Limits;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -59,6 +61,8 @@ pub(crate) struct Alternative {
     pub(crate) max_seconds: u32,
     pub(crate) reason: String,
     pub(crate) eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reading: Option<measurement::Assessment>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Plan {
@@ -74,8 +78,11 @@ pub(crate) struct Plan {
     // None distinguishes plans made before the source selection audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) literature: Option<Vec<Evidence>>,
+    #[serde(default)]
+    pub(crate) limits: Limits,
 }
 struct Material {
+    limits: Limits,
     sources: Vec<Evidence>,
     recipes: Vec<Recipe>,
     // Only report a previously measured output for its specific script version and input.
@@ -180,6 +187,7 @@ async fn material(
             .extend(values.keys().cloned());
     }
     Ok(Material {
+        limits: Limits::default(),
         sources,
         recipes,
         metrics,
@@ -226,6 +234,7 @@ pub(crate) async fn generate(
     phenomenon: &str,
     baseline_id: Option<&str>,
     selection: Option<&models::ModelSelection>,
+    limits: Limits,
 ) -> Result<Plan, String> {
     let phenomenon = phenomenon.trim();
     if phenomenon.is_empty() || phenomenon.len() > 4096 || models::contains_provider_key(phenomenon)
@@ -235,7 +244,16 @@ pub(crate) async fn generate(
     store.verify_session(Some(session)).await?;
     let guard_key = format!("hypothesis/{id}");
     let _guard = store.start_review(&guard_key)?;
-    let bound = store::reserve(store, project, session, id, phenomenon, baseline_id).await?;
+    let bound = store::reserve(
+        store,
+        project,
+        session,
+        id,
+        phenomenon,
+        baseline_id,
+        &limits,
+    )
+    .await?;
     let baseline = match bound {
         store::Bound::Completed(plan) => return Ok(*plan),
         store::Bound::Pending(baseline) => baseline,
@@ -244,7 +262,10 @@ pub(crate) async fn generate(
     if model.provider == models::catalog::ModelProvider::Local {
         return Err("提出竞争假设需要已配置的对话模型，请选择模型后重试。".into());
     }
-    let material = material(store, project, session, id, phenomenon, baseline.as_deref()).await?;
+    let mut material =
+        material(store, project, session, id, phenomenon, baseline.as_deref()).await?;
+    limits.validate(&material)?;
+    material.limits = limits;
     let fields = material.fields();
     let encoded = fields.to_string();
     if encoded.len() > models::MAX_REQUEST_BYTES || models::contains_provider_key(&encoded) {
@@ -270,6 +291,7 @@ pub(crate) async fn generate_hypothesis_plan(
     request_id: String,
     phenomenon: String,
     baseline_id: Option<String>,
+    limits: Option<Limits>,
     projects: tauri::State<'_, ProjectStore>,
     store: tauri::State<'_, ChatStore>,
 ) -> Result<Plan, String> {
@@ -282,6 +304,7 @@ pub(crate) async fn generate_hypothesis_plan(
         &phenomenon,
         baseline_id.as_deref(),
         None,
+        limits.unwrap_or_default(),
     );
     // Chat already provides its desktop or remote usage origin. This IPC starts
     // outside chat and must establish its own accounting scope.
