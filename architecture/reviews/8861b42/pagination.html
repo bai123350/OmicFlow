@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 21 篇论文在哪里？ · OmicFlow 设计验证</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f0;color:#193839;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:980px;margin:auto;padding:3em 4vw}h1,h2,p{margin:0 0 .5em}h1{font-size:clamp(26px,5vw,42px)}
+h2{font-size:18px}small,footer{color:#466362}header{border-top:4px solid #16675b;padding:1.1em 0}
+form,.compare{display:flex;align-items:center;flex-wrap:wrap;gap:1em;margin:1em 0}
+form{padding:1em 0;border-block:1px solid #b8ccc1}select,button{font:inherit;color:inherit;background:white;border:1px solid #879e97;border-radius:5px;padding:.28em .55em}
+button{cursor:pointer;margin-left:auto}b{font-size:1.6em}article{padding:1.25em;background:white;flex:1 1 300px;border:1px solid #ccdbd3;border-radius:10px}
+.strip{display:grid;grid-template-columns:repeat(4,1fr);gap:.35em;margin:1em 0}
+.cell{padding:.5em 0;text-align:center;border-radius:5px;background:#ecf2f1;font-size:.88em}
+.hit{background:#086456;color:white}.miss{background:#ffe2c5;color:#743300}.off{background:#f3f3f3;color:#666}
+#note{padding:.8em 1em;background:#e1eeea;border-left:4px solid #16675b}
+footer{margin-top:1.5em;font-size:.9em}summary{cursor:pointer}details{margin:1.2em 0}
+</style>
+<main>
+<header><small>OMICFLOW　/　检索策略实验　·　8861b42</small>
+<h1>第 21 篇论文在哪里？</h1>
+<p>检索用电与成本两个分题，每题查询两个库。四个首页一共返回 20 篇不同论文。只有一个第二页含有第 21 篇，其余条目都在另一个分题出现过。</p></header>
+<form>
+<label>总页数上限　<select id="cap"><option>4</option><option>5</option><option>6</option><option>7</option><option selected>8</option></select></label>
+<label>新论文在哪一格的第二页　<select id="where">
+<option value="0">A · Crossref 用电</option><option value="1">B · OpenAlex 成本</option>
+<option value="2">C · OpenAlex 用电</option><option value="3" selected>D · Crossref 成本</option></select></label>
+<button type="reset">恢复原例</button>
+</form>
+<div aria-live="polite">
+<div class="compare"><article><h2>当前规则 · 连续三批全局无新增</h2><div id="now"></div></article>
+<article><h2>候选规则 · 先完成同轮覆盖</h2><div id="next"></div></article></div>
+<p id="note"></p></div>
+<details><summary>查看数据与简化条件</summary>
+<p>按 A、B、C、D 顺序取首页再取第二页，每次 5 条。首页分别为编号 1–5、6–10、11–15、16–20。第二页依次复用 D、C、B、A 的首页，把选中格的最后一条换为 21。图中数字为全局新增篇数。未取页面的内容只有模拟器知道。</p>
+<p>以至少 21 篇为目标。忽略失败、追引、缓冲记录与来源不可用等其他分支。本例每格仅两页，候选规则仍受页数和目标限制。两种规则都不会为补齐格子突破预算。</p>
+</details>
+<footer>离线合成数据 · 只模拟调度决策。第 21 篇代表一条需要阅读的线索。是否构成反证需要另行核对原文。</footer>
+</main>
+<script>
+function simulate(cap, where, current) {
+  const seen = new Set(), visits = [];
+  let empty = 0, reason;
+  for (let step = 0; step < 8; step++) {
+    if (current && step >= 4 && empty >= 3) { reason = '证据耗尽'; break; }
+    if (step >= cap) { reason = '达到页数上限'; break; }
+    const base = step < 4 ? step : 7 - step;
+    const before = seen.size;
+    for (let j = 1; j <= 5; j++) seen.add(step === where + 4 && j === 5 ? 21 : base * 5 + j);
+    const gain = seen.size - before;
+    visits.push(gain);
+    empty = gain ? 0 : empty + 1;
+    if (seen.size >= 21) { reason = '达到目标'; break; }
+  }
+  return { visits, count: seen.size, reason };
+}
+const find = id => document.getElementById(id);
+function draw(id, result, where) {
+  const cells = Array.from({length:8}, (_, i) => {
+    const hit = i === where + 4, skipped = i >= result.visits.length;
+    const state = skipped ? (hit ? 'miss' : 'off') : (hit ? 'hit' : '');
+    const label = skipped ? (hit ? '漏取' : '未取') : '+' + result.visits[i];
+    return '<div class="cell ' + state + '">' + 'ABCD'[i%4] + (i < 4 ? '₁' : '₂') + '<br>' + label + '</div>';
+  });
+  find(id).innerHTML = '<b>' + result.count + '</b> / 21 篇　·　用了 ' + result.visits.length + ' 页<div class="strip">' + cells.join('') + '</div>' + result.reason;
+}
+function update() {
+  const cap = Number(find('cap').value), where = Number(find('where').value);
+  const a = simulate(cap, where, true), b = simulate(cap, where, false);
+  draw('now', a, where); draw('next', b, where);
+  find('note').textContent = a.count < b.count
+    ? '当前规则在第 7 页停止。候选规则用剩下的 1 页找到第 21 篇，无需增加预算。'
+    : b.count < 21 ? '按相同调度次序，两种规则都无法在预算内取到目标页。应保留未查位置，并说明缺口。'
+    : '两种规则都达标。试把新论文放到 D 格，观察排序对结果的影响。';
+}
+document.querySelector('form').addEventListener('change', update);
+document.querySelector('form').addEventListener('reset', () => queueMicrotask(update));
+update();
+</script>
+</html>
