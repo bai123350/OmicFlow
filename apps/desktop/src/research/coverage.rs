@@ -90,17 +90,65 @@ struct SearchPair {
 /// clause to affirmative search language so exclusions and alternatives stay
 /// with the routing model.
 fn search_pair(question: &str) -> Option<SearchPair> {
+    let (ids, exclusive) = search_list(question)?;
+    Some(SearchPair {
+        indexes: ids.try_into().ok()?,
+        exclusive,
+    })
+}
+
+/// A single affirmative list. Do not count a comparison of databases, an
+/// alternative, or a separate negative clause as instructions to search them.
+pub(crate) fn search_list(question: &str) -> Option<(Vec<&'static str>, bool)> {
     let text = question.to_ascii_lowercase();
-    let mentions = source_mentions(&text);
-    let &[(start, first_end, first), (second_start, end, second)] = mentions.as_slice() else {
-        return None;
-    };
-    if first == second
-        || !matches!(
-            text[first_end..second_start].trim(),
-            "和" | "与" | "及" | "以及" | "、" | "and" | "&" | "+"
-        )
+    let mentions: Vec<_> = source_mentions(&text)
+        .into_iter()
+        .filter(|(start, _, _)| {
+            let prefix = text[..*start]
+                .rsplit(['，', ',', '。', '；', ';', '\n'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            ![
+                "排除",
+                "不用",
+                "不查",
+                "不要",
+                "不含",
+                "不在",
+                "不从",
+                "不使用",
+                "exclude ",
+                "excluding ",
+                "without ",
+                "do not ",
+                "not ",
+            ]
+            .iter()
+            .any(|p| prefix.starts_with(p))
+        })
+        .collect();
+    if mentions.len() < 2
+        || !mentions.windows(2).all(|pair| {
+            text.get(pair[0].1..pair[1].0).is_some_and(|gap| {
+                matches!(
+                    gap.trim(),
+                    "和" | "与" | "及" | "以及" | "、" | "，" | "," | "and" | ", and" | "&" | "+"
+                )
+            })
+        })
     {
+        return None;
+    }
+    let start = mentions.first()?.0;
+    let end = mentions.last()?.1;
+    let mut ids = Vec::new();
+    for (_, _, id) in mentions {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() < 2 {
         return None;
     }
     let mut lead = text[..start]
@@ -143,13 +191,49 @@ fn search_pair(question: &str) -> Option<SearchPair> {
         }
         _ => false,
     };
-    positive.then_some(SearchPair {
-        indexes: [first, second],
-        exclusive: restricted.is_some()
+    positive.then_some((
+        ids,
+        restricted.is_some()
             || only.is_some()
             || end_of_clause == "only"
             || matches!(lead, "限" | "限于"),
-    })
+    ))
+}
+
+pub(crate) fn requested_page_cap(question: &str) -> Option<u32> {
+    if first_page_only(question) {
+        return Some(1);
+    }
+    let q = question.to_ascii_lowercase();
+    counts(&q)
+        .into_iter()
+        .filter_map(|(start, end, n)| {
+            let before = q[..start].trim_end();
+            let after = q[end..].trim_start();
+            if !(after.starts_with('页') || after.starts_with("page")) {
+                return None;
+            }
+            let cue = [
+                "最多",
+                "上限",
+                "上限为",
+                "不超过",
+                "只查",
+                "只检索",
+                "限",
+                "至多",
+                "预算",
+                "预算为",
+                "up to",
+                "at most",
+                "no more than",
+                "limit of",
+            ]
+            .iter()
+            .any(|cue| before.ends_with(cue));
+            (cue && n > 0).then(|| u32::try_from(n).ok()).flatten()
+        })
+        .min()
 }
 
 /// Recognise an explicitly exclusive database. A bare database name is a
@@ -714,6 +798,30 @@ mod tests {
                 "{question}"
             );
         }
+    }
+
+    #[test]
+    fn requested_pages_and_search_lists_distinguish_explicit_limits_from_ordinary_counts() {
+        assert_eq!(requested_page_cap("预算为四页，至少 8 篇"), Some(4));
+        assert_eq!(requested_page_cap("search at most 3 pages"), Some(3));
+        assert_eq!(requested_page_cap("至少 8 页，最多 3 篇"), None);
+        assert_eq!(
+            search_list("仅从 PubMed、Crossref 和 OpenAlex 检索论文")
+                .unwrap()
+                .0,
+            ["pubmed", "crossref", "openalex"]
+        );
+        assert_eq!(
+            search_list("Search PubMed, Crossref, and OpenAlex for reviews")
+                .unwrap()
+                .0,
+            ["pubmed", "crossref", "openalex"]
+        );
+        assert_eq!(
+            requested_source_pair("从 PubMed 和 Crossref 检索论文，不用 OpenAlex"),
+            Some(["pubmed", "crossref"])
+        );
+        assert!(search_list("不要从 PubMed、Crossref 和 OpenAlex 检索").is_none());
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod continuation;
 pub(super) mod datasets;
 mod followup;
 mod followup_intent;
+mod preflight;
 use crate::research::coverage;
 pub(crate) use continuation::ContinuationIntent;
 pub(super) use continuation::{include_numbered_abstract, try_continue};
@@ -1059,6 +1060,37 @@ pub(super) async fn execute(
         .as_ref()
         .filter(|_| resume_saved_evidence)
         .and_then(|origin| state.next_intent(&origin.question));
+    if !resuming && dataset_plan.is_none() {
+        if let Some(cap) = coverage::requested_page_cap(question) {
+            run.max_search_pages =
+                Some(run.max_search_pages.map_or(cap, |current| current.min(cap)));
+        }
+        if let Some(message) = preflight::check(
+            question,
+            tool.as_ref(),
+            &subquestions,
+            &preferences,
+            requested_on,
+            run.max_search_pages,
+        )? {
+            let turn = chat.apply(
+                kagent_core::chat::Plan {
+                    action: kagent_core::chat::Action::Clarify,
+                    host: None,
+                    metric: None,
+                    order: None,
+                    message: Some(message),
+                },
+                question,
+                &Default::default(),
+                "local",
+            )?;
+            use kagent_core::agent::AgentServices;
+            chat.bind_latest_dialogue(agent.dialogue_scope(question));
+            agent.store.save(revision, chat).await?;
+            return Ok(turn);
+        }
+    }
     let required = coverage::only_source(question);
     let pair = if resuming || required.is_some() {
         None
@@ -1096,9 +1128,6 @@ pub(super) async fn execute(
         },
     );
     let mut skipped_secondary = None;
-    if !resuming && coverage::first_page_only(question) {
-        run.max_search_pages = Some(1);
-    }
     // A validated refinement has its own deterministic coverage report. The
     // model may have interpreted the request, which is not a synthesis step.
     let refining_datasets = dataset_plan.is_some();

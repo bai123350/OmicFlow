@@ -56,9 +56,9 @@ async fn assert_named_pair_requests(route: &'static str) {
 }
 
 #[tokio::test]
-async fn a_disabled_named_index_is_reported_and_the_other_database_supplies_its_papers() {
+async fn a_disabled_named_index_cannot_be_dropped_silently() {
     // The router proposes an enabled substitute outside the user's pair.
-    assert_disabled_named_index_skipped(
+    assert_disabled_named_index_requires_confirmation(
         QUESTION,
         r#"{"action":"research","tool":{"name":"pubmed_search","query":"肝癌"},"secondary_index":"crossref"}"#,
     ).await;
@@ -117,21 +117,24 @@ async fn resuming_a_request_ending_with_an_exclusive_pair_keeps_openalex_citatio
 }
 
 #[tokio::test]
-async fn a_disabled_named_primary_yields_to_the_other_requested_database() {
-    assert_disabled_named_index_skipped(
+async fn a_disabled_named_primary_requires_confirmation() {
+    assert_disabled_named_index_requires_confirmation(
         "请从 OpenAlex 和 PubMed 查 7 篇肝癌相关论文",
         r#"{"action":"research","tool":{"name":"source_search","source":"openalex","query":"肝癌"}}"#,
     ).await;
 }
 
-async fn assert_disabled_named_index_skipped(question: &str, route: &'static str) {
+async fn assert_disabled_named_index_requires_confirmation(question: &str, route: &'static str) {
     let review = configured(2).await;
     let store = ChatStore::new(review.directory.path().into());
     ExtensionPreferences::set(&store, "openalex", false)
         .await
         .unwrap();
-    let primary = pubmed(&review, 0, 5, 5, 5);
-    let model = comparison_model_with_route(&review, route);
+    assert_preflight(&review, question, route, &["OpenAlex", "关闭"]).await;
+}
+
+async fn assert_preflight(review: &Review, question: &str, route: &'static str, expected: &[&str]) {
+    let model = review.model(vec![route]);
     let turn = SEARCH_PAGE_FIXTURE
         .scope(
             |source, _| panic!("unexpected search in {source}"),
@@ -139,18 +142,39 @@ async fn assert_disabled_named_index_skipped(question: &str, route: &'static str
         )
         .await
         .unwrap();
-    assert_eq!(turn.agent_run.unwrap().tool_calls, 1);
-    assert!(
-        turn.answer.contains("OpenAlex") && turn.answer.contains("关闭"),
-        "{}",
-        turn.answer
-    );
-    assert!(turn.answer.contains("[5] PubMed article 105"));
-    assert_eq!(providers(&turn, 5), ["pubmed"]);
-    primary.join().unwrap();
-    assert_eq!(
-        model.join().unwrap().last().unwrap()["context"]["source_count"],
-        5
-    );
+    assert!(turn.source_urls.is_empty() && turn.research_tool.is_none());
+    for text in expected {
+        assert!(turn.answer.contains(text), "{}", turn.answer);
+    }
+    assert_eq!(model.join().unwrap().len(), 1);
     assert_no_calls(&review.connector);
+}
+
+#[tokio::test]
+async fn three_named_indexes_show_capacity_and_page_deficit_before_any_search() {
+    let review = configured(4).await;
+    assert_preflight(
+        &review,
+        "只从 Crossref、OpenAlex 和 PubMed 检索肝癌论文。比较 accuracy 和 costs。只列题录。",
+        SELECT,
+        &[
+            "3 库 × 2 题",
+            "至少需 6 页",
+            "还缺 2 页",
+            "最多同时检索 2 个",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn explicit_cap_never_expands_to_cover_both_indexes() {
+    let review = configured(6).await;
+    assert_preflight(
+        &review,
+        "只从 PubMed 和 OpenAlex 检索肝癌论文，最多 3 页。比较 accuracy 和 costs。只列题录。",
+        SELECT,
+        &["2 库 × 2 题", "上限 3 页", "还缺 1 页"],
+    )
+    .await;
 }
