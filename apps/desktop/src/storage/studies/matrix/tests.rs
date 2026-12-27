@@ -47,6 +47,81 @@ fn initial(c: &Connection, batch: &[(Paper, bool)]) -> Value {
 }
 
 #[test]
+fn conversion_requires_an_exact_preview_and_undo_never_overwrites_a_later_edit() {
+    let c = db_fixture();
+    let mut sample = paper();
+    sample.sources[0].text = "Length was 0.5 m. Measured 50 cm.".into();
+    let batch = vec![(sample, false)];
+    let mut page = initial(&c, &batch);
+    let mut edit = cell();
+    for (condition, raw, unit) in [
+        ("", "0.5", "m"),
+        ("same", "50", "cm"),
+        ("area", "50", "cm²"),
+        ("missing", "", ""),
+    ] {
+        if !condition.is_empty() {
+            page = run(
+                &c,
+                &batch,
+                &page,
+                json!({"action":"row","paper":"paper-1","condition":condition}),
+            )
+            .unwrap()
+            .0;
+        }
+        edit["condition"] = json!(condition);
+        edit["value"]["raw"] = json!(raw);
+        edit["value"]["normalized"] = json!("");
+        edit["value"]["quote"] = json!("Length was 0.5 m. Measured 50 cm.");
+        edit["value"]["unit"] = json!(unit);
+        if raw.is_empty() {
+            edit["value"]["state"] = json!("not_reported");
+        }
+        page = run(&c, &batch, &page, edit.clone()).unwrap().0;
+    }
+    let mut request = json!({"action":"convert","field":"Cooling","target":"cm","actor":"Alice"});
+    let preview = run(&c, &batch, &page, request.clone()).unwrap().0;
+    let rows = &preview["preview"]["rows"];
+    assert_eq!(rows[0]["after"], "50");
+    assert_eq!(rows[1]["status"], "unchanged");
+    assert_eq!(rows[2]["status"], "unit");
+    assert_eq!(rows[3]["status"], "unreported");
+    request["token"] = preview["preview"]["token"].clone();
+    let mut forged = request.clone();
+    forged["target"] = json!("km");
+    assert!(run(&c, &batch, &page, forged).is_err());
+    let converted = run(&c, &batch, &page, request.clone()).unwrap().0;
+    assert!(run(&c, &batch, &page, request.clone()).is_err());
+    let value = &converted["rows"][0]["cells"]["Cooling"];
+    assert_eq!(value["raw"], "0.5");
+    assert_eq!(value["normalized"], "50");
+    assert_eq!(value["unit"], "cm");
+    let mut undo = json!({"action":"undo_conversion","batch":value["revision"],"actor":"Bob"});
+    undo["token"] =
+        run(&c, &batch, &converted, undo.clone()).unwrap().0["preview"]["token"].clone();
+    let reverted = run(&c, &batch, &converted, undo).unwrap().0;
+    assert_eq!(reverted["rows"][0]["cells"]["Cooling"]["unit"], "m");
+    assert_eq!(reverted["rows"][0]["cells"]["Cooling"]["normalized"], "");
+    request["token"] = Value::Null;
+    request["token"] =
+        run(&c, &batch, &reverted, request.clone()).unwrap().0["preview"]["token"].clone();
+    let converted = run(&c, &batch, &reverted, request).unwrap().0;
+    edit["condition"] = json!("");
+    let manual = run(&c, &batch, &converted, edit).unwrap().0;
+    assert!(run(
+        &c,
+        &batch,
+        &manual,
+        json!({"action":"undo_conversion","actor":"Bob",
+        "batch":converted["rows"][0]["cells"]["Cooling"]["revision"]})
+    )
+    .err()
+    .unwrap()
+    .contains("整批"));
+}
+
+#[test]
 fn matrix_preserves_zero_conditions_and_every_human_revision() {
     let c = db_fixture();
     let batch = vec![(paper(), false)];

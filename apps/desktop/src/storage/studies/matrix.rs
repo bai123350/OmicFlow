@@ -5,6 +5,7 @@ use super::screening::{self, Paper, Source};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod conversion;
 mod export;
 mod ledger;
 #[cfg(test)]
@@ -30,6 +31,17 @@ pub(crate) struct Request {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Read,
+    Convert {
+        field: String,
+        target: String,
+        actor: String,
+        token: Option<String>,
+    },
+    UndoConversion {
+        batch: i64,
+        actor: String,
+        token: Option<String>,
+    },
     Fields {
         fields: Vec<String>,
     },
@@ -64,7 +76,7 @@ enum Status {
     Conflict,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,7 +101,7 @@ struct Input {
 
 // A user-selected visual locator, never a replacement for the archived source.
 // Coordinates are millionths of the rotated page, measured from the top left.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PdfRegion {
     sha256: String,
@@ -100,7 +112,7 @@ struct PdfRegion {
     ocr: Option<OcrSource>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OcrSource {
     engine: String,
@@ -140,7 +152,7 @@ impl PdfRegion {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     #[serde(flatten)]
     value: Input,
@@ -302,6 +314,39 @@ fn apply(
     let mut output = None;
     match request.action {
         Action::Read => (),
+        Action::Convert {
+            field,
+            target,
+            actor,
+            token,
+        } => {
+            let plan = conversion::plan(&table, papers, field, target, actor, None)?;
+            if let Some(preview) = plan.execute(c, &mut table, token)? {
+                return Ok((json!({"preview":preview}), None));
+            }
+        }
+        Action::UndoConversion {
+            batch,
+            actor,
+            token,
+        } => {
+            let prev = table
+                .conversions
+                .get(&batch)
+                .filter(|b| b.undo.is_none())
+                .ok_or("找不到指定的换算批次。")?;
+            let plan = conversion::plan(
+                &table,
+                papers,
+                prev.field.clone(),
+                String::new(),
+                actor,
+                Some(batch),
+            )?;
+            if let Some(preview) = plan.execute(c, &mut table, token)? {
+                return Ok((json!({"preview":preview}), None));
+            }
+        }
         Action::Fields { fields } => {
             let mut seen = table
                 .fields

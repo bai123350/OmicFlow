@@ -9,6 +9,10 @@ const HIDDEN: &str = "证据表内容含已配置的模型密钥，已停止读�
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Edit {
+    Convert {
+        batch: conversion::BatchInfo,
+        changes: Vec<conversion::Change>,
+    },
     Fields {
         fields: Vec<String>,
     },
@@ -40,11 +44,12 @@ pub(super) struct Table<'a> {
     seq: i64,
     bytes: usize,
     pub fields: Vec<String>,
+    pub conversions: BTreeMap<i64, conversion::BatchInfo>,
     rows: BTreeMap<&'a str, Rows>,
     papers: BTreeMap<&'a str, (&'a Paper, bool)>,
 }
 
-fn fingerprint(data: impl Serialize) -> String {
+pub(super) fn fingerprint(data: impl Serialize) -> String {
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&data).expect("scalar observation fields"))
@@ -77,6 +82,7 @@ impl<'a> Table<'a> {
             bytes: 0,
             head: String::new(),
             fields: vec![],
+            conversions: BTreeMap::new(),
             membership: fingerprint((project, study, round, papers)),
             rows: BTreeMap::new(),
             papers: BTreeMap::new(),
@@ -153,6 +159,34 @@ impl<'a> Table<'a> {
         self.head = digest;
         self.bytes += len;
         match edit {
+            Edit::Convert { batch, changes } => {
+                if batch.count != changes.len() || changes.is_empty() {
+                    return Err(CORRUPT.into());
+                }
+                for change in changes {
+                    if let Some((source, blocked)) = self.papers.get(change.paper.as_str()) {
+                        let cells = self
+                            .rows
+                            .get_mut(change.paper.as_str())
+                            .and_then(|r| r.observations.get_mut(&change.condition))
+                            .and_then(|r| r.get_mut(&batch.field))
+                            .ok_or(CORRUPT)?;
+                        if cells
+                            .last()
+                            .is_none_or(|cell| cell.revision != change.revision)
+                        {
+                            return Err(CORRUPT.into());
+                        }
+                        cells.push(Cell {
+                            stale: *blocked || !change.entry.available(source),
+                            entry: change.entry,
+                            revision: self.seq,
+                            created: created.clone(),
+                        });
+                    }
+                }
+                self.conversions.insert(self.seq, batch);
+            }
             Edit::Fields { fields } => self.fields.extend(fields),
             Edit::Row { paper, condition } => {
                 if let Some(rows) = self.rows.get_mut(paper.as_str()) {
@@ -220,6 +254,6 @@ impl<'a> Table<'a> {
             }
         }
         json!({"study":self.study,"round":self.round,"rounds":rounds,"revision":self.revision(),
-            "fields":self.fields,"papers":refs,"rows":rows})
+            "fields":self.fields,"papers":refs,"rows":rows,"conversions":self.conversions})
     }
 }

@@ -34,6 +34,10 @@ module.exports = async function matrix() {
     if(r.action!=="read") check(r.revision==="m"+revision,"revision stale");
     const result={study:5,round:2,rounds:[2,1],papers,rows,fields};
     if(r.action==="fields") fields.push(...r.fields);
+    else if(r.action==="convert"){
+      check(r.actor==="Alice"&&r.target==="cm","preview options incorrect");
+      return {preview:{batch:{field:"Cooling",rule:"v1",actor:"Alice",count:0},rows:[{paper:"A",status:"unread"}]}};
+    }
     else if(r.action==="row") rows.push({paper:r.paper,condition:r.condition,cells:{}});
     else if(r.action==="cell") {
       if(fail) throw Error("revision conflict");
@@ -67,6 +71,10 @@ module.exports = async function matrix() {
     const cell=(id,field="Cooling")=>find('[data-paper="'+id+'"][data-condition=""] [data-field="'+field+'"]');
     await wait(()=>cell("B"));
     check(fields.join(",")==="Cooling,Duration"&&cell("A").dataset.state==="unread","unread fields misrepresented");
+    fill("operator","Alice");
+    action("preview-conversion").click();
+    await wait(()=>field("operator").closest("details").textContent.includes("v1 · Alice"));
+    check(!action("confirm-conversion"),"empty conversion must never submit");
     cell("B").click();
     await wait(()=>field("state")?.value==="unread");
     check(field("state").disabled||field("state").querySelector('[value="reported"]').disabled,"metadata cannot back measurements");

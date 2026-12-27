@@ -81,6 +81,7 @@ window.OmicFlowLab.register({
       try {
         const result=await invoke("evidence_matrix",{projectPath,sessionId,request});
         if(!active()) return;
+        if(result.preview) return result.preview;
         if(action==="export") {
           report("CSV · "+result.csv_path+"　BibTeX · "+result.bib_path);
           return;
@@ -225,6 +226,50 @@ window.OmicFlowLab.register({
       draw();
       return group("lab-stack",row(searchBox,count,prev,next),sheet);
     }
+    function conversion() {
+      const field=menu("conversionField",data.fields.map(f=>[f,f]));
+      const unit=menu("target",["cm","mm","m","km","mg","g","kg"].map(u=>[u,u]));
+      const actor=text("operator");
+      const preview=group("lab-stack"),log=group("lab-stack");
+      const reasons={unchanged:tr("无需变更","Unchanged"),unread:tr("未读到","Unread"),
+        unreported:tr("未报告或冲突","Not reported or conflicting"),stale:tr("来源失效","Stale"),
+        number:tr("不是受支持的十进制数","Unsupported decimal"),unit:tr("量纲不符或单位不受支持","Unsupported or incompatible unit"),
+        note:tr("转换说明将超出备注长度","Note would exceed limit")};
+      function clear() {preview.replaceChildren();}
+      actor.oninput=unit.onchange=field.onchange=clear;
+      async function show(batch) {
+        clear();
+        const request=batch?{action:"undo_conversion",batch}:{action:"convert",field:field.value,target:unit.value};
+        request.actor=actor.value.trim();
+        if(!request.actor) {actor.focus();report(tr("请填写操作者署名。","Enter the operator name."),true);return;}
+        const result=await send(request);
+        if(!result||!preview.isConnected) return;
+        const {rows,batch:info,token}=result;
+        const same=rows.filter(v=>v.status==="unchanged").length;
+        preview.append(el("strong",info.field+" · "+info.rule+" · "+info.actor),
+          note(info.count+tr(" 项变更，"," changes, ")+same+tr(" 项无需变更，"," unchanged, ")+(rows.length-info.count-same)+tr(" 项跳过"," skipped")));
+        for(const item of rows) {
+          const title=[papers.get(item.paper)?.title,item.condition,item.revision?"v"+item.revision:""].filter(Boolean).join(" · ");
+          const before=[item.before,item.unit].filter(Boolean).join(" ");
+          const after=item.status==="change"?"→ "+item.after+" "+item.target:reasons[item.status];
+          preview.append(note([title,before,after].filter(Boolean).join("　")));
+        }
+        if(info.count) preview.append(button("confirm-conversion",batch?tr("确认整批撤回","Confirm reversal"):tr("确认整批换算","Confirm conversion"),
+          ()=>send({...request,token}),true));
+      }
+      const history=Object.entries(data.conversions||{}).reverse();
+      const reversed=new Set(history.map(([,v])=>v.undo));
+      for(const [id,b] of history) {
+        const line=row(note("v"+id+" · "+b.field+" × "+b.count+" · "+b.actor+" · "+b.rule+(b.undo?tr(" · 撤回 v"," · reverses v")+b.undo:"")));
+        if(!b.undo&&!reversed.has(Number(id))) line.append(button("preview-undo",tr("预览撤回","Preview undo"),()=>show(Number(id))));
+        log.append(line);
+      }
+      return details(tr("批量换算与撤回","Unit conversions and reversals"),
+        note(tr("覆盖本列所有行，优先使用规范值。仅支持长度与质量的十进制精确换算，不舍入。原值和引句保留。",
+          "All rows in this column. Uses normalized values first. Exact decimal length and mass conversions without rounding. Preserves raw values and quotes.")),
+        row(label(tr("换算字段","Column"),field),label(tr("目标单位","Target unit"),unit)),label(tr("操作者","Operator"),actor),
+        row(button("preview-conversion",tr("预览换算","Preview conversion"),()=>show())),preview,log);
+    }
     function render() {
       editor.hidden=true;
       editor.replaceChildren();
@@ -248,7 +293,7 @@ window.OmicFlowLab.register({
         return;
       }
       panel.append(setup());
-      if(data.fields.length) panel.append(note(tr("点击单元格查看原文或填写记录。规范值优先显示，旧版本保留在修改记录中。",
+      if(data.fields.length) panel.append(conversion(),note(tr("点击单元格查看原文或填写记录。规范值优先显示，旧版本保留在修改记录中。",
         "Select a cell to trace or edit it. Normalized values take priority. Prior versions remain available.")),grid(),editor);
     }
     function edit({paper,field,condition}) {
@@ -380,6 +425,8 @@ window.OmicFlowLab.register({
         if(cell?.version) body.prepend(note(tr("记录所用版本 ","Saved source ")+"v"+cell.version+" · "+cell.locator+
           (cell.page==null?"":" · "+tr("页 ","p. ")+cell.page)+" · SHA-256 "+cell.digest));
         if(archived) body.prepend(note(tr("旧版本只读。","Previous revisions are read-only.")));
+        const batch=data.conversions?.[cell?.revision];
+        if(batch) body.prepend(note(batch.rule+" · "+batch.actor+(batch.undo?tr(" · 撤回 v"," · reverses v")+batch.undo:"")));
         function highlight() {
           const s=linked();
           const content=s?.text||"";
