@@ -3,6 +3,7 @@
 mod dependencies;
 mod kernel;
 pub(crate) mod publication;
+mod replay;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -70,6 +71,15 @@ pub(crate) struct Request {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
     Load,
+    Rehearse {
+        revision: i64,
+        tolerance: f64,
+    },
+    Reproduce {
+        revision: i64,
+        tolerance: f64,
+        approval: String,
+    },
     Preview {
         revision: i64,
         selections: Vec<snapshot::Selection>,
@@ -373,12 +383,13 @@ pub(crate) struct View {
 pub(crate) enum Reply {
     Book(View),
     Preview(snapshot::Snapshot),
+    Reproduction(serde_json::Value),
 }
 
 type Slot = Arc<tokio::sync::Mutex<Option<Live>>>;
 
 #[derive(Default)]
-pub(crate) struct Kernels(Mutex<HashMap<Key, (Instant, Slot)>>);
+pub(crate) struct Kernels(Mutex<HashMap<Key, (Instant, Slot)>>, replay::Reviews);
 
 impl Kernels {
     fn slot(&self, scope: &Key) -> Result<Slot, String> {
@@ -432,6 +443,37 @@ pub(crate) async fn interactive_notebook(
         .await?;
     let keys = models::CredentialSnapshot::read();
     record.book.check_keys(&keys)?;
+    if let Action::Rehearse {
+        revision,
+        tolerance,
+    }
+    | Action::Reproduce {
+        revision,
+        tolerance,
+        ..
+    } = &request.action
+    {
+        if *revision != record.revision || *revision == 0 {
+            return Err(STALE.into());
+        }
+        record.book.target(&routes)?;
+        let plan = replay::plan(&scope, &record, *tolerance)?;
+        if let Action::Reproduce { approval, .. } = &request.action {
+            project_permissions::ensure(&store, Some(&scope.project), Capability::PowerShell)
+                .await?;
+            kernels.1.consume(&scope, &plan, approval)?;
+            let report = replay::run(
+                &record.book,
+                scope.language,
+                *tolerance,
+                &keys,
+                Some((&store, &scope, &routes)),
+            )
+            .await?;
+            return Ok(Reply::Reproduction(report));
+        }
+        return kernels.1.preview(&scope, plan).map(Reply::Reproduction);
+    }
     if live.as_mut().is_some_and(|k| {
         k.revision != record.revision || !k.process.alive() || keys.contains_key(&k.state.variables)
     }) {
@@ -439,6 +481,7 @@ pub(crate) async fn interactive_notebook(
     }
     let mut warning = None;
     match request.action {
+        Action::Rehearse { .. } | Action::Reproduce { .. } => unreachable!(),
         Action::Load => (),
         Action::Preview {
             revision,

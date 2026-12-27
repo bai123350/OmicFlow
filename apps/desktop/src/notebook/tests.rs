@@ -261,6 +261,20 @@ async fn linux_fixture_runs_persistent_kernels_and_captures_plots() {
             assert_eq!(py.cell("x + 1").await.unwrap().text, "12\n");
             let mut isolated = kernel::Process::start(&book, Language::Python).unwrap();
             assert!(!isolated.cell("x").await.unwrap().ok);
+            let mut replay_book = notebook(&["x + 1", "print(2)"]);
+            replay_book.workdir = "/tmp".into();
+            let report = replay::run(
+                &replay_book,
+                Language::Python,
+                0.,
+                &models::CredentialSnapshot::read(),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(report["rows"][0]["error"], "NameError");
+            assert_eq!(report["rows"][1]["state"], "blocked");
+            assert_eq!(py.cell("x").await.unwrap().text, "11\n");
             let mut r = kernel::Process::start(&book, Language::R).unwrap();
             r.cell("x <- 5").await.unwrap();
             let result = r.cell("plot(1:x)\nmean(1:x)").await.unwrap();

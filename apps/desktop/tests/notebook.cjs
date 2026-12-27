@@ -29,6 +29,14 @@ module.exports = async function notebook() {
       const {language,action} = args.request;
       const data = books[language];
       calls.push(action.kind);
+      if(action.kind==="rehearse"){
+        check(action.revision===data.revision&&action.tolerance===0,"stale plan");
+        return {host:"research",workdir:"/lab",language,order:[1,2],seconds:120,tolerance:0,dependencies:[],approval:"once",revision:data.revision};
+      }
+      if(action.kind==="reproduce"){
+        check(action.approval==="once"&&!action.code,"unbound replay");
+        return {rows:[{number:1,state:"failed",error:"NameError"},{number:2,state:"blocked"}]};
+      }
       if (action.kind === "preview") {
         check(action.revision === data.revision, "preview revision changed");
         return {language,revision:data.revision,cells:action.selections.map(({id,code,output}) => {
@@ -104,6 +112,13 @@ module.exports = async function notebook() {
     check(calls.at(-1) === "load" && !find(".nb-plot"), "R inherited Python output");
     fill("#nb-language", "python");
     await wait(() => find(".nb-source")?.value === "x = 42");
+    const before=JSON.stringify(books.python);
+    find("#nb-rehearse").click();
+    await wait(()=>find("#nb-reproduce"));
+    check(calls.at(-1)==="rehearse","preview executed code");
+    find("#nb-reproduce").click();
+    await wait(()=>find("#nb-rehearse").parentElement.textContent.includes("NameError"));
+    check(!find("#nb-reproduce")&&JSON.stringify(books.python)===before,"replay altered original notebook");
     const dialog = find("#professional-lab");
     check(dialog.scrollWidth <= dialog.clientWidth+1, "overflow on narrow screens");
     check(find("#nb-preview").disabled && !find(".nb-share-code").checked && !find(".nb-share-output").checked,

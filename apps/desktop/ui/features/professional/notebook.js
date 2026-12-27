@@ -72,6 +72,33 @@
     const tools = el("div", "", "lab-row");
     const preview = button(tr("预览笔记摘录","Preview excerpt"), () => perform("preview"), "nb-preview");
     tools.append(save, reload, reset, preview, status);
+    const replay=el("details","","lab-panel"), tolerance=el("input"), report=el("div","","lab-stack");
+    tolerance.type="number";tolerance.min="0";tolerance.max="1000000";tolerance.step="any";tolerance.value="0";
+    const rehearse=button(tr("预览复核顺序","Preview reproduction"),()=>perform("rehearse"),"nb-rehearse");
+    replay.append(el("summary",tr("用干净内核复核已保存笔记","Reproduce in a fresh kernel")),
+      label(tr("表格数值绝对容差","Table absolute tolerance"),"nb-tolerance",tolerance),rehearse,report);
+    tolerance.oninput=()=>report.replaceChildren();
+    function showPlan(plan){
+      const steps=el("div","","lab-stack");
+      steps.append(el("strong",[plan.host,plan.workdir,plan.language,"v"+plan.revision].join(" · ")),
+        el("p",tr("每单元 60 秒，执行总上限约 ","60 seconds per cell. Total execution limit about ")+plan.seconds+" s · ±"+plan.tolerance),
+        el("p",tr("将按下列顺序执行已保存的代码。新内核仍可读写原目录，请先检查输入文件和已有产物。外部操作无法撤销。","Saved code runs in order. The new kernel has access to the same files. Review inputs and existing outputs. External actions cannot be undone.")));
+      for(const n of plan.order){
+        const d=plan.dependencies[n-1];
+        steps.append(el("strong","#"+n+" · "+(d?.conservative?tr("依赖待核","Check dependencies"):
+          tr("上游单元 ","Upstream cells ")+(d?.upstream.join(", ")||"—"))),el("pre",view.book.cells[n-1].code));
+      }
+      steps.append(button(tr("批准并在新内核复核一次","Approve one fresh run"),()=>perform("reproduce",plan),"nb-reproduce","lab-primary"));
+      report.replaceChildren(steps);
+    }
+    function showResults(result){
+      const states={failed:tr("执行失败","Execution failed"),uncertain:tr("执行结果未知，请核对远端文件","Outcome unknown, check files"),
+        blocked:tr("上游失败，未运行","Blocked"),unknown:tr("原输出缺失或已过期","No valid baseline"),
+        matched:tr("输出一致","Outputs match"),different:tr("文本或数值有差异","Text or values differ"),review:tr("图片待复核","Review image")};
+      report.replaceChildren(el("strong",tr("复核结果 · 已保存输出未变","Reproduction · saved outputs unchanged")));
+      for(const row of result.rows)report.append(el("p",["#"+row.number,states[row.state],row.error,
+        row.image===false&&row.state!=="review"?states.review:""].filter(Boolean).join(" · ")));
+    }
     const share = el("section","","lab-panel lab-stack nb-share");
     share.hidden = true;
     const content = el("pre");
@@ -104,7 +131,7 @@
     root.append(form, el("p", tr(
       "仅运行你信任的代码。点击运行会保存笔记，并在所选服务器以你的账号执行该单元，可读写远端文件。每个单元限时 60 秒。",
       "Only run trusted code. Run saves your work and executes one cell as your account on the selected server, with file access. Limit 60 seconds."
-    ),"lab-muted"), tools, message, share, columns);
+    ),"lab-muted"), tools, message, replay, share, columns);
 
     let view, selected = "python", busy = false, dirty = false, previewText = "";
     const canLeave = () => !(busy && view) && (!dirty || window.confirm(tr("放弃尚未保存的分析代码？","Discard unsaved edits?")));
@@ -158,6 +185,7 @@
       document.getElementById("chat-question").focus();
     }
     function changed() {
+      report.replaceChildren();
       dirty = true;
       closePreview();
       message.hidden = true;
@@ -180,6 +208,8 @@
         ].join(" · ");
       }
       const ready = host.value && dir.value.startsWith("/") && !host.selectedOptions[0]?.disabled;
+      tolerance.disabled=locked;
+      rehearse.disabled=locked||dirty||!view.revision||!ready;
       [...list.children].forEach((panel, index) => {
         const cell = view.book.cells[index];
         if (!cell) return;
@@ -313,13 +343,20 @@
     }
     async function perform(kind,id,source) {
       if (busy || !active()) return;
+      report.replaceChildren();
       closePreview();
       busy = true;
       status.textContent = kind === "run" ? tr("正在运行…","Running…") : tr("正在同步…","Syncing…");
       message.hidden = true;
       controls();
       try {
-        if (kind === "load") {
+        if(kind==="rehearse"||kind==="reproduce"){
+          if(!tolerance.value||!tolerance.validity.valid)throw Error(tr("请检查数值容差。","Check tolerance."));
+          const result=await request({kind,revision:view.revision,tolerance:tolerance.valueAsNumber,
+            ...(kind==="reproduce"?{approval:id.approval}:{})});
+          if(active())kind==="rehearse"?showPlan(result):showResults(result);
+          return;
+        }else if (kind === "load") {
           view = await request({kind});
         } else if (kind === "preview") {
           const note = await request({kind,revision:view.revision,selections:choices()});
