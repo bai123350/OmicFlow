@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>同样提高 5 个百分点，结果有多稳？ · OmicFlow</title>
+<style>
+  :root {
+    --ink:#172e3a; --muted:#506473; --teal:#006b65; --tint:#ddf1ea;
+    --line:#cdd9d8; --warm:#974712; --paper:#f5f6f2;
+    font:16px/1.6 system-ui,"Microsoft YaHei","PingFang SC",sans-serif;
+    color:var(--ink); background:var(--paper); font-variant-numeric:tabular-nums;
+  }
+  * { box-sizing:border-box }
+  body,h1,h2,p { margin:0 }
+  main { max-width:1120px; margin:auto; padding:28px 32px 36px }
+  .mast { display:flex; justify-content:space-between; align-items:center; font-size:.8rem; color:var(--muted); gap:8px }
+  .mast strong { letter-spacing:.06em; color:var(--teal) }
+  h1 { font-size:clamp(1.65rem,3vw,2.3rem); margin:18px 0 6px; line-height:1.35; text-wrap:balance }
+  .intro { color:var(--muted); font-size:1rem }
+  .workspace { display:grid; grid-template-columns:2fr 3fr; margin:24px 0 16px; background:white;
+    border:1px solid var(--line); border-radius:18px; box-shadow:0 8px 28px #19333807 }
+  .column { min-width:0; padding:clamp(20px,2.5vw,32px) }
+  .controls { border-right:1px solid var(--line) }
+  h2 { font-size:1.06rem; line-height:1.5; font-weight:650 }
+  .heading { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap }
+  .heading output { color:var(--teal); font-size:1.45rem; font-weight:700 }
+  input[type=range] { width:100%; margin:12px 0 0; cursor:pointer; accent-color:var(--teal); height:24px }
+  .ends { display:flex; justify-content:space-between; gap:10px }
+  button { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:6px;
+    padding:5px 10px; cursor:pointer; font:inherit; font-size:.81rem }
+  button:hover, button[aria-pressed=true] { background:var(--tint); border-color:var(--teal); color:var(--teal) }
+  :focus-visible { outline:3px solid #356eaa; outline-offset:3px }
+  table { width:100%; border-collapse:collapse; table-layout:fixed; margin:20px 0 12px; text-align:center }
+  td,th { padding:8px 2px; border-bottom:1px solid #e3e9e8 }
+  th { color:var(--muted); font-size:.83rem; font-weight:500 }
+  td { font-size:1.15rem; font-weight:650 }
+  td:last-child,tfoot td { font-size:.94rem; font-weight:500; color:var(--muted) }
+  .gain { color:var(--teal); background:var(--tint) }
+  .loss { color:var(--warm); background:#ffefe0 }
+  .summary { color:var(--muted); font-size:.9rem }
+  .summary b { font-weight:700; color:var(--ink) }
+  .range { margin:9px 0 6px; color:var(--teal); font-size:clamp(1.65rem,3.6vw,2.35rem); font-weight:680; line-height:1.25 }
+  .range small { font-size:.9rem; color:var(--muted); font-weight:500; white-space:nowrap }
+  figure { margin:14px 0 16px }
+  svg { display:block; width:100%; overflow:visible; font-family:inherit }
+  svg text { fill:var(--muted); font-size:14px }
+  figcaption { color:var(--muted); font-size:.78rem; line-height:1.6; margin-top:6px }
+  .readout { border-left:3px solid var(--teal); background:#f1f7f5; padding:11px 14px; font-size:.92rem }
+  .readout.cross { border-color:var(--warm); background:#fff6ed }
+  .notes { color:var(--muted); font-size:.88rem; line-height:1.75 }
+  .notes p+p { margin-top:6px }
+  .notes strong { color:var(--ink) }
+  @media(max-width:840px) {
+    main { padding:20px 16px }
+    .workspace { grid-template-columns:1fr; margin-top:18px }
+    .controls { border-right:0; border-bottom:1px solid var(--line) }
+    .column { padding:20px }
+  }
+  @media(max-width:480px) {
+    .column { padding:16px }
+    .mast { font-size:.73rem }
+    .ends button { font-size:.78rem; padding:5px 7px }
+    svg text { font-size:18px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="mast"><strong>OmicFlow · 统计演示</strong><span>离线 · 仅用合成数据</span></div>
+    <h1>同样提高 5 个百分点，结果有多稳？</h1>
+    <p class="intro">模型 A 和 B 对同一批 100 个独立样本做分类。A 答对 80 个，B 答对 85 个。拖动滑块，看看两者答对的是哪些样本，会怎样影响差值区间。</p>
+  </header>
+  <noscript>此演示需要浏览器启用 JavaScript。所有计算均在本页完成。</noscript>
+  <div class="workspace">
+    <section class="column controls" aria-labelledby="pair-label">
+      <div class="heading">
+        <h2><label id="pair-label" for="overlap">两个模型都答对的样本</label></h2>
+        <output id="count" for="overlap"></output>
+      </div>
+      <input type="range" min="65" max="80" step="1" value="80" id="overlap">
+      <div class="ends">
+        <button type="button" data-value="65">65 个 · 分歧最多</button>
+        <button type="button" data-value="80">80 个 · 分歧最少</button>
+      </div>
+      <table aria-label="配对分类结果，单位为样本数">
+        <thead><tr><th scope="col">样本数</th><th scope="col">B 对</th><th scope="col">B 错</th><th scope="col">合计</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">A 对</th><td id="both"></td><td class="loss" id="aOnly"></td><td>80</td></tr>
+          <tr><th scope="row">A 错</th><td class="gain" id="bOnly"></td><td id="neither"></td><td>20</td></tr>
+        </tbody>
+        <tfoot><tr><th scope="row">合计</th><td>85</td><td>15</td><td>100</td></tr></tfoot>
+      </table>
+      <p class="summary" id="balance"></p>
+    </section>
+    <section class="column" aria-labelledby="interval-label">
+      <h2 id="interval-label">准确率差值（B − A）的 95% 配对 Bootstrap 百分位区间</h2>
+      <p class="range"><span id="interval"></span> <small>个百分点</small></p>
+      <figure>
+        <svg id="plot" viewBox="0 0 480 184" role="img" aria-labelledby="chart-title chart-desc">
+          <title id="chart-title">重采样后准确率差值的概率分布</title>
+          <desc id="chart-desc"></desc>
+          <g id="bars"></g>
+          <path d="M18 150H462" fill="none" stroke="#b0c5c3"/>
+          <g id="ticks"></g>
+          <g id="markers"></g>
+        </svg>
+        <figcaption>横轴为准确率差值（百分点）。柱高表示重采样概率，纵向固定比例。深色柱为区间内取值，浅色柱为其余取值。两端合并显示更远的尾部。</figcaption>
+      </figure>
+      <p class="readout" id="interpretation" aria-live="polite" aria-atomic="true"></p>
+    </section>
+  </div>
+  <footer class="notes">
+    <p><strong>计算方法</strong>　一起抽取同一样本的两次预测。只有 B 对记 +1，只有 A 对记 −1，其余记 0。每次有放回抽 100 个样本，得分之和就是准确率差的百分点数。逐次卷积得到完整离散分布，取累计概率首次达到 2.5% 和 97.5% 的值。这里没有随机模拟误差。</p>
+    <p><strong>适用边界</strong>　须按同一批独立样本逐一配对，并核实两边的真实标签相同。缺真实标签、标签冲突或仅有准确率均值时，无法据此计算。重复测量需按独立实体处理。本页只解释合成样例，不能用来判定真实实验是否显著。</p>
+  </footer>
+</main>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const slider = get("overlap");
+const presets = document.querySelectorAll("[data-value]");
+const signed = n => n > 0 ? "+" + n : String(n).replace("-", "−");
+
+function distribution(both) {
+  const aOnly = 80 - both, bOnly = 85 - both, neither = both - 65;
+  const pmf = new Float64Array(201);
+  pmf[100] = 1; // Index 100 represents zero percentage points.
+  for (let n = 1; n <= 100; n++) {
+    const prev = pmf.slice();
+    for (let k = 100 - n; k <= 100 + n; k++) {
+      pmf[k] = ((prev[k + 1] ?? 0) * aOnly + prev[k] * (both + neither)
+        + (prev[k - 1] ?? 0) * bOnly) / 100;
+    }
+  }
+  function quantile(probability) {
+    let cumulative = 0;
+    return pmf.findIndex(p => (cumulative += p) >= probability) - 100;
+  }
+  return {aOnly,bOnly,neither,both,pmf,low:quantile(.025),high:quantile(.975)};
+}
+
+function draw({pmf,low,high}) {
+  const start = -15, end = 25, step = 10.8;
+  const x = v => 240 + (v - 5) * step;
+  function add(group,tag,attributes,label) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key,value] of Object.entries(attributes)) node.setAttribute(key,value);
+    if (label != null) node.textContent = label;
+    get(group).append(node);
+  }
+  for (const group of ["bars","ticks","markers"]) get(group).replaceChildren();
+  get("chart-desc").textContent = "差值为 +5 个百分点，95% 区间从 " + signed(low) + " 到 " + signed(high) + " 个百分点。";
+  const display = new Float64Array(end - start + 1);
+  pmf.forEach((p,i) => { display[Math.min(end,Math.max(start,i-100))-start] += p; });
+  for (let v = start; v <= end; v++) {
+    const h = display[v-start] * 600;
+    add("bars","rect",{x:x(v)-4,y:150-h,width:8,height:h,rx:1,fill:v>=low&&v<=high?"#087d73":"#bfd1d2"});
+    if ((v - 5) % 10 === 0 || v === 0) {
+      const prefix = v===start ? "≤" : v===end ? "≥" : "";
+      add("ticks","text",{x:x(v),y:173,"text-anchor":"middle"},prefix+signed(v));
+    }
+  }
+  add("markers","line",{x1:x(0),x2:x(0),y1:28,y2:150,stroke:"#984019","stroke-width":1.6,"stroke-dasharray":"4 3"});
+  add("markers","text",{x:x(0)-6,y:20,"text-anchor":"end"},"零差异");
+  add("markers","text",{x:x(5)+8,y:20},"观测值 +5");
+  add("markers","line",{x1:x(low),x2:x(high),y1:30,y2:30,stroke:"#173a47","stroke-width":2.5});
+  for(const v of [low,high]) add("markers","line",{x1:x(v),x2:x(v),y1:25,y2:35,stroke:"#173a47","stroke-width":2});
+  add("markers","circle",{cx:x(5),cy:30,r:5,fill:"#173a47"});
+}
+
+function render() {
+  const result = distribution(slider.valueAsNumber);
+  const {both,aOnly,bOnly,low,high} = result;
+  get("count").textContent = both + " 个";
+  for (const key of ["both","aOnly","bOnly","neither"]) get(key).textContent = result[key];
+  for (const button of presets) button.setAttribute("aria-pressed",Number(button.dataset.value)===both);
+  get("balance").textContent = "共 " + (aOnly+bOnly) + " 个样本只有一方答对。B 多答对 " + bOnly +
+    " 个，同时少答对 " + aOnly + " 个，净增 5 个。";
+  get("interval").textContent = "[" + signed(low) + ", " + signed(high) + "]";
+  const note = get("interpretation");
+  note.classList.toggle("cross",low<=0);
+  note.textContent = "区间宽 " + (high-low) + " 个百分点，" +
+    (low<0 ? "跨过零。重采样后，A 也可能领先。" : low===0 ? "下限正好为零，包含两者打平的情形。" : "下限高于零。此例中只有 B 答对的样本占了全部分歧。");
+  draw(result);
+}
+slider.addEventListener("input",render);
+for (const button of presets) button.addEventListener("click",() => {
+  slider.value = button.dataset.value;
+  render();
+  slider.focus();
+});
+render();
+</script>
+</body>
+</html>
