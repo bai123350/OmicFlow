@@ -44,6 +44,9 @@ fn schema(c: &Connection) -> Result<(), String> {
 }
 
 pub(super) fn attribution(project: Option<&str>) -> (Option<String>, Option<String>) {
+    // Resolve local aliases in the same way as the project's model permissions.
+    let canonical = project.map(|path| crate::project_permissions::project_key(path.to_owned()));
+    let project = canonical.as_deref();
     let (key, label) = detail::project(project);
     // A legacy internal scope can have a stable id without a displayable path.
     // Give it a separate opaque key so it still participates in atomic accounting.
@@ -137,11 +140,12 @@ pub(super) fn dispatch(
 }
 
 async fn start_group(scope: &RequestScope, n: usize) -> Result<String, String> {
-    let project = key(scope.project.as_deref())?;
+    let path = scope.project.clone();
     let id = uuid::Uuid::new_v4().to_string();
     scope
         .store
         .run(move |mut c| {
+            let project = key(path.as_deref())?;
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;

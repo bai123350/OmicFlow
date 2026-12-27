@@ -45,6 +45,21 @@ async fn one_remaining_slot_cannot_go_to_two_connections_or_an_incomplete_group(
     assert_ne!(left.is_ok(), right.is_ok());
     drop(left.or(right).unwrap().unwrap());
     let reopened = ChatStore::new(root.path().into());
+    let alias = format!("{project}{}", std::path::MAIN_SEPARATOR);
+    assert!(
+        scope(&reopened, Some(&alias), Some(3), Origin::Desktop, call())
+            .await
+            .is_err()
+    );
+    let denied = scope(
+        &reopened,
+        Some(&alias),
+        Some(3),
+        Origin::Remote,
+        group(2, async { panic!("alias bypassed cap") }),
+    )
+    .await;
+    assert!(denied.is_err());
     assert!(
         scope(&reopened, Some(project), Some(3), Origin::Desktop, call())
             .await

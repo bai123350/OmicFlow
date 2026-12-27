@@ -96,7 +96,7 @@ fn view(conn: &Connection, project: &str) -> Result<View, String> {
     })
 }
 
-fn project_key(path: String) -> String {
+pub(crate) fn project_key(path: String) -> String {
     #[cfg(windows)]
     let is_local = kagent_core::agent::research::valid_local_research_path(&path);
     #[cfg(not(windows))]
