@@ -169,6 +169,7 @@ impl ChatStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             super::control::require_active(&tx, &id)?;
             let plan = mixed::read_plan(&tx, &id)?.ok_or("找不到研究计划。")?;
             let saved = read(&tx, &id)?;
@@ -232,6 +233,7 @@ impl ChatStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             let view = record_answer(&tx, &id, expected, &answer)?;
             tx.commit().map_err(db)?;
             Ok(view)
@@ -252,6 +254,7 @@ impl ChatStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
             super::report_exports::active_session(&tx, session)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             if let Some(prior) = jobs::previous(&tx, &request_id, &q)? {
                 return Ok(prior);
             }

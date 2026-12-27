@@ -294,6 +294,7 @@ impl ChatStore {
     ) -> Result<Option<ResearchSnapshot>, String> {
         self.run(move |mut conn| {
             let tx = conn.transaction().map_err(db)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             snapshot(&tx, &id)
         })
         .await

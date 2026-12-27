@@ -71,6 +71,43 @@ async fn archived_hypothesis_forks_to_a_non_executable_summary_without_task_acce
         .await
         .unwrap();
     store.select(Some(id), 1).await.unwrap();
+    // An explicit parent id or a stale task panel must not bypass the empty task cursor.
+    let denied = |error: String| assert!(error.contains("请切回原会话"), "{error}");
+    denied(
+        store
+            .research_snapshot("parent-job".into())
+            .await
+            .err()
+            .unwrap(),
+    );
+    denied(
+        store
+            .decision_select_model(
+                "parent-job".into(),
+                1,
+                crate::models::ModelSelection::local(),
+            )
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        store
+            .decision_answer("parent-job".into(), 1, "answer".into())
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        store
+            .decision_answer_chat(
+                "parent-job".into(),
+                1,
+                "answer".into(),
+                "question".into(),
+                "stale".into(),
+            )
+            .await
+            .unwrap_err(),
+    );
     let child = store.load().await.unwrap().1;
     assert_eq!(child.history().len(), 1);
     assert!(child.latest_task().is_none() && child.project_plan("A").is_none());
@@ -91,6 +128,13 @@ async fn archived_hypothesis_forks_to_a_non_executable_summary_without_task_acce
         .run(|c| {
             assert!(check_control(&c, "parent-job").is_err());
             assert!(apply(&c, "A", 1, preview(true, true)).is_err());
+            c.execute(
+                "INSERT INTO workspace_research_tasks(task_id,session_id,project,kind)
+                SELECT 'child-job',id,'A','plan' FROM desktop_chat_sessions WHERE snapshot IS NULL",
+                [],
+            )
+            .unwrap();
+            check_control(&c, "child-job")?;
             Ok(())
         })
         .await
