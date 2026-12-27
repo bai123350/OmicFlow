@@ -35,6 +35,31 @@ struct Rows {
 }
 
 pub(super) type Row = BTreeMap<String, Vec<Cell>>;
+
+// Manual entries can provide a normalized value without specifying its original
+// unit. In that case reuse a matching extraction only, never infer from the quote.
+fn raw_unit(entry: &Entry, previous: Option<&Cell>) -> String {
+    let value = &entry.value;
+    let prior = previous.filter(|cell| {
+        let old = &cell.entry.value;
+        cell.entry.digest == entry.digest
+            && old.version == value.version
+            && old.locator == value.locator
+            && old.quote == value.quote
+            && old.raw == value.raw
+    });
+    if !value.normalized.is_empty()
+        && (value.normalized != value.raw
+            || prior.is_some_and(|cell| {
+                cell.entry.value.normalized == value.normalized
+                    && cell.entry.value.unit == value.unit
+            }))
+    {
+        return prior.map(|cell| cell.raw_unit.clone()).unwrap_or_default();
+    }
+    value.unit.clone()
+}
+
 pub(super) struct Table<'a> {
     project: &'a str,
     study: i64,
@@ -171,13 +196,12 @@ impl<'a> Table<'a> {
                             .and_then(|r| r.observations.get_mut(&change.condition))
                             .and_then(|r| r.get_mut(&batch.field))
                             .ok_or(CORRUPT)?;
-                        if cells
+                        let previous = cells
                             .last()
-                            .is_none_or(|cell| cell.revision != change.revision)
-                        {
-                            return Err(CORRUPT.into());
-                        }
+                            .filter(|cell| cell.revision == change.revision)
+                            .ok_or(CORRUPT)?;
                         cells.push(Cell {
+                            raw_unit: previous.raw_unit.clone(),
                             stale: *blocked || !change.entry.available(source),
                             entry: change.entry,
                             revision: self.seq,
@@ -207,7 +231,9 @@ impl<'a> Table<'a> {
                         .get_mut(paper.as_str())
                         .and_then(|rs| rs.observations.get_mut(&condition))
                         .ok_or(CORRUPT)?;
-                    row.entry(field).or_default().push(Cell {
+                    let cells = row.entry(field).or_default();
+                    cells.push(Cell {
+                        raw_unit: raw_unit(&entry, cells.last()),
                         entry: *entry,
                         created,
                         revision: self.seq,

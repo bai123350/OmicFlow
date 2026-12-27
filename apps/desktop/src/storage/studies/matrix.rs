@@ -167,6 +167,9 @@ struct Cell {
     revision: i64,
     created: String,
     stale: bool,
+    // Derived during replay, never accepted from the client or persisted twice.
+    #[serde(skip)]
+    raw_unit: String,
 }
 
 fn label(s: &str) -> bool {

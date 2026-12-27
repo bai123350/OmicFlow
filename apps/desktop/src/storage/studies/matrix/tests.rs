@@ -97,24 +97,51 @@ fn conversion_requires_an_exact_preview_and_undo_never_overwrites_a_later_edit()
     assert_eq!(value["raw"], "0.5");
     assert_eq!(value["normalized"], "50");
     assert_eq!(value["unit"], "cm");
+    let export = |page: &Value| {
+        run(
+            &c,
+            &batch,
+            page,
+            json!({"action":"export","fields":["Cooling","Private"]}),
+        )
+        .unwrap()
+        .1
+        .unwrap()
+        .csv
+    };
+    let csv = export(&converted);
+    assert!(csv
+        .contains("\"Cooling.raw\",\"Cooling.raw_unit\",\"Cooling.normalized\",\"Cooling.unit\""));
+    assert!(csv.contains("\"0.5\",\"m\",\"50\",\"cm\""));
+    let widths = csv
+        .lines()
+        .map(|s| s.split("\",\"").count())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(widths.len(), 1);
     let mut undo = json!({"action":"undo_conversion","batch":value["revision"],"actor":"Bob"});
     undo["token"] =
         run(&c, &batch, &converted, undo.clone()).unwrap().0["preview"]["token"].clone();
     let reverted = run(&c, &batch, &converted, undo).unwrap().0;
     assert_eq!(reverted["rows"][0]["cells"]["Cooling"]["unit"], "m");
     assert_eq!(reverted["rows"][0]["cells"]["Cooling"]["normalized"], "");
+    assert!(export(&reverted).contains("\"0.5\",\"m\",\"\",\"m\""));
     request["token"] = Value::Null;
     request["token"] =
         run(&c, &batch, &reverted, request.clone()).unwrap().0["preview"]["token"].clone();
     let converted = run(&c, &batch, &reverted, request).unwrap().0;
+    let mut again = json!({"action":"convert","field":"Cooling","target":"mm","actor":"Chris"});
+    again["token"] =
+        run(&c, &batch, &converted, again.clone()).unwrap().0["preview"]["token"].clone();
+    let chained = run(&c, &batch, &converted, again).unwrap().0;
+    assert!(export(&chained).contains("\"0.5\",\"m\",\"500\",\"mm\""));
     edit["condition"] = json!("");
-    let manual = run(&c, &batch, &converted, edit).unwrap().0;
+    let manual = run(&c, &batch, &chained, edit).unwrap().0;
     assert!(run(
         &c,
         &batch,
         &manual,
         json!({"action":"undo_conversion","actor":"Bob",
-        "batch":converted["rows"][0]["cells"]["Cooling"]["revision"]})
+        "batch":chained["rows"][0]["cells"]["Cooling"]["revision"]})
     )
     .err()
     .unwrap()

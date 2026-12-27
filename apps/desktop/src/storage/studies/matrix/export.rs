@@ -58,7 +58,7 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
     let state = status(cell, blocked);
     row.push(state.into());
     let Some(c) = cell else {
-        row.resize(row.len() + 14 + usize::from(quotes), String::new());
+        row.resize(row.len() + 15 + usize::from(quotes), String::new());
         return;
     };
     let e = &c.entry;
@@ -67,6 +67,7 @@ fn add_cell(row: &mut Vec<String>, cell: Option<&Cell>, blocked: bool, quotes: b
     let visible = |s: &str| if active { s.to_owned() } else { String::new() };
     row.extend([
         visible(&v.raw),
+        visible(&c.raw_unit),
         visible(&v.normalized),
         visible(&v.unit),
         (active && v.confirmed).to_string(),
@@ -126,6 +127,7 @@ pub(super) fn render(
         for col in [
             "status",
             "raw",
+            "raw_unit",
             "normalized",
             "unit",
             "confirmed",
