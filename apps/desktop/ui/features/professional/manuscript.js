@@ -205,11 +205,15 @@ window.OmicFlowLab.register({
         "Continue from the original search to retry failed pages. Cite the updated archive and save a revision to keep both snapshots.")));
       return box;
     }
+    // A deleted duplicate cannot be identified by the fact that the other
+    // occurrence is now unique. Keep ambiguity until explicit reattachment.
+    const ambiguous=new WeakSet();
     // Offsets persisted with a citation are Unicode code points, not DOM UTF-16 offsets.
     function relocate(s,text) {
       if(!s.anchors?.length||text===s.text) return;
       const previous=s.text.split("\n"),lines=text.split("\n");
       for(const a of s.anchors) {
+        if(ambiguous.has(a)) continue;
         const old=previous[a.line];
         let line=old==null?-1:lines.indexOf(old);
         if(line>=0&&lines.lastIndexOf(old)===line&&previous.indexOf(old)===previous.lastIndexOf(old)) {
@@ -217,7 +221,12 @@ window.OmicFlowLab.register({
           continue;
         }
         const index=text.indexOf(a.context);
-        if(index<0||index!==text.lastIndexOf(a.context)) {a.line=-1;continue;}
+        if(s.text.indexOf(a.context)!==s.text.lastIndexOf(a.context)||index!==text.lastIndexOf(a.context)) {
+          ambiguous.add(a);
+          a.line=-1;
+          continue;
+        }
+        if(index<0) {a.line=-1;continue;}
         const prefix=text.slice(0,index).split("\n");
         a.line=prefix.length-1;
         a.offset=Array.from(prefix.at(-1)).length;
@@ -267,7 +276,7 @@ window.OmicFlowLab.register({
           if(a.line<0) item.className="lab-error";
           body.append(group("lab-row",item,button(tr("重选正文位置","Reattach to selection"),()=>{
             const chosen=selection();
-            if(chosen){Object.assign(a,chosen);change();edit();}
+            if(chosen){ambiguous.delete(a);Object.assign(a,chosen);change();edit();}
           }),button(tr("移除定位","Remove locator"),()=>{
             s.anchors.splice(s.anchors.indexOf(a),1);change();edit();
           })));

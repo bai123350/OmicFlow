@@ -127,7 +127,25 @@ module.exports = async function manuscript() {
     check(/位置不明确|Ambiguous/.test(dialog.textContent),"ambiguous match must be reselected");
     fill("paper-text","Two\n📏One");
     find("paper-save").click();
+    check(snapshots.length===4,"deleting a duplicate silently moved its citation to the remaining sentence");
+    function reattach(start,end) {
+      find("paper-text").setSelectionRange(start,end);
+      document.querySelector(".paper-grid span.lab-error").parentElement.querySelector("button").click();
+    }
+    reattach(0,3);
+    find("paper-save").click();
     await wait(()=>snapshots.length===5&&!find("paper-save").disabled);
+    fill("paper-text","Two\n📏One\nTwo");
+    reattach(0,3);
+    locate(10,13,14);
+    fill("paper-text","Two\n📏One");
+    check(document.querySelectorAll(".paper-grid span.lab-error").length===2,
+      "deleting a cited duplicate transferred a page to the wrong paragraph");
+    reattach(0,3);
+    document.querySelector(".paper-grid span.lab-error").parentElement.querySelectorAll("button")[1].click();
+    find("paper-save").click();
+    await wait(()=>snapshots.length===6&&!find("paper-save").disabled);
+    check(snapshots[5].draft.sections[0].anchors.map(a=>a.page).join()==="4,9","manual resolution lost page numbers");
     window.OmicFlowLab.update({projectPath:null,sessionId:null,turns:[]});
     check(!dialog.open && !dialog.textContent.includes("River study"),"did not clear old project");
     await fetch("/report",{method:"POST",body:"ok"});
