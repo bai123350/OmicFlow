@@ -1,5 +1,7 @@
 # OmicFlow 下一轮科研设计评审
 
+**交付更新**　以下保留调研时的缺口与验收样例。P0、P1 和 P2 的实现入口及使用限制见[科研复核指南](../../agent/research-review.md)。
+
 基于本地提交 `8adc8da`，2026-12-27。已对照[最近交付的 11 项功能](../5b5e5ec/README.md)和[更早的 9 项功能](../c8eabe0/README.md)。从 20 个此前未作重点对照的开源仓库中整理出 16 项候选。以下为设计和验收建议，应用尚未实现这些增量。
 
 [20 个项目的社区与合并记录](community.md) · [原始统计 CSV](community.csv) · [交互示例](paired.html) · [可重复的合成数据检查](check_examples.py)

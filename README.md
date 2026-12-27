@@ -1,6 +1,6 @@
 # OmicFlow 科研工作台
 
-[20 个开源项目与 16 项设计建议](architecture/reviews/8adc8da/README.md) · [配对比较演示](architecture/reviews/8adc8da/paired.html)
+[P0、P1、P2 的 16 项科研功能与使用入口](architecture/agent/research-review.md) · [20 个开源项目的设计对照](architecture/reviews/8adc8da/README.md) · [配对比较演示](architecture/reviews/8adc8da/paired.html)
 
 [11 项科研功能与验收](architecture/reviews/5b5e5ec/README.md) · [上一轮九项功能](architecture/reviews/c8eabe0/README.md) · [PDF 精读](apps/desktop/PDF.md) · [交互分析与笔记助手](apps/desktop/NOTEBOOK.md) · [项目移交与原件核对](apps/desktop/HANDOFF.md)
 
