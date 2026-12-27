@@ -16,6 +16,8 @@ const args = process.argv.slice(3);
 const modes = ["predictions", "observations", "split", "comparison", "variants"];
 const mode = modes.find(name => args.includes("--" + name));
 const pdfOnly=args.includes("--pdf");
+const researchOnly=args.includes("--research");
+if(researchOnly&&!pdfOnly) throw Error("Use --pdf --research for the offline WebView2 fixture");
 const helpers = pdfOnly ? null : fs.realpathSync(args.find(arg => !modes.some(name => arg === "--" + name)) || path.join(path.dirname(exe), "remote"));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const run = "omicflow-smoke-" + crypto.randomUUID().replaceAll("-", "");
@@ -219,12 +221,34 @@ async function verifyRemote() {
   }
 }
 
+async function verifyResearchTools(){
+  const ids=["workflow-checkpoints","model-budget","session-fork","split-audit","multiplicity","impact","notebook","quality","methods"];
+  assert.deepEqual(await evaluate(JSON.stringify(ids)+".filter(id=>!window.OmicFlowLab.has(id))"),[]);
+  const sessionId=await until(()=>evaluate("window.KagentChat.sessionId"),"project session");
+  const scope={projectPath:project,sessionId};
+  const read=(command,action="read")=>invoke(command,{...scope,request:{action}});
+  assert.deepEqual((await read("workflow_checkpoints","list")).items,[]);
+  assert.deepEqual((await read("fork_session","list")).points,[]);
+  assert.deepEqual((await read("research_multiplicity")).families,[]);
+  assert.deepEqual((await read("research_quality")).overlap,{});
+  assert.deepEqual(await read("method_template","list"),[]);
+  assert.deepEqual(await invoke("registered_experiment_runs",scope),[]);
+  assert.equal((await read("project_model_budget")).limit,null);
+  assert.equal((await invoke("project_model_budget",{projectPath:project,request:{action:"set",limit:2}})).limit,2);
+  assert.equal((await read("project_model_budget")).limit,2);
+  await evaluate('window.OmicFlowLab.open("model-budget")');
+  await until(()=>evaluate('document.querySelector(\'[data-page="model-budget"] input[name="limit"]\')?.value==="2"'),"project budget");
+  await click("#lab-close");
+  console.log("Packaged research tools and scoped Tauri commands passed in WebView2");
+}
+
 const wslSession=pdfOnly ? null : spawn("wsl.exe",["-d",distro,"--exec","cat"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
 try {
   await workspace();
   await invoke("chat_set_model",{selection:{provider:"local",model:null}});
   if(pdfOnly) {
     await until(()=>evaluate("!document.querySelector('#open-professional').hidden"),"research tools");
+    if(researchOnly)await verifyResearchTools();
     assert.equal(await evaluate("("+pdfEvidence.toString()+")(true)"),"ok");
     console.log("Packaged PDF and evidence locator passed in WebView2");
   } else {
