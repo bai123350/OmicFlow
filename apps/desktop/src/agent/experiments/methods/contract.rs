@@ -1,6 +1,5 @@
 //! Translate a researcher's transcription of an example into exact assertions.
-//! No repository is fetched. A commit and the registered entry script's digest
-//! are separate pieces of provenance that the researcher must compare.
+//! Drafting never fetches repository files. Verifying an entry is a separate action.
 use super::*;
 use std::collections::BTreeSet;
 

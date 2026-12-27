@@ -41,6 +41,14 @@ module.exports = async function methods() {
           runtime:"Python",dependencies:"3.11",entry:"park.py",sample:checks,trial:checks}};
       }
       check(r.digest==="f".repeat(64),"unbound action");
+      if(r.action==="source"){
+        check(r.approved&&r.path===recipe.script,"entry consent");
+        return {matches:false,sha256:"0".repeat(64)};
+      }
+      if(r.action==="artifact"){
+        check(r.run_id==="example"&&r.csv.name==="x.csv"&&r.csv.text==="x\n8\n10","wrong artifact");
+        return {rows:2,mean:9,reported:10,matches:false,sha256:"2".repeat(64)};
+      }
       if(r.action==="lock") {
         check(r.nonce==="nonce"&&r.input.paper===request.paper,"unreviewed lock");
         const review=await window.__TAURI__.core.invoke(name,{...args,request:{...r,action:"draft"}});
@@ -53,6 +61,7 @@ module.exports = async function methods() {
         runs.push(r.stage);
         const t=locked[r.stage];
         t.status="passed";t.values=[0];t.input_sha256=request[r.stage].sha256;
+        t.csv=["x.csv"];
         return {run_id:t.run_id};
       }
       throw Error("unexpected action");
@@ -87,6 +96,15 @@ module.exports = async function methods() {
     action("run-sample").click();
     await wait(()=>action("run-trial"));
     check(runs.join()==="sample","sample execution");
+    action("source").click();
+    await wait(()=>action("source").parentElement.textContent.includes("入口不符"));
+    const upload=action("verify-sample").parentElement;
+    const dt=new DataTransfer();
+    dt.items.add(new File(["x\n8\n10"],"x.csv"));
+    upload.querySelector("input[type=file]").files=dt.files;
+    upload.querySelector("input:not([type=file])").value="x";
+    action("verify-sample").click();
+    await wait(()=>upload.textContent.includes("均值与自报值冲突"));
     Object.assign(locked.sample,{status:"review",archive_version:17,archive_issue:"warning"});
     action("refresh").click();
     await wait(()=>find('[data-stage="sample"][data-state="review"]'));

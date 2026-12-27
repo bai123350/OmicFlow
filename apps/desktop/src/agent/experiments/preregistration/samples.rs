@@ -94,7 +94,7 @@ fn scope_salt(c: &Connection, project: &str, session: i64) -> Result<Vec<u8>, St
 
 // A strict one-record-per-line dialect. Quoted separators and doubled quotes
 // are allowed. Never infer IDs from a split or malformed record.
-fn fields(line: &str, sep: char) -> Result<Vec<String>, String> {
+pub(in crate::agent::experiments) fn fields(line: &str, sep: char) -> Result<Vec<String>, String> {
     let mut chars = line.chars().peekable();
     let mut values = Vec::new();
     loop {

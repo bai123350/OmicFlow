@@ -21,8 +21,8 @@ window.OmicFlowLab.register({
     const error=el("p","","lab-error"), editor=stack(), preview=stack(), history=stack();
     error.role="alert";
     root.classList.add("lab-stack");
-    root.append(note(tr("从论文和作者示例生成本地验证模板。仓库链接只用于记录来源。执行时仅使用已登记的 Linux 脚本。",
-      "Build a local test contract from the paper and example. Repository URLs are references only. Execution uses a registered Linux script.")),
+    root.append(note(tr("从论文和作者示例生成本地验证模板。执行时仅使用已登记的 Linux 脚本。只有单独核验入口时才读取公开仓库。",
+      "Build checks from a paper and example. Only registered Linux scripts run. Reading a public entry file requires a separate action.")),
       editor,preview,error,history);
     let busy=false,dirty=false,recipes=[];
     const discard=()=>!dirty||window.confirm(tr("放弃尚未锁定的草稿？","Discard this unapproved draft?"));
@@ -90,6 +90,42 @@ window.OmicFlowLab.register({
         note(tr("模板 SHA-256 ","Template SHA-256 ")+item.digest),
         fold(tr("完整登记内容和附加输入","Registration and companion inputs"),el("pre",JSON.stringify(r,null,2))));
     }
+    function verifySource(item){
+      const path=el("input"),status=note("");
+      path.value=item.draft.entry;
+      path.oninput=()=>{status.textContent="";};
+      return fold(tr("核对入口出处","Verify entry provenance"),stack(
+        note(item.draft.repository_revision),
+        label(tr("仓库内相对路径","Repository path"),path),
+        note(tr("点击后向 raw.githubusercontent.com 发送仓库、提交和文件路径。只比对入口字节，不执行代码。依赖仍需另查。",
+          "Send repository, commit and path to raw.githubusercontent.com. Compare entry bytes only. Dependencies require separate review.")),
+        button("source",tr("同意读取此公开文件并核对","Allow reading this public file and compare"),async()=>{
+          status.textContent="";
+          const r=await ask({action:"source",digest:item.digest,path:path.value,approved:true});
+          if(active())status.textContent=(r.matches?tr("入口一致","Entry matches"):tr("入口不符","Entry differs"))+" · "+r.sha256;
+        }),status));
+    }
+    function verifyArtifact(item,key,result){
+      const csv=el("input"),artifact=el("select"),metric=el("select"),column=el("input"),status=note("");
+      csv.type="file";csv.accept=".csv";
+      for(const name of result.csv)artifact.add(new Option(name,name));
+      for(const a of item.draft[key])metric.add(new Option(a.name,a.name));
+      for(const control of [csv,artifact,metric,column])control.oninput=()=>{status.textContent="";};
+      return fold(tr("从产物独立复算均值","Recalculate a CSV mean"),stack(
+        label(tr("回执产物","Receipt artifact"),artifact),label(tr("对应原件","Original CSV"),csv),
+        label(tr("列名","Column"),column),label(tr("对照指标","Reported metric"),metric),
+        button("verify-"+key,tr("核对摘要并复算","Verify bytes and recalculate"),async()=>{
+          status.textContent="";
+          const file=csv.files[0];
+          if(!file||file.size>2*1024*1024)throw Error(tr("请选择不超过 2 MiB 的 CSV。","Select a CSV up to 2 MiB."));
+          const text=new TextDecoder("utf-8",{ignoreBOM:true,fatal:true}).decode(await file.arrayBuffer());
+          if(!active())return;
+          const r=await ask({action:"artifact",stage:key,digest:item.digest,run_id:result.run_id,
+            csv:{text,name:artifact.value,column:column.value,metric:metric.value}});
+          if(active())status.textContent=[r.matches?tr("均值一致","Mean matches"):tr("均值与自报值冲突","Mean conflicts with reported value"),
+            "n="+r.rows,tr("均值 ","Mean ")+r.mean,tr("自报 ","Reported ")+r.reported,"SHA-256 "+r.sha256].join(" · ");
+        }),status));
+    }
     function scenario(item,key,cursor) {
       const test=item.input[key],result=item[key];
       const status=result?.status;
@@ -116,6 +152,12 @@ window.OmicFlowLab.register({
           "Observed values remain visible for review. This check cannot pass."),"lab-error"));
       }
       if(result.input_sha256)section.append(note(tr("实测 SHA-256 ","Observed SHA-256 ")+result.input_sha256));
+      if(result.values){
+        section.append(note(!test.sha256?tr("数据版本未锁定","Dataset unpinned"):
+          test.sha256===result.input_sha256?tr("数据版本一致","Dataset matches"):tr("数据版本不符","Dataset differs")),
+          note(item.draft.environment?tr("已绑定环境锁","Environment lock bound"):tr("环境未独立核实","Environment unverified")),
+          result.csv?.length?verifyArtifact(item,key,result):note(tr("没有可复算的独立 CSV 产物","No independent CSV to verify")));
+      }
       const run=async(refresh)=>{
         try {
           if(refresh)await invoke("refresh_registered_experiment",{...scope,requestId:result.run_id});
@@ -296,7 +338,7 @@ window.OmicFlowLab.register({
         });
         history.append(group("lab-panel lab-stack",row(el("h3",item.input.paper),copy),
           note(new Date(item.created*1000).toLocaleString()+" · "+item.input.recipe.host+" · "+item.input.timeout_seconds+" s"),
-          fold(tr("查看输入输出与版本","View inputs, outputs and versions"),summary(item)),scenarios(item,before)));
+          fold(tr("查看输入输出与版本","View inputs, outputs and versions"),summary(item)),verifySource(item),scenarios(item,before)));
       }
     }
     return handle(async()=>{

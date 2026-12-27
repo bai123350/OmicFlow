@@ -13,6 +13,7 @@ use tauri::State;
 
 pub(super) mod exposure;
 mod samples;
+pub(super) use samples::fields;
 #[cfg(test)]
 mod tests;
 

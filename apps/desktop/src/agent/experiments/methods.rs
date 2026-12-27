@@ -18,6 +18,7 @@ use uuid::Uuid;
 mod contract;
 #[cfg(test)]
 mod tests;
+mod verify;
 use contract::{assess, parse, Case, Input};
 
 #[derive(Deserialize, Clone, Copy)]
@@ -40,6 +41,17 @@ pub(crate) enum Request {
     },
     List {
         before: Option<i64>,
+    },
+    Source {
+        digest: String,
+        path: String,
+        approved: bool,
+    },
+    Artifact {
+        digest: String,
+        stage: Stage,
+        run_id: String,
+        csv: Box<verify::Csv>,
     },
     Run {
         digest: String,
@@ -210,6 +222,14 @@ impl Check<'_> {
             let checks = parse(&case.expected)?;
             result["status"] = json!(assess(&receipt, &checks, &case.sha256, sample));
             result["input_sha256"] = receipt["input_sha256"].clone();
+            result["csv"] =
+                json!(receipt["artifacts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a["name"].as_str().filter(|name| *name != "metrics.csv"
+                        && name.to_ascii_lowercase().ends_with(".csv")))
+                    .collect::<Vec<_>>());
             result["values"] = json!(checks
                 .iter()
                 .map(|a| &receipt["metrics"][&a.name])
@@ -369,6 +389,17 @@ async fn handle(
     request: Request,
 ) -> Result<Value, String> {
     let p = catalog::project_key(&project)?;
+    if let Request::Source {
+        digest,
+        path,
+        approved,
+    } = request
+    {
+        if !approved {
+            return Err("请先批准访问固定版本的公开入口文件。".into());
+        }
+        return verify::source(store, p, s, digest, path).await;
+    }
     let route = if let Request::Run { digest, .. } = &request {
         let digest = digest.clone();
         let host = store
@@ -389,6 +420,13 @@ async fn handle(
             init(&tx, s)?;
             let mut launch = None;
             let response = match request {
+                Request::Source { .. } => unreachable!(),
+                Request::Artifact {
+                    digest,
+                    stage,
+                    run_id,
+                    csv,
+                } => verify::artifact(&tx, &p, s, &digest, stage, &run_id, *csv)?,
                 Request::List { before } => list(&tx, &p, s, before)?,
                 Request::Draft { input } => prepare(&tx, &p, s, *input, None)?,
                 Request::Lock {
