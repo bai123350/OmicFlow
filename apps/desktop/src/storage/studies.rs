@@ -128,6 +128,9 @@ pub(crate) fn selected(
     session: i64,
     legacy: bool,
 ) -> Result<Option<i64>, String> {
+    // Forks start with a provenance note only. A project-wide default could expose
+    // later versions or an unrelated study before the researcher selects one.
+    let legacy = legacy || sessions::fork::is_child(conn, session)?;
     conn.query_row(
         "SELECT study FROM desktop_study_selection WHERE project=?1 AND (session=?2 OR
          (?3=0 AND (session=0 OR (SELECT count(*) FROM desktop_studies WHERE project=?1)=1)))

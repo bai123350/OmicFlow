@@ -4,6 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use tauri::State;
 
+pub(crate) mod fork;
+
 // NULL means this session's live context is in the original conversation row.
 // Older databases acquire their first session without copying or resetting it.
 pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
@@ -14,6 +16,11 @@ pub(crate) fn initialize(conn: &Connection) -> rusqlite::Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS desktop_chat_session_active
             ON desktop_chat_sessions ((1)) WHERE snapshot IS NULL;
         INSERT OR IGNORE INTO desktop_chat_sessions(id,title,snapshot) VALUES(1,'',NULL);
+        CREATE TABLE IF NOT EXISTS desktop_session_forks(
+            child INTEGER PRIMARY KEY REFERENCES desktop_chat_sessions(id) ON DELETE CASCADE,
+            parent INTEGER NOT NULL, ordinal INTEGER NOT NULL, project TEXT NOT NULL,
+            digest TEXT NOT NULL, creation TEXT UNIQUE NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS desktop_chat_archive (
             id INTEGER PRIMARY KEY,
             session_id INTEGER NOT NULL REFERENCES desktop_chat_sessions(id) ON DELETE CASCADE,

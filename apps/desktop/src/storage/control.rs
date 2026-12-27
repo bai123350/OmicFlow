@@ -311,6 +311,7 @@ impl ChatStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             let view = change(&tx, &id, expected, action, &detail, &request)?;
             tx.commit().map_err(db)?;
             Ok(view)
@@ -333,6 +334,7 @@ impl ChatStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
             super::report_exports::active_session(&tx, session)?;
+            super::sessions::fork::check_control(&tx, &id)?;
             if let Some(turn) = jobs::previous(&tx, &request, &question)? {
                 return Ok(turn);
             }

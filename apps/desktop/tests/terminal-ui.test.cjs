@@ -4106,6 +4106,8 @@ test("predeclared multiple testing", () => runConsoleRegression("800,800", requi
 
 test("preview manuscript impact", () => runConsoleRegression("800,800", require("./impact.cjs")));
 
+test("professional session fork", () => runConsoleRegression("800,800", require("./session-fork.cjs")));
+
 test("professional preregistration locks the protocol before running", () =>
   runConsoleRegression("680,780", require("./preregistration.cjs")));
 test("professional notebook runs individual cells in a persistent session", () =>

@@ -763,6 +763,7 @@ fn main() {
             agent::templates::checkpoint::workflow_checkpoints,
             token_usage::budget::project_model_budget,
             agent::experiments::multiplicity::research_multiplicity,
+            storage::sessions::fork::fork_session,
             agent::experiments::registered_experiment_runs,
             agent::experiments::registered_experiment_script,
             agent::experiments::experiment_script_snapshot,
