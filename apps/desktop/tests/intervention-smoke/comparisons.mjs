@@ -81,6 +81,20 @@ export async function verifyComparisons(harness) {
       }
     }
     assert.notEqual(comparison.rows[0].metrics_sha256, comparison.rows[1].metrics_sha256);
+    if(predictions&&!changed){
+      const packet={taskId:id,projectPath:project,sessionId:await evaluate("window.KagentChat.sessionId"),
+        request:{host:hosts[0],roots:hosts.map(h=>nodeDir(h)+"/experiment"),
+          ordinals:comparison.rows.map(r=>r.ordinal),hashes:comparison.rows.map(r=>r.predictions_file_sha256),
+          independent:true,authorized:false,labels:["stage8-private-label-猫","stage8-private-label-犬"]}};
+      await assert.rejects(invoke("research_paired_predictions",packet));
+      packet.request.authorized=true;
+      const paired=await invoke("research_paired_predictions",packet);
+      checkPrivacy(paired);
+      assert.deepEqual(paired.counts,[2,0,0,1]);
+      assert.deepEqual(paired.bounds,[0,0]);
+      assert.equal(paired.coverage,3);
+      console.log("Packaged paired prediction verifier passed on the shared WSL fixture");
+    }
     if (split) {
       assert.notEqual(comparison.rows[0].split_file_sha256, comparison.rows[1].split_file_sha256);
       checkPrivacy(plan);

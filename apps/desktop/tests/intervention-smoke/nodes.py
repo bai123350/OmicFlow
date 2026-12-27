@@ -1,4 +1,5 @@
 """Two isolated WSL test nodes. B pauses in a fixture workload so a live cancel is reproducible."""
+import base64
 import hashlib
 import json
 import os
@@ -129,6 +130,13 @@ def transport(host):
         subprocess.run(["sh", "-c", probe], env=env, check=True)
         return
     args = shlex.split(text)
+    if args[:5] == ["python3", "-I", "-S", "-B", "--"]:
+        assert online and host == aliases[0] and len(args) == 8
+        assert args[5:7] == [str(data / "remote/kagent_pairing.py"), "paired"]
+        audit = json.loads(base64.urlsafe_b64decode(args[7] + "==="))
+        assert audit["roots"] == [str(root / alias / "experiment") for alias in aliases]
+        subprocess.run(args, env=env, check=True)
+        return
     if args[0].startswith("KAGENT_RECENT_OPERATIONS="):
         _, value = args.pop(0).split("=", 1)
         assert all(re.fullmatch("[a-f0-9]{32}", item) for item in value.split(","))
