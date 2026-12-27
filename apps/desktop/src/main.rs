@@ -761,6 +761,7 @@ fn main() {
             agent::experiments::hypothesis_run::start_hypothesis_experiment,
             agent::experiments::paired::research_paired_predictions,
             agent::templates::checkpoint::workflow_checkpoints,
+            agent::experiments::multiplicity::research_multiplicity,
             agent::experiments::registered_experiment_runs,
             agent::experiments::registered_experiment_script,
             agent::experiments::experiment_script_snapshot,

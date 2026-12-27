@@ -8,6 +8,7 @@ mod environment;
 mod input_check;
 mod matched;
 pub(crate) mod methods;
+pub(crate) mod multiplicity;
 pub(crate) mod quality;
 pub(crate) use dispatch::run_worker;
 pub(crate) mod hypotheses;
