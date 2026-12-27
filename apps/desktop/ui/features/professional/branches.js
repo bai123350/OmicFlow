@@ -47,10 +47,12 @@ window.OmicFlowLab.register({
     const diff=(a,b)=>Object.keys(b).filter(k=>a[k]!==b[k]).map(k=>k+"  "+a[k]+" → "+b[k]).join(" · ");
     function results(data){
       history.replaceChildren(el("h3",tr("比较记录","Comparisons")));
+      const shown=[];
       if(!data.groups.length)history.append(note(tr("还没有提交的分支。","No submitted comparisons yet.")));
       for(const g of data.groups){
         if(g.unavailable){history.append(note(g.id+tr(" · 记录待核对"," · Record unavailable")));continue;}
         const p=g.plan;
+        shown.push(p.baseline,...g.results.filter(r=>r.state==="succeeded").map(r=>r.id));
         const block=group("lab-panel lab-stack",el("strong",g.name+" · "+g.created+" UTC"),
           note(tr("基线 ","Baseline ")+p.baseline+" · "+p.metric+" = "+g.base+(p.minimize?" ↓ ":" ↑ ")+" · ±"+p.threshold+" · "+p.seconds*2+" s"));
         const grid=group("branch-grid");
@@ -67,6 +69,7 @@ window.OmicFlowLab.register({
         if(window.OmicFlowLab.has("tree"))block.append(row(btn("tree",tr("查看自动实验树","Open experiment tree"),()=>window.OmicFlowLab.open("tree",{id:p.id}))));
         history.append(block);
       }
+      window.KagentHypothesisResult.disclose({projectPath,sessionId},shown,history);
     }
     function setup({study,baselines}){
       form.replaceChildren();
@@ -79,6 +82,7 @@ window.OmicFlowLab.register({
       form.append(field(tr("成功基线","Successful baseline"),pick),editor);
       function configure(){
         const b=baselines[pick.selectedIndex];
+        window.KagentHypothesisResult.disclose({projectPath,sessionId},[b.id],editor);
         const metrics=select("metric",Object.entries(b.metrics).map(([k,v])=>[k,k+" = "+v]));
         const goal=select("goal",[[0,tr("越高越好","Maximize")],[1,tr("越低越好","Minimize")]]);
         const threshold=num("threshold",0,"",0,"any"),seconds=num("seconds",1,b.max,b.seconds);

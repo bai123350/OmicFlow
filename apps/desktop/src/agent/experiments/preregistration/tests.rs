@@ -169,7 +169,25 @@ async fn only_disclosure_or_selection_before_lock_marks_later_trials_exploratory
     let first = lock(&store, "A".into(), 1, held()).await.unwrap();
     result(&store, &first, "b", metrics.clone()).await;
     let blind = lock(&store, "A".into(), 1, held()).await.unwrap();
-    let _ = list(&store, "A".into(), 1, None).await.unwrap();
+    // Loading a picker is not disclosure. The paged desk shows only the first held-out run.
+    let _ = records::list(&store, "A", 1).await.unwrap();
+    exposure::disclose_ids(&store, "A".into(), 1, vec![first.run_id.clone()])
+        .await
+        .unwrap();
+    store
+        .run(|c| {
+            let n: i64 = c
+                .query_row(
+                    "SELECT count(*) FROM desktop_score_events WHERE kind='shown'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            assert_eq!(n, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
     result(&store, &blind, "b", metrics.clone()).await;
     let reopened = ChatStore::new(dir.path().into());
     let after = lock(&reopened, "A".into(), 1, held()).await.unwrap();

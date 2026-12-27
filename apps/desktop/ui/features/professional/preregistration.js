@@ -261,7 +261,7 @@ window.OmicFlowLab.register({
         for(const {id,events,prior} of [{id:requestId,events:history.current},...history.related]){
           if(!events)continue;
           timeline.append(el("strong",(prior?"⚠ ":"")+id));
-          for(const [key,label] of [["locked",tr("锁定","Locked")],["ready",tr("完成","Completed")],["shown",tr("展示","Shown")],["selected",tr("选优","Selected")]]){
+          for(const [key,label] of [["locked",tr("锁定","Locked")],["ready",tr("完成","Completed")],["shown",tr("展示","Shown")],["selected",tr("参与选优","Used for selection")]]){
             if(events[key])timeline.append(note(label+" #"+events[key][0]+" · "+new Date(events[key][1]*1000).toLocaleString()));
           }
           if(events.input)timeline.append(note("SHA-256 · "+events.input));

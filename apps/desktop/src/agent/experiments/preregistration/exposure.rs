@@ -24,18 +24,46 @@ pub(in crate::agent::experiments) fn event(
     Ok(())
 }
 
+fn scored(run: &records::Run) -> bool {
+    run.receipt.as_ref().is_some_and(|v| {
+        v["status"] == "succeeded" && v["metrics"].as_object().is_some_and(|m| !m.is_empty())
+    })
+}
+
+// A paged view may fetch every run to assemble its index but only show a few scores.
+pub(in crate::agent::experiments) async fn disclose_ids(
+    store: &ChatStore,
+    project: String,
+    session: i64,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    store
+        .run(move |mut c| {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db)?;
+            records::check_active(&tx, session)?;
+            for id in ids {
+                records::check_id(&id)?;
+                if records::lookup(&tx, &project, session, &id)?
+                    .as_ref()
+                    .is_some_and(scored)
+                {
+                    event(&tx, &project, session, &id, "shown")?;
+                }
+            }
+            tx.commit().map_err(db)
+        })
+        .await
+}
+
 pub(in crate::agent::experiments) async fn disclose(
     store: &ChatStore,
     runs: &[records::Run],
 ) -> Result<(), String> {
     let ids: Vec<_> = runs
         .iter()
-        .filter(|r| {
-            r.receipt.as_ref().is_some_and(|v| {
-                v["status"] == "succeeded"
-                    && v["metrics"].as_object().is_some_and(|m| !m.is_empty())
-            })
-        })
+        .filter(|r| scored(r))
         .map(|r| (r.project.clone(), r.session_id, r.run_id.clone()))
         .collect();
     if ids.is_empty() {

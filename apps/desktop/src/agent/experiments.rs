@@ -421,11 +421,19 @@ pub(crate) async fn registered_experiment_runs(
     project_path: String,
     session_id: i64,
     show_scores: Option<bool>,
+    shown_ids: Option<Vec<String>>,
     projects: State<'_, ProjectStore>,
     store: State<'_, ChatStore>,
 ) -> Result<Vec<Run>, String> {
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
+    if let Some(ids) = shown_ids {
+        if show_scores != Some(true) || ids.len() > 128 {
+            return Err("得分展示记录请求无效。".into());
+        }
+        preregistration::exposure::disclose_ids(&store, project_path, session_id, ids).await?;
+        return Ok(vec![]);
+    }
     let runs = records::list(&store, &project_path, session_id).await?;
     if show_scores == Some(true) {
         preregistration::exposure::disclose(&store, &runs).await?;

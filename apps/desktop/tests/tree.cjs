@@ -10,8 +10,10 @@ module.exports=async function tree(){
     const p={path:"C:\\Sites",name:"Sites"};
     const invoke=window.__TAURI__.core.invoke;
     let state=null,calls=0;
+    const disclosures=[];
     const plan={id:"pair",baseline:"first",metric:"score",threshold:1,seconds:20};
     window.__TAURI__.core.invoke=async(cmd,args)=>{
+      if(cmd==="registered_experiment_runs"&&args.showScores){disclosures.push(args.shownIds.join());return [];}
       if(cmd==="research_branches")return {study:5,groups:[{plan,name:"test",created:"now"}]};
       if(cmd!=="experiment_tree")return invoke(cmd,args);
       const r=args.request;
@@ -34,6 +36,7 @@ module.exports=async function tree(){
     button("pause").click();await wait(()=>button("resume"));
     button("resume").click();await wait(()=>button("pause"));
     if(calls!==3)throw Error("unexpected transitions");
+    if(!disclosures.length || disclosures.some(ids=>ids!=="first,a"))throw Error("reported scores for hidden tree nodes");
     await fetch("/report",{method:"POST",body:"ok"});
   }catch(e){await fetch("/report",{method:"POST",body:String(e.stack||e)});}
 };

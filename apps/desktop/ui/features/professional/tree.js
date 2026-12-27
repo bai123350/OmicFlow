@@ -54,6 +54,8 @@ window.OmicFlowLab.register({
     }
     let comparisonState={};
     function render({plan,tree,revision,results,score,params,host,script,options:choices,comparison}){
+      window.KagentHypothesisResult.disclose({projectPath,sessionId},
+        [plan.baseline,...results.filter(item=>item.score!=null).map(item=>item.id)],view);
       const title=el("strong",host+" · "+script+" · "+plan.metric+(plan.minimize?" ↓ ":" ↑ ")+" ± "+plan.threshold);
       const info=note(tr("初始两次运行不计入追加预算。仅从超过基线改善阈值的当前最佳结果出发，按登记顺序改动一个参数，跳过已试组合。无改善起点、连续两次未刷新最佳结果、无新组合或预算用完时停止。",
         "The original two runs are excluded. Change one registered factor from the best improved result, skipping tried settings. Stop without initial gain, after two steps without a new best, or at exhaustion or budget."));

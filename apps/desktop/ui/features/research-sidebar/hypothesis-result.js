@@ -52,6 +52,23 @@
     return run?.receipt?.status === "succeeded" && /^[a-f0-9]{64}$/.test(run.receipt.input_sha256) &&
       /^[a-f0-9]{64}$/.test(run.receipt.script_sha256) && run.receipt.script_sha256 === run.recipe?.script_sha256;
   }
+  // A view can load many run IDs for a picker without showing their scores.
+  // Notify only for the rows this render actually exposes, scoped to this chat.
+  function disclose({projectPath,sessionId},ids,container) {
+    const unique=[...new Set(ids.filter(Boolean))];
+    for(let i=0;i<unique.length;i+=128){
+      const shownIds=unique.slice(i,i+128);
+      window.KagentNavigation.invoke("registered_experiment_runs",{projectPath,sessionId,showScores:true,shownIds})
+        .catch(()=>{
+          if(container.isConnected&&!container.querySelector(".score-history-warning")){
+            const warning=el("p",tr("未能记录本次得分披露，请人工复核验证集使用史。",
+              "Score disclosure was not recorded. Verify prior use manually."));
+            warning.className="score-history-warning";
+            container.append(warning);
+          }
+        });
+    }
+  }
   function sameScriptAndInput(run, selected) {
     return ["name","host","root","script","script_sha256"].every(key => run.recipe[key] === selected.recipe[key]) &&
       run.input === selected.input && run.recipe.inputs[run.input] === selected.recipe.inputs[selected.input];
@@ -122,7 +139,10 @@
       reading.dataset.state = outcome.state;
       const interpretation = el("div");
       interpretation.id = "hypothesis-interpretation";
-      if (outcome.measured) interpretation.append(literal("strong",outcome.measured));
+      if (outcome.measured) {
+        interpretation.append(literal("strong",outcome.measured));
+        disclose({projectPath:run.project,sessionId:run.session_id},[run.run_id],reading);
+      }
       interpretation.append(el("p",outcome.message));
       reading.append(el("h4",tr("实测结果","Measured result")), interpretation);
       box.append(reading);
@@ -168,5 +188,5 @@
       container.append(box);
     }
   }
-  window.KagentHypothesisResult = {render,verified};
+  window.KagentHypothesisResult = {render,verified,disclose};
 })();

@@ -52,7 +52,7 @@
     return v.data.question || v.data.phenomenon || v.data.recipe?.name ||
       tr("课题记录","Study record");
   }
-  function brief(v) {
+  function brief(v,onScore) {
     if (!v) return tr("还没有归档材料。可直接检索文献或运行已登记分析。","No archived evidence yet. Search the literature or run an analysis.");
     const d = v.data;
     if (d.damaged) return tr("内容校验失败，这一版不可用。","Integrity check failed. This version is unavailable.");
@@ -76,6 +76,7 @@
           tr("。仅代表这次运行。",". This run only.");
       }
       const values = Object.entries(r.metrics || {}).filter(([,value]) => Number.isFinite(value));
+      if(values.length)onScore?.();
       return tr("本次运行完成。","Run completed. ") +
         values.slice(0,3).map(([k,value]) => k+" "+value).join(" · ") +
         tr(" 仅代表这次运行。"," · This run only.");

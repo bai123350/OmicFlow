@@ -259,13 +259,16 @@
       if(!proof)s.ordered=null;
       const checked=view.claims(v);
       const shown=(!v.data.status||v.data.status==="succeeded")&&checked.find(c=>!c.gaps.length);
+      const onScore=()=>{
+        if(v.session===s.sessionId)window.KagentHypothesisResult.disclose(s,[v.origin],get("answer"));
+      };
       if(review){
         if(shown)s.ordered=inOrder(s,Array.from(shown.text.matchAll(/\[(\d+)\]/gu),m=>Number(m[1])));
-        return speak(s,view.brief(v),view.title(v)+" · v"+v.id+" · "+v.digest);
+        return speak(s,view.brief(v,onScore),view.title(v)+" · v"+v.id+" · "+v.digest);
       }
       if(proof){
         if(v.kind!=="literature"||(v.data.status&&v.data.status!=="succeeded"))
-          return speak(s,view.brief(v),JSON.stringify(v.data,null,2));
+          return speak(s,view.brief(v,onScore),JSON.stringify(v.data,null,2));
         const counter=/反证|反例|counter/u.test(t);
         const target=shown||checked.find(c=>c.quotes.some(q=>q.relation==="contradicts"));
         const quotes=counter?target?.quotes.filter(q=>q.relation==="contradicts")||[]:shown?.quotes||[];

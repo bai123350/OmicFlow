@@ -36,7 +36,13 @@
       validation:tr("验证计划","Validation plan"),observation:tr("观测对照","Observation"),notice:tr("变更报告","Notice"),briefing:tr("变化简报","Briefing")}[v.kind];
     const line = el("summary",name+" · "+view.title(v));
     const stamp=el("p",tr("会话 ","Chat ")+v.session+" · v"+v.id+" · "+new Date(v.created).toLocaleString(),"desk-small");
-    item.append(line,stamp,el("p",view.brief(v)));
+    const text=view.brief(v,()=>{
+      item.ontoggle=()=>{
+        if(item.open&&item.isConnected&&scope&&scope.sessionId===v.session)
+          window.KagentHypothesisResult.disclose(scope,[v.origin],item);
+      };
+    });
+    item.append(line,stamp,el("p",text));
     if(v.data.validation_warning)item.classList.add("study-withheld");
     tools.decorate(item,v,{a:archive,load,scope});
     if (v.peer?.incomplete) item.append(el("p",tr("部分意见不可用或超出最近 64 条。","Some reviews are unavailable or beyond the latest 64."),"desk-warning"));
@@ -102,7 +108,9 @@
     form.onsubmit=e=>{e.preventDefault(); if(input.value.trim()) void load({action:"create",title:input.value.trim()});};
     header.append(button(tr("新课题","New study"),()=>{form.hidden=!form.hidden;if(!form.hidden)input.focus();}));
     const latest=archive.versions.find(v=>!["validation","briefing"].includes(v.kind))||archive.versions[0];
-    const brief=el("p",view.brief(latest),"study-brief");
+    const brief=el("p",view.brief(latest,()=>{
+      if(scope.sessionId===latest.session)window.KagentHypothesisResult.disclose(scope,[latest.origin],root);
+    }),"study-brief");
     root.append(header,form,brief);
     const changes=archive.versions.find(v=>v.kind==="briefing");
     if(changes && changes!==latest)root.append(el("p",view.brief(changes),"desk-small"));

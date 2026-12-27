@@ -98,7 +98,8 @@
       all.filter(row => row.kind === filter.value);
     get("counts").textContent = tr(all.length + " 项记录 · " + attention.length + " 项待复核",
       all.length + " records · " + attention.length + " for review");
-    const list = rows.slice(0,12*page).map(record => {
+    const visible = rows.slice(0,12*page);
+    const list = visible.map(record => {
       const item = el("article","","desk-record");
       item.dataset.kind = record.kind;
       const head = el("div","","desk-row");
@@ -118,6 +119,8 @@
       tr("在这个项目和会话里检索文献或运行分析后，可在这里复核并关联原始记录。",
         "Review and link records after searching or running analyses in this project and chat."),"desk-empty"));
     get("sources").replaceChildren(...list);
+    window.KagentHypothesisResult.disclose(scope,visible.filter(r=>r.kind==="analysis"&&!r.attention&&
+      Object.keys(r.run.receipt.metrics||{}).length).map(r=>r.id),get("sources"));
     get("more").hidden = rows.length <= page*12;
     markLinks();
   }
@@ -147,7 +150,11 @@
       }
       if (entry.links.length) {
         const question = entries.slice(index).find(row => row.kind === "question")?.text;
-        item.append(window.KagentDeskReview.panel(entry,category,question,records));
+        const sheet=window.KagentDeskReview.panel(entry,category,question,records);
+        const shown=entry.links.map(link=>records.get(key(link))).filter(r=>r?.kind==="analysis"&&!r.attention)
+          .map(r=>r.id);
+        sheet.ontoggle=()=>{if(sheet.open&&sheet.isConnected&&scope)window.KagentHypothesisResult.disclose(scope,shown,sheet);};
+        item.append(sheet);
       }
       return item;
     }));

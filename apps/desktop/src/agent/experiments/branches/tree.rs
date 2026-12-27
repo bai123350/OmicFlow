@@ -149,6 +149,23 @@ impl Tree {
         if self.nodes.len() >= self.limit {
             return Ok("budget");
         }
+        // A score participates even when a different branch wins or the
+        // comparison concludes that no improvement warrants another run.
+        let scores = results.iter().filter(|r| r["score"].is_number());
+        if scores.clone().next().is_some() {
+            let base = &g.base;
+            for id in
+                std::iter::once(base.run_id.as_str()).chain(scores.filter_map(|r| r["id"].as_str()))
+            {
+                super::super::preregistration::exposure::event(
+                    c,
+                    &base.project,
+                    base.session_id,
+                    id,
+                    "selected",
+                )?;
+            }
+        }
         let mut best = None;
         let mut best_gain = f64::NEG_INFINITY;
         let mut stalls = 0;
@@ -189,13 +206,6 @@ impl Tree {
                 let id = uuid::Uuid::new_v4().to_string();
                 let run = child(&g.base, &g.plan, &next, id.clone())?;
                 records::insert(c, &run)?;
-                super::super::preregistration::exposure::event(
-                    c,
-                    &run.project,
-                    run.session_id,
-                    &parent,
-                    "selected",
-                )?;
                 self.nodes.push(Node {
                     id,
                     parent,

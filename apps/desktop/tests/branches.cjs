@@ -17,7 +17,9 @@ module.exports = async function branches(){
       choices:{window:["1","2","3"]},variants:[{window:"2"},{window:"3"}],seconds:10,max:30};
     const data={study:3,baselines:[b],groups:[]};
     let launches=0;
+    const disclosed=[];
     window.__TAURI__.core.invoke=async(name,args)=>{
+      if(name==="registered_experiment_runs"&&args.showScores){disclosed.push(...args.shownIds);return [];}
       if(name!=="research_branches")return invoke(name,args);
       check(args.projectPath===project.path&&args.sessionId===1,"unexpected session");
       const {action,plan,approval}=args.request;
@@ -42,6 +44,7 @@ module.exports = async function branches(){
     check(!action("submit"),"editing must invalidate preview");
     action("preview").click();await wait(()=>action("submit"));action("submit").click();
     await wait(()=>query(".branch-grid .lab-error"));
+    check(disclosed.includes("abc")&&disclosed.includes("b")&&!disclosed.includes("a"),"disclose only measured branches");
     check(launches===1&&!document.getElementById("bad")&&document.getElementById("lab-content").textContent.includes("Δ -1"),"negative or failed results");
     const panel=query(".pareto-panel");
     panel.open=true;

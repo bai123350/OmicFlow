@@ -22,6 +22,7 @@ module.exports = async function researchDesk() {
   Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value => copied.push(value)}});
   const invoke = window.__TAURI__.core.invoke;
   const writes = [];
+  const disclosures = [];
   let saved = {revision:0,question:"",entries:[]};
   let hold, finish, conflict = false, fetchError = false;
   window.__TAURI__.core.invoke = async (cmd,args) => {
@@ -37,6 +38,7 @@ module.exports = async function researchDesk() {
       return structuredClone(saved);
     }
     if (cmd === "registered_experiment_runs") {
+      if (args.showScores && args.shownIds) { disclosures.push(args); return []; }
       if (fetchError) throw Error("暂时无法读取运行");
       return [run,{...run,run_id:"failed",receipt:{status:"failed",error:"input changed"}},
         {...run,session_id:77,run_id:"foreign",recipe:{name:"unrelated session"}}];
@@ -102,6 +104,9 @@ module.exports = async function researchDesk() {
       desk.textContent.includes("<b>Title only</b>") && !desk.querySelector("b") && desk.textContent.includes("题录") &&
       desk.textContent.includes("score") && desk.textContent.includes("input changed"),"scope, evidence depth, failures, and literal text");
     check(desk.scrollWidth <= desk.clientWidth + 1, "desk fits the viewport");
+    check(disclosures.length>0 && disclosures.every(x=>x.projectPath===project.path&&x.sessionId===1&&
+      x.shownIds.join()===runId),"record only visible verified scores in this chat");
+    const beforeFilter=disclosures.length;
     check(get("chat-heading").textContent.includes("课题工作台"),"the current view is named in the header");
     check(get("desk-save").disabled,"a blank journal entry is disabled");
     get("desk-filter").value = "attention";
@@ -109,7 +114,9 @@ module.exports = async function researchDesk() {
     check(!source("workflow") && source("literature") && desk.textContent.includes("input changed") &&
       !desk.textContent.includes("score"),"only unresolved items and evidence gaps need review");
     get("desk-filter").value = "all";
+    check(disclosures.length===beforeFilter,"filtering out measured rows must not expose scores");
     get("desk-filter").dispatchEvent(new Event("change"));
+    check(disclosures.length===beforeFilter+1,"restored score row must be reported");
     const text = get("desk-text");
     const submit = () => {
       text.dispatchEvent(new Event("input",{bubbles:true}));

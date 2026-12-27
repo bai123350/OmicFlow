@@ -165,6 +165,17 @@ fn ties_and_failures_do_not_authorize_extra_jobs() {
     finish(&c, &g.ids[1], "timed_out", 99.);
     assert_eq!(t.step(&c, &g).unwrap(), "no_gain");
     assert!(t.nodes.is_empty());
+    let selected = |id: &str| {
+        c.query_row(
+            "SELECT count(*) FROM desktop_score_events WHERE kind='selected' AND run_id=?1",
+            [id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(selected(&g.base.run_id), 1);
+    assert_eq!(selected(&g.ids[0]), 1);
+    assert_eq!(selected(&g.ids[1]), 0);
 }
 
 #[test]
