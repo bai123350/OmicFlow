@@ -254,6 +254,25 @@ struct Entry {
     source_id: usize,
 }
 
+/// Preserve the identifier set of the selected receipt before a later
+/// screening round can connect it to other versions of the same paper.
+pub(super) fn audit_snapshot(
+    c: &Connection,
+    p: &str,
+    study: i64,
+    id: i64,
+) -> Result<(String, Vec<Paper>), String> {
+    let snapshot = Snapshot::read(c, p, study, id)?;
+    let entries = snapshot.entries()?;
+    if entries.is_empty() {
+        return Err("检索回执中没有可核验的记录。".into());
+    }
+    Ok((
+        snapshot.digest,
+        entries.into_iter().map(|e| e.paper).collect(),
+    ))
+}
+
 pub(super) fn snapshots(c: &Connection, p: &str, study: i64) -> Result<Vec<Value>, String> {
     let mut stmt=c.prepare("SELECT id FROM desktop_study_versions v WHERE v.project=?1 AND v.study=?2
         AND kind IN ('literature','discovery') AND NOT EXISTS(SELECT 1 FROM desktop_study_versions n

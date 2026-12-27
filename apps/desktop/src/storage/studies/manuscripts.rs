@@ -237,6 +237,33 @@ fn read_sources(
         .collect())
 }
 
+/// A saved, non-empty section emits inline and end-of-section references.
+/// Use the exporter's archive checks, skipping figure credits and manual text.
+pub(super) fn verified_text_citations(
+    conn: &Connection,
+    project: &str,
+    after: i64,
+) -> Result<Option<(i64, Vec<(i64, String, String)>)>, String> {
+    ensure(conn)?;
+    let revision = latest(conn, project)?;
+    if revision <= after {
+        return Ok(None);
+    }
+    let (draft, _, _) = load(conn, project, revision)?;
+    let allowed: HashSet<_> = additional_sources(conn, project, &draft, &[])?
+        .into_iter()
+        .collect();
+    let entries = draft
+        .sections
+        .into_iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .flat_map(|s| s.citations)
+        .filter(|r| r.kind == "literature" && allowed.contains(r))
+        .map(|r| (r.version, r.locator, r.url))
+        .collect();
+    Ok(Some((revision, entries)))
+}
+
 /// Count references as the manuscript exporter would resolve them. This
 /// measures provenance, not whether the text follows from the cited source.
 pub(crate) fn coverage(c: &Connection, project: &str) -> Result<Value, String> {

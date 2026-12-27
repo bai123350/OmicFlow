@@ -43,8 +43,9 @@ window.OmicFlowLab.register({
     let data, busy=false, pinned=options?.version, criteriaChanged=false, decisionChanged=false;
     let page=0, search="", filter="all", suggestion="all", order="original";
     let identityOpen=false, identityChanged=false;
+    let knownOpen=false, knownChanged=false;
     const ballots=new Map();
-    const overwrite=(keep="")=>([...ballots.keys()].every(id=>id===keep)&&(!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")&&(!identityChanged||keep==="identity")) ||
+    const overwrite=(keep="")=>(!knownChanged&&[...ballots.keys()].every(id=>id===keep)&&(!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")&&(!identityChanged||keep==="identity")) ||
       window.confirm(tr("放弃未保存的筛选修改？","Discard unsaved screening edits?"));
     beforeLeave(()=>!busy&&overwrite());
     const read=(round,study)=>run({action:"read",...(round?{round}:{})},study);
@@ -57,11 +58,12 @@ window.OmicFlowLab.register({
       if(!active()||busy) return;
       const {action}=request;
       const preview=action==="zotero"&&!request.selected;
+      const audit=action==="lock_known"||action==="check_known";
       const exporting=action==="export"||action==="export_csl";
-      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":request.ballot?.id||action)) return;
+      if(!audit&&!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":request.ballot?.id||action)) return;
       if(action!=="read") {
         Object.assign(request,{study:data.study,revision:data.revision});
-        if(action!=="create") request.round=data.current.round;
+        if(action!=="create"&&action!=="lock_known") request.round=data.current?.round;
       }
       busy=panel.inert=true;
       report(tr("正在读取本地档案…","Reading local records…"));
@@ -72,10 +74,11 @@ window.OmicFlowLab.register({
           throw Error(tr("课题已切换，请重新读取当前课题。","Study changed. Reload the current study."));
         if(exporting) {report(tr("已导出 ","Exported ")+result.path);return;}
         if(preview) {report("");return result.preview;}
+        if(audit) {report("");return result;}
         if(data?.current?.round!==result.current?.round||data?.study!==result.study) {
           filter=suggestion="all"; search=""; order="original"; page=0;
         } else if(order==="priority"&&action==="decide") page=0;
-        criteriaChanged=decisionChanged=identityChanged=false;
+        knownChanged=criteriaChanged=decisionChanged=identityChanged=false;
         ballots.clear();
         data=result;
         report("");
@@ -86,6 +89,70 @@ window.OmicFlowLab.register({
           if(!data) panel.replaceChildren(button("reload",tr("重试","Retry"),()=>read()));
         }
       } finally {busy=panel.inert=false;}
+    }
+    function knownAudit(){
+      const box=el("details","","lab-panel");
+      box.open=knownOpen;
+      box.ontoggle=()=>{if(box.isConnected)knownOpen=box.open;};
+      const input=Object.assign(el("textarea"),{name:"known-papers",rows:3,maxLength:32768,placeholder:"10.1234/example\nPMID: 123456"});
+      input.oninput=()=>{knownChanged=!!input.value.trim();};
+      const history=group("lab-stack");
+      const lock=button("lock-known",tr("新增并锁定清单","Lock a new list"),async()=>{
+        const reply=await run({action:"lock_known",entries:input.value,after:data.known?.[0]?.id||0});
+        if(!reply)return;
+        data.known=reply.known;
+        input.value="";knownChanged=false;
+        show();
+        report(tr("清单已锁定。完成新检索后刷新。","List locked. Refresh after a new search."));
+      });
+      box.append(el("summary",tr("已知论文召回核验","Known-paper coverage")),
+        note(tr("检索前锁定，不发送给模型。只在本机核验本会话的新检索。清单不能编辑，修订时另建一份。",
+          "Lock before searching. Lists stay local and outside model prompts. Only new searches in this session qualify. Create another list for changes.")),
+        field(tr("每行一个 DOI 或 PMID，每篇只填一个","One DOI or PMID per line and per paper"),input),row(lock),history);
+      const states={
+        not_found:tr("快照未检出","Absent from snapshot"),unknown:tr("快照有缺失标识，无法核验","Missing identifiers in snapshot"),
+        alias:tr("同一记录匹配多个已知标识，待核","Multiple registered identifiers on one record"),
+        unscreened:tr("本轮未筛此快照","Snapshot outside this round"),pending:labels.pending,review:labels.review,
+        excluded:labels.exclude,blocked:tr("来源失效或标识冲突","Blocked or conflicting evidence"),
+        uncited:tr("已纳入，正文没有可核实引用","Included, no verified citation"),
+        no_manuscript:tr("已纳入，尚无新稿","Included, no new manuscript"),cited:tr("已在正文引用","Cited in manuscript")
+      };
+      function show(){
+        if(!data.known?.length)return;
+        const list=menu("known-list",tr("已锁定清单","Locked lists"),data.known.map(v=>[v.id,
+          "#"+v.id+" · "+(v.invalid?tr("清单不可用","Invalid list"):v.count+" · "+v.created)]));
+        const selector=group("lab-stack"),output=group("lab-stack");
+        const update=()=>{
+          output.replaceChildren();
+          const selected=data.known[list.selectedIndex];
+          if(selected.invalid){selector.replaceChildren(note(tr("清单摘要异常，无法核验。","List integrity check failed.")));return;}
+          const choices=new Map(data.snapshots.map(s=>[s.version,"v"+s.version+" · "+s.question]));
+          for(const v of data.current?.versions||[])if(!choices.has(v))choices.set(v,"v"+v);
+          const versions=[...choices].filter(([v])=>v>selected.cutoff);
+          if(!versions.length){
+            selector.replaceChildren(note(tr("待新检索归档后刷新。","Refresh after a new search is archived.")));return;
+          }
+          const version=menu("known-version",tr("锁定后的检索快照","Post-lock snapshot"),versions);
+          version.onchange=()=>output.replaceChildren();
+          const check=button("check-known",tr("核验当前快照和轮次","Check snapshot and round"),async()=>{
+            output.replaceChildren();
+            const r=await run({action:"check_known",id:selected.id,version:Number(version.value)});
+            if(!r)return;
+            const count=n=>n==null?tr("不可核验","Unavailable"):n+"/"+r.total;
+            output.append(el("strong",tr("检出 ","Found ")+count(r.found)+tr(" · 纳入 "," · Included ")+count(r.included)+tr(" · 正文引用 "," · Cited ")+count(r.cited)),
+              note("v"+r.version+tr(" · 筛选轮次 "," · Round ")+(r.round??"—")+tr(" · 稿件版本 "," · Manuscript ")+(r.manuscript??"—")),
+              note(tr("仅统计已知集合。缺少来源、未筛选和合理排除需分别判断。仅计已纳入且有可核实正文引用的论文。",
+                "Known set only. Review missing evidence, unscreened items and valid exclusions separately. Citations count only verified references to included papers.")));
+            if(r.unresolved)output.append(note(tr("未能核定的标识数 ","Unresolved identifiers ")+r.unresolved+tr("，上方仅列已确认数。",". Counts above show confirmed matches only.")));
+            for(const item of r.rows)output.append(el("p",item.identifier+(item.locators?" ["+item.locators.join(", ")+"]":"")+" · "+
+              states[item.first]+(item.reason?" · "+item.reason:"")));
+          });
+          selector.replaceChildren(version,row(check));
+        };
+        list.onchange=update;
+        history.replaceChildren(list,selector,output);update();
+      }
+      show();return box;
     }
     function setup(current) {
       const box=el("details","","lab-panel");
@@ -506,6 +573,7 @@ window.OmicFlowLab.register({
       const reload=button("reload",tr("刷新","Refresh"),()=>read());
       const header=row(el("h3",data.title||tr("课题文献","Study papers")),reload);
       panel.replaceChildren(header);
+      if(data.study)panel.append(knownAudit());
       if(!data.study||(!current&&!data.snapshots.length)) {
         panel.append(note(tr("请在课题中发起联合检索，等待返回文献后再刷新。","Run a joint search in a study and refresh after it returns papers.")));
         return;

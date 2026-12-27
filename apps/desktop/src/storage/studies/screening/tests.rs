@@ -1,4 +1,5 @@
 use super::*;
+mod known;
 
 fn db_for_tests() -> Connection {
     let c = Connection::open_in_memory().unwrap();

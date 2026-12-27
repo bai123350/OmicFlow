@@ -25,7 +25,7 @@ module.exports = async function screening() {
     decision:"pending",history:[],sources:[{version:21,digest,locator:"2",database:"Crossref",
       level:i?"bibliography":"abstract",text:i?"":"We sampled 12 sites.",page:null}],
   }));
-  const rounds=[];
+  const rounds=[],known=[];
   let revision=4;
   let delayed;
   const calls=[];
@@ -36,6 +36,17 @@ module.exports = async function screening() {
     calls.push(r);
     if(r.action!=="read"){
       check(r.revision===revision&&r.study===5,"incorrect optimistic revision");
+      if(r.action==="lock_known"){
+        check(r.entries==="DOI:10.1234/X\nPMID:456"&&r.after===0&&r.round==null,"wrong lock");
+        known.push({id:1,cutoff:20,count:2,created});
+        return {known};
+      }
+      if(r.action==="check_known"){
+        check(r.id===1&&r.version===21&&!r.entries&&r.round===1,"wrong check");
+        return {total:2,found:1,included:1,cited:null,version:21,round:1,rows:[
+          {identifier:"doi:10.1234/x",locators:["2"],first:"no_manuscript",reason:"<img id=unsafe-known>"},
+          {identifier:"pmid:456",first:"not_found"}]};
+      }
       if(r.action==="export") return {path:"reports/sites.csv"};
       if(r.action==="export_csl") return {path:"reports/sites.csl.json"};
       if(r.action==="zotero"&&!r.selected) {
@@ -81,7 +92,7 @@ module.exports = async function screening() {
     if(delayed) await delayed;
     const current=(r.action==="read"&&r.round?rounds.find(v=>v.round===r.round):rounds[0])||null;
     const available=rounds.length?snapshots.slice(0,1):snapshots;
-    return structuredClone({study:5,title:"A study",revision,rounds,snapshots:available,current});
+    return structuredClone({study:5,title:"A study",revision,rounds,snapshots:available,current,known});
   };
   try {
     await projectDocument();
@@ -89,6 +100,11 @@ module.exports = async function screening() {
     await window.KagentChat.selectSession(1,1);
     window.OmicFlowLab.open("screening",{version:21});
     await wait(()=>find('[name="include"]'));
+    find('[name="known-papers"]').closest("details").open=true;
+    input('[name="known-papers"]',"DOI:10.1234/X\nPMID:456");
+    action("lock-known").click();
+    await wait(()=>action("check-known"));
+    check(!find('[name="known-papers"]').value,"clear locked identifiers");
     check(find('[data-version="21"]').checked&&!find('[data-version="22"]').checked,"wrong source preselection");
     input('[name="include"]',"sites");
     input('[name="exclude"]',"wetlands");
@@ -106,6 +122,10 @@ module.exports = async function screening() {
     action("include").click();
     await wait(()=>find('[data-count="include"]')?.textContent.includes("2"));
     check(calls.at(-1).ids.join(",")==="a,b"&&find('[data-paper="a"]').textContent.includes("Check sites"),"missing batch history");
+    input('[name="known-version"]',"21");action("check-known").click();
+    await wait(()=>find('[name="known-papers"]').closest("details").textContent.includes("pmid:456"));
+    const audit=find('[name="known-papers"]').closest("details").textContent;
+    check(audit.includes("1/2")&&audit.includes("不可核验")&&audit.includes("unsafe-known")&&!find("#unsafe-known"),"coverage, unknown stage or unsafe rendering");
     input('[name="relation"]',"same_study");
     input('[name="identityReason"]',"Trial registration matches");
     action("identity").click();

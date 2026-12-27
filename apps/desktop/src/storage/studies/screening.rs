@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod candidates;
 pub(super) mod export;
 mod identity;
+mod known;
 mod ledger;
 mod reviews;
 #[cfg(test)]
@@ -73,6 +74,19 @@ struct Row {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Read {
+        round: Option<i64>,
+    },
+    LockKnown {
+        study: i64,
+        revision: i64,
+        after: i64,
+        entries: String,
+    },
+    CheckKnown {
+        study: i64,
+        revision: i64,
+        id: i64,
+        version: i64,
         round: Option<i64>,
     },
     Create {
@@ -224,7 +238,32 @@ pub(super) fn run(
         Ok(())
     };
     let mut version = revision;
+    let known = known::Scope {
+        c,
+        project: p,
+        session,
+        study,
+    };
     let current = match request {
+        Request::LockKnown {
+            study: scope,
+            revision,
+            after,
+            entries,
+        } => {
+            check(scope, revision)?;
+            return Ok(json!({"known":known.lock(after,&entries)?}));
+        }
+        Request::CheckKnown {
+            study: scope,
+            revision,
+            id,
+            version,
+            round,
+        } => {
+            check(scope, revision)?;
+            return known.check(id, version, round);
+        }
         Request::Read { round } => match round.or_else(|| all.first().copied()) {
             Some(n) => Some(Round::load(c, study, n)?),
             None => None,
@@ -369,7 +408,8 @@ pub(super) fn run(
         None => Value::Null,
     };
     let snapshots = candidates::snapshots(c, p, study)?;
-    let response = json!({"study":study,"title":title,"revision":version,"rounds":ledger::list(c,study)?,"snapshots":snapshots,"current":current});
+    let response = json!({"study":study,"title":title,"revision":version,"rounds":ledger::list(c,study)?,"snapshots":snapshots,"current":current,
+        "known":known.list()?});
     if secret(&response, &CredentialSnapshot::read()) {
         return Err("筛选记录包含已配置的凭据，已停止显示。".into());
     }
