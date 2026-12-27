@@ -5,6 +5,7 @@ use crate::notebook::publication;
 use crate::projects::evidence_package::FrozenReport;
 use std::collections::HashSet;
 mod checklist;
+mod locations;
 mod run_usage;
 pub(crate) use run_usage::sample_references;
 
@@ -35,6 +36,8 @@ struct Section {
     heading: String,
     text: String,
     citations: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    anchors: Vec<locations::Anchor>,
     displays: Vec<DisplayItem>,
 }
 
@@ -341,6 +344,7 @@ impl Draft {
             return Err("请填写标题并保留 1 至 100 个章节。".into());
         }
         for section in &self.sections {
+            locations::positions(section)?;
             if !line(&section.heading)
                 || section.citations.len() > 200
                 || section.displays.len() > 100
@@ -420,34 +424,52 @@ impl Draft {
         let mut figures = 0;
         let mut tables = 0;
         for (i, section) in self.sections.iter().enumerate() {
-            md.push_str(&format!(
-                "\n## {}. {}\n\n{}",
-                i + 1,
-                plain(&section.heading),
-                plain(&section.text)
-            ));
+            md.push_str(&format!("\n## {}. {}\n\n", i + 1, plain(&section.heading)));
             let mut cite = |r: &Source| {
-                let number = numbers.entry(r.clone()).or_insert_with(|| {
-                    let detail = if r.kind == "manual" {
-                        "手工录入".into()
-                    } else if verified.contains(r) {
-                        format!("档案 v{} · {} · SHA-256 {}", r.version, r.locator, r.digest)
-                    } else {
-                        "待核对，未能核实当前项目的档案来源".into()
-                    };
-                    refs.push(format!(
-                        "{}. {} {} （{}）",
-                        refs.len() + 1,
-                        plain(&r.label),
-                        plain(&r.url),
-                        plain(&detail)
-                    ));
-                    refs.len()
-                });
+                let number = numbers
+                    .entry(locations::key(r, verified.contains(r)))
+                    .or_insert_with(|| {
+                        let detail = if r.kind == "manual" {
+                            "手工录入".into()
+                        } else if verified.contains(r) {
+                            format!("档案 v{} · {} · SHA-256 {}", r.version, r.locator, r.digest)
+                        } else {
+                            "待核对，未能核实当前项目的档案来源".into()
+                        };
+                        refs.push(format!(
+                            "{}. {} {} （{}）",
+                            refs.len() + 1,
+                            plain(&r.label),
+                            plain(&r.url),
+                            plain(&detail)
+                        ));
+                        refs.len()
+                    });
                 format!(" [{number}]")
             };
-            for r in &section.citations {
-                md.push_str(&cite(r))
+            let mut marked = HashSet::new();
+            let mut start = 0;
+            for (end, a) in locations::positions(section).expect("validated manuscript") {
+                marked.insert(a.citation);
+                let source = &section.citations[a.citation];
+                md.push_str(&plain(&section.text[start..end]));
+                md.push_str(&cite(source));
+                md.push_str(&format!(
+                    "（第 {} 页{}）",
+                    a.page,
+                    if verified.contains(source) {
+                        ""
+                    } else {
+                        "，来源待核对"
+                    }
+                ));
+                start = end;
+            }
+            md.push_str(&plain(&section.text[start..]));
+            for (n, r) in section.citations.iter().enumerate() {
+                if !marked.contains(&n) {
+                    md.push_str(&cite(r))
+                }
             }
             md.push('\n');
             for item in &section.displays {
@@ -547,7 +569,12 @@ pub(super) fn execute(
             json!(subscriptions::publication_notices(conn, project, session, &draft).ok());
         if export {
             let resolved: Vec<_> = sources.iter().chain(&extra).cloned().collect();
-            result["markdown"] = json!(draft.markdown(revision, &resolved))
+            let catalog = locations::catalog(conn, project, &resolved)?;
+            result["passages"] = json!(catalog);
+            let (csl, review) = locations::submission(&draft, revision, &resolved, &catalog)?;
+            result["csl"] = json!(csl);
+            result["review"] = json!(review);
+            result["markdown"] = json!(draft.markdown(revision, &resolved));
         }
         result["additional_sources"] = json!(extra);
         result["current"] =
@@ -556,6 +583,9 @@ pub(super) fn execute(
     result["versions"]=Value::Array(conn.prepare("SELECT revision,created FROM desktop_manuscripts WHERE project=?1 ORDER BY revision DESC").map_err(db)?
         .query_map([project],|r|Ok(json!({"revision":r.get::<_,i64>(0)?,"created":r.get::<_,String>(1)?}))).map_err(db)?
         .collect::<Result<_,_>>().map_err(db)?);
+    if !export {
+        result["passages"] = json!(locations::catalog(conn, project, &sources)?);
+    }
     result["sources"] = json!(sources);
     Ok(result)
 }
@@ -583,6 +613,17 @@ pub(crate) async fn manuscript_workspace(
         })
         .await?;
     if let Some(markdown) = result["markdown"].take().as_str() {
+        let csl = result["csl"].take();
+        let review = result["review"].take();
+        let (csl_path, review_path) = projects
+            .deliver_manuscript_meta(
+                project_path.clone(),
+                csl.as_str().ok_or("缺少书目。")?.to_owned(),
+                review.as_str().ok_or("缺少待核清单。")?.to_owned(),
+            )
+            .await?;
+        result["csl_path"] = json!(csl_path);
+        result["review_path"] = json!(review_path);
         let draft: Draft = serde_json::from_value(result["current"]["draft"].clone())
             .map_err(|e| e.to_string())?;
         let outputs = draft
@@ -609,6 +650,50 @@ pub(crate) async fn manuscript_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_reordering_preserves_individual_page_locators_and_one_bibliography_record() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("../sql/studies.sql")).unwrap();
+        let study = create(&c, "A", 1, "Study").unwrap();
+        append_to(&c,study,Observation{project:"A",session:1,kind:"literature",origin:"one",title:"",legacy:false},
+            json!({"sources":[{"id":1,"title":"Pilot","authors":["Lee"],"urls":["https://doi.org/10.1234/a"]},{"id":2,"title":"Not cited"}],
+                "evidence":{"sources":[{"id":1,"text":"Exact quote","page":4}]}})).unwrap();
+        let source = &library(&c, "A").unwrap()[0];
+        let mut doc = json!({"title":"Paper","sections":[{"heading":"A","text":"📏甲。\n乙。","citations":[source],"displays":[],"anchors":[
+            {"citation":0,"line":0,"paragraph":"p1","offset":1,"context":"甲。","page":4,"quote":"Exact quote"},
+            {"citation":0,"line":1,"paragraph":"p2","offset":0,"context":"乙。","page":9,"quote":"Other quote"}]}]});
+        let save = |revision, doc: &Value| {
+            execute(
+                &c,
+                "A",
+                1,
+                serde_json::from_value(json!({"action":"save","revision":revision,"draft":doc}))
+                    .unwrap(),
+            )
+        };
+        save(0, &doc).unwrap();
+        doc["sections"][0]["text"] = json!("乙。\n📏甲。");
+        assert!(save(1, &doc).is_err());
+        doc["sections"][0]["anchors"][0]["line"] = json!(1);
+        doc["sections"][0]["anchors"][1]["line"] = json!(0);
+        save(1, &doc).unwrap();
+        let out = execute(&c, "A", 1, Request::Export { revision: 2 }).unwrap();
+        let md = out["markdown"].as_str().unwrap();
+        assert!(md.contains("乙。 [1]（第 9 页）\n📏甲。 [1]（第 4 页）"));
+        let csl: Value = serde_json::from_str(out["csl"].as_str().unwrap()).unwrap();
+        assert_eq!(csl.as_array().unwrap().len(), 1);
+        assert_eq!(csl[0]["author"][0]["literal"], "Lee");
+        assert!(csl[0].get("issued").is_none());
+        assert!(out["review"].as_str().unwrap().contains("缺少年份"));
+        assert!(out["review"].as_str().unwrap().contains("人工定位"));
+        assert!(out["review"].as_str().unwrap().contains("摘录匹配"));
+        c.execute("UPDATE desktop_study_versions SET digest='bad'", [])
+            .unwrap();
+        let invalid = execute(&c, "A", 1, Request::Export { revision: 2 }).unwrap();
+        assert_eq!(invalid["csl"], "[]");
+        assert!(invalid["review"].as_str().unwrap().contains("档案失效"));
+    }
 
     #[test]
     fn paper_history_is_scoped_conflict_checked_and_tamper_evident() {

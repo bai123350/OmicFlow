@@ -105,6 +105,29 @@ module.exports = async function manuscript() {
     check(previews===1&&document.querySelector(".paper-output small").textContent.includes(selection.sha256),"reloaded without pinned output");
     const dialog=find("professional-lab");
     check(dialog.scrollWidth<=dialog.clientWidth+1,"overflow on narrow screens");
+    archived=withdrawn=false;
+    find("paper-recheck").click();
+    await wait(()=>find("paper-source")?.options.length===1);
+    const locate=(start,end,page)=>{
+      find("paper-text").setSelectionRange(start,end);
+      fill("paper-page",String(page));
+      fill("paper-quote","Source excerpt "+page);
+      find("paper-add-locator").click();
+    };
+    fill("paper-text","📏One\nTwo");
+    locate(2,5,4);
+    locate(6,9,9);
+    fill("paper-text","Two\n📏One");
+    find("paper-save").click();
+    await wait(()=>snapshots.length===4&&!find("paper-save").disabled);
+    const inline=snapshots[3].draft.sections[0];
+    check(inline.citations.length===1&&inline.anchors[0].offset===1&&inline.anchors[0].line===1&&
+      inline.anchors[1].line===0&&inline.anchors[1].page===9,"paragraph move mixed up citation locators");
+    fill("paper-text","Two\nTwo\n📏One");
+    check(/位置不明确|Ambiguous/.test(dialog.textContent),"ambiguous match must be reselected");
+    fill("paper-text","Two\n📏One");
+    find("paper-save").click();
+    await wait(()=>snapshots.length===5&&!find("paper-save").disabled);
     window.OmicFlowLab.update({projectPath:null,sessionId:null,turns:[]});
     check(!dialog.open && !dialog.textContent.includes("River study"),"did not clear old project");
     await fetch("/report",{method:"POST",body:"ok"});

@@ -76,6 +76,7 @@ fn sample_references_only_use_verified_artifacts_in_the_same_session() {
             heading: "Results".into(),
             text: "".into(),
             citations: library(&c, "A").unwrap(),
+            anchors: vec![],
             displays: vec![],
         }],
     };

@@ -60,6 +60,10 @@ window.OmicFlowLab.register({
     }
     async function sync(request) {
       if (busy) return;
+      if(request.action==="save"&&draft.sections.some(s=>s.anchors?.some(a=>a.line<0))) {
+        notice(tr("请先为位置不明确的引用重选正文。","Reattach ambiguous citations before saving."),true);
+        return;
+      }
       busy=true;
       root.inert=true;
       get("save").disabled=true;
@@ -69,7 +73,7 @@ window.OmicFlowLab.register({
         if (request.action==="read" && request.revision!==data.current?.revision) at=0;
         data=result;
         show();
-        if (request.action==="export") notice(tr("导出至 ","Exported to ")+result.path);
+        if (request.action==="export") notice(tr("导出至 ","Exported to ")+[result.path,result.csl_path,result.review_path].filter(Boolean).join(" · "));
       } catch(error) {
         if (active()) {
           notice(String(error),true);
@@ -111,7 +115,7 @@ window.OmicFlowLab.register({
       const title=field(tr("论文标题","Paper title"),"title",draft.title,v=>draft.title=v);
       const bar=group("lab-row",versions,save,
         button(tr("重新核对来源","Recheck sources"),()=>sync({action:"read",revision:rev}),"recheck",!rev),
-        button(tr("导出 Markdown","Export Markdown"),()=>sync({action:"export",revision:rev}),"export",!rev));
+        button(tr("导出 Markdown、CSL 与待核清单","Export Markdown, CSL and review notes"),()=>sync({action:"export",revision:rev}),"export",!rev));
       notice(rev ? "v"+rev+" · SHA-256 "+data.current.digest : tr("每个项目保存一篇稿件。","One manuscript per project."));
       root.className="lab-page lab-stack";
       root.replaceChildren(bar,status,facetChecklist(),node("details",null,"audit"),title,group("paper-grid"));
@@ -201,6 +205,96 @@ window.OmicFlowLab.register({
         "Continue from the original search to retry failed pages. Cite the updated archive and save a revision to keep both snapshots.")));
       return box;
     }
+    // Offsets persisted with a citation are Unicode code points, not DOM UTF-16 offsets.
+    function relocate(s,text) {
+      if(!s.anchors?.length||text===s.text) return;
+      const previous=s.text.split("\n"),lines=text.split("\n");
+      for(const a of s.anchors) {
+        const old=previous[a.line];
+        let line=old==null?-1:lines.indexOf(old);
+        if(line>=0&&lines.lastIndexOf(old)===line&&previous.indexOf(old)===previous.lastIndexOf(old)) {
+          a.line=line;
+          continue;
+        }
+        const index=text.indexOf(a.context);
+        if(index<0||index!==text.lastIndexOf(a.context)) {a.line=-1;continue;}
+        const prefix=text.slice(0,index).split("\n");
+        a.line=prefix.length-1;
+        a.offset=Array.from(prefix.at(-1)).length;
+      }
+      const positions=new Map(),ids=new Map();
+      for(const a of s.anchors) {
+        if(a.line<0) continue;
+        if(ids.has(a.paragraph)&&ids.get(a.paragraph)!==a.line) a.paragraph=crypto.randomUUID();
+        if(positions.has(a.line)) a.paragraph=positions.get(a.line);
+        ids.set(a.paragraph,a.line);
+        positions.set(a.line,a.paragraph);
+      }
+    }
+    function locator(s,refs,library) {
+      const box=node("details");
+      box.open=!!s.anchors?.length;
+      const page=field(tr("证据页码","Evidence page"),"page");
+      const quote=field(tr("证据原句","Source quotation"),"quote","",null,"textarea");
+      const excerpt=node("p");
+      excerpt.className="lab-muted";
+      const body=group("lab-stack");
+      const source=()=>data.sources[library.value];
+      const passage=()=>data.passages?.[source()?.version+"/"+source()?.locator];
+      function load() {
+        const p=passage();
+        page.firstElementChild.value=p?.page||"";
+        quote.firstElementChild.value="";
+        excerpt.textContent=p?.text||tr("没有档案摘录。手填的页码和原句将标为待核。","No archived excerpt. Manual locators will be flagged for review.");
+        add.disabled=source()?.kind!=="literature";
+      }
+      function selection() {
+        const text=get("text"),start=text.selectionStart,end=text.selectionEnd;
+        const context=text.value.slice(start,end);
+        if(!context.trim()||context.includes("\n")||Array.from(context).length>1000) {
+          notice(tr("请在正文中手动选中同一段的一句文字，最多 1000 字。","Select up to 1,000 characters in one paragraph."),true);
+          return;
+        }
+        const prefix=text.value.slice(0,start).split("\n"),line=prefix.length-1;
+        const paragraph=s.anchors?.find(a=>a.line===line)?.paragraph||crypto.randomUUID();
+        return {paragraph,line,offset:Array.from(prefix.at(-1)).length,context};
+      }
+      function refresh() {
+        body.replaceChildren();
+        for(const a of s.anchors||[]) {
+          const item=node("span",(a.line<0?tr("位置不明确，请手选","Ambiguous, select again"):tr("段落 ","Paragraph ")+(a.line+1))+
+            " · "+a.context+" → "+s.citations[a.citation].label+" · "+tr("第 ","p. ")+a.page+tr(" 页","")+" · "+a.quote);
+          if(a.line<0) item.className="lab-error";
+          body.append(group("lab-row",item,button(tr("重选正文位置","Reattach to selection"),()=>{
+            const chosen=selection();
+            if(chosen){Object.assign(a,chosen);change();edit();}
+          }),button(tr("移除定位","Remove locator"),()=>{
+            s.anchors.splice(s.anchors.indexOf(a),1);change();edit();
+          })));
+        }
+      }
+      const add=button(tr("在所选句子后引用","Cite after selected text"),()=>{
+        const chosen=selection(),r=source();
+        if(!chosen||r?.kind!=="literature")return;
+        const page=Number(get("page").value),quote=get("quote").value.trim();
+        if(!Number.isInteger(page)||page<1||page>100000||!quote||Array.from(quote).length>1600) {
+          notice(tr("请填写有效页码和 1–1600 字的原句。","Enter a valid page and 1–1,600 characters of source text."),true);return;
+        }
+        let citation=s.citations.findIndex(c=>key(c)===key(r));
+        if(citation<0) citation=s.citations.push(r)-1;
+        const p=passage(),anchor={...chosen,page,quote,citation};
+        if(p?.page===page&&p.text?.includes(quote)&&p.bounds) anchor.bounds=p.bounds;
+        (s.anchors??=[]).push(anchor);
+        change();edit();
+      },"add-locator");
+      library.onchange=load;
+      load();refresh();
+      box.append(node("summary",tr("句级引用与页码","Inline citations and pages")),
+        group("lab-stack",node("p",tr("选择上方文献和正文中的一句，填写证据页码与引句。每行视为一段。",
+          "Choose a record above and select a sentence in the text. Enter its evidence page and quote. Each line is a paragraph.")),excerpt,page,quote,add,body));
+      refs.append(box);
+      return refresh;
+    }
     function edit(){
       const s=draft.sections[at];
       const outline=group("lab-stack",node("h3",tr("大纲","Outline")));
@@ -232,24 +326,35 @@ window.OmicFlowLab.register({
         }),
         field(tr("正文","Text"),"text",s.text,v=>{
           const changed=Boolean(s.text.trim())!==Boolean(v.trim());
+          relocate(s,v);
           s.text=v;
+          refreshAnchors();
           if (changed) auditSources(known);
         },"textarea"));
       editor.querySelector("textarea").rows=9;
       const numbers=new Map(), known=new Set([...data.sources,...(data.additional_sources||[])].map(key));
       auditSources(known);
       const ref=r=>{
-        if (!numbers.has(key(r))) numbers.set(key(r),numbers.size+1);
+        const id=known.has(key(r))&&/^https:\/\/(doi\.org\/10\.|pubmed\.ncbi\.nlm\.nih\.gov\/\d+)/.test(r.url)?r.url.toLowerCase():key(r);
+        if (!numbers.has(id)) numbers.set(id,numbers.size+1);
         const flag=r.kind==="manual" ? tr("手工录入","Manual") :
           known.has(key(r)) ? "v"+r.version : tr("待核对","Unmatched");
-        return ["["+numbers.get(key(r))+"] "+r.label,flag+" "+(r.url||r.locator),...publicationFlags(r)].join(" · ");
+        return ["["+numbers.get(id)+"] "+r.label,flag+" "+(r.url||r.locator),...publicationFlags(r)].join(" · ");
       };
       const refs=group("lab-stack",node("h4",tr("章节引用","Section citations")));
       const figures=group("lab-stack",node("h4",tr("图表题注","Captions")));
       const entry=(text,list,i)=>group("lab-row",node("span",text),
-        button(tr("移除","Remove"),()=>{list.splice(i,1);change();edit();}));
+        button(tr("移除","Remove"),()=>{
+          if(list===s.citations&&s.anchors){
+            s.anchors=s.anchors.filter(a=>a.citation!==i);
+            s.anchors.forEach(a=>{if(a.citation>i)a.citation--;});
+          }
+          list.splice(i,1);change();edit();
+        }));
       let fig=0,tab=0;
       for (const part of draft.sections){
+        [...(part.anchors||[])].sort((a,b)=>a.line-b.line||a.offset+Array.from(a.context).length-b.offset-Array.from(b.context).length)
+          .forEach(a=>ref(part.citations[a.citation]));
         part.citations.forEach((r,i)=>{
           const label=ref(r);
           if (part===s) refs.append(entry(label,part.citations,i));
@@ -274,6 +379,7 @@ window.OmicFlowLab.register({
             const label=get("manual").value.trim();
             if (label) add({label,url:"",kind:"manual",version:0,digest:"",locator:""});
           })));
+      const refreshAnchors=locator(s,refs,library);
       const kind=select("type",tr("类型","Type"),[["figure",tr("图","Figure")],["table",tr("表","Table")]]);
       const link=select("link",tr("关联产物","Artifact"),[["",tr("可选关联实验产物","Optional artifact")],
         ...choices.filter(([i])=>data.sources[i].kind==="analysis")]);
