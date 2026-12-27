@@ -394,7 +394,7 @@ pub(crate) async fn start_registered_experiment(
     routes: State<'_, Dispatcher>,
 ) -> Result<Run, String> {
     projects.registered_name(project_path.clone()).await?;
-    start(
+    let run = start(
         &store,
         &routes,
         &project_path,
@@ -410,19 +410,26 @@ pub(crate) async fn start_registered_experiment(
         baseline_id.as_deref(),
         expected_recipe.as_ref(),
     )
-    .await
+    .await?;
+    preregistration::exposure::disclose(&store, std::slice::from_ref(&run)).await?;
+    Ok(run)
 }
 
 #[tauri::command]
 pub(crate) async fn registered_experiment_runs(
     project_path: String,
     session_id: i64,
+    show_scores: Option<bool>,
     projects: State<'_, ProjectStore>,
     store: State<'_, ChatStore>,
 ) -> Result<Vec<Run>, String> {
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
-    records::list(&store, &project_path, session_id).await
+    let runs = records::list(&store, &project_path, session_id).await?;
+    if show_scores == Some(true) {
+        preregistration::exposure::disclose(&store, &runs).await?;
+    }
+    Ok(runs)
 }
 
 #[tauri::command]
@@ -482,11 +489,13 @@ pub(crate) async fn refresh_registered_experiment(
 ) -> Result<Run, String> {
     projects.registered_name(project_path.clone()).await?;
     store.verify_session(Some(session_id)).await?;
-    observe(
+    let run = observe(
         &store,
         records::get(&store, &project_path, session_id, &request_id).await?,
     )
-    .await
+    .await?;
+    preregistration::exposure::disclose(&store, std::slice::from_ref(&run)).await?;
+    Ok(run)
 }
 
 /// A migrated local receipt must pass the same checks as a fresh SSH result

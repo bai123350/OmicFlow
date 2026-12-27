@@ -29,7 +29,8 @@ module.exports = async function preregistration() {
       }
       if (name === "start_registered_experiment") {
         starts.push(args);
-        Object.assign(plans[0],{state:"within",values:[0.1],input_sha256:"a".repeat(64)});
+        Object.assign(plans[0],{state:"within",values:[0.1],input_sha256:"a".repeat(64),
+          exposure:{classification:"exploratory",total:1,current:{locked:[4,100]},related:[{id:"trial-older",prior:true,events:{shown:[3,100]}}]}});
         return {};
       }
     }
@@ -58,6 +59,7 @@ module.exports = async function preregistration() {
       throw Error("Lock must be append-only, inert and text-only");
     run.click();
     const compare=await waitFor('[data-action="independent"]:enabled');
+    if(!find('[data-exposure="exploratory"]')?.textContent.includes("trial-older"))throw Error("missing exposure timeline");
     if (starts.length!==1 || starts[0].requestId!=="trial0" || starts[0].expectedRecipe.script_sha256!==recipe.script_sha256)
       throw Error("Explicit dispatch must bind the reserved ID and expected recipe");
     const attach=container=>{

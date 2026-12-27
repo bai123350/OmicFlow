@@ -189,6 +189,13 @@ impl Tree {
                 let id = uuid::Uuid::new_v4().to_string();
                 let run = child(&g.base, &g.plan, &next, id.clone())?;
                 records::insert(c, &run)?;
+                super::super::preregistration::exposure::event(
+                    c,
+                    &run.project,
+                    run.session_id,
+                    &parent,
+                    "selected",
+                )?;
                 self.nodes.push(Node {
                     id,
                     parent,

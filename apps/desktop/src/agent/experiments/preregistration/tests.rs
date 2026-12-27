@@ -155,6 +155,55 @@ async fn preregistration_is_bound_before_dispatch_and_missing_is_not_zero() {
 }
 
 #[tokio::test]
+async fn only_disclosure_or_selection_before_lock_marks_later_trials_exploratory() {
+    let (dir, store) = setup().await;
+    let initial = lock(&store, "A".into(), 1, plan()).await.unwrap();
+    let metrics = json!({"difference":0.1,"n":20.0});
+    result(&store, &initial, "a", metrics.clone()).await;
+    let held = || Protocol {
+        kind: Kind::Independent,
+        input: "heldout".into(),
+        baseline_id: Some(initial.run_id.clone()),
+        ..plan()
+    };
+    let first = lock(&store, "A".into(), 1, held()).await.unwrap();
+    result(&store, &first, "b", metrics.clone()).await;
+    let blind = lock(&store, "A".into(), 1, held()).await.unwrap();
+    let _ = list(&store, "A".into(), 1, None).await.unwrap();
+    result(&store, &blind, "b", metrics.clone()).await;
+    let reopened = ChatStore::new(dir.path().into());
+    let after = lock(&reopened, "A".into(), 1, held()).await.unwrap();
+    result(&store, &after, "b", metrics.clone()).await;
+    let rows = list(&store, "A".into(), 1, None).await.unwrap();
+    for (i, e) in rows.iter().enumerate() {
+        assert_eq!(
+            e.exposure.as_ref().unwrap()["classification"],
+            if i == 0 { "exploratory" } else { "prospective" }
+        );
+    }
+    store
+        .run(move |c| {
+            let counts = audit(&c, "A", 1)?;
+            assert_eq!(counts["counts"]["exploratory"]["within"], 1);
+            assert_eq!(counts["counts"]["independent"]["within"], 2);
+            c.execute("DELETE FROM desktop_score_events WHERE kind='shown'", [])
+                .map_err(db)?;
+            exposure::event(&c, "A", 1, &first.run_id, "selected")
+        })
+        .await
+        .unwrap();
+    let tuned = lock(&store, "A".into(), 1, held()).await.unwrap();
+    result(&store, &tuned, "b", metrics).await;
+    assert_eq!(
+        list(&store, "A".into(), 1, None).await.unwrap()[0]
+            .exposure
+            .as_ref()
+            .unwrap()["classification"],
+        "exploratory"
+    );
+}
+
+#[tokio::test]
 async fn controls_metrics_and_input_identity_cannot_drift_between_trials() {
     let (_dir, store) = setup().await;
     let original = lock(&store, "A".into(), 1, plan()).await.unwrap();

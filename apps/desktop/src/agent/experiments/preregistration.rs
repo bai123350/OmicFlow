@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tauri::State;
 
+pub(super) mod exposure;
 mod samples;
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,7 @@ pub(crate) struct Entry {
     state: &'static str,
     input_sha256: Option<String>,
     values: Vec<Option<f64>>,
+    exposure: Option<serde_json::Value>,
 }
 
 fn init(c: &Connection, session: i64) -> Result<(), String> {
@@ -181,6 +183,7 @@ fn read(c: &Connection, project: &str, session: i64, run_id: &str) -> Result<Ent
         state: "reserved",
         input_sha256: None,
         values: Vec::new(),
+        exposure: None,
     })
 }
 
@@ -303,6 +306,7 @@ async fn lock_with_samples(
              VALUES(?1,?2,?3,?4,?5,?6)",params![project,session,run_id,created,encoded,digest]
         ).map_err(db)?;
             let sequence = tx.last_insert_rowid();
+            exposure::event(&tx, &project, session, &run_id, "locked")?;
             if let Some(data) = samples {
                 samples::bind(&tx, &project, session, &run_id, &body, data)?;
             }
@@ -316,6 +320,7 @@ async fn lock_with_samples(
                 state: "reserved",
                 input_sha256: None,
                 values: Vec::new(),
+                exposure: None,
             })
         })
         .await
@@ -336,6 +341,7 @@ pub(super) fn audit(
         .map_err(db)?;
     let mut counts = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
     let mut unavailable = 0usize;
+    let history = exposure::History::load(c, project, session)?;
     for row in q
         .query_map(params![project, session], |r| r.get::<_, String>(0))
         .map_err(db)?
@@ -344,12 +350,16 @@ pub(super) fn audit(
             unavailable += 1;
             continue;
         };
+        entry.measure(c, project, session)?;
         let kind = match entry.body.kind {
             Kind::Initial => "initial",
             Kind::Repeat => "repeat",
-            Kind::Independent => "independent",
+            Kind::Independent => match history.classify(&entry) {
+                "exploratory" => "exploratory",
+                "unknown" if entry.input_sha256.is_some() => "unknown",
+                _ => "independent",
+            },
         };
-        entry.measure(c, project, session)?;
         *counts
             .entry(kind)
             .or_default()
@@ -376,7 +386,14 @@ async fn list(
         for id in ids{
             let mut entry=read(&tx,&project,session,&id)?;
             entry.measure(&tx,&project,session)?;
+            if entry.values.iter().any(Option::is_some) {
+                exposure::event(&tx,&project,session,&id,"shown")?;
+            }
             entries.push(entry);
+        }
+        let history = exposure::History::load(&tx,&project,session)?;
+        for entry in &mut entries {
+            entry.exposure=Some(history.report(entry));
         }
         tx.commit().map_err(db)?;
         Ok(entries)
@@ -421,6 +438,8 @@ pub(crate) async fn research_protocols(
 }
 
 pub(super) fn clear_samples(tx: &Connection) -> Result<(), String> {
+    exposure::ensure(tx)?;
+    tx.execute("DELETE FROM desktop_score_events WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)",[]).map_err(db)?;
     samples::ensure(tx)?;
     tx.execute("DELETE FROM desktop_experiment_samples WHERE session_id=(SELECT id FROM desktop_chat_sessions WHERE snapshot IS NULL)",[]).map_err(db)?;
     Ok(())

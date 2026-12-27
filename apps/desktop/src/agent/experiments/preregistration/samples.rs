@@ -238,6 +238,22 @@ impl Usage {
     }
 }
 
+pub(super) fn members(c: &Connection, project: &str, session: i64, id: &str) -> Option<String> {
+    let m = Registry::open(c, project, session)
+        .ok()?
+        .measured(id, None)
+        .ok()?
+        .manifest?;
+    if m.keys.is_empty() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for key in m.keys {
+        hash.update(key);
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
 fn checksum(id: &str, salt: &[u8], body: &str, keys: &[u8]) -> Vec<u8> {
     Sha256::new()
         .chain_update(id)

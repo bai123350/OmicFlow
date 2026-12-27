@@ -80,7 +80,7 @@
     try {
       const [recipes, runs] = await Promise.all([
         invoke("experiment_recipes", {projectPath:view.scope.projectPath}),
-        invoke("registered_experiment_runs", view.scope),
+        invoke("registered_experiment_runs", {...view.scope,showScores:true}),
       ]);
       if (!current(view)) return;
       view.recipes = recipes;

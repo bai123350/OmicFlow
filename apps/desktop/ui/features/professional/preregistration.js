@@ -248,6 +248,27 @@ window.OmicFlowLab.register({
       c.append(el("h3",p.title+" · "+kinds[p.kind]+" · "+states[state]),
         note([new Date(item.created*1000).toLocaleString(),p.recipe.host,p.recipe.name,p.input].join(" · ")),
         el("p",tr("对照 ","Controls ")+p.controls+" · "+(p.missing==="require_all"?tr("要求全部指标","Require all"):tr("次指标允许缺失","Optional secondary metrics"))));
+      const history=item.exposure;
+      if(history){
+        c.dataset.exposure=history.classification;
+        const names={prospective:tr("锁定前未记录披露","No prior disclosure recorded"),
+          unknown:tr("使用史待核","Unknown exposure"),repeat:tr("预登记复算","Registered repeat"),
+          exploratory:tr("探索性结果 · 锁定前已披露或用于选优","Exploratory · exposed before lock")};
+        c.append(el("strong",names[history.classification]));
+        const timeline=el("details");
+        timeline.append(el("summary",tr("得分使用史 · 关联运行 ","Score history · related runs ")+history.total),
+          note(tr("仅限本会话。展示记录表示得分已返回结果界面，外部使用未知。最多列出 20 条关联。","Session only. Shown means returned to a results view. External use unknown. Up to 20 related runs.")));
+        for(const {id,events,prior} of [{id:requestId,events:history.current},...history.related]){
+          if(!events)continue;
+          timeline.append(el("strong",(prior?"⚠ ":"")+id));
+          for(const [key,label] of [["locked",tr("锁定","Locked")],["ready",tr("完成","Completed")],["shown",tr("展示","Shown")],["selected",tr("选优","Selected")]]){
+            if(events[key])timeline.append(note(label+" #"+events[key][0]+" · "+new Date(events[key][1]*1000).toLocaleString()));
+          }
+          if(events.input)timeline.append(note("SHA-256 · "+events.input));
+          if(events.members)timeline.append(note(tr("成员摘要 ","Member digest ")+events.members));
+        }
+        c.append(timeline);
+      }
       p.metrics.forEach((m,i)=>{
         const actual=item.values.length?" · "+tr("实测 ","Observed ")+(item.values[i]??tr("缺失","missing")):"";
         c.append(el("p",[(i?tr("次","Secondary"):tr("主","Primary")),m.name,m.target,"±",m.tolerance,m.unit].join(" ")+actual));

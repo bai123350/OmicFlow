@@ -450,6 +450,9 @@ pub(super) async fn update(store: &ChatStore, run: &Run, receipt: Value) -> Resu
                 params![encoded, prior.run_id, prior.project, prior.session_id],
             ).map_err(db)?;
             saved.receipt = Some(receipt);
+            if saved.receipt.as_ref().is_some_and(|r|r["status"]=="succeeded") {
+                super::preregistration::exposure::event(&tx,&prior.project,prior.session_id,&prior.run_id,"ready")?;
+            }
             // Keep changing log tails live without recording each poll as a
             // fresh research result. The terminal receipt includes the timeline.
             if first || is_terminal {

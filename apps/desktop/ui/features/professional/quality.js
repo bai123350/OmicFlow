@@ -148,7 +148,8 @@ window.OmicFlowLab.register({
       }
       body.append(real,el("h4",tr("当前会话的预登记验证","Preregistered checks in this session")));
       const protocols=grid();
-      for(const [key,label] of [["repeat",tr("同输入复算","Repeat")],["independent",tr("独立输入验证","Separate input")]]){
+      for(const [key,label] of [["repeat",tr("同输入复算","Repeat")],["independent",tr("独立输入候选","Separate input")],
+          ["exploratory",tr("披露后探索","Exploratory")],["unknown",tr("披露史待核","Unknown exposure")]]){
         const counts=p.counts[key]||{};
         const completed=(counts.within||0)+(counts.outside||0);
         const all=Object.values(counts).reduce((a,v)=>a+v,0);
