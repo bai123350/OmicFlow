@@ -4102,6 +4102,8 @@ test("audit entity and time folds", () => runConsoleRegression("800,800", requir
 
 test("predeclared multiple testing", () => runConsoleRegression("800,800", require("./multiplicity.cjs")));
 
+test("preview manuscript impact", () => runConsoleRegression("800,800", require("./impact.cjs")));
+
 test("professional preregistration locks the protocol before running", () =>
   runConsoleRegression("680,780", require("./preregistration.cjs")));
 test("professional notebook runs individual cells in a persistent session", () =>
