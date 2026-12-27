@@ -530,6 +530,7 @@ fn main() {
                 None => app.path().app_local_data_dir()?,
             };
             app.manage(projects::ProjectStore::open(directory.clone())?);
+            research::cooldown::configure(&directory);
             let store = ChatStore::open(directory)?;
             let registered = app.state::<projects::ProjectStore>().inner().clone();
             tauri::async_runtime::spawn(agent::experiments::branches::tree::run_worker(

@@ -207,6 +207,8 @@ impl<'a> Session<'a> {
     }
 
     async fn post(&self, message: &Value) -> Result<Response, RequestError> {
+        let ticket =
+            super::super::cooldown::Ticket::begin(self.endpoint).map_err(RequestError::Other)?;
         let response = self
             .client
             .post(self.endpoint)
@@ -215,6 +217,7 @@ impl<'a> Session<'a> {
             .send()
             .await
             .map_err(network_error)?;
+        ticket.check(&response).map_err(RequestError::Other)?;
         if response.status().is_success() {
             Ok(response)
         } else {

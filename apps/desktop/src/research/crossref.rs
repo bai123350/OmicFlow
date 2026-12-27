@@ -131,6 +131,7 @@ async fn page_at(
     if !filters.is_empty() {
         request = request.query(&[("filter", filters.join(","))]);
     }
+    let ticket = super::cooldown::Ticket::begin(endpoint)?;
     let mut response = request
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -142,6 +143,9 @@ async fn page_at(
                 "无法连接 Crossref，请检查网络后重试"
             }
         })?;
+    ticket
+        .check(&response)
+        .map_err(|e| format!("Crossref {e}"))?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         return Err("Crossref 请求频率受限，请稍后重试（HTTP 429）".into());
     }

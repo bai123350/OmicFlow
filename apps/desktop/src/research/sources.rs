@@ -242,10 +242,17 @@ pub(crate) fn client() -> Result<Client, String> {
 }
 
 async fn response(request: RequestBuilder) -> Result<Vec<u8>, String> {
+    let preview = request
+        .try_clone()
+        .ok_or("检索请求无法核对。")?
+        .build()
+        .map_err(|_| "检索地址无效。")?;
+    let ticket = super::cooldown::Ticket::begin(preview.url().as_str())?;
     let mut response = request
         .send()
         .await
         .map_err(|_| "科研数据服务连接失败或超时。")?;
+    ticket.check(&response)?;
     if !response.status().is_success() {
         return Err(format!(
             "科研数据服务返回 HTTP {}。",

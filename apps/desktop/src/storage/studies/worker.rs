@@ -421,6 +421,7 @@ pub(crate) fn headless(mut args: impl Iterator<Item = std::ffi::OsString>) -> Re
         return Err("需要已有的应用数据目录绝对路径。".into());
     }
     let projects = ProjectStore::open(dir.clone())?;
+    crate::research::cooldown::configure(&dir);
     let store = ChatStore::open(dir)?;
     tauri::async_runtime::block_on(run(store, projects, true, once))
 }
