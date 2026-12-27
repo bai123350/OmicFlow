@@ -119,7 +119,7 @@ impl Round {
         }
         if supplemental {
             // Resolve aliases against existing decision IDs before persisting the extension.
-            rows(c, p, self)?;
+            identity::check_endpoints(self, &rows(c, p, self)?)?;
         }
         Ok(())
     }

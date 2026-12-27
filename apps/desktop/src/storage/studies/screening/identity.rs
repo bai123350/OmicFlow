@@ -71,6 +71,24 @@ pub(super) fn pin(row: &Row) -> String {
     ledger::stamp((&p.id, &p.title, &p.urls, &p.sources))
 }
 
+// A newly discovered DOI/PMID bridge can swallow an endpoint even before
+// either paper has a screening decision or citation key. Keep both addressable.
+pub(super) fn check_endpoints(cycle: &Round, rows: &[Row]) -> Result<(), String> {
+    if cycle.identities.is_empty() {
+        return Ok(());
+    }
+    let available: HashSet<_> = rows.iter().map(|r| r.paper.id.as_str()).collect();
+    if cycle
+        .identities
+        .iter()
+        .flat_map(|pair| &pair.ids)
+        .any(|id| !available.contains(id.as_str()))
+    {
+        return Err("新增标识会合并已人工复核的条目，请另建一轮核对。".into());
+    }
+    Ok(())
+}
+
 type Index<'a> = HashMap<&'a str, (usize, String)>;
 
 fn index(rows: &[Row]) -> Index<'_> {

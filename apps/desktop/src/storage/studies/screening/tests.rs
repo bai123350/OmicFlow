@@ -258,6 +258,51 @@ fn screening_rejects_swapped_versions_invalid_decisions_and_stale_evidence() {
 }
 
 #[test]
+fn supplemental_bridge_must_not_merge_manually_grouped_reports() {
+    let c = db_for_tests();
+    let s = create(&c, "A", 1, "Study").unwrap();
+    let doi = "https://doi.org/10.1234/report";
+    let pmid = "https://pubmed.ncbi.nlm.nih.gov/201/";
+    let v = add(
+        &c,
+        s,
+        "discovery",
+        "separate",
+        json!({"papers":[
+        {"title":"Preprint","identifiers":[doi]},{"title":"Publication","identifiers":[pmid]}]}),
+    );
+    let current = &read(&c, cycle(s, 0, v)).unwrap()["current"];
+    let ids = [0usize, 1].map(|i| current["rows"][i]["id"].as_str().unwrap());
+    let pins = ids.map(|id| &current["identity"]["pins"][id]);
+    read(
+        &c,
+        json!({"action":"identity","study":s,"revision":1,"round":1,"pair":{
+        "ids":ids,"pins":pins,"relation":"same_study","reason":"distinct reports"}}),
+    )
+    .unwrap();
+    let bridge = add(
+        &c,
+        s,
+        "discovery",
+        "bridge",
+        json!({"papers":[{"title":"Joined","identifiers":[doi,pmid]}]}),
+    );
+    let err = read(
+        &c,
+        json!({"action":"extend","study":s,"revision":2,"round":1,"versions":[bridge]}),
+    )
+    .unwrap_err();
+    assert!(err.contains("人工复核"));
+    let unchanged = read(&c, json!({"action":"read"})).unwrap();
+    assert_eq!(unchanged["revision"], 2);
+    assert_eq!(unchanged["current"]["versions"], json!([v]));
+    assert_eq!(
+        unchanged["current"]["identity"]["all"],
+        json!({"records":2,"reports":2,"studies":1})
+    );
+}
+
+#[test]
 fn supplemental_bridge_must_not_hide_a_reviewed_paper() {
     let c = db_for_tests();
     let s = create(&c, "A", 1, "Study").unwrap();
