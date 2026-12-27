@@ -1,7 +1,7 @@
 //! Byte checks are independent of the registered script and of target tolerance.
 use super::*;
 
-fn raw_url(input: &Input, path: &str) -> Result<reqwest::Url, String> {
+pub(super) fn raw_url(input: &Input, path: &str) -> Result<reqwest::Url, String> {
     input.draft()?;
     if path.len() > 512
         || path.split('/').any(|p| {
@@ -77,8 +77,25 @@ pub(super) async fn source(
     if entry(store, p, s, digest, path).await? != expected {
         return Err("登记内容已变更。".into());
     }
+    Ok(entry_result(hash, &expected.1))
+}
+
+fn entry_result(hash: Sha256, expected: &str) -> Value {
     let actual = format!("{:x}", hash.finalize());
-    Ok(json!({"matches":actual==expected.1,"sha256":actual}))
+    json!({"matches":actual==expected,"sha256":actual})
+}
+
+#[test]
+fn a_different_script_at_the_same_revision_cannot_match() {
+    let expected = format!("{:x}", Sha256::digest(b"print(1)\n"));
+    assert_eq!(
+        entry_result(Sha256::new().chain_update(b"print(1)\n"), &expected)["matches"],
+        true
+    );
+    assert_eq!(
+        entry_result(Sha256::new().chain_update(b"print(2)\n"), &expected)["matches"],
+        false
+    );
 }
 
 #[derive(Deserialize)]

@@ -18,6 +18,23 @@ fn example() -> Input {
 fn template_requires_pinned_code_and_unambiguous_references() {
     let mut p = example();
     let draft = p.draft().unwrap();
+    let entry = verify::raw_url(&p, "src/urban.py").unwrap();
+    assert_eq!(
+        entry.as_str(),
+        format!(
+            "https://raw.githubusercontent.com/example/park/{}/src/urban.py",
+            p.commit
+        )
+    );
+    for bad in [
+        "../urban.py",
+        "//other.host",
+        "file?token=bad",
+        "src/%2E%2E/file",
+        "./file",
+    ] {
+        assert!(verify::raw_url(&p, bad).is_err());
+    }
     assert_eq!(draft["sample"][0]["target"], 0.0);
     assert_eq!(draft["sample"][0]["unit"], "°C");
     assert_eq!(draft["trial"][0]["tolerance"], 0.1);
