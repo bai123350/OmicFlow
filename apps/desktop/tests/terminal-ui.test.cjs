@@ -4098,6 +4098,8 @@ test("paired prediction audit", () => runConsoleRegression("800,800", require(".
 
 test("professional workflow checkpoints review and resume", () => runConsoleRegression("800,800", require("./workflow-checkpoints.cjs")));
 
+test("audit entity and time folds", () => runConsoleRegression("800,800", require("./split-audit.cjs")));
+
 test("professional preregistration locks the protocol before running", () =>
   runConsoleRegression("680,780", require("./preregistration.cjs")));
 test("professional notebook runs individual cells in a persistent session", () =>
