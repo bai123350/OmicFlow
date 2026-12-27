@@ -24,6 +24,7 @@ fn capture(hash_character: &str) -> CapturedExperiment {
         definition: name.into(),
         unit: "fraction".into(),
         aggregation: "macro".into(),
+        rate: None,
     };
     let metrics_sha256 = hash_character.repeat(64);
     CapturedExperiment {
@@ -127,6 +128,70 @@ fn compares_only_bound_numeric_observations_and_preserves_source_order() {
     assert!(report.contains("步骤 2 · node-2 · /experiment/2/metrics.csv · 操作 job-2"));
     assert!(report.contains("accuracy · n=4，均值 0.75") && report.contains("单位 fraction"));
     assert!(report.contains("metrics.csv SHA-256") && report.contains("experiment.json SHA-256"));
+}
+
+#[test]
+fn custom_rate_contracts_distinguish_incompatible_and_legacy_reports() {
+    let (steps, metrics, mut captures) = fixture();
+    fn spec<'a>(
+        captures: &'a mut BTreeMap<String, BoundExperiment>,
+        key: &str,
+    ) -> &'a mut MetricDefinition {
+        captures
+            .get_mut(key)
+            .unwrap()
+            .capture
+            .manifest
+            .as_mut()
+            .unwrap()
+            .metrics
+            .get_mut("F1")
+            .unwrap()
+    }
+    let rate = RateDefinition {
+        numerator: "completed".into(),
+        denominator: "enrolled".into(),
+        grouping: "site".into(),
+        missing: "exclude".into(),
+    };
+    for key in ["job-2", "job-3"] {
+        spec(&mut captures, key).unit = "ratio".into();
+    }
+    assert_eq!(
+        compare(&steps, &metrics, &captures)[1].status,
+        ComparisonStatus::Insufficient
+    );
+    spec(&mut captures, "job-2").rate = Some(rate.clone());
+    assert_eq!(
+        compare(&steps, &metrics, &captures)[1].status,
+        ComparisonStatus::Insufficient
+    );
+    spec(&mut captures, "job-3").rate = Some(rate.clone());
+    let same = compare(&steps, &metrics, &captures);
+    assert_eq!(same[1].status, ComparisonStatus::Comparable);
+    assert!(render(&same).contains("分母 enrolled"));
+    for (key, label) in [
+        ("numerator", "分子"),
+        ("denominator", "分母"),
+        ("grouping", "分组"),
+        ("missing", "空值处理"),
+    ] {
+        let mut changed = serde_json::json!(rate);
+        changed[key] = "changed".into();
+        spec(&mut captures, "job-3").rate = Some(serde_json::from_value(changed).unwrap());
+        let results = compare(&steps, &metrics, &captures);
+        assert_eq!(results[0].status, ComparisonStatus::Comparable);
+        assert_eq!(results[1].status, ComparisonStatus::Incompatible);
+        assert!(results[1].reasons.iter().any(|r| r.contains(label)));
+    }
+    let mut wire = serde_json::json!(spec(&mut captures, "job-2"));
+    for invalid in [
+        serde_json::Value::Null,
+        serde_json::json!({"grouping":"city"}),
+    ] {
+        wire["rate"] = invalid;
+        assert!(serde_json::from_value::<MetricDefinition>(wire.clone()).is_err());
+    }
 }
 
 #[test]

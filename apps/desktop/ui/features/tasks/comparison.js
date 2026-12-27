@@ -63,6 +63,11 @@
       for (const [label, key] of metadata) {
         if (row[key] != null && row[key] !== "") fields.append(element("dt", label), element("dd", row[key]));
       }
+      if (row.rate) {
+        for (const [label, key] of [["分子","numerator"],["分母","denominator"],["分组","grouping"],["空值处理","missing"]]) {
+          fields.append(element("dt", label), element("dd", row.rate[key]));
+        }
+      }
       details.append(fields.childElementCount ? fields : element("p", "尚无可核验的实验口径记录。"));
     }
     return details;

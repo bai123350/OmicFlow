@@ -109,8 +109,16 @@ fn overflowing_difference_cannot_authorize_a_neighbor() {
 }
 
 fn pair() -> (Connection, Group) {
+    pair_with(false)
+}
+
+fn pair_with(locked: bool) -> (Connection, Group) {
     let (c, r) = example();
-    let p = draft(&c, &r);
+    let mut p = draft(&c, &r);
+    if locked {
+        timed(&c, &r.run_id, 80., Some(15.));
+        p.limits = serde_json::from_value(json!([{"metric":"latency","max":10.}])).unwrap();
+    }
     let submit = |approval| {
         execute(
             &c,
@@ -127,10 +135,65 @@ fn pair() -> (Connection, Group) {
         .as_str()
         .unwrap()
         .to_owned();
+    if locked {
+        let mut altered = p.clone();
+        altered.limits.clear();
+        assert!(execute(
+            &c,
+            "A",
+            1,
+            Request::Compare {
+                plan: Box::new(altered),
+                approval: Some(token.clone())
+            },
+            Some(&r.helper)
+        )
+        .is_err());
+    }
     submit(Some(token)).unwrap();
     let group = Group::load(&c, "A", 1, p.study, &p.id).unwrap();
     ensure(&c).unwrap();
     (c, group)
+}
+
+fn timed(c: &Connection, id: &str, score: f64, latency: Option<f64>) {
+    finish(c, id, "succeeded", score);
+    if let Some(time) = latency {
+        c.execute("UPDATE desktop_experiment_runs SET receipt=json_set(receipt,'$.metrics.latency',?1) WHERE run_id=?2",params![time,id]).unwrap();
+    }
+}
+
+#[test]
+fn locked_limits_are_part_of_approval_and_every_tree_decision() {
+    let (c, g) = pair_with(true);
+    timed(&c, &g.ids[0], 92., Some(30.));
+    timed(&c, &g.ids[1], 90., Some(5.));
+    let mut t = Tree::new(2).unwrap();
+    assert_eq!(t.step(&c, &g).unwrap(), "waiting");
+    assert_eq!(t.nodes[0].parent, g.ids[1]);
+    t.save(&c, &g).unwrap();
+    let mut t = load(&c, &g).unwrap().unwrap();
+    timed(&c, &t.nodes[0].id, 95., None);
+    let result = view(&c, &g).unwrap();
+    assert_eq!(result["results"][0]["score"], 92.);
+    assert_eq!(result["results"][0]["violations"][0]["metric"], "latency");
+    assert_eq!(result["results"][1]["violations"], json!([]));
+    assert_eq!(result["results"][2]["violations"][0]["max"], 10.);
+    assert_eq!(t.step(&c, &g).unwrap(), "waiting");
+    assert_eq!(t.nodes[1].parent, g.ids[1]);
+}
+
+#[test]
+fn missing_and_infeasible_metrics_stop_the_tree_but_the_bound_is_inclusive() {
+    let (c, g) = pair_with(true);
+    timed(&c, &g.ids[0], 92., Some(10.01));
+    timed(&c, &g.ids[1], 90., None);
+    let mut t = Tree::new(1).unwrap();
+    assert_eq!(t.step(&c, &g).unwrap(), "constraints");
+    assert!(t.nodes.is_empty());
+    timed(&c, &g.ids[1], 90., Some(10.));
+    assert_eq!(t.step(&c, &g).unwrap(), "waiting");
+    assert_eq!(t.nodes[0].parent, g.ids[1]);
 }
 
 #[test]

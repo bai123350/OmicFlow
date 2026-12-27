@@ -1,5 +1,8 @@
 .branch-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:16px;}
 .lab-page[data-page="branches"] input {width:9em;}
+.lab-page[data-page="branches"] input[type=checkbox] {width:auto;}
+.lab-page[data-page="branches"] .lab-stack[hidden] {display:none;}
+.lab-page[data-page="branches"] details > summary {cursor:pointer;}
 .lab-page[data-page="branches"] .lab-row label {max-width:100%;}
 .pareto-panel summary {cursor:pointer;font-weight:600;}
 .pareto-panel > div {margin-top:12px;}

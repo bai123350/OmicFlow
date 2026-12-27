@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+mod selection;
+use selection::{Limit, Rate};
 #[cfg(test)]
 mod tests;
 pub(crate) mod tree;
@@ -26,6 +28,11 @@ pub(crate) struct Plan {
     threshold: f64,
     seconds: u32,
     variants: [Settings; 2],
+    // Preserve the exact serialized plan used by pre-constraint approvals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    limits: Vec<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<Rate>,
 }
 
 #[derive(Deserialize)]
@@ -179,13 +186,14 @@ fn outcome(
     id: &str,
 ) -> Result<Value, String> {
     let mut r = checked(c, &base.project, base.session_id, p.study, id)?;
-    let score = metric(&r, &p.metric);
+    let score = p.score(&r);
+    let failed_limits: Vec<_> = p.limits.iter().filter(|limit| !limit.met(&r)).collect();
     let receipt = r.receipt.take().unwrap_or(Value::Null);
     if child(base, p, settings, id.to_owned())? != r {
         return Err(CHANGED.into());
     }
     let state = receipt["status"].as_str().unwrap_or("queued");
-    let initial = metric(base, &p.metric).ok_or(CHANGED)?;
+    let initial = p.score(base).ok_or(CHANGED)?;
     let delta = score.map(|s| s - initial).filter(|d| d.is_finite());
     let verdict = match score {
         Some(v) if within_tolerance(v, initial, p.threshold) => "within",
@@ -193,10 +201,12 @@ fn outcome(
         None if state == "succeeded" => "missing",
         None => state,
     };
-    Ok(
-        json!({"id":id,"state":state,"score":score,"delta":delta,"verdict":verdict,
-        "metrics":receipt["metrics"],"error":receipt["error"],"params":settings}),
-    )
+    let mut result = json!({"id":id,"state":state,"score":score,"delta":delta,"verdict":verdict,
+        "metrics":receipt["metrics"],"error":receipt["error"],"params":settings});
+    if state == "succeeded" && !p.limits.is_empty() {
+        result["violations"] = json!(failed_limits);
+    }
+    Ok(result)
 }
 
 struct Group {
@@ -234,7 +244,7 @@ impl Group {
         if plan.id != id
             || plan.study != study
             || plan.baseline != baseline
-            || metric(&base, &plan.metric).is_none()
+            || plan.validate_selection(&base).is_err()
             || digest((&plan, &base)) != stamp
         {
             return Err(CHANGED.into());
@@ -269,7 +279,7 @@ impl Group {
     fn view(&self, c: &Connection) -> Result<Value, String> {
         let results = self.results(c)?;
         Ok(
-            json!({"plan":self.plan,"created":self.created,"base":metric(&self.base,&self.plan.metric),
+            json!({"plan":self.plan,"created":self.created,"base":self.plan.score(&self.base),
             "comparison":self.comparison(c,&results)?,
             "params":self.base.params,"name":self.base.recipe.name,"results":results}),
         )
@@ -360,7 +370,7 @@ fn execute(
     if !eligible(c, &base, study, &[])? {
         return Err("基线关联的证据已变更，请先复核。".into());
     }
-    let score = metric(&base, &p.metric).ok_or("请选择基线已报告的指标。")?;
+    let score = p.validate_selection(&base)?;
     let [a, b] = p
         .variants
         .each_ref()

@@ -55,6 +55,7 @@ window.OmicFlowLab.register({
         shown.push(p.baseline,...g.results.filter(r=>r.state==="succeeded").map(r=>r.id));
         const block=group("lab-panel lab-stack",el("strong",g.name+" · "+g.created+" UTC"),
           note(tr("基线 ","Baseline ")+p.baseline+" · "+p.metric+" = "+g.base+(p.minimize?" ↓ ":" ↑ ")+" · ±"+p.threshold+" · "+p.seconds*2+" s"));
+        for(const text of window.OmicFlowPareto.describe(p,tr))block.append(note(text));
         const grid=group("branch-grid");
         g.results.forEach((r,i)=>{
           const result=labels[r.verdict]||r.state;
@@ -62,6 +63,7 @@ window.OmicFlowLab.register({
           const box=group("lab-stack",el("strong",title),el("div",diff(g.params,r.params)),note(r.id));
           if(r.state==="succeeded")box.append(note(Object.entries(r.metrics).map(([k,v])=>k+" = "+v).join(" · ")));
           if(r.error) box.append(el("p",r.error,"lab-error"));
+          for(const text of window.OmicFlowPareto.problems(r,p,tr))box.append(el("p",text,"lab-error"));
           grid.append(box);
         });
         block.append(grid);
@@ -70,6 +72,66 @@ window.OmicFlowLab.register({
         history.append(block);
       }
       window.KagentHypothesisResult.disclose({projectPath,sessionId},shown,history);
+    }
+    function selectionRules(b,metric,reset){
+      const panel=el("details","","lab-panel");
+      panel.append(el("summary",tr("锁定自动追加条件与自定义比率","Lock expansion limits and custom rate")),
+        note(tr("提交后条件不可更改。只从满足所有上下限且有改善的路线追加，缺失值不视为零。时限不能代替实测值。",
+          "Rules cannot change after submission. Expand only improved runs meeting every limit. A missing value is not zero. Use actual measurements.")));
+      const fields=Object.keys(b.metrics).map((key,i)=>{
+        const lower=num("min-"+i,"","","","any"),upper=num("max-"+i,"","","","any");
+        lower.required=upper.required=false;
+        panel.append(row(el("strong",key+" · "+b.metrics[key]),field(tr("下限","Min"),lower),field(tr("上限","Max"),upper)));
+        return {key,lower,upper};
+      });
+      const custom=el("input");custom.type="checkbox";custom.name="custom-rate";
+      const name=el("input");Object.assign(name,{name:"rate-name",value:tr("完成率","Completion rate"),required:true,maxLength:80});
+      const aggregation=select("aggregation",[["macro",tr("分组等权","Equal groups")],["pooled",tr("合并计数","Pooled counts")]]);
+      const rows=group("lab-stack"),groups=[];
+      const add=btn("add-group",tr("添加分组","Add group"),()=>{appendGroup();reset();});
+      const body=group("lab-stack",row(field(tr("比率名","Rate name"),name),field(tr("汇总方式","Aggregation"),aggregation)),
+        note(tr("每组选择不同的整数计数列，零分母或缺项会阻止选优。比率以 0–1 表示，差异阈值同单位。",
+          "Select distinct integer counts. Missing counts or zero denominators block selection. Use fractions (0–1) for the rate and threshold.")),rows,row(add));
+      function appendGroup(){
+        const index=groups.length;
+        const label=el("input");Object.assign(label,{name:"group-name",value:tr("分组","Group ")+(index+1),required:true,maxLength:80});
+        const options=fields.map(({key})=>[key,key+" = "+b.metrics[key]]);
+        const n=select("numerator",options),d=select("denominator",options);
+        n.selectedIndex=2*index;d.selectedIndex=2*index+1;
+        const part={label,n,d};
+        const remove=btn("remove-group",tr("移除","Remove"),()=>{
+          line.remove();groups.splice(groups.indexOf(part),1);add.disabled=false;reset();
+        });
+        const line=row(field(tr("分组","Group"),label),field(tr("分子","Numerator"),n),field(tr("分母","Denominator"),d));
+        if(index)line.append(remove);
+        rows.append(line);groups.push(part);
+        add.disabled=groups.length>=16 || fields.length<2*groups.length+2;
+      }
+      if(fields.length>=2){
+        const toggle=el("label");
+        toggle.append(custom,el("span",tr("以自定义比率为主指标","Use custom rate as the primary metric")));
+        custom.onchange=()=>{metric.disabled=custom.checked;body.hidden=!custom.checked;};
+        body.hidden=true;appendGroup();panel.append(toggle,body);
+      }
+      function read(plan){
+        const limits=[];
+        for(const {key,lower,upper} of fields){
+          if(!lower.validity.valid||!upper.validity.valid){
+            panel.open=true;(lower.validity.valid?upper:lower).reportValidity();return false;
+          }
+          if(lower.value||upper.value)limits.push({metric:key,min:lower.value?lower.valueAsNumber:null,max:upper.value?upper.valueAsNumber:null});
+        }
+        if(limits.length)plan.limits=limits;
+        if(custom.checked){
+          if(!name.value.trim()||groups.some(g=>!g.label.value.trim())){
+            panel.open=true;status.textContent=tr("请填写比率与分组名称。","Name the rate and groups.");return false;
+          }
+          plan.metric=name.value.trim();
+          plan.rate={aggregation:aggregation.value,missing:"reject",groups:groups.map(g=>({name:g.label.value.trim(),numerator:g.n.value,denominator:g.d.value}))};
+        }
+        return true;
+      }
+      return {panel,read};
     }
     function setup({study,baselines}){
       form.replaceChildren();
@@ -97,16 +159,19 @@ window.OmicFlowLab.register({
           inputs.push(fields);columns.append(box);
         });
         const preview=group("lab-stack");
+        const rules=selectionRules(b,metrics,()=>preview.replaceChildren());
         function check(){
           if(!seconds.reportValidity()||!threshold.reportValidity())return;
           const plan={id:crypto.randomUUID(),study,baseline:b.id,metric:metrics.value,minimize:goal.value==="1",
             threshold:threshold.valueAsNumber,seconds:seconds.valueAsNumber,
             variants:inputs.map(set=>Object.fromEntries(set.map(([k,s])=>[k,s.value])))};
+          if(!rules.read(plan))return;
           send({action:"compare",plan},({preview:p})=>{
             const display=group("lab-panel lab-stack",el("strong",p.host+" · "+p.script+" · "+p.input),
               note("SHA-256 · "+p.sha+" / "+p.input_sha),
               note(p.locked?tr("环境已锁定","Locked environment"):tr("环境未锁定，请核对环境差异。","Environment unlocked. Review differences.")));
             p.plan.variants.forEach((v,i)=>display.append(el("p",(i?"B":"A")+" · "+diff(b.params,v))));
+            for(const text of window.OmicFlowPareto.describe(p.plan,tr))display.append(el("strong",text));
             display.append(el("p",p.plan.metric+(p.plan.minimize?" ↓ ":" ↑ ")+p.score+" ± "+p.plan.threshold),
               note(tr("按相对基线的绝对变化量判定改善或下降，阈值内保留为无明显差异。多参数变动不能分离单项影响。",
                 "Differences within the threshold are retained as ties. Joint changes cannot isolate individual effects.")),
@@ -118,7 +183,7 @@ window.OmicFlowLab.register({
         editor.oninput=editor.onchange=()=>preview.replaceChildren();
         editor.replaceChildren(row(field(tr("主指标","Metric"),metrics),field(tr("方向","Direction"),goal),
           field(tr("差异阈值","Threshold"),threshold),field(tr("每次时限（秒）","Seconds per run"),seconds)),
-          columns,row(btn("preview",tr("预览差异与预算","Preview changes and budget"),check,true)),preview);
+          rules.panel,columns,row(btn("preview",tr("预览差异与预算","Preview changes and budget"),check,true)),preview);
       }
       pick.onchange=configure;configure();
     }

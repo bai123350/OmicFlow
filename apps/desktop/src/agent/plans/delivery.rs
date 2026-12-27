@@ -91,6 +91,9 @@ fn write_comparison(body: &mut String, c: &MetricComparison) {
                 lines.push(format!("{label} · {value}"));
             }
         }
+        if let Some(rate) = &row.rate {
+            lines.push(rate.description());
+        }
         if let Some(count) = row.sample_count {
             lines.push(format!("划分样本数 · {count}"));
         }

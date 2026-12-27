@@ -78,6 +78,64 @@ pub(super) fn draft(c: &Connection, run: &Run) -> Plan {
         threshold: 0.25,
         seconds: 10,
         variants: suggest(run).try_into().unwrap(),
+        limits: vec![],
+        rate: None,
+    }
+}
+
+#[test]
+fn grouped_rates_use_the_frozen_count_columns_and_never_impute_missing_values() {
+    let (c, mut base) = example();
+    let mut plan = draft(&c, &base);
+    let old = json!(plan);
+    assert!(old.get("rate").is_none() && old.get("limits").is_none());
+    assert_eq!(
+        digest(&plan),
+        digest(serde_json::from_value::<Plan>(old).unwrap())
+    );
+    base.receipt.as_mut().unwrap()["metrics"] = json!({"na":1,"da":1,"nb":1,"db":9});
+    plan.metric = "completion".into();
+    let spec = json!({"aggregation":"macro","missing":"reject","groups":[
+        {"name":"A","numerator":"na","denominator":"da"},
+        {"name":"B","numerator":"nb","denominator":"db"}]});
+    plan.rate = Some(serde_json::from_value(spec.clone()).unwrap());
+    assert!((plan.validate_selection(&base).unwrap() - 5. / 9.).abs() < 1e-14);
+    let original = digest(&plan);
+    let mut pooled = spec;
+    pooled["aggregation"] = json!("pooled");
+    plan.rate = Some(serde_json::from_value(pooled.clone()).unwrap());
+    assert_ne!(original, digest(&plan));
+    assert_eq!(plan.validate_selection(&base).unwrap(), 0.2);
+    for invalid in [
+        Value::Null,
+        json!(0),
+        json!(-1),
+        json!(0.3),
+        json!(9007199254740992_u64),
+    ] {
+        base.receipt.as_mut().unwrap()["metrics"]["db"] = invalid;
+        assert!(plan.score(&base).is_none());
+    }
+    base.receipt.as_mut().unwrap()["metrics"]["db"] = json!(9);
+    base.receipt.as_mut().unwrap()["metrics"]["nb"] = json!(0);
+    assert_eq!(plan.score(&base), Some(0.1));
+    pooled["groups"][1]["denominator"] = json!("da");
+    plan.rate = Some(serde_json::from_value(pooled).unwrap());
+    assert!(plan.validate_selection(&base).is_err());
+}
+
+#[test]
+fn locked_bounds_must_be_measured_ordered_and_unique() {
+    let (c, base) = example();
+    for invalid in [
+        json!([{"metric":"latency","max":10}]),
+        json!([{"metric":"score"}]),
+        json!([{"metric":"score","min":2,"max":1}]),
+        json!([{"metric":"score","min":0},{"metric":"score","max":2}]),
+    ] {
+        let mut p = draft(&c, &base);
+        p.limits = serde_json::from_value(invalid).unwrap();
+        assert!(p.validate_selection(&base).is_err());
     }
 }
 

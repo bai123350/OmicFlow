@@ -13,7 +13,7 @@ module.exports = async function branches(){
     await projectDocument();
     const project={name:"Heat",path:"C:\\Heat"};
     const invoke=window.__TAURI__.core.invoke;
-    const b={id:"abc",name:"City",metrics:{score:0},host:"node",input:"A",params:{window:"1"},
+    const b={id:"abc",name:"City",metrics:{score:0,time:80},host:"node",input:"A",params:{window:"1"},
       choices:{window:["1","2","3"]},variants:[{window:"2"},{window:"3"}],seconds:10,max:30};
     const data={study:3,baselines:[b],groups:[]};
     let launches=0;
@@ -25,7 +25,11 @@ module.exports = async function branches(){
       const {action,plan,approval}=args.request;
       if(action==="read")return data;
       check(plan.study===3&&plan.variants[1].window==="3"&&plan.baseline==="abc","preview");
-      if(!approval)return {preview:{plan,approval:"pinned",host:"node",script:"demo.py",sha:"A",input:"input",input_sha:"X",score:0,budget:20}};
+      if(!approval){
+        if(plan.rate)check(plan.rate.groups[0].denominator==="time"&&plan.rate.aggregation==="pooled"&&plan.rate.missing==="reject","incomplete rate");
+        return {preview:{plan,approval:"pinned",host:"node",script:"demo.py",sha:"A",input:"input",input_sha:"X",score:0,budget:20}};
+      }
+      check(plan.limits[0].max===50&&plan.limits[0].metric==="time"&&!plan.rate,"lost locked limit");
       check(approval==="pinned","digest missing");
       launches++;
       data.groups=[{name:b.name,plan,params:b.params,base:0,comparison:{baseline:{score:0,time:80},allowed:[true,true,true]},created:"now",results:[
@@ -42,6 +46,13 @@ module.exports = async function branches(){
     check(launches===0&&query(".lab-stack").textContent.includes("20 s"),"preview was not read-only");
     const input=query('[name="threshold"]');input.value="0.5";input.dispatchEvent(new Event("input",{bubbles:true}));
     check(!action("submit"),"editing must invalidate preview");
+    const custom=query('[name="custom-rate"]');
+    custom.click();
+    query('[name="aggregation"]').value="pooled";
+    action("preview").click();await wait(()=>action("submit"));
+    check(query(".lab-stack").textContent.includes("score / time"),"missing count labels");
+    custom.click();check(!action("submit"),"rate change must invalidate preview");
+    query('[name="max-1"]').value="50";
     action("preview").click();await wait(()=>action("submit"));action("submit").click();
     await wait(()=>query(".branch-grid .lab-error"));
     check(disclosed.includes("abc")&&disclosed.includes("b")&&!disclosed.includes("a"),"disclose only measured branches");

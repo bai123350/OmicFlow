@@ -74,7 +74,7 @@ fn load(c: &Connection, g: &Group) -> Result<Option<Tree>, String> {
 // Older decisions hashed the entire displayed result, including the verdict
 // computed from rounded endpoints. Only that field may differ on replay.
 fn legacy_digest(g: &Group, prior: &[Value]) -> Result<String, String> {
-    let initial = metric(&g.base, &g.plan.metric).ok_or(CHANGED)?;
+    let initial = g.plan.score(&g.base).ok_or(CHANGED)?;
     let mut previous = prior.to_vec();
     for item in &mut previous {
         if let Some(v) = item["score"].as_f64() {
@@ -168,12 +168,20 @@ impl Tree {
         }
         let mut best = None;
         let mut best_gain = f64::NEG_INFINITY;
+        let mut feasible = false;
         let mut stalls = 0;
         for (i, item) in results.iter().enumerate() {
-            let gain = item["score"]
-                .as_f64()
-                .filter(|_| item["verdict"] == "better")
-                .map(|d| if g.plan.minimize { -d } else { d });
+            let qualified = item["score"].as_f64().filter(|_| {
+                g.plan.limits.is_empty() || item["violations"].as_array().is_some_and(Vec::is_empty)
+            });
+            feasible |= qualified.is_some();
+            let gain = qualified.filter(|_| item["verdict"] == "better").map(|d| {
+                if g.plan.minimize {
+                    -d
+                } else {
+                    d
+                }
+            });
             if let Some(gain) = gain.filter(|d| *d > best_gain) {
                 best = Some(item);
                 best_gain = gain;
@@ -183,6 +191,9 @@ impl Tree {
             }
         }
         let Some(winner) = best else {
+            if !feasible && (!g.plan.limits.is_empty() || g.plan.rate.is_some()) {
+                return Ok("constraints");
+            }
             return Ok("no_gain");
         };
         if stalls >= 2 {
@@ -235,7 +246,7 @@ fn view(c: &Connection, g: &Group) -> Result<Value, String> {
         json!({"revision":digest((&g.plan,&g.ids,&g.base,&tree,&results)),
         "comparison":g.comparison(c,&results)?,
         "plan":g.plan,"tree":tree,"results":results,"params":g.base.params,
-        "score":metric(&g.base,&g.plan.metric),"host":g.base.recipe.host,
+        "score":g.plan.score(&g.base),"host":g.base.recipe.host,
         "script":g.base.recipe.script,"options":g.base.recipe.parameters}),
     )
 }

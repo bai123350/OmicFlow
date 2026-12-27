@@ -13,6 +13,7 @@ window.OmicFlowLab.register({
       review:tr("依据或差异判断需要复核，已停止追加","Evidence or difference needs review, expansion stopped"),
       waiting:tr("等待回执或下一轮检查","Awaiting receipt or next check"),paused:tr("已暂停","Paused"),
       no_gain:tr("初始路线未超过改善阈值","No initial improvement beyond threshold"),
+      constraints:tr("没有合格路线，已停止追加。请核对锁定条件和缺失值。","No eligible route. Expansion stopped. Check locked limits and missing values."),
       stalled:tr("连续两次未刷新最佳结果","No new best in two steps"),
       budget:tr("预算已用完","Budget reached"),exhausted:tr("没有新的单参数邻居","No unseen one-factor alternatives"),
       better:tr("改善","Improved"),within:tr("阈值内","Within threshold"),worse:tr("下降","Worse"),
@@ -60,6 +61,7 @@ window.OmicFlowLab.register({
       const info=note(tr("初始两次运行不计入追加预算。仅从超过基线改善阈值的当前最佳结果出发，按登记顺序改动一个参数，跳过已试组合。无改善起点、连续两次未刷新最佳结果、无新组合或预算用完时停止。",
         "The original two runs are excluded. Change one registered factor from the best improved result, skipping tried settings. Stop without initial gain, after two steps without a new best, or at exhaustion or budget."));
       const limits=el("details");
+      for(const text of window.OmicFlowPareto.describe(plan,tr))info.append(note(text));
       limits.append(el("summary",tr("允许探索的参数范围","Allowed parameters")));
       for(const [k,values] of Object.entries(choices))limits.append(note(k+" · "+values.join(" / ")));
       const rows=group("tree-rows",el("strong",tr("基线","Baseline")+" · "+plan.baseline+" · "+score));
@@ -73,6 +75,7 @@ window.OmicFlowLab.register({
           (item.score==null?"":" · "+item.score+" (Δ "+(item.delta??tr("超出范围","out of range"))+")")),el("div",changes),note(item.id));
         line.style.marginInlineStart=Math.min(parent.level,6)*12+"px";
         if(item.error)line.append(el("p",item.error,"lab-error"));
+        for(const text of window.OmicFlowPareto.problems(item,plan,tr))line.append(el("p",text,"lab-error"));
         rows.append(line);index.set(item.id,{name,level:parent.level+1,params:item.params});
       });
       const controls=group("lab-panel lab-stack");
@@ -100,7 +103,7 @@ window.OmicFlowLab.register({
         }
       }
       if(comparisonState.id!==plan.id)comparisonState={id:plan.id};
-      if(comparison)rows.append(window.OmicFlowPareto.panel({plan,results,comparison},tr,comparisonState));
+      if(comparison)rows.append(window.OmicFlowPareto.panel({plan,results,comparison,base:score},tr,comparisonState));
       view.replaceChildren(title,rows,info,limits,
         note(tr("桌面程序运行且对应会话和课题处于选中状态时自动追加。请保持原主机在线。暂停追加不撤销已排队的远端动作。探索结果需另行验证。",
           "Keep the app open, session and study selected, and host connected. Pausing does not cancel queued work. Validate exploratory findings separately.")),controls);

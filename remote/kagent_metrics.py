@@ -194,11 +194,18 @@ def capture_experiment(metrics, read_split=True):
             raise ValueError("invalid metric definitions")
         if version >= 3 and "sample_id" in fields:
             raise ValueError("sample_id is reserved for observation identity")
+        required = {"definition", "unit", "aggregation"}
         for name, spec in fields.items():
             if (not valid_text(name, 100) or not isinstance(spec, dict)
-                    or spec.keys() != {"definition", "unit", "aggregation"}
-                    or not all(valid_text(v) for v in spec.values())):
+                    or spec.keys() not in (required, required | {"rate"})
+                    or not all(valid_text(spec[k]) for k in required)):
                 raise ValueError("invalid metric definition")
+            if "rate" in spec:
+                rate = spec["rate"]
+                if ((version == 4 and name == "accuracy") or not isinstance(rate, dict)
+                        or rate.keys() != {"numerator", "denominator", "grouping", "missing"}
+                        or not all(valid_text(v) for v in rate.values())):
+                    raise ValueError("invalid custom rate definition")
         if version == 4 and ("accuracy" not in fields or fields["accuracy"]["unit"] != "fraction"):
             raise ValueError("predictions require a per-sample accuracy fraction")
         captured["manifest"] = manifest

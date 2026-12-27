@@ -3,6 +3,32 @@
 // Only compare completed, eligible runs of one approved plan. Exact ties
 // remain visible. The primary threshold for scheduling does not apply here.
 globalThis.OmicFlowPareto = (() => {
+  const bounds = ({metric,min,max}) =>
+    (min==null?"":min+" ≤ ")+metric+(max==null?"":" ≤ "+max);
+
+  function describe(plan,tr){
+    const lines=[];
+    if(plan.limits?.length)lines.push(tr("已锁定的追加条件","Locked expansion rules")+" · "+plan.limits.map(bounds).join(" · "));
+    const rate=plan.rate;
+    if(rate){
+      const aggregation=rate.aggregation==="macro"?tr("分组等权","Equal groups"):tr("合并计数","Pooled counts");
+      lines.push(plan.metric+" · "+aggregation+" · "+rate.groups.map(g=>g.name+" ("+g.numerator+" / "+g.denominator+")").join(" · ")+
+        tr(" · 缺项或零分母不参与选优"," · Missing counts or a zero denominator disqualify a run"));
+    }
+    return lines;
+  }
+
+  function problems(result,plan,tr){
+    if(result.state!=="succeeded")return [];
+    const reasons=(result.violations||[]).map(rule=>{
+      const value=result.metrics?.[rule.metric];
+      return tr("不满足追加条件","Expansion blocked")+" · "+bounds(rule)+" · "+
+        (Number.isFinite(value)?tr("实测 ","Observed ")+value:tr("缺失","Missing"));
+    });
+    if(plan.rate && result.score==null)reasons.push(tr("计数无效、缺失或比率与原列重名，无法选优。","Invalid or missing counts or a name collision prevent selection."));
+    return reasons;
+  }
+
   function compare(rows,objectives) {
     if(objectives.length<2||new Set(objectives.map(o=>o.key)).size!==objectives.length)
       throw Error("Select at least two distinct metrics");
@@ -10,7 +36,7 @@ globalThis.OmicFlowPareto = (() => {
     const results=rows.map(row=>{
       const missing=objectives.filter(o=>!Number.isFinite(row.metrics?.[o.key]));
       const exceeded=objectives.filter(o=>Number.isFinite(o.limit)&&better({[o.key]:o.limit},row.metrics||{},o));
-      const reason=row.state!=="succeeded"?"unfinished":!row.allowed?"review":
+      const reason=row.state!=="succeeded"?"unfinished":!row.allowed?"review":row.blocked?"blocked":
         missing.length?"missing":exceeded.length?"limit":null;
       return {row,reason,missing,exceeded};
     });
@@ -23,11 +49,13 @@ globalThis.OmicFlowPareto = (() => {
     return results;
   }
 
-  function panel({plan,results,comparison},tr,state={}) {
+  function panel({plan,results,comparison,base},tr,state={}) {
     const el=(tag,text="",className="")=>Object.assign(document.createElement(tag),{textContent:text,className});
     const note=t=>el("p",t,"lab-muted");
-    const rows=[{id:plan.baseline,state:"succeeded",metrics:comparison.baseline},...results]
-      .map((r,i)=>({...r,allowed:comparison.allowed[i]===true}));
+    const rows=[{id:plan.baseline,state:"succeeded",metrics:comparison.baseline,score:base},...results]
+      .map((r,i)=>({...r,allowed:comparison.allowed[i]===true,
+        blocked:i>0 && problems(r,plan,tr).length>0,
+        metrics:plan.rate?{...r.metrics,[plan.metric]:r.score}:r.metrics}));
     const keys=[...new Set([plan.metric,...rows.flatMap(r=>Object.keys(r.metrics||{}))])];
     const box=el("details","","lab-panel pareto-panel");
     box.append(el("summary",tr("多目标比较 · Pareto 前沿","Trade-offs · Pareto frontier")));
@@ -82,6 +110,7 @@ globalThis.OmicFlowPareto = (() => {
       const list=items=>items.map(o=>o.key).join(", ");
       for(const {row,reason,missing,exceeded,dominatedBy} of compared){
         const message={
+          blocked:tr("不符合已锁定的追加条件","Ineligible under the locked plan"),
           review:tr("来源待复核","Review source"),unfinished:tr("未成功完成","Not completed"),
           limit:tr("超出约束 ","Outside limits ")+list(exceeded),
           missing:tr("缺少指标 ","Missing ")+list(missing)
@@ -98,5 +127,5 @@ globalThis.OmicFlowPareto = (() => {
     box.ontoggle=()=>{state.open=box.open;};
     return box;
   }
-  return {compare,panel};
+  return {compare,panel,describe,problems};
 })();

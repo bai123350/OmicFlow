@@ -21,6 +21,36 @@ pub struct MetricDefinition {
     pub definition: String,
     pub unit: String,
     pub aggregation: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_rate"
+    )]
+    pub rate: Option<RateDefinition>,
+}
+
+/// Declared semantics of a custom rate. These describe, but do not verify,
+/// the quantities used by the experiment to compute each reported value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateDefinition {
+    pub numerator: String,
+    pub denominator: String,
+    pub grouping: String,
+    pub missing: String,
+}
+
+impl RateDefinition {
+    pub fn description(&self) -> String {
+        format!(
+            "分子 {} · 分母 {} · 分组 {} · 空值处理 {}",
+            self.numerator, self.denominator, self.grouping, self.missing
+        )
+    }
+}
+
+fn read_rate<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<RateDefinition>, D::Error> {
+    RateDefinition::deserialize(de).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +160,22 @@ impl ExperimentManifest {
                     .any(|v| !valid_text(v, 256))
             {
                 return Err("experiment.json 存在无效的指标名称、定义、单位或汇总方式。".into());
+            }
+            if let Some(rate) = &field.rate {
+                if self.schema_version == 4 && name == "accuracy" {
+                    return Err("第 4 版逐样本 accuracy 不能覆写为自定义比率。".into());
+                }
+                if [
+                    &rate.numerator,
+                    &rate.denominator,
+                    &rate.grouping,
+                    &rate.missing,
+                ]
+                .iter()
+                .any(|s| !valid_text(s, 256))
+                {
+                    return Err("自定义比率须说明分子、分母、分组和空值处理。".into());
+                }
             }
         }
         Ok(())
@@ -283,6 +329,8 @@ pub struct ComparisonRow {
     pub definition: Option<String>,
     pub unit: Option<String>,
     pub aggregation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<RateDefinition>,
     pub metrics_sha256: Option<String>,
     pub manifest_sha256: Option<String>,
     pub split_file_sha256: Option<String>,
@@ -401,6 +449,7 @@ impl<'a> Branch<'a> {
             definition: field.map(|f| f.definition.clone()),
             unit: field.map(|f| f.unit.clone()),
             aggregation: field.map(|f| f.aggregation.clone()),
+            rate: field.and_then(|f| f.rate.clone()),
             metrics_sha256: self
                 .binding
                 .map(|b| &b.capture.metrics_sha256)
@@ -561,6 +610,21 @@ fn compare_metric(
         .iter()
         .map(|branch| branch.row(metric, &mut reasons))
         .collect();
+    // A fraction is also used for e.g. an F1 score. Do not infer a
+    // custom rate from that unit or the metric's name alone.
+    let rate_required = rows.iter().any(|r| r.rate.is_some())
+        || (!rows.is_empty()
+            && rows.iter().all(|row| {
+                row.unit.as_ref().is_some_and(|u| {
+                    matches!(
+                        u.to_ascii_lowercase().as_str(),
+                        "rate" | "ratio" | "比率" | "百分比" | "percent" | "%"
+                    )
+                })
+            }));
+    if rate_required && rows.iter().any(|r| r.rate.is_none()) {
+        reasons.push("比率口径待核，部分清单缺少分子、分母、分组或空值处理声明。".into());
+    }
     let incomplete_rows = !reasons.is_empty();
     let observation_verification = (proof_version >= 3)
         .then(|| observations::compare(&rows, metric, proof_version, &mut reasons));
@@ -582,10 +646,22 @@ fn compare_metric(
                 ("指标单位", &first.unit, &next.unit),
                 ("汇总方式", &first.aggregation, &next.aggregation),
             ];
-            let differences: Vec<_> = fields
+            let mut differences: Vec<_> = fields
                 .into_iter()
                 .filter_map(|(label, a, b)| (a != b).then_some(label))
                 .collect();
+            if let (Some(a), Some(b)) = (&first.rate, &next.rate) {
+                for (label, left, right) in [
+                    ("比率分子", &a.numerator, &b.numerator),
+                    ("比率分母", &a.denominator, &b.denominator),
+                    ("比率分组", &a.grouping, &b.grouping),
+                    ("空值处理", &a.missing, &b.missing),
+                ] {
+                    if left != right {
+                        differences.push(label);
+                    }
+                }
+            }
             if !differences.is_empty() {
                 reasons.push(format!(
                     "{} 与{} 的{}不一致。",
@@ -686,6 +762,9 @@ pub fn render(comparisons: &[MetricComparison]) -> String {
                 .unwrap();
             }
             if let Some(hash) = &row.metrics_sha256 {
+                if let Some(rate) = &row.rate {
+                    write!(section, "\n{}", rate.description()).unwrap();
+                }
                 write!(section, "\nmetrics.csv SHA-256 {hash}").unwrap();
             }
             if let Some(hash) = &row.manifest_sha256 {
