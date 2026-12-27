@@ -138,6 +138,12 @@
 }
 .claim-source-meta { display: flex; flex-wrap: wrap; gap: .5em; font-size: .8rem; color: var(--dim); }
 .claim-source blockquote { margin: .2em 0; white-space: pre-wrap; }
+.claim-atoms { margin: .5rem 0; font-size: .87rem; overflow-wrap: anywhere; }
+.claim-atoms p { margin: .25rem 0; color: var(--dim); }
+.claim-atoms ol { padding: 0; list-style: none; margin: 0; }
+.claim-atoms li { border-left: 2px solid var(--line); padding-left: .7em; margin-block: .65rem; }
+.claim-atoms button { font: inherit; margin: .25rem .5rem 0 0; }
+.claim-atoms .claim-gap { font-weight: 600; }
 .claim-check { margin-top: .55rem; padding-top: .5rem; border-top: 1px solid var(--line); font-size: .9rem; }
 .claim-check [role="status"]:empty { display: none; }
 .claim-check-hint { margin: .25em 0; color: var(--dim); font-size: .82rem; }

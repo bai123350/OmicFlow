@@ -101,6 +101,28 @@ module.exports = async function checkWorkspaceCitationEvidence() {
     check(details[0].open && details[0].querySelector("summary") === document.activeElement,
       "clicking a conclusion in ordinary answer prose focuses its evidence review");
     const cards = details[0].querySelectorAll(".claim-source");
+    const compound = structuredClone(modern);
+    const claims = compound.research_tool.source_evidence.claims;
+    claims[0].text = "甲地用电量下降，乙地成本也下降 [2][3]。";
+    const status = compound.claim_assessment.claims[0];
+    status.atoms = [
+      {text:"甲地用电量下降",matched_entries:[0,1]},
+      {text:"乙地成本也下降",matched_entries:[]},
+    ];
+    const atomView = window.KagentClaimReview.render(compound,project.path,
+      {records:titles.map((title,i) => ({number:i+1,title}))},document.createElement("div"));
+    const group = atomView.querySelector(".claim-atoms");
+    check(group.textContent.includes("分句原文覆盖 1/2") &&
+      group.querySelectorAll("li").length === 2 && group.querySelector("li:last-child").textContent.includes("缺少证据") &&
+      atomView.querySelector(".claim-source").textContent.includes("1 · 甲地用电量下降") &&
+      window.KagentClaimReview.notice(compound, project.path).textContent.includes("部分分句缺少证据"),
+      "a compound sentence exposes its gap and attributes each passage to one clause");
+    group.querySelector("button").click();
+    check(group.querySelectorAll("li").length === 1 && group.textContent.includes("甲地用电量下降，乙地成本也下降") &&
+      group.textContent.includes("缺少证据") && status.atoms.length === 2,
+      "grouping adjacent clauses leaves the saved bindings and gaps intact");
+    group.querySelector("button").click();
+    check(group.querySelectorAll("li").length === 2, "reading groups can be separated again");
     check(cards.length === 2 && cards[0].textContent.includes("支持") && cards[0].textContent.includes("第 7 页") &&
       cards[0].textContent.includes("全文节选") && cards[0].textContent.includes("已截短") &&
       cards[0].querySelector("blockquote").textContent === "<strong>标签是引文的一部分</strong>" &&

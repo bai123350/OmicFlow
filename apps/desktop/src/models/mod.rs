@@ -701,7 +701,7 @@ pub(crate) async fn answer_research(
 若有 subquestions，按子问题回答，各自从 visible_source_ids 对应的 observations 核对证据。visible_citation_source_ids 是由该题种子追得的引文线索，方向见 source_relations。检索命中或存在引用关系不能证明结论。对尚未检索、没有命中或缺少正文数据的项目明确指出缺口。
 有 observations 时，论文、题录、摘要仅支持其各自范围内的说法。text_truncated 为 true 表示仅提供节选。“摘要中段已省略”分隔两段原文。分别阅读两段，引用时保留各自的上下文。每个材料依据用单独的半角 [数字]，编号必须出现在 observations。题录不能当作读过原文，节选不能当作读过全文。没有 observations 时可协助规划或设计方法，请勿声称查过文献。不要编造 DOI、PMID、URL 或来源。
 回答作者、期刊和发表时间时，逐篇核对相应编号的题录字段；缺项请说明资料未提供。总结研究发现时，用 observations 中标为摘要或全文节选的资料支撑发现，并引用对应编号。require_readable_citation 为 true 时，至少引用一篇这样的材料，说明它对本次问题提供了什么信息。
-收到 minimum_abstracts 时，优先用 observations 中标为摘要的资料比较研究发现。将单篇研究所报告的结果与多篇研究共同支持的结论分开表述。仅输出 {"answer":"中文科研回答正文","claims":[{"text":"从正文逐字复制的一条结论，含其全部 [编号]","conditions":"从该结论摘录的适用条件，无则留空","evidence":[{"source_id":1,"relation":"supports","quote":"从该编号的 text 逐字摘录的一句连续原文","condition":"从同一来源逐字摘录适用条件，未知留空"}]}]}。将重要结论逐条独立成句并逐条核对。每条结论把支持和相反的文献都列在正文对应句中，反证使用 contradicts。没有合适的原文或仅有题录时保留结论并用空 evidence。没有文献结论时用空 claims。"#;
+收到 minimum_abstracts 时，优先用 observations 中标为摘要的资料比较研究发现。将单篇研究所报告的结果与多篇研究共同支持的结论分开表述。仅输出 {"answer":"中文科研回答正文","claims":[{"text":"从正文逐字复制的一条结论，含其全部 [编号]","conditions":"从该结论摘录的适用条件，无则留空","evidence":[{"source_id":1,"atom":"逐字复制该摘录所对应的单个分句，不带末尾引文编号和标点","relation":"supports","quote":"从该编号的 text 逐字摘录的一段连续原文","condition":"从同一来源逐字摘录适用条件，未知留空"}]}]}。将重要结论逐条独立成句并逐条核对。若一句有多个结果，text 仍为完整原句，atom 逐一对应各自的结果，保留地区、时间、单位、否定词和比较对象。同一来源可分列不同摘录，不能将同一摘录套用于多个结果。每条结论把支持和相反的文献都列在正文对应句中，反证使用 contradicts。没有对应原文的分句不分配摘录。没有合适的原文或仅有题录时保留结论并用空 evidence。没有文献结论时用空 claims。"#;
     model_call(
         question,
         context,

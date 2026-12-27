@@ -162,6 +162,11 @@ fn literature(p: &mut Value, d: &Value) {
         if s["supporting_source_ids"]
             .as_array()
             .is_none_or(Vec::is_empty)
+            || s["atoms"].as_array().is_some_and(|atoms| {
+                atoms
+                    .iter()
+                    .any(|a| a["matched_entries"].as_array().is_none_or(Vec::is_empty))
+            })
             || ["truncated_source_ids", "missing_source_ids"]
                 .iter()
                 .any(|key| s[key].as_array().is_some_and(|ids| !ids.is_empty()))

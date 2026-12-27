@@ -7,6 +7,8 @@ use kagent_core::{
 use reqwest::Url;
 use serde_json::Value;
 
+pub(crate) mod clauses;
+
 const MAX_SOURCE_TITLE: usize = 500;
 const MAX_SOURCE_TEXT: usize = 1400;
 const MAX_RECEIPT_BYTES: usize = 32 * 1024;

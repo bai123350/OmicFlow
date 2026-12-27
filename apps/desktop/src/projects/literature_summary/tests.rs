@@ -181,6 +181,52 @@ fn missing_passages_have_identical_flags_in_desktop_and_frozen_reports() {
 }
 
 #[test]
+fn a_compound_claim_needs_a_passage_for_each_result_even_with_one_doi() {
+    let project = Some("project A");
+    let (_, mut turn) = review(project);
+    let sentence = "甲地用电量下降，乙地成本也下降 [1]。";
+    turn.answer = turn.answer.replace("研究 A 对照了两种指标 [1]。", sentence);
+    let tool = turn.research_tool.as_mut().unwrap();
+    tool.synthesis_sources.as_mut().unwrap()[0].text_truncated = false;
+    let saved = tool.source_evidence.as_mut().unwrap();
+    saved.sources[0].text = Some("甲地用电量下降。乙地成本也下降。".into());
+    saved.sources[0].truncated = false;
+    let claim = &mut saved.claims[0];
+    claim.text = sentence.into();
+    claim.evidence[0].quote = "甲地用电量下降。".into();
+    let mut other = claim.evidence[0].clone();
+    other.atom = "乙地成本也下降".into();
+    claim.evidence.push(other);
+    let status = &assess(&turn, project).unwrap().claims[0];
+    assert!(!status.traceable());
+    assert_eq!(status.located(), 1);
+    assert_eq!(status.atoms[0].matched_entries, [0]);
+    assert!(status.atoms[1].matched_entries.is_empty());
+    let report = render::render(&turn, 2, &turn.user, project).unwrap();
+    assert!(report.markdown.contains("分句原文覆盖 1/2"));
+    assert!(report.markdown.contains("缺少证据 · 乙地成本也下降"));
+    assert!(report
+        .package
+        .unwrap()
+        .contains("已定位原文 · 甲地用电量下降"));
+    let second = &mut turn
+        .research_tool
+        .as_mut()
+        .unwrap()
+        .source_evidence
+        .as_mut()
+        .unwrap()
+        .claims[0]
+        .evidence[1];
+    second.quote = "乙地成本也下降。".into();
+    let status = &assess(&turn, project).unwrap().claims[0];
+    assert!(status.traceable());
+    assert_eq!(status.located(), 2);
+    assert_eq!(status.supporting_source_ids, [1]);
+    assert_eq!(status.atoms[1].matched_entries, [1]);
+}
+
+#[test]
 fn a_valid_quote_cannot_cover_another_sentence_or_cancel_counterevidence() {
     use kagent_core::agent::research_loop::ClaimRelation;
     let project = Some("project A");

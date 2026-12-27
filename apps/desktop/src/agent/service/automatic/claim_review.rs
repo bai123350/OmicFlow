@@ -1,5 +1,6 @@
 //! Match model interpretations to the answer, its actual context, and its saved source material.
 use crate::models::{contains_paper_quote, ResearchAnswer};
+use crate::research::citation_evidence::clauses;
 use kagent_core::agent::research_loop::{
     cites_known_sources, CitationEvidence, ClaimQuote, ClaimReview, EvidenceLevel,
 };
@@ -104,13 +105,28 @@ pub(super) fn verify(
             continue;
         }
         let mut missing = ids.clone();
+        let parts = clauses::split(text);
         let mut evidence = Vec::new();
         for raw in item["evidence"].as_array().into_iter().flatten().take(12) {
             let Ok(proposal) = serde_json::from_value::<ClaimQuote>(raw.clone()) else {
                 continue;
             };
             if ids.contains(&proposal.source_id) {
-                if let Some(quote) = check_quote(proposal, observations, receipt) {
+                if let Some(mut quote) = check_quote(proposal, observations, receipt) {
+                    quote.atom = if parts.is_empty() {
+                        String::new()
+                    } else {
+                        let Some(index) = clauses::binding(&parts, &quote) else {
+                            continue;
+                        };
+                        let atom = parts[index].text;
+                        if evidence.iter().any(|q: &ClaimQuote| {
+                            q.atom != atom && clauses::same_passage(q, &quote)
+                        }) {
+                            continue;
+                        }
+                        atom.to_owned()
+                    };
                     missing.remove(&quote.source_id);
                     if !evidence.contains(&quote) {
                         evidence.push(quote);
@@ -152,6 +168,30 @@ pub(super) fn verify(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn two_cross_language_bindings_must_not_reuse_one_extracted_passage() {
+        let text = "甲地用电量下降，乙地成本也下降 [1]。";
+        let source = "Power use fell. Costs also fell.";
+        let receipt = serde_json::from_value(json!({"project":null,"sources":[
+            {"id":1,"level":"abstract","title":"Study","text":source}
+        ]}))
+        .unwrap();
+        let window = json!([{"id":1,"level":"摘要","text":source}]);
+        let response = ResearchAnswer {
+            answer: text.to_owned(),
+            claims: json!([{"text":text,"evidence":[
+                {"atom":"甲地用电量下降","source_id":1,"relation":"supports","quote":"Power use fell."},
+                {"atom":"乙地成本也下降","source_id":1,"relation":"supports","quote":"Power use fell"},
+                {"atom":"乙地成本也下降","source_id":1,"relation":"supports","quote":"Invented."},
+                {"atom":"乙地成本也下降","source_id":1,"relation":"supports","quote":"Costs also fell."}
+            ]}]),
+        };
+        let reviews = verify(&response, &window, &receipt);
+        assert_eq!(reviews[0].evidence.len(), 2);
+        assert_eq!(reviews[0].evidence[0].atom, "甲地用电量下降");
+        assert_eq!(reviews[0].evidence[1].quote, "Costs also fell.");
+    }
 
     #[test]
     fn trailing_citations_bind_only_to_their_own_sentence() {

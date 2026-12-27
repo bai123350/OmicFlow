@@ -28,6 +28,13 @@ fn source_ids(ids: &[usize]) -> String {
 
 fn limitations(status: &assessment::ClaimStatus) -> String {
     let mut notes = vec![];
+    if status.located() < status.atoms.len() {
+        notes.push(format!(
+            "分句原文覆盖 {}/{}，部分结论缺少证据",
+            status.located(),
+            status.atoms.len()
+        ));
+    }
     if status.supporting_source_ids.is_empty() {
         notes.push("缺少支持性原文".to_owned());
     }
@@ -152,6 +159,26 @@ pub(super) fn render(
             }
         }
         writeln!(body, "{}\n", text(prose)).ok()?;
+        if let Some(check) = assessment.as_ref() {
+            for status in check.claims.iter().filter(|s| !s.atoms.is_empty()) {
+                writeln!(
+                    body,
+                    "分句原文覆盖 {}/{}，仅核对摘录位置。\n",
+                    status.located(),
+                    status.atoms.len()
+                )
+                .ok()?;
+                for atom in &status.atoms {
+                    let label = if atom.matched_entries.is_empty() {
+                        "缺少证据"
+                    } else {
+                        "已定位原文"
+                    };
+                    writeln!(body, "- {label} · {}", text(&atom.text)).ok()?;
+                }
+                body.push('\n');
+            }
+        }
         if let Some(summary) =
             facets.filter(|s| cites_known_sources(s, |id| (1..=count).contains(&id)))
         {
@@ -422,8 +449,18 @@ fn evidence_sections(
         if !claim.conditions.is_empty() && claim.text.contains(&claim.conditions) {
             parts.push(format!("结论适用条件：{}", claim.conditions));
         }
+        for atom in status.atoms.iter().filter(|a| a.matched_entries.is_empty()) {
+            parts.push(format!("缺少证据 · {}", atom.text));
+        }
         for index in &status.matched_entries {
             let entry = &claim.evidence[*index];
+            if let Some(atom) = status
+                .atoms
+                .iter()
+                .find(|a| a.matched_entries.contains(index))
+            {
+                parts.push(format!("已定位原文 · {}", atom.text));
+            }
             let text = matched[&entry.source_id]
                 .text
                 .as_deref()

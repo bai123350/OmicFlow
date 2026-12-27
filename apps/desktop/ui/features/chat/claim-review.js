@@ -73,11 +73,72 @@
 
   function flags(status) {
     const notes = [];
+    if (status.atoms?.some(a => !a.matched_entries.length))
+      notes.push(["部分分句缺少证据","Some clauses lack evidence"]);
     if (status.missing_source_ids.length) notes.push(["缺少结果证据","Missing passages"]);
     else if (!status.supporting_source_ids.length) notes.push(["缺少支持性原文","No supporting passage"]);
     if (status.contrary_source_ids.length) notes.push(["有相反证据标注","Counterevidence flagged"]);
     if (status.truncated_source_ids.length) notes.push(["原文已截断","Truncated material"]);
     return notes;
+  }
+
+  // Group adjacent clauses for this reading only. The archived coverage and
+  // individual bindings stay visible even when a reader disagrees with a split.
+  function clauses(claim, atoms) {
+    const panel = document.createElement("section");
+    panel.className = "claim-atoms";
+    const count = atoms.filter(a => a.matched_entries.length).length;
+    const fraction = count + "/" + atoms.length;
+    panel.append(node("strong", "分句原文覆盖 " + fraction, "Passages located " + fraction),
+      node("p", "仅核对摘录位置。支持或反对是模型标注，需人工核实。合并只影响本次查看，保留原始缺口。",
+        "Passages located only. Check model labels manually. Grouping affects this view and preserves gaps."));
+    const list = document.createElement("ol");
+    let cursor = 0;
+    const positions = atoms.map(({text}) => {
+      const start = claim.text.indexOf(text, cursor);
+      cursor = start + text.length;
+      return {start, end:cursor};
+    });
+    const groups = atoms.map((_, i) => [i]);
+    function draw(focusIndex) {
+      list.replaceChildren();
+      for (const [i, group] of groups.entries()) {
+        const item = document.createElement("li");
+        item.tabIndex = -1;
+        const {start} = positions[group[0]];
+        const {end} = positions[group[group.length - 1]];
+        const joined = claim.text.slice(start, end);
+        item.append(node("strong", group.every(n => joined.includes(atoms[n].text))
+          ? joined : group.map(n => atoms[n].text).join(" · ")));
+        for (const n of group) {
+          const entries = atoms[n].matched_entries.map(j => claim.evidence[j]);
+          const refs = [...new Set(entries.map(e => "[" + e.source_id + "]"))].join(" ");
+          const marker = (n + 1) + " · ";
+          const note = !entries.length
+            ? node("div", marker + "缺少证据", marker + "Missing evidence")
+            : node("div", marker + "已定位原文 " + refs, marker + "Passage located " + refs);
+          if (!entries.length) note.className = "claim-gap";
+          if (entries.some(e => e.relation === "contradicts"))
+            note.append(node("span", " · 有相反证据标注", " · Counterevidence flagged"));
+          item.append(note);
+        }
+        function edit(zh, en, change) {
+          const action = node("button", zh, en);
+          action.type = "button";
+          action.onclick = () => { change(); draw(i); };
+          item.append(action);
+        }
+        if (i + 1 < groups.length)
+          edit("与下一项合并", "Group with next", () => group.push(...groups.splice(i + 1, 1)[0]));
+        if (group.length > 1)
+          edit("拆开本组", "Ungroup", () => groups.splice(i, 1, ...group.map(n => [n])));
+        list.append(item);
+      }
+      if (focusIndex !== undefined) list.children[focusIndex].focus();
+    }
+    panel.append(list);
+    draw();
+    return panel;
   }
 
   // Present the limits before the model's prose, even when a claim failed to
@@ -139,6 +200,7 @@
         typeof claim.conditions === "string" && claim.conditions.trim()
           ? node("span", claim.conditions) : node("span", "未记录", "Unspecified"));
       details.append(conditions);
+      if (status?.atoms?.length) details.append(clauses(claim, status.atoms));
       const grid = document.createElement("div");
       grid.className = "claim-sources";
       const gaps = new Set(status?.missing_source_ids ?? claim.missing_source_ids ?? []);
@@ -152,7 +214,13 @@
           gaps.add(id);
           continue;
         }
-        grid.append(sourceCard(source, entry, reference(id)));
+        const card = sourceCard(source, entry, reference(id));
+        const atomIndex = status?.atoms?.findIndex(a => a.matched_entries.includes(index));
+        if (atomIndex >= 0) {
+          const label = (atomIndex + 1) + " · " + status.atoms[atomIndex].text;
+          card.prepend(node("div", label));
+        }
+        grid.append(card);
       }
       if (grid.childElementCount) details.append(grid);
       else details.append(node("p", "缺少可核对的原文依据。", "No verifiable source passage is available."));

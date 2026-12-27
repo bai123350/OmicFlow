@@ -333,6 +333,9 @@ pub struct ClaimQuote {
     pub source_id: usize,
     pub relation: ClaimRelation,
     pub quote: String,
+    /// Exact subclaim within a compound sentence. Empty in legacy receipts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub atom: String,
     #[serde(default)]
     pub condition: String,
 }

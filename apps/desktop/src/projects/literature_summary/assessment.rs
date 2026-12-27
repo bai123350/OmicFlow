@@ -1,16 +1,19 @@
 //! Project the same passage-level checks into chat, the desk and frozen reports.
 //! A matching quotation is not proof of the model's interpretation.
 use super::{sources, SummarySource};
-use crate::research::citation_evidence::{claim_sentences, level};
+use crate::research::citation_evidence::{
+    claim_sentences,
+    clauses::{self, citations},
+    level,
+};
 use kagent_core::{
     agent::research_loop::{
-        cites_known_sources, CitationEvidence, ClaimRelation, EvidenceLevel, ResearchToolActivity,
-        SourceEvidence,
+        CitationEvidence, ClaimRelation, EvidenceLevel, ResearchToolActivity, SourceEvidence,
     },
     chat::ChatTurn,
 };
 use serde::Serialize;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Serialize)]
 pub(crate) struct ClaimAssessment {
@@ -27,11 +30,27 @@ pub(crate) struct ClaimStatus {
     pub supporting_source_ids: Vec<usize>,
     // Index into the unmodified claim.evidence array. Never re-number claims.
     pub matched_entries: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atoms: Vec<AtomStatus>,
+}
+
+#[derive(Default, Serialize, serde::Deserialize)]
+pub(crate) struct AtomStatus {
+    pub text: String,
+    pub matched_entries: Vec<usize>,
 }
 
 impl ClaimStatus {
+    pub(super) fn located(&self) -> usize {
+        self.atoms
+            .iter()
+            .filter(|a| !a.matched_entries.is_empty())
+            .count()
+    }
+
     pub(crate) fn traceable(&self) -> bool {
         !self.supporting_source_ids.is_empty()
+            && self.located() == self.atoms.len()
             && self.missing_source_ids.is_empty()
             && self.contrary_source_ids.is_empty()
             && self.truncated_source_ids.is_empty()
@@ -90,18 +109,6 @@ pub(super) fn prose<'a>(
             Some((body.trim_end_matches('\n'), Some(summary)))
         })
         .unwrap_or((body, None))
-}
-
-fn citations(sentence: &str) -> BTreeSet<usize> {
-    let ids = RefCell::new(BTreeSet::new());
-    if cites_known_sources(sentence, |id| {
-        ids.borrow_mut().insert(id);
-        true
-    }) {
-        ids.into_inner()
-    } else {
-        BTreeSet::new()
-    }
 }
 
 // A copied sentence with just its direction reversed is not support. Only
@@ -213,6 +220,18 @@ pub(super) fn assess_prose(
         let mut status = ClaimStatus::default();
         let mut missing = citations(&claim.text);
         let exact = sentences.contains(&claim.text.as_str());
+        let parts = if exact {
+            clauses::split(&claim.text)
+        } else {
+            Vec::new()
+        };
+        status.atoms = parts
+            .iter()
+            .map(|part| AtomStatus {
+                text: part.text.to_owned(),
+                matched_entries: Vec::new(),
+            })
+            .collect();
         for (index, entry) in claim.evidence.iter().enumerate() {
             let id = entry.source_id;
             let mut items = visible.iter().filter(|s| s.id == id);
@@ -223,6 +242,22 @@ pub(super) fn assess_prose(
             let Some(source) = saved.and_then(|s| matched(s, row)) else {
                 continue;
             };
+            let atom = if parts.is_empty() {
+                None
+            } else {
+                let Some(n) = clauses::binding(&parts, entry) else {
+                    continue;
+                };
+                if status.atoms.iter().enumerate().any(|(i, a)| {
+                    i != n
+                        && a.matched_entries
+                            .iter()
+                            .any(|&j| clauses::same_passage(&claim.evidence[j], entry))
+                }) {
+                    continue;
+                }
+                Some(n)
+            };
             if !exact
                 || items.next().is_some()
                 || !missing.contains(&id)
@@ -230,7 +265,10 @@ pub(super) fn assess_prose(
                 || source.level != level(&item.level)
                 || entry.quote.trim().is_empty()
                 || (matches!(entry.relation, ClaimRelation::Supports)
-                    && reversed_direction(&claim.text, &entry.quote))
+                    && reversed_direction(
+                        atom.map_or(claim.text.as_str(), |n| parts[n].text),
+                        &entry.quote,
+                    ))
                 || !source
                     .text
                     .as_deref()
@@ -239,6 +277,9 @@ pub(super) fn assess_prose(
                 continue;
             }
             status.matched_entries.push(index);
+            if let Some(n) = atom {
+                status.atoms[n].matched_entries.push(index);
+            }
             let ids = match entry.relation {
                 ClaimRelation::Supports => &mut status.supporting_source_ids,
                 ClaimRelation::Contradicts => &mut status.contrary_source_ids,

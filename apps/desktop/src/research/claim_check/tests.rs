@@ -478,6 +478,7 @@ fn original_scope_carries_only_verified_nonprivate_source_specific_conditions() 
         source_id: id,
         relation,
         quote: String::new(),
+        atom: String::new(),
         condition: condition.into(),
     };
     claim.evidence = vec![

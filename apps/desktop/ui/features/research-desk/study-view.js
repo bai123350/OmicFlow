@@ -42,6 +42,8 @@
       const gaps = [];
       if (!status || !status.supporting_source_ids.length || status.missing_source_ids.length)
         gaps.push(tr("缺少支持原句","Missing supporting text"));
+      if (status?.atoms?.some(a => !a.matched_entries?.length))
+        gaps.push(tr("部分分句缺少证据","Some clauses lack evidence"));
       if (status?.contrary_source_ids.length) gaps.push(tr("有相反证据","Conflicting evidence"));
       if (status?.truncated_source_ids.length) gaps.push(tr("原文有截断","Truncated material"));
       if (!quotes.length && !gaps.length) gaps.push(tr("无法定位","Unresolved"));
