@@ -24,6 +24,9 @@ pub(crate) enum Request {
         study: i64,
         change: regression::Change,
     },
+    ReviewOverlap {
+        review: regression::overlap::Review,
+    },
 }
 
 fn stamp(
@@ -50,6 +53,13 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
     let current = studies::selected(c, project, session, false)?;
     let before = match request {
         Request::Read { before } => before,
+        Request::ReviewOverlap { review } => {
+            if Some(review.study) != current {
+                return Err("课题已切换，请刷新后重试。".into());
+            }
+            regression::overlap::review(c, project, session, review)?;
+            None
+        }
         Request::SaveCase { study, change } => {
             if Some(study) != current {
                 return Err("课题已切换，请刷新后重试。".into());
@@ -63,10 +73,12 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
                 return Err("课题已切换，请刷新后重试。".into());
             }
             let created = chrono::Utc::now().to_rfc3339();
+            let cases = regression::current(c, project, session, current)?;
             let body = json!({
                 "build":env!("CARGO_PKG_VERSION"),
                 "benchmark":benchmark::run()?,
-                "replay":regression::current(c,project,session,current)?.iter().map(regression::Case::report).collect::<Vec<_>>(),
+                "replay":cases.iter().map(regression::Case::report).collect::<Vec<_>>(),
+                "overlap":regression::overlap::audit(c,project,session,current,&cases)?,
                 "manuscript":studies::manuscripts::coverage(c,project)?,
                 "protocols":preregistration::audit(c,project,session)?,
                 "screening":studies::screening::audit(c,project,session)?,
@@ -114,8 +126,9 @@ fn run(c: &Connection, project: &str, session: i64, request: Request) -> Result<
         entry["created"] = json!(created);
         history.push(entry);
     }
+    let cases = regression::current(c, project, session, current)?;
     Ok(json!({"study":current,"history":history,"more":more,
-        "cases":regression::current(c,project,session,current)?,
+        "cases":cases,"overlap":regression::overlap::audit(c,project,session,current,&cases)?,
         "sources":regression::sources(c,project,session,current)?}))
 }
 

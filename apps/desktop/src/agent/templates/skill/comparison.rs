@@ -54,6 +54,7 @@ pub(super) struct Dataset {
     study: Option<i64>,
     key: String,
     cases: Vec<Case>,
+    overlap: Value,
 }
 
 impl Dataset {
@@ -61,8 +62,14 @@ impl Dataset {
         let study = studies::selected(c, project, session, false)?;
         let cases = regression::current(c, project, session, study)?;
         let hashes = cases.iter().map(|r| &r.hash).collect::<Vec<_>>();
-        let key = hash(&json!([project, session, study, hashes]).to_string());
-        Ok(Self { study, key, cases })
+        let overlap = regression::overlap::audit(c, project, session, study, &cases)?;
+        let key = hash(&json!([project, session, study, hashes, overlap]).to_string());
+        Ok(Self {
+            study,
+            key,
+            cases,
+            overlap,
+        })
     }
 
     fn training(&self) -> impl Iterator<Item = &Case> {
@@ -85,7 +92,7 @@ impl Dataset {
             .filter(|r| r.spec.split == Split::Holdout)
             .count();
         json!({"study":self.study,"key":self.key,"training":self.training().count(),
-            "holdout":self.held_out().count(),"no_rule":all_holdout-self.held_out().count()})
+            "holdout":self.held_out().count(),"eligible":self.held_out().filter(|case|self.overlap[&case.hash]["eligible"]==true).count(),"no_rule":all_holdout-self.held_out().count()})
     }
 
     pub(super) fn verify(&self, key: Option<&str>) -> Result<(), String> {
@@ -139,7 +146,7 @@ impl Dataset {
             checks.push(
                 json!({"label":case.spec.label,"role":case.spec.role,"revision":case.revision,
                 "source":replay["source"],"historical_replay":replay["pass"],
-                "hash":case.hash,"before":previous,"after":current,"regression":regression,
+                "hash":case.hash,"overlap":self.overlap[&case.hash],"before":previous,"after":current,"regression":regression,
                 "require":case.spec.require,"avoid":case.spec.avoid}),
             );
         }
@@ -148,7 +155,7 @@ impl Dataset {
             .zip(fields(baseline).into_iter().zip(fields(candidate)))
             .filter_map(|(key, (a, b))| (a.trim() != b.trim()).then_some(key))
             .collect();
-        json!({"dataset":self.summary(),"baseline_revision":revision,"before":before,"after":after,
+        json!({"dataset":self.summary(),"baseline_revision":revision,"before":before,"after":after,"independent":independent(&checks),
             "model_execution":"not_run","instruction_checks":if checks.is_empty(){"not_run"}else{"completed"},
             "regressions":regressions,"changed":changed,"checks":checks})
     }
@@ -212,6 +219,20 @@ impl Dataset {
         }
         Ok(())
     }
+}
+
+fn independent(checks: &[Value]) -> Value {
+    let eligible: Vec<_> = checks
+        .iter()
+        .filter(|row| row["overlap"]["eligible"] == true)
+        .collect();
+    let passes = |key: &str| {
+        eligible
+            .iter()
+            .filter(|row| row[key]["pass"] == true)
+            .count()
+    };
+    json!({"count":eligible.len(),"before":passes("before"),"after":passes("after")})
 }
 
 fn baseline(c: &Connection, id: i64) -> Result<(i64, Draft, String), String> {

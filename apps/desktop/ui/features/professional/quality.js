@@ -43,6 +43,28 @@ window.OmicFlowLab.register({
         pick.add(new Option("#"+s.id+" · "+decision[s.decision]+" → #"+s.target+(item?" · v"+item.revision+" "+item.spec.label:""),s.id));
       }
       editor.append(field(tr("本会话的复核或失败回执","Review or failed receipt in this session"),pick),form);
+      for(const entry of Object.values(page.overlap||{})){
+        const card=group("lab-stack",el("strong",tr("留出样例 #","Holdout #")+entry.source+" · "+(
+          entry.state==="unchecked"?tr("材料未检查","Unchecked"):entry.eligible?tr("计入复核分","Included in adjusted score"):tr("未计入复核分","Outside adjusted score"))));
+        const kinds={location:tr("同版本同位置","Same version and locator"),passage:tr("相同证据片段","Same passage"),
+          similar:tr("相似材料","Similar text"),paper:tr("同一论文","Same paper")};
+        for(const other of entry.matches)card.append(note(tr("训练样例 #","Training #")+other.source+" v"+other.revision+" · "+kinds[other.kind]));
+        if(entry.state==="review"){
+          const reason=el("select");
+          reason.name="overlap-reason";
+          const reasons={"":tr("选择复核依据","Review reason"),shared_evidence:tr("共享证据，排除","Exclude shared evidence"),
+            different_question:tr("不同问题，保留","Keep distinct questions"),common_template:tr("仅模板相同，保留","Keep common template"),
+            distinct_material:tr("不同材料，保留","Keep distinct material"),defer:tr("暂缓","Defer")};
+          for(const [key,text] of Object.entries(reasons))reason.add(new Option(text,key));
+          reason.value=entry.reason;
+          const saveReview=button("review-overlap",tr("保存重叠复核","Save review"),()=>load({action:"review_overlap",
+            review:{binding:entry.binding,study:page.study,revision:entry.revision,reason:reason.value}}));
+          saveReview.disabled=true;
+          reason.onchange=()=>{saveReview.disabled=!reason.value||entry.reason===reason.value;};
+          card.append(group("lab-row",reason,saveReview));
+        }
+        editor.append(card);
+      }
       pick.onchange=()=>{
         const source=sources.get(Number(pick.value)),item=cases.find(c=>c.source.id===source.id),spec=item?.spec;
         const text=(name,max)=>{const e=el("input");e.name=name;e.maxLength=max;e.value=spec?.[name]||"";return e;};
@@ -107,6 +129,13 @@ window.OmicFlowLab.register({
       const previous=page.history[i+1]?.benchmark;
       const compare=previous?.version===b.version;
       showReplay(r.replay);
+      if(r.overlap&&r.replay?.length){
+        const raw=r.replay.filter(c=>r.overlap[c.hash]&&c.pass!=null);
+        const eligible=raw.filter(c=>r.overlap[c.hash].eligible);
+        const score=rows=>calc(rows.filter(c=>c.pass).length,rows.length);
+        body.append(note(tr("有完整轨迹的留出样例 · 原始 ","Complete holdouts · original ")+score(raw)+
+          tr(" · 按当时材料复核后 "," · adjusted at evaluation ")+score(eligible)));
+      }
       body.append(el("h4",tr("固定样例 · ","Fixed cases · ")+b.version+" · "+r.build+" · "+b.elapsed_ms.toFixed(2)+" ms"),
         note(tr("百分比为与预设答案一致的用例占比，包含应拒绝的反例。原句能定位，结论方向仍需人工核查。",
           "Agreement with reference decisions includes negative tests. Locating the quote does not establish its meaning.")));

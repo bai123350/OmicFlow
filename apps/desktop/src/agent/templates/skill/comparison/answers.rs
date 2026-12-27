@@ -109,14 +109,14 @@ impl Dataset {
                 regressions += 1;
             }
             checks.push(
-                json!({"hash":case.hash,"revision":case.revision,"role":case.spec.role,
+                json!({"hash":case.hash,"revision":case.revision,"role":case.spec.role,"overlap":self.overlap[&case.hash],
                 "before":old,"after":new,"regression":regression}),
             );
         }
         let report = json!({"source":"manual","baseline_run":input.baseline_run,"candidate_run":input.candidate_run,
             "baseline_digest":baseline_digest,"candidate_digest":digest,"dataset":self.key,
             "before":before,"after":after,"regressions":regressions,"count":checks.len(),
-            "total":self.held_out().count(),"checks":checks});
+            "total":self.held_out().count(),"independent":super::independent(&checks),"checks":checks});
         let body = report.to_string();
         let token = stamp(id, revision, &body);
         let n = c

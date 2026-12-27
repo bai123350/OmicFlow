@@ -3,6 +3,7 @@
 use super::*;
 use kagent_core::agent::research_loop::{FacetCall, FacetTrace};
 
+pub(crate) mod overlap;
 mod replay;
 
 const LIMIT: usize = 50;

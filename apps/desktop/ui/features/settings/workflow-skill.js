@@ -43,6 +43,7 @@
       element("p", "本次未运行模型或执行工作流。本机逐条检查指令短语，忽略大小写。结果只反映文字覆盖，不代表模型实际回答质量。"));
     if (report.dataset.no_rule) section.append(element("p", report.dataset.no_rule + " 条留出样例未填写检查短语，已排除。"));
     if (report.checks.length) {
+      if(report.independent) section.append(element("p","按材料复核后 "+report.independent.before+" → "+report.independent.after+" / "+report.independent.count+" · 未检查或待复核样例仅保留原分数"));
       section.append(element("strong", "满足要求 " + report.before + " → " + report.after +
         " / " + report.checks.length + " · 退步 " + report.regressions));
       for (const test of [...report.checks].sort((a,b) => Number(b.regression)-Number(a.regression))) {
@@ -50,6 +51,7 @@
         const result = element("p");
         const replay = test.historical_replay == null ? "轨迹不全，无法判断" : test.historical_replay ? "通过" : "存在偏差";
         result.append(element("strong", title), " · " + describe(test.before) + " → " + describe(test.after));
+        if(test.overlap&&!test.overlap.eligible)result.append(" · 仅计原分数，请在质量评估查看材料重叠情况");
         if (test.require) result.append(" · 必须出现「" + test.require + "」");
         if (test.avoid) result.append(" · 不得出现「" + test.avoid + "」");
         result.append(" · 原回执 #" + test.source + " 的历史回放" + (test.historical_replay == null ? "，" : "") + replay);
@@ -117,6 +119,7 @@
         " · 退步 "+r.regressions+" · 未评测 "+(r.total-r.count)),
         element("p","仅按脱敏回答核对短语，未验证外部运行和语义。"));
       const byHash=new Map(r.checks.map(t=>[t.hash,t]));
+      if(r.independent)section.append(element("p","按材料复核后 "+r.independent.before+" → "+r.independent.after+" / "+r.independent.count));
       for(const test of [...report.checks].sort((a,b)=>Number(!!byHash.get(b.hash)?.regression)-Number(!!byHash.get(a.hash)?.regression))){
         const check=byHash.get(test.hash);
         const change=check?.regression?"退步 · ":check&&!check.before.pass&&check.after.pass?"改善 · ":"";
@@ -137,7 +140,7 @@
     const dataset = source.dataset;
     const info = element("div");
     if (dataset) info.append(element("p", "课题 " + (dataset.study ?? "—") + " · 可用训练要求 " + dataset.training +
-      " 条 · 独立留出检查 " + dataset.holdout + " 条"));
+      " 条 · 留出检查 " + dataset.holdout + " 条 · 材料复核后可用 " + (dataset.eligible??"—") + " 条"));
     if (source.history?.length) {
       const history = element("details");
       history.append(element("summary", "最近的候选版本"));
