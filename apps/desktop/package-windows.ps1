@@ -44,7 +44,8 @@ foreach ($guide in 'branches','tree','methods','panel','graph','quality','graph-
     'sample-overlap','input-check','project-regression','experiment-diff','passages','workflow-history','skill-comparison',
     'research-review','paired','split-audit','score-events','workflow-recovery','model-budget','literature-cooldown',
     'report-groups','matrix-conversion','manuscript-locations','impact','notebook-replay','independent-screening',
-    'multiplicity','holdout-material','session-fork') {
+    'multiplicity','holdout-material','session-fork','research-evidence','facet-coverage','source-preflight',
+    'claim-atoms','facet-dispatch') {
     $files["architecture/agent/$guide.md"] = Join-Path $repo "architecture/agent/$guide.md"
 }
 foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'skills') -Directory | Sort-Object Name) {

@@ -1,6 +1,6 @@
 # OmicFlow 科研工作台
 
-[科研智能体设计对照与漏检复现（7 个开源项目）](architecture/reviews/8861b42/README.md) · [分题检索交互演示](architecture/reviews/8861b42/pagination.html)
+[新交付的 8 项科研复核功能与使用入口](architecture/agent/research-evidence.md) · [7 个开源项目设计对照](architecture/reviews/8861b42/README.md) · [修复前的漏检复现](architecture/reviews/8861b42/pagination.html)
 
 [P0、P1、P2 的 16 项科研功能与使用入口](architecture/agent/research-review.md) · [20 个开源项目的设计对照](architecture/reviews/8adc8da/README.md) · [配对比较演示](architecture/reviews/8adc8da/paired.html)
 
