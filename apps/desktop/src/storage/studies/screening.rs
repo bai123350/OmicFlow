@@ -12,6 +12,7 @@ mod reviews;
 mod tests;
 mod zotero;
 use candidates::rows;
+pub(crate) use identity::hypothesis_families;
 use ledger::{ensure, Round};
 
 #[derive(Clone, Serialize, Deserialize)]

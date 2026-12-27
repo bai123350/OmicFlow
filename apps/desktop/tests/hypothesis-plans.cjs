@@ -42,6 +42,7 @@ module.exports = async function hypothesisPlans() {
       if (failOnce) { failOnce = false; throw Error("请先选择已配置的模型"); }
       activeId = args.requestId;
       const plan = {plan_id:activeId,project:project.path,session_id:1,phenomenon:observation,baseline_id:args.baselineId,explanations,
+        literature:[{role:"counterexample",reference:"check:abc/1",label:"反向读数",quote:"气温没有上升。"}],
         selected,missing:[],alternatives:[{name:recipe.name,max_seconds:60,reason:"校正后误差可区分预测",eligible:true}]};
       plans.unshift(plan);
       return plan;
@@ -102,6 +103,7 @@ module.exports = async function hypothesisPlans() {
       const content = $("plans").querySelector(".hypothesis-content");
       check(content.scrollWidth <= content.clientWidth + 1 && $("plans").getBoundingClientRect().right <= innerWidth,"readable dialog fits narrow light and dark layouts");
     }
+    check(result().includes("发现反例线索") && $("result").textContent.includes("check:abc/1"),"counterexample and selection source shown before confirmation");
     $("start").click();
     await wait(() => $("status").innerText.includes("reply lost"),"uncertain launch can be recovered");
     $("start").click();

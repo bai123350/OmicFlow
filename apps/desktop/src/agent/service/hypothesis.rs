@@ -55,6 +55,26 @@ fn summary(plan: &Plan, baseline_request: Option<&str>) -> String {
             );
         }
     }
+    if let Some(sources) = &plan.literature {
+        text.push_str("\n**文献取舍**\n");
+        if !sources
+            .iter()
+            .any(|s| s.role.is_some_and(|role| role.opposes()))
+        {
+            text.push_str("\n本次范围内未找到与原结论对应的反例线索。\n");
+        }
+        for source in sources {
+            if let Some(role) = source.role {
+                let _ = writeln!(
+                    text,
+                    "\n{} · {}（{}）",
+                    role.description(),
+                    source.label,
+                    source.reference
+                );
+            }
+        }
+    }
     if let Some(test) = &plan.selected {
         let _ = write!(
             text,

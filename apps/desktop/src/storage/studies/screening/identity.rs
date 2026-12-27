@@ -142,7 +142,7 @@ impl Groups {
     }
 }
 
-fn groups(cycle: &Round, rows: &[Row], index: &Index) -> Result<Value, String> {
+fn groups(cycle: &Round, rows: &[Row], index: &Index) -> Result<(Value, Groups), String> {
     let mut reports = Groups((0..rows.len()).collect());
     let mut studies = Groups(reports.0.clone());
     let mut active = vec![];
@@ -207,7 +207,38 @@ fn groups(cycle: &Round, rows: &[Row], index: &Index) -> Result<Value, String> {
         };
         json!({"records":selected.clone().count(),"reports":count(&reports),"studies":count(&studies)})
     };
-    Ok(json!({"all":counts(false),"included":counts(true),"history":history}))
+    Ok((
+        json!({"all":counts(false),"included":counts(true),"history":history}),
+        studies,
+    ))
+}
+
+// Return identity keys only. Neither paper text nor screening decisions may
+// expand the current chat's set of excerpts. Use the study pinned at reservation.
+pub(crate) fn hypothesis_families(
+    c: &Connection,
+    project: &str,
+    session: i64,
+    plan: &str,
+) -> Result<HashMap<String, usize>, String> {
+    ensure(c)?;
+    let Some((study, round)) = c.query_row(
+        "SELECT v.study,s.round FROM desktop_study_versions v JOIN desktop_screen_rounds s ON v.study=s.study
+         WHERE v.project=?1 AND v.session=?2 AND v.kind='hypothesis' AND v.origin=?3 ORDER BY s.round DESC LIMIT 1",
+        params![project,session,plan], |row| Ok((row.get(0)?,row.get(1)?))
+    ).optional().map_err(db)? else {
+        return Ok(HashMap::new());
+    };
+    let cycle = Round::load(c, study, round)?;
+    let papers = rows(c, project, &cycle)?;
+    let (_, studies) = groups(&cycle, &papers, &index(&papers))?;
+    let mut families = HashMap::new();
+    for (i, row) in papers.iter().enumerate().filter(|(_, r)| !r.blocked) {
+        for url in &row.paper.urls {
+            families.insert(url.clone(), studies.0[i]);
+        }
+    }
+    Ok(families)
 }
 
 fn normalized(s: &str) -> String {
@@ -297,7 +328,7 @@ fn candidates(rows: &[Row], history: &[Value]) -> Vec<Value> {
 
 pub(super) fn view(cycle: &Round, rows: &[Row]) -> Result<Value, String> {
     let index = index(rows);
-    let mut result = groups(cycle, rows, &index)?;
+    let (mut result, _) = groups(cycle, rows, &index)?;
     result["pins"] = json!(index
         .iter()
         .map(|(id, (_, p))| (*id, p))

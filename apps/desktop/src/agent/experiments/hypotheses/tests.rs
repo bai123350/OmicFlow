@@ -34,6 +34,7 @@ fn fixture() -> (Material, Value) {
         reference: "original-run".into(),
         label: "measured".into(),
         quote: "delta = 8".into(),
+        role: None,
     };
     let response = json!({"explanations":[
         {"explanation":"Additional stations explain the rise","prediction":"Paired station means do not rise","evidence":[{"id":1,"quote":"delta = 8"}]},
@@ -102,6 +103,130 @@ fn literature_quotes_cannot_drop_digits_signs_or_exponents() {
             "{quote}"
         );
     }
+}
+
+#[tokio::test]
+async fn prior_counterexample_survives_recency_without_transferring_to_another_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    let mut rows = Vec::new();
+    for (i, relation) in [
+        "contradicts",
+        "contradicts",
+        "supports",
+        "supports",
+        "supports",
+        "supports",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let condition = if i == 1 { "乙地" } else { "甲地" };
+        let passage = format!(
+            "{condition}记录 {i} 显示用电{}。",
+            if i < 2 { "回升" } else { "下降" }
+        );
+        rows.push(json!({
+            "action":"research","user":"检索","answer":"甲地用电下降 [1]。","request_id":format!("turn{i}"),
+            "mode":"model","evidence":[],"research_tool":{"label":"Research","status":"succeeded",
+                "source_evidence":{"project":"p",
+                    "claims":[{"text":"甲地用电下降 [1]。","conditions":"甲地","evidence":[
+                        {"source_id":1,"relation":relation,"quote":passage,"condition":condition}
+                    ],"missing_source_ids":[]}],
+                    "sources":[{"id":1,"title":format!("Study {i}"),"level":"abstract","text":passage}]}}
+        }));
+    }
+    let (revision, _) = store.load().await.unwrap();
+    store
+        .save(
+            revision,
+            serde_json::from_value(json!({"turns":rows})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let m = material(&store, "p", 1, "plan", "甲地用电下降", None)
+        .await
+        .unwrap();
+    let fields = m.fields();
+    let shown = fields["sources"].as_array().unwrap();
+    assert_eq!(shown.len(), 5);
+    assert_eq!(shown[1]["role"], "counterexample");
+    assert_eq!(shown[1]["label"], "Study 0");
+    assert_eq!(shown[2]["role"], "original");
+    assert_eq!(shown[3]["role"], "incomparable");
+    assert!(!fields.to_string().contains("turn0"));
+    let other = material(&store, "p", 1, "second", "甲地用电未下降", None)
+        .await
+        .unwrap();
+    assert!(other.sources[1..]
+        .iter()
+        .all(|s| s.role == Some(literature::Role::Background)));
+    let raw = r#"{"explanations":[],"assessments":[],"missing":["待核原始读数"]}"#;
+    let plan = validate::build("p", 1, "plan", "甲地用电下降", &m, raw).unwrap();
+    assert_eq!(plan.literature.unwrap()[0].reference, "turn0/1");
+}
+
+#[tokio::test]
+async fn plan_uses_a_rechecked_excerpt_but_not_the_check_query_or_unverified_text() {
+    use crate::storage::claim_checks::{BeginCheck, ClaimKey};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ChatStore::new(tmp.path().into());
+    let original = uuid::Uuid::new_v4().to_string();
+    let check = uuid::Uuid::new_v4().to_string();
+    let claim = "At site A use fell [1].";
+    let source = json!({"action":"research","user":"Retrieve data","answer":claim,"request_id":original,
+        "mode":"model","evidence":[],"research_tool":{"label":"Research","status":"succeeded",
+          "source_evidence":{"project":"p","sources":[{"id":1,"title":"Report","level":"bibliography"}],
+             "claims":[{"text":claim,"conditions":"site A","evidence":[],"missing_source_ids":[1]}]}}});
+    let (revision, _) = store.load().await.unwrap();
+    store
+        .save(
+            revision,
+            serde_json::from_value(json!({"turns":[source]})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let key = ClaimKey {
+        project: "p".into(),
+        session_id: 1,
+        source_request_id: Some(original),
+        question: None,
+        answer: None,
+        claim_index: 0,
+        claim_text: claim.into(),
+    };
+    let BeginCheck::Start { lease, .. } = store
+        .begin_claim_check(key.clone(), check.clone())
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut source = json!({"title":"Independent validation","url":"https://pubmed.ncbi.nlm.nih.gov/1234/",
+        "level":"abstract","excerpt":"At site A use increased.","quote":"use increased.","condition":"site A",
+        "relation":"contradicts","previously_seen":false,"new_evidence":true,"query_indices":[1]});
+    let valid = source.clone();
+    source["excerpt"] = json!("PRIVATE_UNVERIFIED");
+    let report = serde_json::from_value(
+        json!({"verdict":"contradicts","summary":"PRIVATE_NOTE","queries":[],
+        "sources":[source,valid]}),
+    )
+    .unwrap();
+    store
+        .finish_claim_check(key, check.clone(), lease, Ok(report))
+        .await
+        .unwrap();
+    let found = material(&store, "p", 1, "plan", "At site A use fell", None)
+        .await
+        .unwrap();
+    assert_eq!(found.sources.len(), 2);
+    assert_eq!(found.sources[1].reference, format!("check:{check}/2"));
+    assert_eq!(
+        found.sources[1].role,
+        Some(literature::Role::Counterexample)
+    );
+    let sent = found.fields().to_string();
+    assert!(!sent.contains("PRIVATE") && !sent.contains(&check));
 }
 
 #[test]

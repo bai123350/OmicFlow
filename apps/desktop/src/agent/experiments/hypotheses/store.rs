@@ -173,6 +173,7 @@ async fn pending_hypothesis_keeps_its_original_study_when_selection_changes() {
             selected: None,
             alternatives: vec![],
             missing: vec!["No data".into()],
+            literature: None,
         },
     )
     .await

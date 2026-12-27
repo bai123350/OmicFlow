@@ -67,6 +67,7 @@ fn explanation(h: Hypothesis, sources: &[Evidence]) -> Result<Explanation, Strin
                 .ok_or("解释引用了当前资料之外的编号。")?;
         let quote = c.quote.trim();
         if !text(quote)
+            || src.role == Some(literature::Role::Incomparable)
             || !models::contains_paper_quote(&src.quote, quote)
             || (src.kind == "experiment" && src.quote != quote)
             || !cited.insert((c.id, quote.to_owned()))
@@ -210,5 +211,12 @@ pub(super) fn build(
         selected,
         alternatives,
         missing: response.missing,
+        literature: Some(
+            m.sources
+                .iter()
+                .filter(|s| s.kind == "literature")
+                .cloned()
+                .collect(),
+        ),
     })
 }

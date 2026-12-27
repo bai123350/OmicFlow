@@ -164,6 +164,30 @@
       group.append(...plan.explanations.map((item,i) => explanationCard(item,i,plan.selected?.expectations?.[i])));
       container.append(group);
     }
+    if (plan.literature) {
+      const roles = {
+        counterexample:["同条件反例线索","Counterexample under matching conditions"],
+        possible_counterexample:["反例线索，条件待核","Possible counterexample, check conditions"],
+        original:["原结论依据","Original evidence"],
+        incomparable:["条件不可比，不用于论证","Different conditions, excluded from argument"],
+        background:["近期背景，未判定方向","Background, direction unassessed"],
+      };
+      const details = el("details");
+      details.className = "hypothesis-alternatives";
+      const found = plan.literature.some(source => ["counterexample","possible_counterexample"].includes(source.role));
+      details.append(el("summary",found
+        ? tr("发现反例线索，查看文献取舍","Counterevidence found · review sources")
+        : tr("本次范围内未找到反例线索，查看文献取舍","No counterevidence found in this scope · review sources")));
+      details.append(el("p",tr("只沿用同句结论的既有核对和补查标注，请复核原文与适用条件。","Labels require the same recorded claim. Review passages and conditions.")));
+      for (const source of plan.literature) {
+        const row = el("div");
+        row.className = "hypothesis-reference";
+        row.append(el("strong",tr(...(roles[source.role] || roles.background))),literal("p",source.label),
+          literal("blockquote",source.quote),literal("small",source.reference));
+        details.append(row);
+      }
+      container.append(details);
+    }
     if (plan.selected) container.append(selectedExperiment(plan,runs,handlers));
     if (plan.alternatives?.length) {
       const details = el("details");
