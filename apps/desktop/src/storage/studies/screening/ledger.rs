@@ -27,6 +27,8 @@ pub(super) struct Round {
     pub exclude: String,
     pub paused: bool,
     pub pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<reviews::Panel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identities: Vec<identity::Pair>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -70,6 +72,7 @@ impl Round {
             exclude,
             paused: false,
             pins: vec![],
+            panel: None,
             identities: vec![],
             zotero: Default::default(),
         })

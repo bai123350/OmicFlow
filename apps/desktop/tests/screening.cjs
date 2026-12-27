@@ -48,9 +48,13 @@ module.exports = async function screening() {
         const all={records:2,reports:2,studies:2};
         rounds.unshift({...r,round:rounds.length+1,created,paused:false,rows:structuredClone(rows),
           identity:{pins:{a:"left",b:"right"},candidates:[{ids:["a","b"],score:75}],all,included:all,history:[]}});
+        if(r.independent) rounds[0].rows[0].review={state:"waiting",pin:"v21",submitted:[],votes:[]};
       } else {
         check(r.round===rounds[0].round,"read-only round was mutated");
-        if(r.action==="identity"){
+        if(r.action==="assess"){
+          check(r.ballot.pin==="v21"&&r.ballot.seat==="first"&&r.ballot.id==="a"&&r.ballot.decision==="exclude","incorrect review submission");
+          rounds[0].rows[0].review.submitted.push("first");
+        } else if(r.action==="identity"){
           check(r.pair.pins.join()==="left,right"&&r.pair.relation==="same_study","lost pair version");
           rounds[0].identity.history.push({...r.pair,latest:true});
           rounds[0].identity.candidates=[];
@@ -165,8 +169,22 @@ module.exports = async function screening() {
     window.confirm=confirm;
     await wait(()=>!action("unlink"));
     input('[name="include"]',"new rules");
+    find('[name="independent"]').click();
     action("create").click();
     await wait(()=>find('[name="round"]')?.value==="2");
+    check(find(".screen-batch").hidden&&find('[name="seat"]').value==="first","dual screening permits ordinary voting");
+    input('[name="reviewer"]',"Alice");
+    input('[name="vote"]',"exclude");
+    input('[name="reviewReason"]',"Blinded decision");
+    window.confirm=()=>true;
+    action("assess").click();
+    window.confirm=confirm;
+    await wait(()=>find('[name="seat"]')?.value==="second");
+    check(!find("[data-review]").textContent.includes("Blinded decision"),"first decision leaked");
+    input('[name="decision"]',"dispute");
+    check(!find("[data-paper]"),"single vote cannot open adjudication");
+    input('[name="decision"]',"waiting");
+    check(find('[data-paper="a"]')&&!find('[data-paper="b"]'),"independent ballot filter missing");
     check(find('[name="order"]').value==="original","new round inherited priority order");
     input('[name="round"]',"1");
     await wait(()=>find('[data-paper="a"]')?.textContent.includes("Check sites"));

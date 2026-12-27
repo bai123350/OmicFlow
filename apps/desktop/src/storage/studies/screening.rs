@@ -7,6 +7,7 @@ mod candidates;
 pub(super) mod export;
 mod identity;
 mod ledger;
+mod reviews;
 #[cfg(test)]
 mod tests;
 mod zotero;
@@ -54,6 +55,8 @@ struct History {
 
 #[derive(Serialize)]
 struct Row {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<Value>,
     profile: identity::Profile,
     #[serde(flatten)]
     paper: Paper,
@@ -77,6 +80,14 @@ pub(crate) enum Request {
         include: String,
         exclude: String,
         versions: Vec<i64>,
+        #[serde(default)]
+        independent: bool,
+    },
+    Assess {
+        study: i64,
+        round: i64,
+        revision: i64,
+        ballot: reviews::Ballot,
     },
     Extend {
         study: i64,
@@ -163,6 +174,9 @@ pub(super) fn marked(
         .into_iter()
         .filter(|r| r.decision == Decision::Include)
         .map(|mut r| {
+            if cycle.panel.is_some() && all.first() != Some(&round) {
+                r.blocked = true;
+            }
             if !r.blocked {
                 r.paper.sources.retain(|s| !s.blocked);
             }
@@ -238,10 +252,14 @@ pub(super) fn run(
             include,
             exclude,
             versions,
+            independent,
         } => {
             check(scope, revision)?;
             version += 1;
             let mut cycle = Round::new(study, latest + 1, include, exclude)?;
+            if independent {
+                cycle.panel = Some(Default::default());
+            }
             cycle.extend(c, p, versions)?;
             cycle.save(c, version)?;
             Some(cycle)
@@ -264,6 +282,12 @@ pub(super) fn run(
                     study,
                     revision,
                     round,
+                    ..
+                }
+                | Request::Assess {
+                    study,
+                    round,
+                    revision,
                     ..
                 }
                 | Request::Pause {
@@ -295,6 +319,12 @@ pub(super) fn run(
             match change {
                 Request::Pause { paused, .. } => cycle.paused = paused,
                 _ if cycle.paused => return Err("请先恢复本轮筛选。".into()),
+                Request::Extend { .. } | Request::Decide { .. } if cycle.panel.is_some() => {
+                    return Err("独立筛选只接受分席提交，增补来源或修改决定请另建一轮。".into())
+                }
+                Request::Assess { ballot, .. } => {
+                    reviews::submit(c, p, &mut cycle, version, ballot)?
+                }
                 Request::Extend { versions, .. } => cycle.extend(c, p, versions)?,
                 Request::Identity { pair, .. } => {
                     let papers = rows(c, p, &cycle)?;
@@ -332,6 +362,7 @@ pub(super) fn run(
             let papers = rows(c, p, &round)?;
             json!({"round":round.round,"include":round.include,"exclude":round.exclude,"paused":round.paused,
                 "identity":identity::view(&round,&papers)?,
+                "independent":round.panel.is_some(),
                 "versions":round.pins.iter().map(|pin|pin.version).collect::<Vec<_>>(),"rows":papers})
         }
         None => Value::Null,
@@ -421,6 +452,7 @@ pub(crate) fn fixture(c: &Connection) -> (i64, i64) {
         1,
         Request::Create {
             study: s,
+            independent: false,
             revision: 0,
             include: "Study\nresults".into(),
             exclude: "simulation".into(),

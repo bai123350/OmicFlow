@@ -43,7 +43,8 @@ window.OmicFlowLab.register({
     let data, busy=false, pinned=options?.version, criteriaChanged=false, decisionChanged=false;
     let page=0, search="", filter="all", suggestion="all", order="original";
     let identityOpen=false, identityChanged=false;
-    const overwrite=(keep="")=>((!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")&&(!identityChanged||keep==="identity")) ||
+    const ballots=new Map();
+    const overwrite=(keep="")=>([...ballots.keys()].every(id=>id===keep)&&(!criteriaChanged||keep==="criteria")&&(!decisionChanged||keep==="decision")&&(!identityChanged||keep==="identity")) ||
       window.confirm(tr("放弃未保存的筛选修改？","Discard unsaved screening edits?"));
     beforeLeave(()=>!busy&&overwrite());
     const read=(round,study)=>run({action:"read",...(round?{round}:{})},study);
@@ -57,7 +58,7 @@ window.OmicFlowLab.register({
       const {action}=request;
       const preview=action==="zotero"&&!request.selected;
       const exporting=action==="export"||action==="export_csl";
-      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":action)) return;
+      if(!exporting&&!preview&&!overwrite(["create","extend"].includes(action)?"criteria":action==="decide"?"decision":request.ballot?.id||action)) return;
       if(action!=="read") {
         Object.assign(request,{study:data.study,revision:data.revision});
         if(action!=="create") request.round=data.current.round;
@@ -75,6 +76,7 @@ window.OmicFlowLab.register({
           filter=suggestion="all"; search=""; order="original"; page=0;
         } else if(order==="priority"&&action==="decide") page=0;
         criteriaChanged=decisionChanged=identityChanged=false;
+        ballots.clear();
         data=result;
         report("");
         render();
@@ -103,18 +105,20 @@ window.OmicFlowLab.register({
         area.rows=2;
         area.oninput=refresh;
       }
+      const independent=Object.assign(el("input"),{type:"checkbox",name:"independent",checked:!!current?.independent});
+      independent.onchange=refresh;
       const additions=()=>[...selected].filter(id=>!current?.versions.includes(id));
       const extend=button("extend",tr("补入新快照","Add snapshots"),()=>run({action:"extend",versions:additions()}));
       const create=button("create",current?tr("锁定新一轮","Start new round"):tr("锁定并开始筛选","Lock and screen"),()=>run({
-        action:"create",versions:[...selected],include:include.value.trim(),exclude:exclude.value.trim()
+        action:"create",versions:[...selected],include:include.value.trim(),exclude:exclude.value.trim(),independent:independent.checked
       }),true);
       const count=note("");
       function refresh() {
-        criteriaChanged=include.value!==(current?.include||"")||exclude.value!==(current?.exclude||"")||
+        criteriaChanged=independent.checked!==!!current?.independent||include.value!==(current?.include||"")||exclude.value!==(current?.exclude||"")||
           initial.size!==selected.size||[...initial].some(id=>!selected.has(id));
         count.textContent=tr("已选 ","Selected ")+selected.size+" / 100";
         create.disabled=!include.value.trim()||!selected.size||selected.size>100;
-        extend.disabled=current?.paused||!additions().length||selected.size>100||
+        extend.disabled=independent.checked||current?.independent||current?.paused||!additions().length||selected.size>100||
           current?.versions.some(id=>!selected.has(id))||include.value!==current?.include||exclude.value!==current?.exclude;
       }
       // The archive picker lists the latest revision of each search only.
@@ -145,6 +149,8 @@ window.OmicFlowLab.register({
         field(tr("排除词 · 任一符合","Exclude · match any"),exclude)),
         note(tr("每行一词，每组最多 32 个，每词最多 120 字。至少一个纳入词。关键词建议须人工复核。每轮最多 2,000 篇。",
           "One term per line, up to 32 per list and 120 characters per term. At least one inclusion term. Review suggestions manually. Up to 2,000 papers per round.")),
+        field(tr("新轮次启用独立双筛及第三人裁决","Use independent screening and adjudication in the new round"),independent),
+        note(tr("双筛轮次固定来源。署名仅为本地自报，无法验证审稿人身份。","Dual review locks the sources. Local names are self-reported and unverified.")),
         row(create,count));
       refresh();
       box.append(panel);
@@ -255,7 +261,38 @@ window.OmicFlowLab.register({
       }
       return group("lab-stack screen-summary",badges,bar);
     }
-    function article(paper,check) {
+    function review(paper,editable) {
+      const {state,pin,submitted,votes}=paper.review;
+      const seats={first:tr("初筛 A","Reviewer A"),second:tr("初筛 B","Reviewer B"),arbiter:tr("第三人裁决","Adjudicator")};
+      const names={waiting:tr("等待两份初筛","Waiting for independent votes"),dispute:tr("待裁决","Needs adjudication"),
+        final:tr("已定案","Final"),stale:tr("来源变更，须另建一轮","Source changed, start another round")};
+      const panel=group("lab-stack",el("strong",names[state]+" · "+submitted.length));
+      panel.dataset.review=state;
+      if(submitted.length===1) panel.append(note(seats[submitted[0]]+tr(" 已提交，双方提交前隐藏决定与依据。"," submitted. Votes and reasons stay hidden until both submit.")));
+      for(const vote of votes) panel.append(note([seats[vote.seat],vote.reviewer,labels[vote.decision],vote.reason,vote.submitted].join(" · ")));
+      if(!editable||!["waiting","dispute"].includes(state)) return panel;
+      const available=state==="dispute"?["arbiter"]:["first","second"].filter(k=>!submitted.includes(k));
+      const seat=menu("seat",tr("席位","Seat"),available.map(k=>[k,seats[k]]));
+      const reviewer=Object.assign(el("input"),{name:"reviewer",maxLength:80});
+      const reason=Object.assign(el("textarea"),{name:"reviewReason",maxLength:1000,rows:2});
+      const vote=menu("vote",tr("独立决定","Vote"),[["",tr("选择决定","Choose decision")],["include",labels.include],["exclude",labels.exclude]]);
+      const save=button("assess",state==="dispute"?tr("提交裁决","Submit ruling"):tr("提交独立初筛","Submit ballot"),()=>{
+        if(!window.confirm(tr("本轮每个席位只可提交一次。确认提交？","Each seat may submit once per paper in this round. Submit?"))) return;
+        run({action:"assess",ballot:{id:paper.id,pin,seat:seat.value,reviewer:reviewer.value.trim(),reason:reason.value.trim(),decision:vote.value}});
+      },true);
+      const saved=ballots.get(paper.id);
+      if(saved) [seat.value,reviewer.value,reason.value,vote.value]=saved;
+      function sync() {
+        save.disabled=!(reviewer.value.trim()&&reason.value.trim()&&vote.value);
+        if(reviewer.value||reason.value||vote.value) ballots.set(paper.id,[seat.value,reviewer.value,reason.value,vote.value]);
+        else ballots.delete(paper.id);
+      }
+      reviewer.oninput=reason.oninput=vote.onchange=seat.onchange=sync;
+      sync();
+      panel.append(row(seat,vote),field(tr("本地署名（未验证）","Local name (unverified)"),reviewer),field(tr("决定依据","Rationale"),reason),row(save));
+      return panel;
+    }
+    function article(paper,check,editable) {
       const item=el("article","","lab-stack lab-panel");
       item.dataset.paper=paper.id;
       const heading=el("label","","screen-option");
@@ -282,6 +319,7 @@ window.OmicFlowLab.register({
         sources.append(source);
       }
       item.append(sources);
+      if(paper.review) item.append(review(paper,editable));
       if(paper.history.length) {
         const history=el("details");
         history.append(el("summary",tr("人工决定记录 ","Decision history ")+paper.history.length));
@@ -330,6 +368,10 @@ window.OmicFlowLab.register({
         tr("本轮尚无可用的纳入或排除决定，保留原顺序。","Original order until a valid inclusion or exclusion is recorded."));
       let ranked;
       const decision=menu("decision",tr("人工决定","Decision"),[["all",tr("全部决定","All decisions")],...Object.entries(labels)]);
+      if(current.independent) {
+        decision.add(new Option(tr("等待初筛","Waiting for ballots"),"waiting"));
+        decision.add(new Option(tr("待裁决","Needs adjudication"),"dispute"));
+      }
       const suggested=menu("suggestion",tr("筛选建议","Suggestion"),[["all",tr("全部建议","All suggestions")],
         ...["include","exclude","review"].map(key=>[key,tr("建议 ","Suggested ")+labels[key]])]);
       const input=el("input");
@@ -351,7 +393,7 @@ window.OmicFlowLab.register({
       });
       const batch=group("lab-panel lab-stack screen-batch",row(all,chosen),
         field(tr("本批决定理由","Reason for this batch"),reason),row(...buttons));
-      batch.hidden=!editable;
+      batch.hidden=!editable||current.independent;
       const previous=button("previous",tr("上一页","Previous"),()=>{page--;paint();});
       const next=button("next",tr("下一页","Next"),()=>{page++;paint();});
       const position=note("");
@@ -377,9 +419,10 @@ window.OmicFlowLab.register({
         for(const paper of visible.slice(page*size,(page+1)*size)) {
           const check=el("input");
           check.type="checkbox"; check.dataset.select=paper.id;
-          check.checked=selected.has(paper.id); check.disabled=!editable;
+          check.checked=selected.has(paper.id); check.disabled=!editable||current.independent;
+          check.hidden=!!current.independent;
           check.onchange=()=>{if(check.checked) selected.add(paper.id);else selected.delete(paper.id);sync();};
-          list.append(article(paper,check));
+          list.append(article(paper,check,editable));
         }
         sync();
       }
@@ -388,7 +431,7 @@ window.OmicFlowLab.register({
         const term=search.trim().toLowerCase();
         help.hidden=order!=="priority";
         const rows=order==="priority"?(ranked??=priority.rank()):current.rows;
-        visible=rows.filter(p=>(filter==="all"||filter===p.decision)&&(suggestion==="all"||p.suggestion===suggestion)&&
+        visible=rows.filter(p=>(filter==="all"||filter===p.decision||filter===p.review?.state)&&(suggestion==="all"||p.suggestion===suggestion)&&
           (!term||[p.title,...p.urls].some(v=>v.toLowerCase().includes(term))));
         paint();
       }
@@ -489,6 +532,8 @@ window.OmicFlowLab.register({
       panel.append(controls);
       if(!latest) panel.append(note(tr("历史轮次仅供查看。","Past rounds are read-only.")));
       else if(current.paused) panel.append(note(tr("本轮已暂停，恢复后可补筛或修改决定。","Paused. Resume to add snapshots or change decisions.")));
+      if(current.independent) panel.append(note(tr("独立双筛 · 待裁决 ","Independent screening · disputes ")+current.rows.filter(r=>r.review?.state==="dispute").length+
+        tr("。署名未经验证，初筛不一致时由第三人裁决。"," · Names are unverified. A third reviewer resolves disagreements.")));
       panel.append(tally(current),note(tr("纳入词 ","Include ")+current.include.split("\n").join(" · ")+
         (current.exclude?tr("　排除词 ","   Exclude ")+current.exclude.split("\n").join(" · "):"")));
       if(latest) panel.append(setup(current));

@@ -54,6 +54,53 @@ fn cycle(s: i64, revision: i64, v: i64) -> Value {
 }
 
 #[test]
+fn independent_screening_blinds_ballots_and_keeps_disputes_out_until_adjudication() {
+    let c = db_for_tests();
+    let s = create(&c, "A", 1, "Study").unwrap();
+    let v = discovery(&c, s, "joint");
+    let mut start = cycle(s, 0, v);
+    start["independent"] = json!(true);
+    let page = read(&c, start.clone()).unwrap();
+    let ballot = |row: usize, rev: i64, seat: &str, name: &str, decision: &str| {
+        let r = &page["current"]["rows"][row];
+        json!({"action":"assess","study":s,"revision":rev,"round":1,"ballot":{
+            "id":r["id"],"pin":r["review"]["pin"],"seat":seat,"reviewer":name,
+            "reason":format!("reason for {name}"),"decision":decision}})
+    };
+    let mut stale = ballot(0, 1, "first", "Alice", "include");
+    stale["ballot"]["pin"] = json!("gone");
+    assert!(read(&c, stale).is_err());
+    assert!(read(&c, ballot(0, 1, "arbiter", "Alex", "exclude")).is_err());
+    let first = read(&c, ballot(0, 1, "second", "Alice", "include")).unwrap();
+    assert!(!first.to_string().contains("Alice"));
+    assert_eq!(first["current"]["rows"][0]["review"]["votes"], json!([]));
+    assert!(read(&c, ballot(0, 2, "second", "Bob", "exclude")).is_err());
+    assert!(read(&c, ballot(0, 2, "first", "a LICE", "exclude")).is_err());
+    assert!(read(&c,json!({"action":"decide","study":s,"round":1,"revision":2,"ids":[page["current"]["rows"][0]["id"]],
+        "reason":"bypass","decision":"include"})).is_err());
+    let dispute = read(&c, ballot(0, 2, "first", "Bob", "exclude")).unwrap();
+    assert_eq!(dispute["current"]["rows"][0]["review"]["state"], "dispute");
+    assert!(marked(&c, "A", 1, s, 1).unwrap().is_empty());
+    assert!(read(&c, ballot(0, 3, "arbiter", "Alice", "include")).is_err());
+    let accepted = read(&c, ballot(0, 3, "arbiter", "Carrie", "include")).unwrap();
+    let review = &accepted["current"]["rows"][0]["review"];
+    assert_eq!(review["votes"].as_array().unwrap().len(), 3);
+    assert_eq!(review["votes"][0]["reason"], "reason for Alice");
+    assert_eq!(review["votes"][2]["reason"], "reason for Carrie");
+    assert_eq!(marked(&c, "A", 1, s, 1).unwrap().len(), 1);
+    read(&c, ballot(1, 4, "first", "Bob", "exclude")).unwrap();
+    let agreed = read(&c, ballot(1, 5, "second", "Alice", "exclude")).unwrap();
+    assert_eq!(agreed["current"]["rows"][1]["decision"], "exclude");
+    assert!(read(&c, ballot(1, 6, "arbiter", "Chris", "include")).is_err());
+    start["revision"] = json!(6);
+    start["include"] = json!("Updated");
+    let next = read(&c, start).unwrap();
+    assert_eq!(next["current"]["rows"][0]["decision"], "pending");
+    assert!(marked(&c, "A", 1, s, 1).unwrap()[0].1);
+    assert!(read(&c, ballot(1, 7, "first", "New", "include")).is_err());
+}
+
+#[test]
 fn duplicate_reports_and_shared_studies_are_explicit_versioned_rulings() {
     let c = db_for_tests();
     let s = create(&c, "A", 1, "Study").unwrap();

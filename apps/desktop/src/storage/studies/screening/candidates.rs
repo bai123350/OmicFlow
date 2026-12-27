@@ -420,6 +420,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
             .any(|prefix| paper.urls.iter().filter(|u| u.starts_with(prefix)).count() > 1);
         let (suggestion, reason, quote) = suggestion(round, &paper, blocked);
         result.push(Row {
+            review: None,
             profile: profiles.remove(&n).unwrap_or_default(),
             paper,
             blocked,
@@ -431,6 +432,7 @@ pub(super) fn rows(c: &Connection, p: &str, round: &Round) -> Result<Vec<Row>, S
         });
     }
     round.histories(c, &mut result, &index)?;
+    reviews::decorate(round, &mut result);
     for (id, key) in &round.zotero {
         let Some(&i) = index.get(id) else {
             return Err("新标识将合并已映射论文，请先解绑对应引文键或另建一轮。".into());
