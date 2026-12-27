@@ -531,20 +531,36 @@ async fn request_as<T>(
         .provider
         .authenticate(client.post(endpoint), settings.key)?;
     let provider_name = settings.provider.name();
+    let request = request
+        .json(&body)
+        .build()
+        .map_err(|_| "无法准备模型请求")?;
+    let estimate = request
+        .body()
+        .and_then(|b| b.as_bytes())
+        .map(|b| b.len().div_ceil(4));
+    let usage =
+        crate::token_usage::Call::prepare(settings.provider, settings.model, estimate).await?;
     on_send();
-    let (response, usage) = tokio::join!(biased;
-        request.json(&body).send(),
-        crate::token_usage::Call::start(settings.provider, settings.model),
-    );
-    let mut response = response.map_err(|e| {
-        if e.is_timeout() {
-            "模型请求超时"
-        } else {
-            "模型连接失败，请检查网络和服务地址"
+    let mut response = match client.execute(request).await {
+        Ok(response) => response,
+        Err(e) => {
+            if let Some(call) = usage {
+                call.uncertain().await;
+            }
+            return Err(if e.is_timeout() {
+                "模型请求超时"
+            } else {
+                "模型连接失败，请检查网络和服务地址"
+            }
+            .into());
         }
-    })?;
+    };
     let status = response.status();
     if !status.is_success() {
+        if let Some(call) = usage {
+            call.record(&[]).await;
+        }
         // Upstream bodies may include request fragments. Describe known statuses locally.
         let message = match status.as_u16() {
             400 | 422 => "请核对模型名及请求参数",
@@ -563,8 +579,21 @@ async fn request_as<T>(
         });
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "模型响应接收中断")? {
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => {
+                if let Some(call) = usage {
+                    call.uncertain().await;
+                }
+                return Err("模型响应接收中断".into());
+            }
+        };
         if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+            if let Some(call) = usage {
+                call.record(&[]).await;
+            }
             return Err("模型响应超过 64 KiB".into());
         }
         bytes.extend_from_slice(&chunk);
@@ -993,23 +1022,30 @@ async fn model_call<T: ModelOutput>(
             )
             .ok()
     });
-    let result = request_as(&client, endpoint.as_str(), &settings, body, decode, || {
-        if let (Some(op), Some(mut call)) = (&operation, dispatch) {
-            call.project = call.project.filter(|path| !keys.contains_key(path));
-            if let Some(profile) = &mut call.specialist {
-                if keys.contains_key(&profile.name) {
-                    profile.name = "〔已隐藏凭据〕".into();
+    let result = Box::pin(request_as(
+        &client,
+        endpoint.as_str(),
+        &settings,
+        body,
+        decode,
+        || {
+            if let (Some(op), Some(mut call)) = (&operation, dispatch) {
+                call.project = call.project.filter(|path| !keys.contains_key(path));
+                if let Some(profile) = &mut call.specialist {
+                    if keys.contains_key(&profile.name) {
+                        profile.name = "〔已隐藏凭据〕".into();
+                    }
+                }
+                if let Some(recorder) = trace::current() {
+                    recorder.dispatched(op, call);
                 }
             }
-            if let Some(recorder) = trace::current() {
-                recorder.dispatched(op, call);
+            if let (Some(op), Some(note)) = (&operation, source_note) {
+                op.append(&note);
             }
-        }
-        if let (Some(op), Some(note)) = (&operation, source_note) {
-            op.append(&note);
-        }
-        on_send();
-    })
+            on_send();
+        },
+    ))
     .await;
     if let Some(op) = operation {
         match &result {

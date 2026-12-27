@@ -262,7 +262,7 @@ pub(crate) async fn execute(
                 if let Some(handle) = &checkpoint {
                     handle.intent(agent.store, step, &outputs).await?;
                 }
-                let answer = execution.call(index, &outputs, stop.clone()).await;
+                let answer = Box::pin(execution.call(index, &outputs, stop.clone())).await;
                 if let Some(handle) = &checkpoint {
                     handle.finish(agent.store, step, &outputs, &answer).await?;
                 }
@@ -270,7 +270,10 @@ pub(crate) async fn execute(
             }
             Ok::<_, String>(results)
         };
-        let (one, other) = tokio::join!(worker(), worker());
+        let (one, other) = crate::token_usage::budget::group(ready.len(), async {
+            tokio::join!(worker(), worker())
+        })
+        .await?;
         let mut results = one?;
         results.extend(other?);
         results.extend(cached);

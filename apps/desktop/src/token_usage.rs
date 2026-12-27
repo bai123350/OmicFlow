@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 
+pub(crate) mod budget;
 mod detail;
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS model_usage (
@@ -121,16 +122,27 @@ fn counts(provider: ModelProvider, value: &Value) -> Counts {
 }
 
 impl Call {
+    #[cfg(test)]
     pub(crate) async fn start(provider: ModelProvider, model: &str) -> Option<Self> {
-        let attribution = SCOPE.try_with(Clone::clone).ok()?;
+        Self::prepare(provider, model, None).await.unwrap()
+    }
+
+    pub(crate) async fn prepare(
+        provider: ModelProvider,
+        model: &str,
+        estimated: Option<usize>,
+    ) -> Result<Option<Self>, String> {
+        let Ok(attribution) = SCOPE.try_with(Clone::clone) else {
+            return Ok(None);
+        };
+        let group = budget::group_id();
         let store = attribution.store.clone();
         let id = uuid::Uuid::new_v4().to_string();
         let model = model.to_owned();
-        let day = Local::now().date_naive().to_string();
         let insert_id = id.clone();
         store
             .run(move |mut conn| {
-                let (scope_key, display_path) = detail::project(attribution.project.as_deref());
+                let (scope_key, display_path) = budget::attribution(attribution.project.as_deref());
                 let origin = match attribution.origin {
                     Origin::Desktop => "desktop",
                     Origin::Remote => "remote",
@@ -138,39 +150,44 @@ impl Call {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| e.to_string())?;
-                detail::schema(&tx)?;
+                let day = Local::now().date_naive().to_string();
+                budget::dispatch(&tx,scope_key.as_deref(),&day,group.as_deref())?;
                 tx.execute(
-                    "INSERT INTO model_usage(call_id,day,provider,model,scope_key,display_path,session_id,origin)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![insert_id, day, provider.name(), model, scope_key, display_path, attribution.session, origin],
+                    "INSERT INTO model_usage(call_id,day,provider,model,scope_key,display_path,session_id,origin,request_state,estimated_input)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'dispatched',?9)",
+                    params![insert_id, day, provider.name(), model, scope_key, display_path, attribution.session, origin,estimated],
                 )
                 .map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())
             })
-            .await
-            .ok()?;
-        Some(Self {
+            .await?;
+        Ok(Some(Self {
             store,
             id,
             provider,
-        })
+        }))
     }
 
     pub(crate) async fn record(self, bytes: &[u8]) {
-        let Ok(value) = serde_json::from_slice(bytes) else {
-            return;
-        };
-        let usage = counts(self.provider, &value);
-        if usage == Counts::default() {
-            return;
-        }
+        let usage = serde_json::from_slice(bytes)
+            .ok()
+            .map(|value| counts(self.provider, &value))
+            .unwrap_or_default();
+        self.finish("settled", usage).await;
+    }
+
+    pub(crate) async fn uncertain(self) {
+        self.finish("unconfirmed", Counts::default()).await;
+    }
+
+    async fn finish(self, state: &'static str, usage: Counts) {
         let id = self.id;
         let _ = self
             .store
             .run(move |conn| {
                 conn.execute(
-                    "UPDATE model_usage SET input=?1, output=?2, cached=?3 WHERE call_id=?4",
-                    params![usage.input, usage.output, usage.cached, id],
+                    "UPDATE model_usage SET input=?1, output=?2, cached=?3,request_state=?5 WHERE call_id=?4",
+                    params![usage.input, usage.output, usage.cached, id,state],
                 )
                 .map_err(|e| e.to_string())?;
                 Ok(())

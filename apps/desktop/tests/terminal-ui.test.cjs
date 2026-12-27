@@ -4100,6 +4100,8 @@ test("professional workflow checkpoints review and resume", () => runConsoleRegr
 
 test("audit entity and time folds", () => runConsoleRegression("800,800", require("./split-audit.cjs")));
 
+test("professional project model budget", () => runConsoleRegression("800,800", require("./model-budget.cjs")));
+
 test("predeclared multiple testing", () => runConsoleRegression("800,800", require("./multiplicity.cjs")));
 
 test("preview manuscript impact", () => runConsoleRegression("800,800", require("./impact.cjs")));
