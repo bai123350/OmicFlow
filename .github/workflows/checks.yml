@@ -22,6 +22,9 @@ jobs:
         shell: powershell
         env:
           RUST_TEST_THREADS: 2
+          # PowerShell expands the default RUNNER~1 alias while Rust preserves it.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   desktop-ui:
     runs-on: windows-latest
