@@ -20,6 +20,10 @@ Windows 本机负责检索，已登记的 Python 或 R 分析在 Linux 服务器
 
 在 Windows 仓库根目录运行 `cargo run --locked -p kagent-desktop` 启动桌面程序。服务器接入步骤、支持的科研指令和 Agent 设计见[项目指南](agent.md)。
 
+**下载 Windows x64 开发版**　登录 GitHub，打开 [dev 分支的 Checks 记录](https://github.com/bai123350/OmicFlow/actions/workflows/checks.yml?query=branch%3Adev+event%3Apush)，选择对应提交的成功运行。在 Summary 中点击 **Download OmicFlow for Windows x64**，或在 Artifacts 中下载 `OmicFlow-dev-构建号.尝试次数-提交短码-windows-x64.zip`。压缩包保留 14 天。完整解压后，在装有 WebView2 的 Windows 上双击 `OmicFlow.exe`。开发版沿用应用版本号，可用文件名和摘要中的 SHA-256 核对具体构建。
+
+每次推送 `dev` 都会运行 Rust、界面和 Linux 测试。三组通过后才编译 Release、解压核对并用 WebView2 运行 PDF 和科研工具测试，全部通过后上传。手动构建同一提交可在该次运行中选择 **Re-run all jobs**。若 Actions 显示 **Run workflow**，选择 `dev` 即可构建最新提交。GitHub 的新建运行按钮取决于默认分支上的工作流声明。其他分支和拉取请求只执行检查。
+
 Windows x64 桌面版也可解压后运行 `OmicFlow.exe`。在项目对话中发送 `跨节点研究：图神经网络评测；node-a /srv/exp-a；node-b /srv/exp-b`，本机会检索公开书目，两台已登记的 Linux 服务器分别汇总各自目录的 `metrics.csv`。从侧栏「任务」或对话回执打开计划，可查看 DOI、每台机器的原始统计、作业编号和退出码。关闭桌面后再次打开，可以用原编号继续查询。[桌面版快速开始](apps/desktop/WINDOWS.md)
 
 窗口顶部提供侧栏开关、后退和前进，以及「文件、编辑、视图、帮助」菜单。按 `F10` 聚焦菜单栏，用方向键选择命令。按 `Alt + ←` 或 `Alt + →` 切换已访问的项目页面和工作台。

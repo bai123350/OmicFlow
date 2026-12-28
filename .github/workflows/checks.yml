@@ -1,6 +1,9 @@
 name: Checks
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +17,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p kagent-core --all-targets -- -D warnings
       - run: cargo clippy --workspace --locked --all-targets
+      # Avoid saturating the hosted runner during SQLite migrations and PowerShell startup.
       - run: cargo test --workspace --locked
+        shell: powershell
+        env:
+          RUST_TEST_THREADS: 2
 
   desktop-ui:
     runs-on: windows-latest
@@ -43,3 +50,57 @@ jobs:
       - run: python3 -B architecture/agent/storage/verify_schema.py
       - name: Verify live tmux output and Linux resource sampling
         run: cargo test --locked -p kagent-core --test live_protocol --test live_resources -- --ignored
+
+  windows-dev:
+    name: Windows x64 dev build
+    needs: [rust, desktop-ui, remote-worker]
+    if: github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build the release executable with the embedded UI
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop --features tauri/custom-protocol
+      - name: Package and verify the portable ZIP
+        id: package
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/kagent-desktop.exe'
+          $package = ./apps/desktop/package-windows.ps1 -Executable $exe
+          $name = "OmicFlow-dev-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT-$($env:GITHUB_SHA.Substring(0,8))-windows-x64.zip"
+          $zip = Join-Path $env:GITHUB_WORKSPACE "target/$name"
+          Move-Item -LiteralPath $package.Path -Destination $zip
+          $dir = Join-Path $env:RUNNER_TEMP 'OmicFlow'
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dir)
+          foreach ($file in 'OmicFlow.exe','WINDOWS.md','extensions/.mcp.json','remote/kagent_tmux.py') {
+            if (!(Test-Path -LiteralPath (Join-Path $dir $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          if ((Get-FileHash "$dir/OmicFlow.exe").Hash -ne (Get-FileHash $exe).Hash) {
+            throw 'Packaged executable differs from the release build'
+          }
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "sha256=$($package.Hash)" >> $env:GITHUB_OUTPUT
+      - name: Test the extracted desktop app in WebView2
+        timeout-minutes: 5
+        run: node apps/desktop/tests/intervention-smoke/desktop.mjs "$env:RUNNER_TEMP/OmicFlow/OmicFlow.exe" --pdf --research
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          path: ${{ steps.package.outputs.zip }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link the verified ZIP in the run summary
+        shell: pwsh
+        env:
+          DOWNLOAD_URL: ${{ steps.upload.outputs.artifact-url }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          "### [Download OmicFlow for Windows x64]($env:DOWNLOAD_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "Build $env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT · $env:GITHUB_SHA · 14 days" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256 $env:SHA256" >> $env:GITHUB_STEP_SUMMARY
