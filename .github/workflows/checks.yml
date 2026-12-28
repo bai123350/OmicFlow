@@ -66,6 +66,30 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Ensure the Microsoft WebView2 Runtime is installed
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          function Find-WebViewRuntime {
+            $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') {
+              $version = Get-ItemPropertyValue -LiteralPath "$base\$client" -Name pv -ErrorAction SilentlyContinue
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          $runtime = Find-WebViewRuntime
+          if (!$runtime) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Invalid Microsoft WebView2 installer signature'
+            }
+            $install = Start-Process $setup -ArgumentList '/silent','/install' -Wait -PassThru
+            $runtime = Find-WebViewRuntime
+            if (!$runtime) { throw "WebView2 installation failed ($($install.ExitCode))" }
+          }
+          Write-Host "WebView2 Runtime $runtime"
       - name: Build the release executable with the embedded UI
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p kagent-desktop --features tauri/custom-protocol
       - name: Package and verify the portable ZIP

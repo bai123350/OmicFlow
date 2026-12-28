@@ -63,8 +63,8 @@ async function until(check, label, ms=30000) {
   }
   throw Error(label+" timed out"+(err ? ": "+err : ""));
 }
-async function evaluate(expression) {
-  const result=await rpc("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+async function evaluate(expression, timeout) {
+  const result=await rpc("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},timeout);
   if(result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
   return result.result.value;
 }
@@ -79,12 +79,16 @@ async function workspace() {
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port="+port;
+  if (process.env.GITHUB_ACTIONS) env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS+=" --disable-gpu";
   app=spawn(exe,[],{env,windowsHide:true,stdio:"ignore"});
   const page = await until(async () => {
-    const response = await fetch("http://127.0.0.1:" + port + "/json/list", {signal:AbortSignal.timeout(800)});
+    const response = await fetch("http://127.0.0.1:" + port + "/json/list", {signal:AbortSignal.timeout(2000)})
+      .catch(error => { throw error.cause || error; });
     const targets = await response.json();
-    return targets.find(target => target.type === "page" && target.url.includes("tauri.localhost"));
-  }, "WebView2");
+    const target = targets.find(target => target.type === "page" && target.url.includes("tauri.localhost"));
+    if (!target) throw Error("WebView2 connected but no Tauri page among " + targets.length + " targets");
+    return target;
+  }, "WebView2", 90000);
   socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     socket.onopen = resolve;
@@ -97,12 +101,12 @@ async function workspace() {
     pending.get(reply.id)?.(reply);
     pending.delete(reply.id);
   };
-  rpc = (method, params = {}) => new Promise((resolve, reject) => {
+  rpc = (method, params = {}, timeout = 15000) => new Promise((resolve, reject) => {
     const id = ++sequence;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(Error("WebView2 did not answer " + method));
-    }, 15000);
+    }, timeout);
     pending.set(id, reply => {
       clearTimeout(timer);
       if (reply.error) reject(Error(reply.error.message));
@@ -225,7 +229,8 @@ async function verifyResearchTools(){
   const ids=["workflow-checkpoints","model-budget","session-fork","split-audit","multiplicity","impact","notebook","quality","methods"];
   assert.deepEqual(await evaluate(JSON.stringify(ids)+".filter(id=>!window.OmicFlowLab.has(id))"),[]);
   const sessionId=await until(()=>evaluate("window.KagentChat.sessionId"),"project session");
-  const scope={projectPath:project,sessionId};
+  const projectPath=await evaluate("history.state.project.path");
+  const scope={projectPath,sessionId};
   const read=(command,action="read")=>invoke(command,{...scope,request:{action}});
   assert.deepEqual((await read("workflow_checkpoints","list")).items,[]);
   assert.deepEqual((await read("fork_session","list")).points,[]);
@@ -234,7 +239,7 @@ async function verifyResearchTools(){
   assert.deepEqual(await read("method_template","list"),[]);
   assert.deepEqual(await invoke("registered_experiment_runs",scope),[]);
   assert.equal((await read("project_model_budget")).limit,null);
-  assert.equal((await invoke("project_model_budget",{projectPath:project,request:{action:"set",limit:2}})).limit,2);
+  assert.equal((await invoke("project_model_budget",{projectPath,request:{action:"set",limit:2}})).limit,2);
   assert.equal((await read("project_model_budget")).limit,2);
   await evaluate('window.OmicFlowLab.open("model-budget")');
   await until(()=>evaluate('document.querySelector(\'[data-page="model-budget"] input[name="limit"]\')?.value==="2"'),"project budget");
@@ -249,7 +254,7 @@ try {
   if(pdfOnly) {
     await until(()=>evaluate("!document.querySelector('#open-professional').hidden"),"research tools");
     if(researchOnly)await verifyResearchTools();
-    assert.equal(await evaluate("("+pdfEvidence.toString()+")(true)"),"ok");
+    assert.equal(await evaluate("("+pdfEvidence.toString()+")(true)",60000),"ok");
     console.log("Packaged PDF and evidence locator passed in WebView2");
   } else {
     await verifyRemote();
