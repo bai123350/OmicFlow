@@ -63,9 +63,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
       - name: Ensure the Microsoft WebView2 Runtime is installed
         shell: pwsh
         timeout-minutes: 5
@@ -111,9 +108,33 @@ jobs:
           }
           "zip=$zip" >> $env:GITHUB_OUTPUT
           "sha256=$($package.Hash)" >> $env:GITHUB_OUTPUT
-      - name: Test the extracted desktop app in WebView2
-        timeout-minutes: 5
-        run: node apps/desktop/tests/intervention-smoke/desktop.mjs "$env:RUNNER_TEMP/OmicFlow/OmicFlow.exe" --pdf --research
+      - name: Test concurrent workers and restart using the extracted EXE
+        run: python apps/desktop/tests/worker_smoke.py "$env:RUNNER_TEMP/OmicFlow/OmicFlow.exe"
+      - name: Check desktop startup without a WebView2 debugging port
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $env:KAGENT_DATA_DIR = Join-Path $env:LOCALAPPDATA 'OmicFlow-CI'
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:KAGENT_DATA_DIR 'WebView'
+          New-Item -ItemType Directory -Path $env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
+          $app = Start-Process "$env:RUNNER_TEMP/OmicFlow/OmicFlow.exe" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(90)
+            do {
+              Start-Sleep -Seconds 2
+              $app.Refresh()
+              if ($app.HasExited) { throw "OmicFlow exited at startup ($($app.ExitCode))" }
+              $webview = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'msedgewebview2.exe'"
+              if ($webview -and $app.MainWindowHandle -ne [IntPtr]::Zero -and $app.Responding -and
+                  (Test-Path "$env:KAGENT_DATA_DIR/conversation.sqlite3")) {
+                Write-Host "Desktop ready: $($app.MainWindowTitle), WebView2 PID $($webview.ProcessId)"
+                return
+              }
+            } while ((Get-Date) -lt $deadline)
+            throw "Desktop startup timed out. Window: $($app.MainWindowTitle), WebView2 PID: $($webview.ProcessId)"
+          } finally {
+            if (!$app.HasExited) { $app.Kill($true) }
+          }
       - uses: actions/upload-artifact@v7
         id: upload
         with:
