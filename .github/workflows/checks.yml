@@ -41,7 +41,11 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'chrome-headless-shell.zip'
           Invoke-WebRequest -Uri $shell.url -OutFile $archive
           Expand-Archive -LiteralPath $archive -DestinationPath target/test-browser
-      - run: node --test apps/desktop/tests/*.test.cjs
+      # Avoid starting the file viewer and terminal browser profiles at the same time.
+      - run: node --test --test-concurrency=1 apps/desktop/tests/*.test.cjs
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   remote-worker:
     runs-on: ubuntu-latest
@@ -109,6 +113,9 @@ jobs:
           "zip=$zip" >> $env:GITHUB_OUTPUT
           "sha256=$($package.Hash)" >> $env:GITHUB_OUTPUT
       - name: Test concurrent workers and restart using the extracted EXE
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: python apps/desktop/tests/worker_smoke.py "$env:RUNNER_TEMP/OmicFlow/OmicFlow.exe"
       - name: Check desktop startup without a WebView2 debugging port
         shell: pwsh
